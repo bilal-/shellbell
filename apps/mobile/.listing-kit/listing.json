@@ -4,18 +4,13 @@
     "id": "sh.bilal.shellbell",
     "demoEntry": ".listing-kit/entry.ts"
   },
-  "locales": [
-    "en-US"
-  ],
+  "locales": ["en-US"],
   "targets": [
     {
       "id": "iphone",
       "store": "apple",
       "slot": "iphone-di-large",
-      "size": [
-        1320,
-        2868
-      ],
+      "size": [1320, 2868],
       "suffix": "iphone",
       "state": "active"
     },
@@ -23,10 +18,7 @@
       "id": "iphone-medium",
       "store": "apple",
       "slot": "iphone-di-medium",
-      "size": [
-        1206,
-        2622
-      ],
+      "size": [1206, 2622],
       "suffix": "iphone-medium",
       "state": "active",
       "status": "prepared"
@@ -35,10 +27,7 @@
       "id": "iphone-duo",
       "store": "apple",
       "slot": "iphone-duo-outer",
-      "size": [
-        1398,
-        2034
-      ],
+      "size": [1398, 2034],
       "suffix": "iphone-duo",
       "state": "active",
       "status": "prepared"
@@ -47,10 +36,7 @@
       "id": "ipad",
       "store": "apple",
       "slot": "ipad-13",
-      "size": [
-        2064,
-        2752
-      ],
+      "size": [2064, 2752],
       "suffix": "ipad",
       "state": "active"
     },
@@ -58,20 +44,14 @@
       "id": "android-phone",
       "store": "play",
       "slot": "phone",
-      "size": [
-        1080,
-        1920
-      ],
+      "size": [1080, 1920],
       "state": "active"
     },
     {
       "id": "android-tablet",
       "store": "play",
       "slot": "ten-inch",
-      "size": [
-        1920,
-        1080
-      ],
+      "size": [1920, 1080],
       "state": "active"
     }
   ],
