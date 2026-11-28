@@ -1,48 +1,308 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Listing review — Shellbell: Remote Terminal</title><style>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="generator" content="listing-kit"><title>Listing review — Shellbell: Remote Terminal</title><style>
+:root{--bg:#f6f4ee;--bg-elevated:#fbfaf7;--stage:#ebe7de;--ink:#111214;--ink-soft:#4c5059;--ink-faint:#7b8290;
+--rule:#ddd8cc;--rule-strong:#c5bfb1;--proof:#ce0f63;--proof-ink:#a8084f;--ok:#15803d;--warn:#a15c00;--bad:#c2261d;
+--code-bg:#131519;--code-ink:#eef0f4;--shadow:0 1px 2px #1112140f,0 8px 24px #11121414;color-scheme:light}
+:root[data-theme=dark]{--bg:#0b0c0e;--bg-elevated:#131519;--stage:#101216;--ink:#f3f4f6;--ink-soft:#a1a7b3;--ink-faint:#7b8290;
+--rule:#232730;--rule-strong:#343946;--proof:#f43f85;--proof-ink:#ff6ba3;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;
+--code-bg:#08090b;--shadow:0 1px 2px #00000073,0 8px 24px #00000059;color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0b0c0e;--bg-elevated:#131519;--stage:#101216;
+--ink:#f3f4f6;--ink-soft:#a1a7b3;--ink-faint:#7b8290;--rule:#232730;--rule-strong:#343946;--proof:#f43f85;--proof-ink:#ff6ba3;
+--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--code-bg:#08090b;--shadow:0 1px 2px #00000073,0 8px 24px #00000059;color-scheme:dark}}
 *{box-sizing:border-box}
-body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f7f5f0;color:#2b2b2b}
-header{position:sticky;top:0;background:#fff;border-bottom:1px solid #e6e1d6;padding:14px 20px;z-index:5}
-header h1{margin:0;font-size:16px}
-header .app{color:#7a7468;font-size:13px;margin-top:2px}
-header .meta{color:#9a948a;font-size:12px;margin-top:2px}
-.tabs{margin-top:10px;display:flex;gap:8px}
-.tab{padding:6px 14px;border:1px solid #ddd6c8;background:#faf8f3;border-radius:8px;cursor:pointer;font:inherit}
-.tab.on{background:#A69060;color:#fff;border-color:#A69060}
-.val{margin:16px 20px;background:#1f1d1a;color:#e8e4da;border-radius:10px;overflow:auto}
-.val pre{margin:0;padding:14px 16px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap}
-.panel{display:none;padding:0 20px 48px}
-.panel.on{display:block}
-.loclabel{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#9a948a;margin:8px 0}
-.cols{display:flex;gap:24px;align-items:flex-start}
-.left{flex:1;min-width:0}
-.right{flex:1;min-width:0;max-width:100%}
-.row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #ece8df}
-.lbl{width:130px;color:#7a7468;flex:none}
-.field{flex:1;min-width:0;background:#fff;border:1px solid #e6e1d6;border-radius:6px;padding:6px 8px;max-height:120px;overflow:auto}
-.v{white-space:pre-wrap;word-break:break-word}
-.missing{color:#b3261e;font-style:italic}
-.b{flex:none;font-size:12px;padding:2px 8px;border-radius:10px}
-.b.ok{background:#e7f5ea;color:#1c6b3a}
-.b.bad{background:#fdecec;color:#b3261e}
-.b.warn{background:#fff4e5;color:#9a5b00}
-.b.opt{background:#eee;color:#888}
-.copy{flex:none;background:#A69060;color:#fff;border:0;border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit}
-.dc{margin:14px 0 6px;font-weight:600}
-.muted{color:#9a948a;font-weight:400}
+body{margin:0;background:var(--bg);color:var(--ink);
+font:15px/1.55 "Geist","Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.mono,pre,.b,.eyebrow,.loclabel,.meta,.tab .n,.pstore,.pnote,.gal span,.locs a{font-family:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,monospace}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,4vw,40px)}
+header.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 86%,transparent);
+backdrop-filter:saturate(1.4) blur(10px);-webkit-backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--rule)}
+.bar{display:flex;align-items:center;gap:14px;height:60px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;letter-spacing:-.01em;font-size:16px}
+.brand .sep{color:var(--ink-faint);font-weight:400}.brand .what{color:var(--ink-soft);font-weight:400}
+.tabs{display:flex;gap:4px;margin-left:18px}
+.tab{display:flex;align-items:center;gap:8px;padding:7px 13px;border:1px solid transparent;background:none;color:var(--ink-soft);
+border-radius:999px;cursor:pointer;font:inherit;font-size:14px}
+.tab:hover{color:var(--ink);background:var(--bg-elevated)}
+.tab.on{color:var(--ink);background:var(--bg-elevated);border-color:var(--rule-strong)}
+.tab .n{font-size:11px;color:var(--ink-faint)}
+.grow{flex:1}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;font:12px/1 "IBM Plex Mono",ui-monospace,Menlo,monospace;
+border:1px solid color-mix(in srgb,currentColor 30%,transparent);background:color-mix(in srgb,currentColor 10%,transparent)}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.opt{color:var(--ink-faint)}
+.theme{width:34px;height:34px;border-radius:50%;border:1px solid var(--rule-strong);background:var(--bg-elevated);color:var(--ink);cursor:pointer;font-size:15px}
+.summary{margin:36px 0 28px;display:grid;grid-template-columns:1fr auto;gap:24px 40px;align-items:end}
+.sumhead{display:flex;gap:18px;align-items:center}
+.ic{width:72px;height:72px;border-radius:18px;flex:none;box-shadow:var(--shadow);background:var(--stage);object-fit:cover}
+.ic.ph{display:grid;place-items:center;font-size:30px;font-weight:600;color:var(--proof)}
+.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--proof-ink)}
+h1{margin:2px 0 4px;font-size:clamp(28px,4vw,44px);line-height:1.05;letter-spacing:-.025em;font-weight:650}
+.meta{font-size:12px;color:var(--ink-faint)}
+.stats{display:flex;gap:10px}
+.stat{min-width:96px;padding:12px 16px;border:1px solid var(--rule);border-radius:12px;background:var(--bg-elevated)}
+.stat b{display:block;font-size:26px;line-height:1.1;font-weight:650;letter-spacing:-.02em}
+.stat span{font-size:12px;color:var(--ink-soft)}
+.issues{grid-column:1/-1;border:1px solid var(--rule);border-left:3px solid var(--warn);border-radius:12px;background:var(--bg-elevated);padding:14px 18px}
+.issues h2{margin:0 0 8px;font-size:14px}
+.issues ul{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.issues li{display:flex;gap:10px;color:var(--ink)}.issues .mk{font-weight:700;width:12px}
+.issues li.bad .mk{color:var(--bad)}.issues li.warn .mk{color:var(--warn)}
+.panel{display:none;padding-bottom:40px}.panel.on{display:block}
+.locs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}
+.locs a{font-size:12px;padding:4px 10px;border:1px solid var(--rule);border-radius:999px;color:var(--ink-soft);text-decoration:none}
+.locs a:hover{border-color:var(--proof);color:var(--proof-ink)}
+.loc{border:1px solid var(--rule);border-radius:18px;background:var(--bg-elevated);padding:22px;margin-bottom:24px;box-shadow:var(--shadow);scroll-margin-top:76px}
+.loclabel{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-faint);margin:0 0 14px}
+.pcard{border-radius:14px;background:var(--stage);padding:18px;margin-bottom:22px;overflow:hidden;position:relative}
+.pcard::before,.pcard::after{content:"";position:absolute;width:14px;height:14px;border:2px solid var(--proof)}
+.pcard::before{top:8px;left:8px;border-right:0;border-bottom:0}.pcard::after{right:8px;bottom:8px;border-left:0;border-top:0}
+.pstore{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);display:flex;align-items:center;gap:7px;margin:0 0 12px 12px}
+.pstore .dot{width:6px;height:6px;border-radius:50%;background:var(--proof)}
+.feature{display:block;width:100%;max-width:520px;border-radius:10px;margin:0 0 14px}
+.phead{display:flex;align-items:center;gap:14px}
+.phead .ic{width:64px;height:64px;border-radius:15px}
+.pcard.play .phead .ic{border-radius:14px}
+.pt{flex:1;min-width:0}.pname{font-size:19px;font-weight:650;letter-spacing:-.01em}.psub{color:var(--ink-soft);font-size:14px}
+.get{flex:none;padding:6px 18px;border-radius:999px;font-weight:650;font-size:14px;background:#0a84ff;color:#fff}
+.pcard.play .get{background:#01875f;border-radius:8px}
+.pstrip{display:flex;gap:10px;overflow-x:auto;margin-top:16px;padding-bottom:6px;scroll-snap-type:x mandatory}
+.pstrip img{height:340px;width:auto;border-radius:12px;flex:none;scroll-snap-align:start;box-shadow:var(--shadow)}
+.pnote{font-size:11px;color:var(--ink-faint);margin-top:6px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start}
+h3{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--ink-soft)}
+.row{padding:12px 0;border-top:1px solid var(--rule)}
+.fh{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.lbl{flex:1;font-weight:550;font-size:14px}
+.fx{display:flex;align-items:center;gap:8px}
+.meter{width:64px;height:4px;border-radius:4px;background:var(--rule);overflow:hidden}
+.meter i{display:block;height:100%;background:currentColor;border-radius:4px}
+.b{font-size:11.5px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,currentColor 12%,transparent)}
+.b.ok{color:var(--ok)}.b.bad{color:var(--bad)}.b.warn{color:var(--warn)}.b.opt{color:var(--ink-faint)}
+.field{position:relative;background:var(--bg);border:1px solid var(--rule);border-radius:10px;padding:10px 64px 10px 12px}
+.field.long{max-height:9.5em;overflow:hidden}
+.field.long::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3em;background:linear-gradient(transparent,var(--bg));pointer-events:none}
+.field.long.open{max-height:none}.field.long.open::after{display:none}
+.v{white-space:pre-wrap;word-break:break-word;font-size:14px}
+.missing{color:var(--bad);font-style:italic}
+.copy{position:absolute;top:7px;right:7px;border:1px solid var(--rule-strong);background:var(--bg-elevated);color:var(--ink-soft);
+border-radius:7px;padding:3px 9px;cursor:pointer;font:inherit;font-size:12px}
+.copy:hover{color:var(--proof-ink);border-color:var(--proof)}
+.more{margin-top:6px;border:0;background:none;color:var(--proof-ink);cursor:pointer;font:inherit;font-size:13px;padding:0}
+.dc{margin:16px 0 8px;font-weight:600;font-size:14px}.dc:first-of-type{margin-top:0}
+.muted{color:var(--ink-faint);font-weight:400}
 .gal{display:flex;flex-wrap:wrap;gap:10px}
-.gal a{text-decoration:none;color:#7a7468;font-size:11px;text-align:center}
-.gal img{display:block;width:120px;border:1px solid #ddd6c8;border-radius:6px;background:#fff}
-.gal span{display:block;margin-top:4px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shot{text-decoration:none;color:var(--ink-faint);font-size:11px;width:118px}
+.shot img{display:block;width:118px;height:auto;max-height:240px;object-fit:contain;border:1px solid var(--rule);border-radius:8px;background:var(--stage);transition:transform .15s,border-color .15s}
+.shot:hover img{transform:translateY(-2px);border-color:var(--proof)}
+.gfx .shot{width:220px}.gfx .shot img{width:220px}
+.shot span{display:block;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bars{margin-top:16px}.bars summary{cursor:pointer;font-weight:600}
 .bars figure{margin:12px 0}.bars figcaption{overflow-wrap:anywhere}
-.strip{height:128px;overflow-x:auto;overflow-y:hidden;border:1px solid #ddd6c8}
-.strip img{display:block}
-@media(max-width:720px){.cols{flex-direction:column}}
-</style></head><body><header><h1>Listing review</h1><div class="app">Shellbell: Remote Terminal</div><div class="meta">Generated 2026-11-27 00:52:53 EST from fastlane metadata .txt files. Rerun build-review.sh after editing copy.</div><div class="tabs"><button class="tab on" data-p="iOS" onclick="show('iOS')">iOS</button><button class="tab" data-p="Android" onclick="show('Android')">Android</button></div></header><div class="val"><pre>Secret scan clean: no detected credentials.
+.strip{height:128px;overflow-x:auto;overflow-y:hidden;border:1px solid var(--rule)}.strip img{display:block}
+.val{margin:8px 0 56px;border:1px solid var(--rule);border-radius:14px;background:var(--code-bg);color:var(--code-ink);overflow:hidden}
+.val summary{cursor:pointer;padding:12px 16px;font-weight:600;color:#eef0f4}
+.val pre{margin:0;padding:4px 16px 16px;font-size:12px;line-height:1.55;white-space:pre-wrap;overflow:auto;max-height:70vh}
+footer{color:var(--ink-faint);font-size:12px;padding:0 0 40px}
+footer a{color:var(--ink-soft)}
+dialog{border:0;padding:0;background:transparent;max-width:96vw;max-height:94vh}
+dialog::backdrop{background:#0b0c0ee6}
+dialog img{display:block;max-width:96vw;max-height:88vh;border-radius:12px}
+dialog p{color:#eef0f4;text-align:center;font:12px "IBM Plex Mono",ui-monospace,Menlo,monospace;margin:10px 0 0}
+@media(max-width:860px){.cols{grid-template-columns:1fr}.summary{grid-template-columns:1fr}.brand .what{display:none}.tabs{margin-left:0}.pstrip img{height:260px}}
+</style><script>
+(function(){try{var t=localStorage.getItem('lk-theme');if(t)document.documentElement.dataset.theme=t;}catch(e){}})();
+function theme(){var d=document.documentElement,dark=d.dataset.theme?d.dataset.theme=='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+d.dataset.theme=dark?'light':'dark';try{localStorage.setItem('lk-theme',d.dataset.theme)}catch(e){}}
+function show(p){document.querySelectorAll('.panel').forEach(function(e){e.classList.toggle('on',e.id=='p-'+p)});
+document.querySelectorAll('.tab').forEach(function(e){e.classList.toggle('on',e.dataset.p==p)});}
+function flash(b){var o=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=o},1000);}
+function fb(t,b){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();
+try{document.execCommand('copy')}catch(e){}a.remove();flash(b);}
+function cp(b){var t=b.dataset.v;if(navigator.clipboard){navigator.clipboard.writeText(t).then(function(){flash(b)}).catch(function(){fb(t,b)});}else{fb(t,b);}}
+function more(b){var f=b.previousElementSibling;f.classList.toggle('open');b.textContent=f.classList.contains('open')?'Show less':'Show all';}
+var shots=[],cur=0;
+function zoom(a){var d=document.getElementById('lb');if(!d||!d.showModal)return true;
+shots=Array.prototype.slice.call(a.parentNode.querySelectorAll('a.shot'));cur=shots.indexOf(a);paint();d.showModal();return false;}
+function paint(){var a=shots[cur],d=document.getElementById('lb'),i=d.querySelector('img');
+if(!i){i=document.createElement('img');d.insertBefore(i,d.firstChild);}i.src=a.getAttribute('href');i.alt=a.querySelector('img').alt;d.querySelector('p').textContent=a.querySelector('span').textContent+'  ·  '+(cur+1)+' / '+shots.length;}
+document.addEventListener('keydown',function(e){var d=document.getElementById('lb');if(!d||!d.open)return;
+if(e.key=='ArrowRight'){cur=(cur+1)%shots.length;paint();}if(e.key=='ArrowLeft'){cur=(cur+shots.length-1)%shots.length;paint();}});
+document.addEventListener('click',function(e){var d=document.getElementById('lb');if(d&&d.open&&e.target==d)d.close();});
+</script></head><body><header class="top"><div class="wrap bar"><div class="brand"><svg class="mark" viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect x="11" y="6" width="10" height="20" rx="2.2" fill="var(--bg-elevated)" stroke="var(--ink)" stroke-width="2"/><path d="M3 9V3h6M29 23v6h-6" fill="none" stroke="var(--proof)" stroke-width="2.4" stroke-linecap="square"/></svg>listing-kit<span class="sep">/</span><span class="what">review</span></div><div class="tabs"><button class="tab on" type="button" data-p="iOS" onclick="show('iOS')">App Store<span class="n">1</span></button><button class="tab" type="button" data-p="Android" onclick="show('Android')">Google Play<span class="n">1</span></button></div><div class="grow"></div><span class="pill ok">Listing valid</span><button class="theme" type="button" onclick="theme()" aria-label="Toggle dark mode">◐</button></div></header><main class="wrap"><section class="summary"><div class="sumhead"><img class="ic" src="fastlane/metadata/android/en-US/images/icon.png" alt="App icon"><div><div class="eyebrow">Listing review</div><h1>Shellbell: Remote Terminal</h1><div class="meta">Generated 2026-11-28 14:35:12 EST · store rules verified 2026-11-26</div></div></div><div class="stats"><div class="stat ok"><b>34</b><span>passed</span></div><div class="stat warn"><b>0</b><span>warnings</span></div><div class="stat bad"><b>0</b><span>failures</span></div></div></section><section class="panel on" id="p-iOS"><article class="loc" id="iOS-en-US"><div class="loclabel">locale: en-US</div><div class="pcard ios"><div class="pstore"><span class="dot"></span>App Store preview</div><div class="phead"><img class="ic" src="fastlane/metadata/android/en-US/images/icon.png" alt="App icon"><div class="pt"><div class="pname">Shellbell: Remote Terminal</div><div class="psub">Terminal and coding agents</div></div><span class="get">Get</span></div><div class="pstrip"><img src="fastlane/screenshots/en-US/01_agents_iphone-medium.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><img src="fastlane/screenshots/en-US/02_conversation_iphone-medium.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><img src="fastlane/screenshots/en-US/03_terminal_iphone-medium.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><img src="fastlane/screenshots/en-US/04_terminals_iphone-medium.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><img src="fastlane/screenshots/en-US/05_answer_iphone-medium.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><img src="fastlane/screenshots/en-US/06_direct_iphone-medium.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><img src="fastlane/screenshots/en-US/07_reading_iphone-medium.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><img src="fastlane/screenshots/en-US/08_shellbell_iphone-medium.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"></div><div class="pnote">iPhone Dynamic Island (medium display) · 8 screenshots</div></div><div class="cols"><div class="left"><h3>Store copy</h3><div class="row"><div class="fh"><span class="lbl">Name</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:87%"></i></span><span class="b ok">26/30</span></span></div><div class="field"><span class="v">Shellbell: Remote Terminal</span><button class="copy" type="button" onclick="cp(this)" data-v="Shellbell: Remote Terminal" aria-label="Copy Name">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Subtitle</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:87%"></i></span><span class="b ok">26/30</span></span></div><div class="field"><span class="v">Terminal and coding agents</span><button class="copy" type="button" onclick="cp(this)" data-v="Terminal and coding agents" aria-label="Copy Subtitle">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Promotional text</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:91%"></i></span><span class="b ok">154/170</span></span></div><div class="field"><span class="v">Follow Claude Code, Codex and other coding agents from your phone. End-to-end encrypted, peer to peer and open source, with a relay you can host yourself.</span><button class="copy" type="button" onclick="cp(this)" data-v="Follow Claude Code, Codex and other coding agents from your phone. End-to-end encrypted, peer to peer and open source, with a relay you can host yourself." aria-label="Copy Promotional text">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Description</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:86%"></i></span><span class="b ok">3460/4000</span></span></div><div class="field long"><span class="v">Your terminal. End-to-end encrypted.
+
+Access your computer&#x27;s terminal and coding agents from your iPhone or iPad over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
+
+EVERY AGENT, ONE LIST
+The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
+
+READ AGENTS LIKE A CHAT
+Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
+
+PRIVATE BY DESIGN
+Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
+
+PEER-TO-PEER WITH WEBRTC
+Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
+
+YOUR RELAY, YOUR CHOICE
+Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
+
+OPEN SOURCE, MIT LICENSED
+Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
+
+CONTINUE THE SAME SESSION
+Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
+
+READ AT YOUR OWN PACE
+Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
+
+KNOW WHEN TO CHECK IN
+Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
+
+USE THE SHELL YOU ALREADY KNOW
+Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
+
+GET CONNECTED
+Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
+
+Visit shellbell.dev for computer downloads and setup instructions.
+
+Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai).</span><button class="copy" type="button" onclick="cp(this)" data-v="Your terminal. End-to-end encrypted.
+
+Access your computer&#x27;s terminal and coding agents from your iPhone or iPad over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
+
+EVERY AGENT, ONE LIST
+The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
+
+READ AGENTS LIKE A CHAT
+Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
+
+PRIVATE BY DESIGN
+Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
+
+PEER-TO-PEER WITH WEBRTC
+Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
+
+YOUR RELAY, YOUR CHOICE
+Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
+
+OPEN SOURCE, MIT LICENSED
+Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
+
+CONTINUE THE SAME SESSION
+Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
+
+READ AT YOUR OWN PACE
+Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
+
+KNOW WHEN TO CHECK IN
+Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
+
+USE THE SHELL YOU ALREADY KNOW
+Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
+
+GET CONNECTED
+Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
+
+Visit shellbell.dev for computer downloads and setup instructions.
+
+Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai)." aria-label="Copy Description">Copy</button></div><button class="more" type="button" onclick="more(this)">Show all</button></div><div class="row"><div class="fh"><span class="lbl">Keywords</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:100%"></i></span><span class="b ok">100/100 bytes</span></span></div><div class="field"><span class="v">agents,ai,coding,tmux,shell,cli,console,developer,notifications,encrypted,webrtc,selfhost,opensource</span><button class="copy" type="button" onclick="cp(this)" data-v="agents,ai,coding,tmux,shell,cli,console,developer,notifications,encrypted,webrtc,selfhost,opensource" aria-label="Copy Keywords">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Support URL</span><span class="fx"><span class="b ok">set</span></span></div><div class="field"><span class="v">https://bilal.sh</span><button class="copy" type="button" onclick="cp(this)" data-v="https://bilal.sh" aria-label="Copy Support URL">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Marketing URL</span><span class="fx"><span class="b ok">set</span></span></div><div class="field"><span class="v">https://shellbell.dev</span><button class="copy" type="button" onclick="cp(this)" data-v="https://shellbell.dev" aria-label="Copy Marketing URL">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Privacy policy URL</span><span class="fx"><span class="b ok">set</span></span></div><div class="field"><span class="v">https://github.com/bilal-/shellbell/blob/main/PRIVACY.md</span><button class="copy" type="button" onclick="cp(this)" data-v="https://github.com/bilal-/shellbell/blob/main/PRIVACY.md" aria-label="Copy Privacy policy URL">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Apple TV privacy policy</span><span class="fx"><span class="b opt">optional</span></span></div><div class="field"><span class="missing">— not set —</span></div></div><div class="row"><div class="fh"><span class="lbl">What&#x27;s new</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:11%"></i></span><span class="b ok">428/4000</span></span></div><div class="field long"><span class="v">Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
+
+Apps and local web previews now open on iPhone and iPad too, including Sous, on computers running Shellbell 0.17 or newer.</span><button class="copy" type="button" onclick="cp(this)" data-v="Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
+
+Apps and local web previews now open on iPhone and iPad too, including Sous, on computers running Shellbell 0.17 or newer." aria-label="Copy What&#x27;s new">Copy</button></div><button class="more" type="button" onclick="more(this)">Show all</button></div><div class="row"><div class="fh"><span class="lbl">Copyright</span><span class="fx"><span class="b ok">set</span></span></div><div class="field"><span class="v">2026 Bilal</span><button class="copy" type="button" onclick="cp(this)" data-v="2026 Bilal" aria-label="Copy Copyright">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Primary category</span><span class="fx"><span class="b ok">set</span></span></div><div class="field"><span class="v">DEVELOPER_TOOLS</span><button class="copy" type="button" onclick="cp(this)" data-v="DEVELOPER_TOOLS" aria-label="Copy Primary category">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Primary category (first subcategory)</span><span class="fx"><span class="b opt">optional</span></span></div><div class="field"><span class="missing">— not set —</span></div></div><div class="row"><div class="fh"><span class="lbl">Primary category (second subcategory)</span><span class="fx"><span class="b opt">optional</span></span></div><div class="field"><span class="missing">— not set —</span></div></div><div class="row"><div class="fh"><span class="lbl">Secondary category</span><span class="fx"><span class="b opt">optional</span></span></div><div class="field"><span class="missing">— not set —</span></div></div><div class="row"><div class="fh"><span class="lbl">Secondary category (first subcategory)</span><span class="fx"><span class="b opt">optional</span></span></div><div class="field"><span class="missing">— not set —</span></div></div><div class="row"><div class="fh"><span class="lbl">Secondary category (second subcategory)</span><span class="fx"><span class="b opt">optional</span></span></div><div class="field"><span class="missing">— not set —</span></div></div></div><div class="right"><h3>Screenshots &amp; graphics</h3><div class="dc">iPad 13&quot; <span class="muted">(8)</span></div><div class="gal"><a class="shot" href="fastlane/screenshots/en-US/01_agents_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/01_agents_ipad.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><span>01_agents_ipad.png</span></a><a class="shot" href="fastlane/screenshots/en-US/02_conversation_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/02_conversation_ipad.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><span>02_conversation_ipad.png</span></a><a class="shot" href="fastlane/screenshots/en-US/03_terminal_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/03_terminal_ipad.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><span>03_terminal_ipad.png</span></a><a class="shot" href="fastlane/screenshots/en-US/04_terminals_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/04_terminals_ipad.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><span>04_terminals_ipad.png</span></a><a class="shot" href="fastlane/screenshots/en-US/05_answer_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/05_answer_ipad.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><span>05_answer_ipad.png</span></a><a class="shot" href="fastlane/screenshots/en-US/06_direct_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/06_direct_ipad.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><span>06_direct_ipad.png</span></a><a class="shot" href="fastlane/screenshots/en-US/07_reading_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/07_reading_ipad.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><span>07_reading_ipad.png</span></a><a class="shot" href="fastlane/screenshots/en-US/08_shellbell_ipad.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/08_shellbell_ipad.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"><span>08_shellbell_ipad.png</span></a></div><div class="dc">iPhone Duo (outer display) <span class="muted">(8)</span></div><div class="gal"><a class="shot" href="fastlane/screenshots/en-US/01_agents_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/01_agents_iphone-duo.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><span>01_agents_iphone-duo.png</span></a><a class="shot" href="fastlane/screenshots/en-US/02_conversation_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/02_conversation_iphone-duo.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><span>02_conversation_iphone-duo.png</span></a><a class="shot" href="fastlane/screenshots/en-US/03_terminal_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/03_terminal_iphone-duo.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><span>03_terminal_iphone-duo.png</span></a><a class="shot" href="fastlane/screenshots/en-US/04_terminals_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/04_terminals_iphone-duo.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><span>04_terminals_iphone-duo.png</span></a><a class="shot" href="fastlane/screenshots/en-US/05_answer_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/05_answer_iphone-duo.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><span>05_answer_iphone-duo.png</span></a><a class="shot" href="fastlane/screenshots/en-US/06_direct_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/06_direct_iphone-duo.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><span>06_direct_iphone-duo.png</span></a><a class="shot" href="fastlane/screenshots/en-US/07_reading_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/07_reading_iphone-duo.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><span>07_reading_iphone-duo.png</span></a><a class="shot" href="fastlane/screenshots/en-US/08_shellbell_iphone-duo.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/08_shellbell_iphone-duo.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"><span>08_shellbell_iphone-duo.png</span></a></div><div class="dc">iPhone Dynamic Island (medium display) <span class="muted">(8)</span></div><div class="gal"><a class="shot" href="fastlane/screenshots/en-US/01_agents_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/01_agents_iphone-medium.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><span>01_agents_iphone-medium.png</span></a><a class="shot" href="fastlane/screenshots/en-US/02_conversation_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/02_conversation_iphone-medium.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><span>02_conversation_iphone-medium.png</span></a><a class="shot" href="fastlane/screenshots/en-US/03_terminal_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/03_terminal_iphone-medium.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><span>03_terminal_iphone-medium.png</span></a><a class="shot" href="fastlane/screenshots/en-US/04_terminals_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/04_terminals_iphone-medium.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><span>04_terminals_iphone-medium.png</span></a><a class="shot" href="fastlane/screenshots/en-US/05_answer_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/05_answer_iphone-medium.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><span>05_answer_iphone-medium.png</span></a><a class="shot" href="fastlane/screenshots/en-US/06_direct_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/06_direct_iphone-medium.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><span>06_direct_iphone-medium.png</span></a><a class="shot" href="fastlane/screenshots/en-US/07_reading_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/07_reading_iphone-medium.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><span>07_reading_iphone-medium.png</span></a><a class="shot" href="fastlane/screenshots/en-US/08_shellbell_iphone-medium.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/08_shellbell_iphone-medium.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"><span>08_shellbell_iphone-medium.png</span></a></div><div class="dc">iPhone Dynamic Island (large display) <span class="muted">(8)</span></div><div class="gal"><a class="shot" href="fastlane/screenshots/en-US/01_agents_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/01_agents_iphone.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><span>01_agents_iphone.png</span></a><a class="shot" href="fastlane/screenshots/en-US/02_conversation_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/02_conversation_iphone.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><span>02_conversation_iphone.png</span></a><a class="shot" href="fastlane/screenshots/en-US/03_terminal_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/03_terminal_iphone.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><span>03_terminal_iphone.png</span></a><a class="shot" href="fastlane/screenshots/en-US/04_terminals_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/04_terminals_iphone.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><span>04_terminals_iphone.png</span></a><a class="shot" href="fastlane/screenshots/en-US/05_answer_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/05_answer_iphone.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><span>05_answer_iphone.png</span></a><a class="shot" href="fastlane/screenshots/en-US/06_direct_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/06_direct_iphone.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><span>06_direct_iphone.png</span></a><a class="shot" href="fastlane/screenshots/en-US/07_reading_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/07_reading_iphone.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><span>07_reading_iphone.png</span></a><a class="shot" href="fastlane/screenshots/en-US/08_shellbell_iphone.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/screenshots/en-US/08_shellbell_iphone.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"><span>08_shellbell_iphone.png</span></a></div><div class="dc">Graphics</div><div class="gal gfx"><a class="shot" href="store-assets/apple/en-US/header-16x9.png" target="_blank" onclick="return zoom(this)"><img src="store-assets/apple/en-US/header-16x9.png" alt="Shellbell on an amber background. Your terminal, from anywhere. Agents, terminals, end-to-end encrypted, open source." loading="lazy"><span>Header Asset (manual console upload) · Header Asset 16:9 5244×2950</span></a><a class="shot" href="store-assets/apple/en-US/header-21x9.png" target="_blank" onclick="return zoom(this)"><img src="store-assets/apple/en-US/header-21x9.png" alt="Shellbell on an amber background. Your terminal, from anywhere. Agents, terminals, end-to-end encrypted, open source." loading="lazy"><span>Header Asset (manual console upload) · Header Asset 21:9 3840×1646</span></a></div></div></div></article></section><section class="panel" id="p-Android"><article class="loc" id="Android-en-US"><div class="loclabel">locale: en-US</div><div class="pcard play"><div class="pstore"><span class="dot"></span>Google Play preview</div><img class="feature" src="fastlane/metadata/android/en-US/images/featureGraphic.png" alt="Shellbell on an amber background: Your terminal, from anywhere. Claude Code, Codex, Herdr, tmux and iTerm2." loading="lazy"><div class="phead"><img class="ic" src="fastlane/metadata/android/en-US/images/icon.png" alt="App icon"><div class="pt"><div class="pname">Shellbell: Remote Terminal</div><div class="psub">Your terminal and coding agents, from anywhere. Encrypted, peer to peer, open.</div></div><span class="get">Install</span></div><div class="pstrip"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01_agents.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02_conversation.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03_terminal.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04_terminals.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/05_answer.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/06_direct.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/07_reading.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/08_shellbell.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"></div><div class="pnote">Phone · 8 screenshots</div></div><div class="cols"><div class="left"><h3>Store copy</h3><div class="row"><div class="fh"><span class="lbl">Title</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:90%"></i></span><span class="b ok">27/30</span></span></div><div class="field"><span class="v">Shellbell: Remote Terminal
+</span><button class="copy" type="button" onclick="cp(this)" data-v="Shellbell: Remote Terminal
+" aria-label="Copy Title">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Short description</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:99%"></i></span><span class="b ok">79/80</span></span></div><div class="field"><span class="v">Your terminal and coding agents, from anywhere. Encrypted, peer to peer, open.
+</span><button class="copy" type="button" onclick="cp(this)" data-v="Your terminal and coding agents, from anywhere. Encrypted, peer to peer, open.
+" aria-label="Copy Short description">Copy</button></div></div><div class="row"><div class="fh"><span class="lbl">Full description</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:87%"></i></span><span class="b ok">3462/4000</span></span></div><div class="field long"><span class="v">Your terminal. End-to-end encrypted.
+
+Access your computer&#x27;s terminal and coding agents from your phone or tablet over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
+
+EVERY AGENT, ONE LIST
+The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
+
+READ AGENTS LIKE A CHAT
+Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
+
+PRIVATE BY DESIGN
+Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
+
+PEER-TO-PEER WITH WEBRTC
+Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
+
+YOUR RELAY, YOUR CHOICE
+Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
+
+OPEN SOURCE, MIT LICENSED
+Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
+
+CONTINUE THE SAME SESSION
+Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
+
+READ AT YOUR OWN PACE
+Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
+
+KNOW WHEN TO CHECK IN
+Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
+
+USE THE SHELL YOU ALREADY KNOW
+Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
+
+GET CONNECTED
+Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
+
+Visit shellbell.dev for computer downloads and setup instructions.
+
+Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai).
+</span><button class="copy" type="button" onclick="cp(this)" data-v="Your terminal. End-to-end encrypted.
+
+Access your computer&#x27;s terminal and coding agents from your phone or tablet over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
+
+EVERY AGENT, ONE LIST
+The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
+
+READ AGENTS LIKE A CHAT
+Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
+
+PRIVATE BY DESIGN
+Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
+
+PEER-TO-PEER WITH WEBRTC
+Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
+
+YOUR RELAY, YOUR CHOICE
+Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
+
+OPEN SOURCE, MIT LICENSED
+Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
+
+CONTINUE THE SAME SESSION
+Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
+
+READ AT YOUR OWN PACE
+Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
+
+KNOW WHEN TO CHECK IN
+Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
+
+USE THE SHELL YOU ALREADY KNOW
+Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
+
+GET CONNECTED
+Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
+
+Visit shellbell.dev for computer downloads and setup instructions.
+
+Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai).
+" aria-label="Copy Full description">Copy</button></div><button class="more" type="button" onclick="more(this)">Show all</button></div><div class="row"><div class="fh"><span class="lbl">Promo video URL</span><span class="fx"><span class="b opt">optional</span></span></div><div class="field"><span class="missing">— not set —</span></div></div><div class="row"><div class="fh"><span class="lbl">Release notes (28)</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:61%"></i></span><span class="b ok">305/500</span></span></div><div class="field long"><span class="v">Open Sous and other local web apps from the new Apps tab on compatible computers. Switch between Agents and Terminals using dedicated tabs. Local apps and previews follow Shellbell’s dark theme. Apps requires Shellbell computer 0.17 or newer; install the underlying application and its plugin separately.
+</span><button class="copy" type="button" onclick="cp(this)" data-v="Open Sous and other local web apps from the new Apps tab on compatible computers. Switch between Agents and Terminals using dedicated tabs. Local apps and previews follow Shellbell’s dark theme. Apps requires Shellbell computer 0.17 or newer; install the underlying application and its plugin separately.
+" aria-label="Copy Release notes (28)">Copy</button></div><button class="more" type="button" onclick="more(this)">Show all</button></div><div class="row"><div class="fh"><span class="lbl">Release notes (34)</span><span class="fx"><span class="meter ok" aria-hidden="true"><i style="width:61%"></i></span><span class="b ok">305/500</span></span></div><div class="field long"><span class="v">Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
+</span><button class="copy" type="button" onclick="cp(this)" data-v="Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
+" aria-label="Copy Release notes (34)">Copy</button></div><button class="more" type="button" onclick="more(this)">Show all</button></div></div><div class="right"><h3>Screenshots &amp; graphics</h3><div class="dc">Phone <span class="muted">(8)</span></div><div class="gal"><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/01_agents.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01_agents.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><span>01_agents.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/02_conversation.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02_conversation.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><span>02_conversation.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/03_terminal.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03_terminal.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><span>03_terminal.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/04_terminals.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04_terminals.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><span>04_terminals.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/05_answer.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/05_answer.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><span>05_answer.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/06_direct.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/06_direct.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><span>06_direct.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/07_reading.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/07_reading.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><span>07_reading.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/phoneScreenshots/08_shellbell.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/08_shellbell.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"><span>08_shellbell.png</span></a></div><div class="dc">10-inch tablet <span class="muted">(8)</span></div><div class="gal"><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/01_agents.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/01_agents.png" alt="The Agents view listing coding agents by state: waiting for you, working and idle." loading="lazy"><span>01_agents.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/02_conversation.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/02_conversation.png" alt="A Claude Code session shown as a conversation with tool steps." loading="lazy"><span>02_conversation.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/03_terminal.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/03_terminal.png" alt="A coding agent&#x27;s terminal output with terminal keys below." loading="lazy"><span>03_terminal.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/04_terminals.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/04_terminals.png" alt="Terminal sessions grouped by Herdr, tmux and iTerm2, some shown in Ghostty." loading="lazy"><span>04_terminals.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/05_answer.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/05_answer.png" alt="An agent asking for permission, with its choices as reply buttons." loading="lazy"><span>05_answer.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/06_direct.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/06_direct.png" alt="Connection details showing a direct peer-to-peer connection with its round trip time." loading="lazy"><span>06_direct.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/07_reading.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/07_reading.png" alt="Build output shown as selectable text in Reading mode." loading="lazy"><span>07_reading.png</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/tenInchScreenshots/08_shellbell.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/08_shellbell.png" alt="Shellbell: your terminal from anywhere. Works with coding agents and terminals, end-to-end encrypted, open source, for macOS and Linux." loading="lazy"><span>08_shellbell.png</span></a></div><div class="dc">Graphics</div><div class="gal gfx"><a class="shot" href="fastlane/metadata/android/en-US/images/icon.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/icon.png" alt="App icon" loading="lazy"><span>App icon 512×512</span></a><a class="shot" href="fastlane/metadata/android/en-US/images/featureGraphic.png" target="_blank" onclick="return zoom(this)"><img src="fastlane/metadata/android/en-US/images/featureGraphic.png" alt="Shellbell on an amber background: Your terminal, from anywhere. Claude Code, Codex, Herdr, tmux and iTerm2." loading="lazy"><span>Feature graphic 1024×500</span></a></div></div></div></article></section><details class="val"><summary>Validator output <span class="muted">verbatim</span></summary><pre>Secret scan clean: no detected credentials.
   ✓ secret scan: clean
-listing-kit validating: /private/var/folders/78/nq9t6wjn0px4x18prnmd7t240000gn/T/tmp.x8hkQt1t93/apps/mobile
+listing-kit validating: /Users/bilal/workspace/personal/shellbell-listing-format2/apps/mobile
 store rules verified on 2026-11-26
+asset-plan.json is ignored for coverage. Other tooling in this repository may still use it. Its declarations are covered by listing.json.
 == Apple App Store ==
   NOTE: Use --verbose for optional fields and platform evidence.
   locale en-US:
@@ -66,8 +326,8 @@ store rules verified on 2026-11-26
   ✓ Apple header en-US/header-21x9.png: 3840x1646 RGB/no-alpha
   ✓ planned en-US/iPhone Dynamic Island (large display): 8 of 8 screenshots
   ✓ planned en-US/iPhone Dynamic Island (medium display): 8 of 8 screenshots
+  ✓ planned en-US/iPhone Duo (outer display): 8 of 8 screenshots
   ✓ planned en-US/iPad 13&quot;: 8 of 8 screenshots
-  ✓ planned en-US/iPhone Duo: 8 of 8 screenshots
   ✓ planned Apple header en-US/header-16x9.png: present
   ✓ planned Apple header en-US/header-21x9.png: present
 == Google Play ==
@@ -80,185 +340,10 @@ store rules verified on 2026-11-26
   ✓ changelogs/34: 305/500 chars
 Phone screenshots: 8
 10-inch tablet screenshots: 8
+  ✓ planned Play en-US/phone: 8 of 8 screenshots
+  ✓ planned Play en-US/ten-inch: 8 of 8 screenshots
   ✓ screenshots across device types: 16 (≥2)
   ✓ App icon 512x512
   ✓ Feature graphic 1024x500
-── 32 passed · 0 warnings · 0 failures ──
-LISTING VALID</pre></div><section class="panel on" id="p-iOS"><div class="loc"><div class="loclabel">locale: en-US</div><div class="cols"><div class="left"><div class="row"><div class="lbl">Name</div><div class="field"><span class="v">Shellbell: Remote Terminal</span></div><span class="b ok">26/30</span><button class="copy" onclick="cp(this)" data-v="Shellbell: Remote Terminal">Copy</button></div><div class="row"><div class="lbl">Subtitle</div><div class="field"><span class="v">Terminal and coding agents</span></div><span class="b ok">26/30</span><button class="copy" onclick="cp(this)" data-v="Terminal and coding agents">Copy</button></div><div class="row"><div class="lbl">Promotional text</div><div class="field"><span class="v">Follow Claude Code, Codex and other coding agents from your phone. End-to-end encrypted, peer to peer and open source, with a relay you can host yourself.</span></div><span class="b ok">154/170</span><button class="copy" onclick="cp(this)" data-v="Follow Claude Code, Codex and other coding agents from your phone. End-to-end encrypted, peer to peer and open source, with a relay you can host yourself.">Copy</button></div><div class="row"><div class="lbl">Description</div><div class="field"><span class="v">Your terminal. End-to-end encrypted.
-
-Access your computer&#x27;s terminal and coding agents from your iPhone or iPad over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
-
-EVERY AGENT, ONE LIST
-The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
-
-READ AGENTS LIKE A CHAT
-Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
-
-PRIVATE BY DESIGN
-Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
-
-PEER-TO-PEER WITH WEBRTC
-Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
-
-YOUR RELAY, YOUR CHOICE
-Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
-
-OPEN SOURCE, MIT LICENSED
-Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
-
-CONTINUE THE SAME SESSION
-Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
-
-READ AT YOUR OWN PACE
-Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
-
-KNOW WHEN TO CHECK IN
-Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
-
-USE THE SHELL YOU ALREADY KNOW
-Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
-
-GET CONNECTED
-Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
-
-Visit shellbell.dev for computer downloads and setup instructions.
-
-Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai).</span></div><span class="b ok">3460/4000</span><button class="copy" onclick="cp(this)" data-v="Your terminal. End-to-end encrypted.
-
-Access your computer&#x27;s terminal and coding agents from your iPhone or iPad over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
-
-EVERY AGENT, ONE LIST
-The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
-
-READ AGENTS LIKE A CHAT
-Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
-
-PRIVATE BY DESIGN
-Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
-
-PEER-TO-PEER WITH WEBRTC
-Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
-
-YOUR RELAY, YOUR CHOICE
-Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
-
-OPEN SOURCE, MIT LICENSED
-Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
-
-CONTINUE THE SAME SESSION
-Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
-
-READ AT YOUR OWN PACE
-Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
-
-KNOW WHEN TO CHECK IN
-Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
-
-USE THE SHELL YOU ALREADY KNOW
-Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
-
-GET CONNECTED
-Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
-
-Visit shellbell.dev for computer downloads and setup instructions.
-
-Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai).">Copy</button></div><div class="row"><div class="lbl">Keywords</div><div class="field"><span class="v">agents,ai,coding,tmux,shell,cli,console,developer,notifications,encrypted,webrtc,selfhost,opensource</span></div><span class="b ok">100/100 bytes</span><button class="copy" onclick="cp(this)" data-v="agents,ai,coding,tmux,shell,cli,console,developer,notifications,encrypted,webrtc,selfhost,opensource">Copy</button></div><div class="row"><div class="lbl">Support URL</div><div class="field"><span class="v">https://bilal.sh</span></div><span class="b ok">set</span><button class="copy" onclick="cp(this)" data-v="https://bilal.sh">Copy</button></div><div class="row"><div class="lbl">Marketing URL</div><div class="field"><span class="v">https://shellbell.dev</span></div><span class="b ok">set</span><button class="copy" onclick="cp(this)" data-v="https://shellbell.dev">Copy</button></div><div class="row"><div class="lbl">Privacy policy URL</div><div class="field"><span class="v">https://github.com/bilal-/shellbell/blob/main/PRIVACY.md</span></div><span class="b ok">set</span><button class="copy" onclick="cp(this)" data-v="https://github.com/bilal-/shellbell/blob/main/PRIVACY.md">Copy</button></div><div class="row"><div class="lbl">What&#x27;s new</div><div class="field"><span class="v">Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
-
-Apps and local web previews now open on iPhone and iPad too, including Sous, on computers running Shellbell 0.17 or newer.</span></div><span class="b ok">428/4000</span><button class="copy" onclick="cp(this)" data-v="Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
-
-Apps and local web previews now open on iPhone and iPad too, including Sous, on computers running Shellbell 0.17 or newer.">Copy</button></div><div class="row"><div class="lbl">Copyright</div><div class="field"><span class="v">2026 Bilal</span></div><span class="b ok">set</span><button class="copy" onclick="cp(this)" data-v="2026 Bilal">Copy</button></div><div class="row"><div class="lbl">Primary category</div><div class="field"><span class="v">DEVELOPER_TOOLS</span></div><span class="b ok">set</span><button class="copy" onclick="cp(this)" data-v="DEVELOPER_TOOLS">Copy</button></div><div class="row"><div class="lbl">Secondary category</div><div class="field"><span class="missing">— not set —</span></div><span class="b opt">optional</span></div></div><div class="right"><div class="dc">iPad 13&quot; <span class="muted">(8)</span></div><div class="gal"><a href="fastlane/screenshots/en-US/01_agents_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/01_agents_ipad.png" loading="lazy"><span>01_agents_ipad.png</span></a><a href="fastlane/screenshots/en-US/02_conversation_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/02_conversation_ipad.png" loading="lazy"><span>02_conversation_ipad.png</span></a><a href="fastlane/screenshots/en-US/03_terminal_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/03_terminal_ipad.png" loading="lazy"><span>03_terminal_ipad.png</span></a><a href="fastlane/screenshots/en-US/04_terminals_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/04_terminals_ipad.png" loading="lazy"><span>04_terminals_ipad.png</span></a><a href="fastlane/screenshots/en-US/05_answer_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/05_answer_ipad.png" loading="lazy"><span>05_answer_ipad.png</span></a><a href="fastlane/screenshots/en-US/06_direct_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/06_direct_ipad.png" loading="lazy"><span>06_direct_ipad.png</span></a><a href="fastlane/screenshots/en-US/07_reading_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/07_reading_ipad.png" loading="lazy"><span>07_reading_ipad.png</span></a><a href="fastlane/screenshots/en-US/08_shellbell_ipad.png" target="_blank"><img src="fastlane/screenshots/en-US/08_shellbell_ipad.png" loading="lazy"><span>08_shellbell_ipad.png</span></a></div><div class="dc">iPhone Duo (outer display) <span class="muted">(8)</span></div><div class="gal"><a href="fastlane/screenshots/en-US/01_agents_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/01_agents_iphone-duo.png" loading="lazy"><span>01_agents_iphone-duo.png</span></a><a href="fastlane/screenshots/en-US/02_conversation_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/02_conversation_iphone-duo.png" loading="lazy"><span>02_conversation_iphone-duo.png</span></a><a href="fastlane/screenshots/en-US/03_terminal_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/03_terminal_iphone-duo.png" loading="lazy"><span>03_terminal_iphone-duo.png</span></a><a href="fastlane/screenshots/en-US/04_terminals_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/04_terminals_iphone-duo.png" loading="lazy"><span>04_terminals_iphone-duo.png</span></a><a href="fastlane/screenshots/en-US/05_answer_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/05_answer_iphone-duo.png" loading="lazy"><span>05_answer_iphone-duo.png</span></a><a href="fastlane/screenshots/en-US/06_direct_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/06_direct_iphone-duo.png" loading="lazy"><span>06_direct_iphone-duo.png</span></a><a href="fastlane/screenshots/en-US/07_reading_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/07_reading_iphone-duo.png" loading="lazy"><span>07_reading_iphone-duo.png</span></a><a href="fastlane/screenshots/en-US/08_shellbell_iphone-duo.png" target="_blank"><img src="fastlane/screenshots/en-US/08_shellbell_iphone-duo.png" loading="lazy"><span>08_shellbell_iphone-duo.png</span></a></div><div class="dc">iPhone Dynamic Island (medium display) <span class="muted">(8)</span></div><div class="gal"><a href="fastlane/screenshots/en-US/01_agents_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/01_agents_iphone-medium.png" loading="lazy"><span>01_agents_iphone-medium.png</span></a><a href="fastlane/screenshots/en-US/02_conversation_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/02_conversation_iphone-medium.png" loading="lazy"><span>02_conversation_iphone-medium.png</span></a><a href="fastlane/screenshots/en-US/03_terminal_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/03_terminal_iphone-medium.png" loading="lazy"><span>03_terminal_iphone-medium.png</span></a><a href="fastlane/screenshots/en-US/04_terminals_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/04_terminals_iphone-medium.png" loading="lazy"><span>04_terminals_iphone-medium.png</span></a><a href="fastlane/screenshots/en-US/05_answer_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/05_answer_iphone-medium.png" loading="lazy"><span>05_answer_iphone-medium.png</span></a><a href="fastlane/screenshots/en-US/06_direct_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/06_direct_iphone-medium.png" loading="lazy"><span>06_direct_iphone-medium.png</span></a><a href="fastlane/screenshots/en-US/07_reading_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/07_reading_iphone-medium.png" loading="lazy"><span>07_reading_iphone-medium.png</span></a><a href="fastlane/screenshots/en-US/08_shellbell_iphone-medium.png" target="_blank"><img src="fastlane/screenshots/en-US/08_shellbell_iphone-medium.png" loading="lazy"><span>08_shellbell_iphone-medium.png</span></a></div><div class="dc">iPhone Dynamic Island (large display) <span class="muted">(8)</span></div><div class="gal"><a href="fastlane/screenshots/en-US/01_agents_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/01_agents_iphone.png" loading="lazy"><span>01_agents_iphone.png</span></a><a href="fastlane/screenshots/en-US/02_conversation_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/02_conversation_iphone.png" loading="lazy"><span>02_conversation_iphone.png</span></a><a href="fastlane/screenshots/en-US/03_terminal_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/03_terminal_iphone.png" loading="lazy"><span>03_terminal_iphone.png</span></a><a href="fastlane/screenshots/en-US/04_terminals_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/04_terminals_iphone.png" loading="lazy"><span>04_terminals_iphone.png</span></a><a href="fastlane/screenshots/en-US/05_answer_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/05_answer_iphone.png" loading="lazy"><span>05_answer_iphone.png</span></a><a href="fastlane/screenshots/en-US/06_direct_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/06_direct_iphone.png" loading="lazy"><span>06_direct_iphone.png</span></a><a href="fastlane/screenshots/en-US/07_reading_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/07_reading_iphone.png" loading="lazy"><span>07_reading_iphone.png</span></a><a href="fastlane/screenshots/en-US/08_shellbell_iphone.png" target="_blank"><img src="fastlane/screenshots/en-US/08_shellbell_iphone.png" loading="lazy"><span>08_shellbell_iphone.png</span></a></div><div class="dc">Graphics</div><div class="gal"><a href="store-assets/apple/en-US/header-16x9.png" target="_blank"><img src="store-assets/apple/en-US/header-16x9.png" loading="lazy"><span>Header Asset (manual console upload) · Header Asset 16:9 5244×2950</span></a><a href="store-assets/apple/en-US/header-21x9.png" target="_blank"><img src="store-assets/apple/en-US/header-21x9.png" loading="lazy"><span>Header Asset (manual console upload) · Header Asset 21:9 3840×1646</span></a></div></div></div></div></section><section class="panel" id="p-Android"><div class="loc"><div class="loclabel">locale: en-US</div><div class="cols"><div class="left"><div class="row"><div class="lbl">Title</div><div class="field"><span class="v">Shellbell: Remote Terminal
-</span></div><span class="b ok">27/30</span><button class="copy" onclick="cp(this)" data-v="Shellbell: Remote Terminal
-">Copy</button></div><div class="row"><div class="lbl">Short description</div><div class="field"><span class="v">Your terminal and coding agents, from anywhere. Encrypted, peer to peer, open.
-</span></div><span class="b ok">79/80</span><button class="copy" onclick="cp(this)" data-v="Your terminal and coding agents, from anywhere. Encrypted, peer to peer, open.
-">Copy</button></div><div class="row"><div class="lbl">Full description</div><div class="field"><span class="v">Your terminal. End-to-end encrypted.
-
-Access your computer&#x27;s terminal and coding agents from your phone or tablet over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
-
-EVERY AGENT, ONE LIST
-The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
-
-READ AGENTS LIKE A CHAT
-Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
-
-PRIVATE BY DESIGN
-Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
-
-PEER-TO-PEER WITH WEBRTC
-Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
-
-YOUR RELAY, YOUR CHOICE
-Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
-
-OPEN SOURCE, MIT LICENSED
-Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
-
-CONTINUE THE SAME SESSION
-Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
-
-READ AT YOUR OWN PACE
-Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
-
-KNOW WHEN TO CHECK IN
-Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
-
-USE THE SHELL YOU ALREADY KNOW
-Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
-
-GET CONNECTED
-Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
-
-Visit shellbell.dev for computer downloads and setup instructions.
-
-Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai).
-</span></div><span class="b ok">3462/4000</span><button class="copy" onclick="cp(this)" data-v="Your terminal. End-to-end encrypted.
-
-Access your computer&#x27;s terminal and coding agents from your phone or tablet over a peer-to-peer WebRTC connection. Shellbell keeps terminal content encrypted between your paired devices, while your processes, working directory and shell stay on your computer.
-
-EVERY AGENT, ONE LIST
-The Agents view lists the coding agents running on your computer: those waiting for you first, then those working, then idle ones, with how long each has been in its state. Shellbell recognises Claude Code, Codex, Antigravity, Gemini and 20 more agents. Terminals lists every session, grouped by where it runs.
-
-READ AGENTS LIKE A CHAT
-Open a Claude Code, Codex or Antigravity session in Conversation view to read its messages and tool steps instead of raw terminal output, and scroll back through earlier turns. Switch to Terminal view at any time.
-
-PRIVATE BY DESIGN
-Terminal screens, history, typed input, commands and session titles are end-to-end encrypted. Private notification context is encrypted too. The relay cannot decrypt this content. You can also hide notification details on your device.
-
-PEER-TO-PEER WITH WEBRTC
-Your terminal traffic travels directly between your computer and mobile device over WebRTC. The relay helps establish the connection and stays available for coordination and notifications. If a direct connection is unavailable, terminal traffic pauses while Shellbell retries. Tap Direct to see whether the connection runs on your network or over the internet, and its round trip time.
-
-YOUR RELAY, YOUR CHOICE
-Use the hosted relay or deploy your own. Self-hosting gives you control over the infrastructure handling connection and delivery metadata, with the same end-to-end encryption for your terminal content. See the privacy policy for details about the data involved.
-
-OPEN SOURCE, MIT LICENSED
-Shellbell&#x27;s source code is available under the MIT License. Inspect how it works, modify it or run your own relay. Explore the code at github.com/bilal-/shellbell.
-
-CONTINUE THE SAME SESSION
-Open an existing session, follow live output and scroll through available history. Send a command, answer an agent&#x27;s question with its numbered choices or stop a process with Ctrl+C. Use Escape, Tab, arrow keys and other terminal shortcuts from your touchscreen.
-
-READ AT YOUR OWN PACE
-Switch to Reading mode for a text view of terminal output. Scroll back, select text and copy what you need. Switch back to the terminal when it is time to respond.
-
-KNOW WHEN TO CHECK IN
-Receive notifications when a command finishes, a session goes quiet or a supported coding agent needs attention. Available signals depend on your terminal integration. Tap a notification to return to its session.
-
-USE THE SHELL YOU ALREADY KNOW
-Connect to iTerm2, tmux or Herdr on macOS, including Herdr and tmux sessions you run in Ghostty. Linux hosts use tmux. Shells such as zsh, bash and fish work inside supported sessions. To use another terminal app, run your shell inside tmux.
-
-GET CONNECTED
-Install the Shellbell computer service, scan its pairing QR code and approve your device on the computer. Your computer must stay awake, online and running the service. Pairing gives your device control of the sessions exposed by that computer&#x27;s OS user. Your devices can be on different networks.
-
-Visit shellbell.dev for computer downloads and setup instructions.
-
-Created by Bilal. The project relay is hosted pro bono by Miambi (miambi.ai).
-">Copy</button></div><div class="row"><div class="lbl">Promo video URL</div><div class="field"><span class="missing">— not set —</span></div><span class="b opt">optional</span></div><div class="row"><div class="lbl">Release notes (28)</div><div class="field"><span class="v">Open Sous and other local web apps from the new Apps tab on compatible computers. Switch between Agents and Terminals using dedicated tabs. Local apps and previews follow Shellbell’s dark theme. Apps requires Shellbell computer 0.17 or newer; install the underlying application and its plugin separately.
-</span></div><span class="b ok">305/500</span><button class="copy" onclick="cp(this)" data-v="Open Sous and other local web apps from the new Apps tab on compatible computers. Switch between Agents and Terminals using dedicated tabs. Local apps and previews follow Shellbell’s dark theme. Apps requires Shellbell computer 0.17 or newer; install the underlying application and its plugin separately.
-">Copy</button></div><div class="row"><div class="lbl">Release notes (34)</div><div class="field"><span class="v">Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
-</span></div><span class="b ok">305/500</span><button class="copy" onclick="cp(this)" data-v="Answer your agents&#x27; questions right from Chat. When Claude Code or Codex asks something, such as whether to run a command, tap your choice instead of switching to the terminal. Shellbell only types your answer while that same question is still on screen. Answering needs Shellbell computer 0.18 or newer.
-">Copy</button></div></div><div class="right"><div class="dc">Phone <span class="muted">(8)</span></div><div class="gal"><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/01_agents.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01_agents.png" loading="lazy"><span>01_agents.png</span></a><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/02_conversation.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02_conversation.png" loading="lazy"><span>02_conversation.png</span></a><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/03_terminal.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03_terminal.png" loading="lazy"><span>03_terminal.png</span></a><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/04_terminals.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04_terminals.png" loading="lazy"><span>04_terminals.png</span></a><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/05_answer.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/05_answer.png" loading="lazy"><span>05_answer.png</span></a><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/06_direct.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/06_direct.png" loading="lazy"><span>06_direct.png</span></a><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/07_reading.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/07_reading.png" loading="lazy"><span>07_reading.png</span></a><a href="fastlane/metadata/android/en-US/images/phoneScreenshots/08_shellbell.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/08_shellbell.png" loading="lazy"><span>08_shellbell.png</span></a></div><div class="dc">10-inch tablet <span class="muted">(8)</span></div><div class="gal"><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/01_agents.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/01_agents.png" loading="lazy"><span>01_agents.png</span></a><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/02_conversation.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/02_conversation.png" loading="lazy"><span>02_conversation.png</span></a><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/03_terminal.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/03_terminal.png" loading="lazy"><span>03_terminal.png</span></a><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/04_terminals.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/04_terminals.png" loading="lazy"><span>04_terminals.png</span></a><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/05_answer.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/05_answer.png" loading="lazy"><span>05_answer.png</span></a><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/06_direct.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/06_direct.png" loading="lazy"><span>06_direct.png</span></a><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/07_reading.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/07_reading.png" loading="lazy"><span>07_reading.png</span></a><a href="fastlane/metadata/android/en-US/images/tenInchScreenshots/08_shellbell.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/tenInchScreenshots/08_shellbell.png" loading="lazy"><span>08_shellbell.png</span></a></div><div class="dc">Graphics</div><div class="gal"><a href="fastlane/metadata/android/en-US/images/icon.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/icon.png" loading="lazy"><span>App icon 512×512</span></a><a href="fastlane/metadata/android/en-US/images/featureGraphic.png" target="_blank"><img src="fastlane/metadata/android/en-US/images/featureGraphic.png" loading="lazy"><span>Feature graphic 1024×500</span></a></div></div></div></div></section><script>
-function show(p){document.querySelectorAll('.panel').forEach(function(e){e.classList.toggle('on',e.id=='p-'+p)});
-document.querySelectorAll('.tab').forEach(function(e){e.classList.toggle('on',e.dataset.p==p)});}
-function flash(b){var o=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=o},1000);}
-function fb(t,b){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();
-try{document.execCommand('copy')}catch(e){}a.remove();flash(b);}
-function cp(b){var t=b.dataset.v;if(navigator.clipboard){navigator.clipboard.writeText(t).then(function(){flash(b)}).catch(function(){fb(t,b)});}else{fb(t,b);}}
-</script></body></html>
+── 34 passed · 0 warnings · 0 failures ──
+LISTING VALID</pre></details></main><footer class="wrap">Generated by listing-kit from fastlane metadata .txt files and images in this folder. Run <code>listing-kit review</code> again after editing copy or screenshots.</footer><dialog id="lb" aria-label="Screenshot"><p></p></dialog></body></html>

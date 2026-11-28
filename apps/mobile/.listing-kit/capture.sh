@@ -40,8 +40,8 @@ for flow in "$app_root"/.listing-kit/flows/0*.yaml; do
     display="${display:-internal}"
     size="$(python3 - "$app_root/.listing-kit/listing.json" "$family" <<'PY'
 import json, sys
-target = next(t for t in json.load(open(sys.argv[1]))['targets'] if t['family'] == sys.argv[2])
-print(f"{target['width']}x{target['height']}")
+target = next(t for t in json.load(open(sys.argv[1]))['targets'] if t['id'] == sys.argv[2])
+print(f"{target['size'][0]}x{target['size'][1]}")
 PY
 )"
     output="$frames/$name.png"

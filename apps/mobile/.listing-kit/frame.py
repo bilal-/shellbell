@@ -3,7 +3,7 @@
 
 Usage: frame.py RAW_DIR FAMILY
   RAW_DIR holds the unframed captures, named like the store files (`01_agents.png`).
-  FAMILY is a target family from listing.json; output goes where the store expects it.
+  FAMILY is a target id from listing.json (listing-kit plan format 2); output goes where the store expects it.
 
 Every panel is drawn at the slot's exact size as 8-bit RGB without alpha. The screens inside
 are real captures of the running app; only the background, caption and frame are added.
@@ -17,6 +17,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent.parent
 REPO = APP.parent.parent
 PLAN = json.loads((APP / ".listing-kit/listing.json").read_text())
+LOCALE = PLAN["locales"][0]
 BOLD = str(APP / "assets/fonts/JetBrainsMonoNerdFont-Bold.ttf")
 REGULAR = str(APP / "assets/fonts/JetBrainsMonoNerdFont-Regular.ttf")
 LOGO = str(REPO / "brand/png/horizontal-black@2x.png")
@@ -137,29 +138,35 @@ def brand_layout(out, width, height, panel, work, unit):
     return True
 
 
-def destination(target, screen):
-    family = target["family"]
-    name = f"{screen['order']:02d}_{screen['id']}"
-    if family.startswith("iphone") or family == "ipad":
-        return APP / "fastlane/screenshots/en-US" / f"{name}_{target.get('filenameSuffix', family)}.png"
-    folder = {"android-phone": "phoneScreenshots", "android-tablet": "tenInchScreenshots"}[family]
-    return APP / "fastlane/metadata/android/en-US/images" / folder / f"{name}.png"
+def destination(target, index, screen):
+    name = f"{index:02d}_{screen['id']}"
+    if target["store"] == "apple":
+        return APP / f"fastlane/screenshots/{LOCALE}" / f"{name}_{target['suffix']}.png"
+    folder = {"phone": "phoneScreenshots", "ten-inch": "tenInchScreenshots"}[target["slot"]]
+    return APP / f"fastlane/metadata/android/{LOCALE}/images" / folder / f"{name}.png"
+
+
+def panel_text(panel):
+    return {
+        "headline": panel["headline"][LOCALE],
+        "rows": [(row["label"][LOCALE], row["text"][LOCALE]) for row in panel["rows"]],
+    }
 
 
 def main():
-    raw_dir, family = Path(sys.argv[1]), sys.argv[2]
-    target = next(t for t in PLAN["targets"] if t["family"] == family)
-    width, height = target["width"], target["height"]
+    raw_dir, target_id = Path(sys.argv[1]), sys.argv[2]
+    target = next(t for t in PLAN["targets"] if t["id"] == target_id)
+    width, height = target["size"]
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        for screen in PLAN["screens"]:
-            out = destination(target, screen)
+        for index, screen in enumerate(PLAN["screens"], start=1):
+            out = destination(target, index, screen)
             out.parent.mkdir(parents=True, exist_ok=True)
             if screen.get("panel"):
-                brand_panel(out, width, height, screen["panel"], work)
+                brand_panel(out, width, height, panel_text(screen["panel"]), work)
             else:
-                raw = raw_dir / f"{screen['order']:02d}_{screen['id']}.png"
-                frame(raw, out, width, height, screen["caption"], screen["detail"], work)
+                raw = raw_dir / f"{index:02d}_{screen['id']}.png"
+                frame(raw, out, width, height, screen["caption"][LOCALE], screen["detail"][LOCALE], work)
             print(out.relative_to(APP))
 
 
