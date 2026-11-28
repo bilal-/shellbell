@@ -5,7 +5,8 @@ name: listing-pull
 # repository's listing text as an edit and discards the edit: nothing is applied.
 # With action 'publish-play' it validates first, then sends the repository's Play
 # listing text only if the files listing-kit would send match 'approved_send'
-# exactly. The change is held in Play Console, not sent for review, unless
+# exactly. Screenshot galleries are included only when named in 'screenshots'
+# (for example 'play:en-US'), for both the validation and the publish. The change is held in Play Console, not sent for review, unless
 # send_for_review is set (required when Managed publishing is off). No other
 # store write is possible: listing-kit's uploads are disabled in code and
 # enabled for one run only by publish-play.
@@ -35,6 +36,11 @@ on:
         required: false
         type: boolean
         default: false
+      screenshots:
+        description: "validate-play and publish-play: screenshot galleries to replace, 'play:<locale>[:<folder>]' joined by ';' (empty: text only)"
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -54,6 +60,7 @@ jobs:
       ACTION: ${{ inputs.action }}
       APPROVED_SEND: ${{ inputs.approved_send }}
       SEND_FOR_REVIEW: ${{ inputs.send_for_review }}
+      SCREENSHOTS: ${{ inputs.screenshots }}
       APP_ID: sh.bilal.shellbell
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -129,11 +136,19 @@ jobs:
             if [ "$ACTION" = publish-play ] && [ -z "$APPROVED_SEND" ]; then
               echo "publish-play needs approved_send"; exit 2
             fi
+            shots=()
+            while IFS= read -r sel; do
+              [ -n "$sel" ] || continue
+              if ! printf '%s\n' "$sel" | grep -Eqx 'play:[A-Za-z]{2,3}(-[A-Za-z0-9]+)*(:[A-Za-z]+Screenshots)?'; then
+                echo "screenshots: not a Play gallery selector: $sel"; exit 2
+              fi
+              shots+=(--screenshots "$sel")
+            done <<< "$(printf '%s\n' "$SCREENSHOTS" | tr ';' '\n' | sed 's/^ *//; s/ *$//')"
             # Google validates the edit and discards it. listing-kit refuses any real
             # upload here because uploads are disabled in code and no override is set.
             unset LK_PUBLISH_UNVERIFIED
             { rc=0; "$kit" publish --app-root "$GITHUB_WORKSPACE/apps/mobile" --store play \
-                --package-name "$APP_ID" --validate-only --yes || rc=$?; echo "$rc" > "$work/validate.rc"; } \
+                --package-name "$APP_ID" ${shots[@]+"${shots[@]}"} --validate-only --yes || rc=$?; echo "$rc" > "$work/validate.rc"; } \
               | tee "$work/validate.out"
             status="$(cat "$work/validate.rc")"
             echo "validate exit: $status"
@@ -155,7 +170,7 @@ jobs:
               review=()
               if [ "$SEND_FOR_REVIEW" = true ]; then review=(--send-for-review); fi
               LK_PUBLISH_UNVERIFIED="play:$APP_ID" "$kit" publish --app-root "$GITHUB_WORKSPACE/apps/mobile" \
-                --store play --package-name "$APP_ID" "${expect[@]}" ${review[@]+"${review[@]}"} --yes || status=$?
+                --store play --package-name "$APP_ID" "${expect[@]}" ${shots[@]+"${shots[@]}"} ${review[@]+"${review[@]}"} --yes || status=$?
               echo "publish exit: $status"
             fi
             mkdir -p "$RUNNER_TEMP/listing-pull"
