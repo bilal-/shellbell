@@ -63,7 +63,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: bilal-/listing-kit
-          ref: a1e94a64a5f150413010c0364a971d872be60e42
+          ref: 6abdee7ae36dda2ab51afb7b60aad4ba1d9a5cce
           path: .listing-kit-tool
           persist-credentials: false
       - uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1

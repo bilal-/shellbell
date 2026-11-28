@@ -103,8 +103,11 @@ App Store and Google Play copy, screenshots, graphics and field validation.
 The editable source is [Fastlane metadata](../apps/mobile/fastlane/metadata/).
 The [Apple upload review](../apps/mobile/apple-assets-review.html) labels each
 App Store Connect slot and includes the separately uploaded header assets.
-[Listing configuration](../apps/mobile/.listing-kit/listing.json) records the
-approved URLs, categories, screenshot order, captions and image descriptions.
+[Listing configuration](../apps/mobile/.listing-kit/listing.json) is a
+listing-kit plan (format 2). It records the screen sizes, screenshot order,
+captions, image descriptions and Google Play console values; `capture.sh`,
+`frame.py` and `package.py` read it too. Store URLs and categories live in the
+Fastlane metadata.
 Google Play's category, privacy URL and contact details are console fields;
 keep private contact and reviewer-access details outside Git. Release notes
 must describe the selected candidate, and are not generated from the package

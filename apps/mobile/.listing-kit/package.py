@@ -8,6 +8,14 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
 PLAN = json.loads((APP / '.listing-kit/listing.json').read_text())
+LOCALE = PLAN['locales'][0]
+SLOT_LABELS = {
+    'iphone-di-large': 'iPhone Dynamic Island (large display)',
+    'iphone-di-medium': 'iPhone Dynamic Island (medium display)',
+    'iphone-duo-outer': 'iPhone Duo (outer display)',
+    'ipad-13': 'iPad 13-inch',
+}
+HEADER_SIZES = {'header-16x9': (5244, 2950), 'header-21x9': (3840, 1646)}
 OUT = APP / 'output/listing-kit'
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -23,32 +31,32 @@ def check_png(path, width, height):
 
 
 def files_for(target):
-    family = target['family']
-    if family.startswith('iphone') or family == 'ipad':
-        folder = APP / 'fastlane/screenshots/en-US'
-        suffix = '_' + target.get('filenameSuffix', family)
+    if target['store'] == 'apple':
+        folder = APP / f'fastlane/screenshots/{LOCALE}'
+        suffix = '_' + target['suffix']
     else:
-        folder = APP / 'fastlane/metadata/android/en-US/images' / {
-            'android-phone': 'phoneScreenshots',
-            'android-tablet': 'tenInchScreenshots',
-        }[family]
+        folder = APP / f'fastlane/metadata/android/{LOCALE}/images' / {
+            'phone': 'phoneScreenshots',
+            'ten-inch': 'tenInchScreenshots',
+        }[target['slot']]
         suffix = ''
-    return [folder / f"{screen['order']:02d}_{screen['id']}{suffix}.png" for screen in PLAN['screens']]
+    return [folder / f"{index:02d}_{screen['id']}{suffix}.png" for index, screen in enumerate(PLAN['screens'], start=1)]
 
 
 apple_groups = []
 for target in PLAN['targets']:
     files = files_for(target)
     for path in files:
-        check_png(path, target['width'], target['height'])
-    if target['family'].startswith('iphone') or target['family'] == 'ipad':
+        check_png(path, *target['size'])
+    if target['store'] == 'apple':
         apple_groups.append((target, files))
 
 headers = []
-for asset in PLAN['appleHeaders']['assets']:
-    path = APP / asset['path']
-    check_png(path, asset['width'], asset['height'])
-    headers.append((asset, path))
+for graphic_id, graphic in PLAN['graphics']['apple'].items():
+    width, height = HEADER_SIZES[graphic_id]
+    path = APP / f'store-assets/apple/{LOCALE}/{graphic_id}.png'
+    check_png(path, width, height)
+    headers.append(({'width': width, 'height': height, 'altText': graphic['altText'][LOCALE]}, path))
 
 
 def image_link(path, label):
@@ -58,10 +66,10 @@ def image_link(path, label):
 
 sections = []
 for target, files in apple_groups:
-    label = target.get('storeSlot', 'iPad 13-inch')
-    images = ''.join(image_link(path, screen['altText']) for path, screen in zip(files, PLAN['screens']))
-    sections.append(f'<section><h2>{html.escape(label)}</h2><p>{target["width"]} × {target["height"]} pixels · {len(files)} screenshots</p><div class="shots">{images}</div></section>')
-header_images = ''.join(f'<figure>{image_link(path, PLAN["appleHeaders"]["altText"])}<figcaption>{asset["width"]} × {asset["height"]} pixels</figcaption></figure>' for asset, path in headers)
+    label = SLOT_LABELS[target['slot']]
+    images = ''.join(image_link(path, screen['altText'][LOCALE]) for path, screen in zip(files, PLAN['screens']))
+    sections.append(f'<section><h2>{html.escape(label)}</h2><p>{target["size"][0]} × {target["size"][1]} pixels · {len(files)} screenshots</p><div class="shots">{images}</div></section>')
+header_images = ''.join(f'<figure>{image_link(path, asset["altText"])}<figcaption>{asset["width"]} × {asset["height"]} pixels</figcaption></figure>' for asset, path in headers)
 sections.append(f'<section><h2>Header Asset</h2><p>Choose one header for the Header Asset slot. These are creative assets, separate from the screenshots.</p><div class="headers">{header_images}</div></section>')
 page = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shellbell · Apple upload assets</title><style>
 body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#151719;color:#f6f4ef}main{max-width:1440px;margin:auto;padding:40px 24px}h1{font-size:36px;margin:0}h2{font-size:24px;margin-bottom:0}p{color:#c8c9ca}section{margin-top:48px}a{color:#f6bc4a;text-decoration:none}img{display:block;width:100%;height:auto;border-radius:12px}span{display:block;font-size:12px;margin-top:8px;overflow-wrap:anywhere}.shots{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}.headers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}figure{margin:0}figcaption{color:#c8c9ca;font-size:14px}@media(max-width:800px){.shots{grid-template-columns:repeat(2,minmax(0,1fr))}.headers{grid-template-columns:1fr}}
@@ -102,12 +110,12 @@ for relative in ['listing-review.html', 'apple-assets-review.html', '.listing-ki
 make_zip(OUT / 'Shellbell-store-listings-en-US.zip', entries)
 additions = []
 for target, files in apple_groups:
-    folder = {'iphone-medium': 'Dynamic-Island-Medium', 'iphone-duo': 'iPhone-Duo'}.get(target['family'])
+    folder = {'iphone-medium': 'Dynamic-Island-Medium', 'iphone-duo': 'iPhone-Duo'}.get(target['id'])
     if folder:
         additions.extend((path, f'{folder}/{path.name}') for path in files)
 additions.extend((path, f'Header-Asset/{path.name}') for _, path in headers)
 make_zip(OUT / 'Shellbell-Apple-additions-en-US.zip', additions, include_instructions=True)
 for target, files in apple_groups:
-    if target['family'] == 'iphone-duo':
+    if target['id'] == 'iphone-duo':
         make_zip(OUT / 'Shellbell-iPhone-Duo-en-US.zip', [(path, path.name) for path in files])
 print('Validated every planned screenshot and header size; wrote apple-assets-review.html.')
