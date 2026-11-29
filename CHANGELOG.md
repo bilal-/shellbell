@@ -6,6 +6,7 @@ See [versioning and release rules](docs/versioning.md).
 
 ## Unreleased
 
+- Computer 0.18.1: a Codex window keeps its Chat after you open a side chat in it.
 - Computer 0.18.0 (includes the unpublished 0.17.1 fix): answer agent questions
   from Chat; Chat follows Claude Code sessions in other config folders and
   background agents, and shows the lines agents print between turns; plugin
