@@ -6,15 +6,48 @@ See [versioning and release rules](docs/versioning.md).
 
 ## Unreleased
 
-- Computer 0.18.1: a Codex window keeps its Chat after you open a side chat in it.
-- Computer 0.18.0 (includes the unpublished 0.17.1 fix): answer agent questions
-  from Chat; Chat follows Claude Code sessions in other config folders and
-  background agents, and shows the lines agents print between turns; plugin
-  terminals are named like tmux and iTerm2 sessions.
-- Mobile 1.3.0: native Apps on iPhone and iPad, answer buttons for agent
-  questions in Chat (with computer 0.18), and Expo SDK 57 patches.
-- Mobile reconnects when a direct connection stalls after the computer loses or
-  switches Wi-Fi or disconnects from a VPN.
+## 2026-11-29 — Computer 0.18.1
+
+### Computer 0.18.1 — Mac build 71, npm CLI and Linux
+
+[Release downloads](https://github.com/bilal-/shellbell/releases/tag/shellbell%400.18.1)
+
+- A Codex window keeps its Chat after you open a side chat in it. Codex saves a
+  side chat as a separate session with the main conversation's name, so the
+  window used to switch to Terminal.
+- The Apple silicon Mac installer is signed, notarized and stapled. Linux
+  archives pass Ubuntu 22.04/24.04 installation, native WebRTC, tmux and
+  two-user checks on native ARM64 and emulated x64. Published downloads match
+  their hashes, and the npm package matches the verified release tarball.
+  Phone apps, relay and pairing are unchanged.
+
+## 2026-11-27 — Computer 0.18.0 and mobile 1.3.0
+
+### Computer 0.18.0 — Mac build 69, npm CLI and Linux
+
+[Release downloads](https://github.com/bilal-/shellbell/releases/tag/shellbell%400.18.0)
+
+- Answer agent questions from Chat (with mobile 1.3.0). Chat follows Claude Code
+  sessions in other config folders and background agents, and shows the lines
+  agents print between turns. Plugin terminals are named like tmux and iTerm2
+  sessions. Includes the unpublished 0.17.1 fix.
+- The Apple silicon Mac installer is signed, notarized and stapled. Linux
+  archives pass Ubuntu 22.04/24.04 installation, native WebRTC, tmux and
+  two-user checks on native ARM64 and emulated x64. The npm package matches the
+  verified release tarball.
+
+### Mobile 1.3.0 — Android build 34 and iOS build 30
+
+[Release and rollout status](https://github.com/bilal-/shellbell/releases/tag/mobile-v1.3.0)
+· [Verified candidate](https://github.com/bilal-/shellbell/releases/tag/mobile-v1.3.0-beta.22.1)
+
+- Answer buttons for agent questions in Chat (with computer 0.18). Apps and local
+  web previews on iPhone and iPad (with computer 0.17 or newer). Expo SDK 57
+  patches.
+- The phone reconnects when a direct connection stalls after the computer loses
+  or switches Wi-Fi or disconnects from a VPN.
+- Submitted to both stores on 2026-11-27: Android to the Google Play production
+  track and iOS to App Review, releasing automatically after approval.
 
 ## 2026-11-10 — Computer 0.17.0 and mobile 1.2.0
 
