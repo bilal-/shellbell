@@ -26,7 +26,7 @@ shellbell --json plugins list
 Install Sous separately first. Installing its Shellbell plugin fetches the
 manifest and icon, locates the installed executable and saves the integration.
 It does not install Sous, run `sous setup`, change Sous's data, or start a server.
-Opening Sous from **Apps** on a paired Android phone starts it on demand through
+Opening Sous from **Apps** on a paired phone starts it on demand through
 [the local web host](apps.md). Uninstall removes its managed page registration; the
 application and data remain. The small content-addressed icon cache can be reused
 on reinstall. Removing a registration also closes its live streams and owned
@@ -108,7 +108,7 @@ does require the package/pin update path above.
 ## Create a plugin
 
 A plugin makes an already-installed application's web UI available under **Apps**
-on a paired Android phone. You supply the local HTTP UI and its executable;
+on a paired phone. You supply the local HTTP UI and its executable;
 Shellbell supplies discovery, process lifetime, sign-in and encrypted transport.
 No mobile screen, relay extension or Shellbell-specific frontend SDK is needed.
 An ordinary localhost development preview can also open from a terminal link
