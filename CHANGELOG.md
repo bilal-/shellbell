@@ -46,8 +46,7 @@ See [versioning and release rules](docs/versioning.md).
   patches.
 - The phone reconnects when a direct connection stalls after the computer loses
   or switches Wi-Fi or disconnects from a VPN.
-- Submitted to both stores on 2026-11-27: Android to the Google Play production
-  track and iOS to App Review, releasing automatically after approval.
+- Publicly available on Google Play and the App Store.
 
 ## 2026-11-10 — Computer 0.17.0 and mobile 1.2.0
 

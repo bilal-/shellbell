@@ -36,15 +36,15 @@ devices. The relay routes ciphertext and sees connection and routing metadata;
 [Privacy](PRIVACY.md) explains the boundary. Pairing grants control of the sessions
 that the computer's OS user exposes.
 
-## Local apps on Android
+## Local apps on your phone
 
-With Android Shellbell 1.2 and computer 0.17 or newer, open registered tools such
-as Sous from the computer's **Apps** tab, or tap a localhost link to preview a
-local web server. The computer serves the page over the encrypted direct route.
-Install the underlying application first; Shellbell's plugin browser enables its
-integration. See [plugin setup, authoring and registry submissions](docs/plugins.md).
-Apps is Android-only; existing supported phone/service combinations retain
-terminals and chat.
+With Shellbell 1.3 on Android, iPhone or iPad and computer 0.17 or newer, open
+registered tools such as Sous from the computer's **Apps** tab, or tap a localhost
+link to preview a local web server. The computer serves the page over the
+encrypted direct route. Install the underlying application first; Shellbell's
+plugin browser enables its integration. See
+[plugin setup, authoring and registry submissions](docs/plugins.md). Older
+supported phone/service combinations retain terminals and chat.
 
 ## Terminals and shells
 

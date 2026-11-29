@@ -12,8 +12,8 @@ is not evidence that the public store has approved an update.
 2. Open it and pair with your computer as described below.
 3. Use normal App Store updates for public releases.
 
-Apps/plugins and localhost previews are Android-only in version 1.2. iPhone and
-iPad retain Agents and Terminals.
+Apps/plugins and localhost previews need Shellbell 1.3 or newer on iPhone and
+iPad, and computer 0.17 or newer.
 
 ## Android
 
