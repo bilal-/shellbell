@@ -133,6 +133,47 @@ describe("binding a Codex window to the session its title names", () => {
     expect(f.threads.find("Run night shift | shellbell", "/work/shellbell")).toBeNull();
   });
 
+  it("finds the main session when a side chat inside its window shares its name", () => {
+    const f = codexHome();
+    f.session(LOGIN, "/work/shellbell");
+    const side = {
+      type: "session_meta",
+      payload: {
+        id: OTHER,
+        cwd: "/work/shellbell",
+        forked_from_id: LOGIN,
+        attached_thread: true,
+        thread_source: "tui_side_chat",
+      },
+    };
+    f.session(OTHER, "/work/shellbell", JSON.stringify(side));
+    f.name(LOGIN, "Run night shift");
+    // Codex gives the side chat its main session's name.
+    f.name(OTHER, "Run night shift");
+    expect(f.threads.find("Run night shift | shellbell", "/work/shellbell")).toBe(LOGIN);
+  });
+
+  it("binds a lone side chat as before, when its main session has another name", () => {
+    const f = codexHome();
+    f.session(LOGIN, "/work/shellbell");
+    f.session(
+      OTHER,
+      "/work/shellbell",
+      JSON.stringify({
+        type: "session_meta",
+        payload: {
+          id: OTHER,
+          cwd: "/work/shellbell",
+          forked_from_id: LOGIN,
+          thread_source: "tui_side_chat",
+        },
+      }),
+    );
+    f.name(LOGIN, "Renamed since");
+    f.name(OTHER, "Run night shift");
+    expect(f.threads.find("Run night shift | shellbell", "/work/shellbell")).toBe(OTHER);
+  });
+
   it("refuses a name another session shares while that one's folder can't be read", () => {
     const f = codexHome();
     f.session(LOGIN, "/work/shellbell");

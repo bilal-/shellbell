@@ -12,6 +12,9 @@ import { basename, dirname, isAbsolute, join } from "node:path";
  * one of Codex's named sessions whose project, and folder when the pane reports one, agree.
  * Anything less certain stays a terminal: a session not named yet, a title the owner set up
  * differently, or two sessions with one name in one project.
+ *
+ * A side chat is saved as a session of its own with its main session's name and folder, but it
+ * opens inside the main session's window, so when both match, the title names the main one.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Codex's default title parts and their limits (`codex-rs/tui/src/chatwidget/status_surfaces.rs`). */
@@ -23,6 +26,14 @@ const INDEX_BYTES = 4 * 1024 * 1024;
 const META_BYTES = 1024 * 1024;
 const MISSING_MS = 10_000;
 const THREADS = 1024;
+/** How Codex 0.172 marks a side chat's session in its first record. */
+const SIDE_CHAT = "tui_side_chat";
+
+interface SessionMeta {
+  readonly cwd: string;
+  /** A side chat's main session, whose window it opens inside. */
+  readonly sideOf?: string;
+}
 
 /** A title's session name and project, without Codex's activity marks, or null. */
 export function codexTitleParts(title: string): { name: string; project: string } | null {
@@ -90,7 +101,7 @@ export class CodexThreads {
   /** Each named session's current name, from Codex's `session_index.jsonl`. */
   private names = new Map<string, string>();
   /** Each session's folder, which never changes; null while its record can't be found. */
-  private folders = new Map<string, { cwd: string | null; at: number }>();
+  private folders = new Map<string, { meta: SessionMeta | null; at: number }>();
   private readonly now: () => number;
   private readonly exists: (path: string) => boolean;
 
@@ -112,18 +123,18 @@ export class CodexThreads {
     try {
       const names = this.load();
       if (!names) return null;
-      let found: string | null = null;
+      const found = new Map<string, SessionMeta>();
       for (const [id, name] of names) {
         if (shortened(name, NAME_CHARS) !== parts.name) continue;
-        const folder = this.folder(id);
+        const meta = this.meta(id);
         // A session with this name whose folder can't be read yet might be the one shown.
-        if (!folder) return null;
-        if (cwd !== undefined && folder !== cwd) continue;
-        if (!projectNames(folder, this.exists).has(parts.project)) continue;
-        if (found) return null;
-        found = id;
+        if (!meta) return null;
+        if (cwd !== undefined && meta.cwd !== cwd) continue;
+        if (!projectNames(meta.cwd, this.exists).has(parts.project)) continue;
+        found.set(id, meta);
       }
-      return found;
+      for (const [id, meta] of found) if (meta.sideOf && found.has(meta.sideOf)) found.delete(id);
+      return found.size === 1 ? ([...found.keys()][0] ?? null) : null;
     } catch {
       // Codex's files can be mid-write or unreadable; that proves nothing.
       return null;
@@ -180,17 +191,23 @@ export class CodexThreads {
     return names;
   }
 
-  /** A session's folder from the first record of its file, found by the day its ID names. */
-  private folder(id: string): string | null {
+  /** A session's folder and kind from the first record of its file, found by the day its ID names. */
+  private meta(id: string): SessionMeta | null {
     const known = this.folders.get(id);
-    if (known && (known.cwd !== null || this.now() - known.at < MISSING_MS)) return known.cwd;
-    const cwd = this.readFolder(id);
+    if (known && (known.meta !== null || this.now() - known.at < MISSING_MS)) return known.meta;
+    let meta: SessionMeta | null;
+    try {
+      meta = this.readMeta(id);
+    } catch {
+      // Mid-write or unreadable: tried again after `MISSING_MS`, like a file not there yet.
+      meta = null;
+    }
     if (this.folders.size >= THREADS) this.folders.clear();
-    this.folders.set(id, { cwd, at: this.now() });
-    return cwd;
+    this.folders.set(id, { meta, at: this.now() });
+    return meta;
   }
 
-  private readFolder(id: string): string | null {
+  private readMeta(id: string): SessionMeta | null {
     // Codex's IDs are UUIDv7: the first twelve hex digits are when the session started, and
     // Codex files it under that local day. A day either side allows for a clock change.
     if (id[14] !== "7") return null;
@@ -210,11 +227,19 @@ export class CodexThreads {
       if (!line) return null;
       const meta = JSON.parse(line) as {
         type?: unknown;
-        payload?: { id?: unknown; cwd?: unknown };
+        payload?: {
+          id?: unknown;
+          cwd?: unknown;
+          thread_source?: unknown;
+          forked_from_id?: unknown;
+        };
       };
       const cwd = meta.payload?.cwd;
       if (meta.type !== "session_meta" || meta.payload?.id !== id) return null;
-      return typeof cwd === "string" && isAbsolute(cwd) ? cwd : null;
+      if (typeof cwd !== "string" || !isAbsolute(cwd)) return null;
+      const parent = meta.payload?.forked_from_id;
+      const side = meta.payload?.thread_source === SIDE_CHAT && typeof parent === "string";
+      return side ? { cwd, sideOf: parent.toLowerCase() } : { cwd };
     }
     return null;
   }
