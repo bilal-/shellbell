@@ -8,8 +8,8 @@ name: listing-pull
 # exactly. Screenshot galleries are included only when named in 'screenshots'
 # (for example 'play:en-US'), for both the validation and the publish. The change is held in Play Console, not sent for review, unless
 # send_for_review is set (required when Managed publishing is off). No other
-# store write is possible: listing-kit's uploads are disabled in code and
-# enabled for one run only by publish-play.
+# store write is possible: Apple uploads are disabled in listing-kit, and Play
+# sends only the approved files, and only from publish-play.
 # The store key is written to a private temp file for the job and removed after.
 
 on:
@@ -70,7 +70,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: bilal-/listing-kit
-          ref: 6abdee7ae36dda2ab51afb7b60aad4ba1d9a5cce
+          ref: fabcf0902b9c1a57cf8b61ff62362b6cd659ad7c # v0.6.2
           path: .listing-kit-tool
           persist-credentials: false
       - uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1
@@ -144,8 +144,7 @@ jobs:
               fi
               shots+=(--screenshots "$sel")
             done <<< "$(printf '%s\n' "$SCREENSHOTS" | tr ';' '\n' | sed 's/^ *//; s/ *$//')"
-            # Google validates the edit and discards it. listing-kit refuses any real
-            # upload here because uploads are disabled in code and no override is set.
+            # Google validates the edit and discards it; --validate-only never commits.
             unset LK_PUBLISH_UNVERIFIED
             { rc=0; "$kit" publish --app-root "$GITHUB_WORKSPACE/apps/mobile" --store play \
                 --package-name "$APP_ID" ${shots[@]+"${shots[@]}"} --validate-only --yes || rc=$?; echo "$rc" > "$work/validate.rc"; } \
@@ -169,7 +168,7 @@ jobs:
               # Hold for review is listing-kit's default unless send_for_review was chosen.
               review=()
               if [ "$SEND_FOR_REVIEW" = true ]; then review=(--send-for-review); fi
-              LK_PUBLISH_UNVERIFIED="play:$APP_ID" "$kit" publish --app-root "$GITHUB_WORKSPACE/apps/mobile" \
+              "$kit" publish --app-root "$GITHUB_WORKSPACE/apps/mobile" \
                 --store play --package-name "$APP_ID" "${expect[@]}" ${shots[@]+"${shots[@]}"} ${review[@]+"${review[@]}"} --yes || status=$?
               echo "publish exit: $status"
             fi
