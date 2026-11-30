@@ -64,6 +64,7 @@ real service activation and device qualification remain open.
 - [x] Align the website's repository, download, store and contact links with the public release and owner preferences.
 - [ ] Review initial component versions and apply Changesets on the release branch; follow [versioning and changelogs](versioning.md).
 - [ ] Align public store version records with the intended signed candidates; review the [prepared listings and screenshots](../apps/mobile/listing-review.html), complete privacy/data-safety declarations and distribution-country encryption requirements.
+- [ ] On the next iOS release, run listing-kit's first live Apple text publish once the new version exists in App Store Connect and before it is submitted. Text only: description, subtitle and promotional text from this repository, which is the source of truth; the store copy is stale. Steps: add a `publish-apple` action to the [listing workflow](../.github/workflows/listing-pull.yml) with the same approved-send check as `publish-play` and the one-run `LK_PUBLISH_UNVERIFIED=apple:sh.bilal.shellbell` override; run the preview; approve the exact files; send; confirm the readback matches. If it passes, listing-kit turns Apple publishing on.
 - [ ] Prepare release notes with qualified artifact results. Download instructions must name actual published artifacts.
 - [ ] Have a new tester follow setup and pairing instructions; record confusing steps and correct the guides.
 
