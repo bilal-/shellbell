@@ -103,6 +103,11 @@ export interface ConversationEntry {
   readonly reply?: "message" | "menu";
   /** The step failed, or the notice reports an error. */
   readonly failed?: true;
+  /**
+   * The owner refused the step, so it never ran; never `failed` too. On a `user` entry: what the
+   * owner told the agent instead when refusing it.
+   */
+  readonly declined?: true;
   /** `checklist`: the detail is a plan's steps, one per line, each led by ✔, ◐ or □. */
   readonly style?: "checklist";
   /** When a call started, in Unix milliseconds, from its record's own time. */
@@ -339,7 +344,7 @@ class Entries {
     clipped = false,
     extra?: Pick<
       ConversationEntry,
-      "options" | "reply" | "failed" | "style" | "link" | "job" | "jobState"
+      "options" | "reply" | "failed" | "declined" | "style" | "link" | "job" | "jobState"
     >,
   ): ConversationEntry | undefined {
     if (this.full) {
@@ -363,6 +368,7 @@ class Entries {
       ...(extra?.options?.length && { options: [...extra.options] }),
       ...(extra?.reply && { reply: extra.reply }),
       ...(extra?.failed && { failed: true as const }),
+      ...(extra?.declined && { declined: true as const }),
       ...(extra?.style && { style: extra.style }),
       ...(kind === "tool-call" && this.at !== undefined && { at: this.at }),
       ...(extra?.link && { link: extra.link }),
@@ -931,9 +937,18 @@ function claudeResult(
   entries: Entries,
   block: Record<string, unknown>,
   outcome: Record<string, unknown> | null,
+  /** The record's own `toolDenialKind`, when it carries its only result. */
+  denial: unknown,
 ): ConversationEntry | undefined {
   const failed = block.is_error === true;
   const content = block.content ?? "";
+  if (failed && claudeDeclined(denial, content)) {
+    // The owner said no on Claude Code's prompt: the step never ran, which is not an error.
+    const result = resultText(content);
+    return entries.add("tool-result", "Declined", result?.text, true, result?.clipped, {
+      declined: true,
+    });
+  }
   if (!failed && outcome) {
     // A shell or subagent sent to the background: its result only says it started.
     const job =
@@ -975,6 +990,21 @@ function claudeResult(
     }
   }
   return addResult(entries, content, failed);
+}
+
+/** How Claude Code's tool result starts when the owner refused the tool on its prompt. */
+const CLAUDE_REJECTED =
+  /^The user doesn't want to proceed with this tool use\. The tool use was rejected/;
+/**
+ * Whether an error result is the owner refusing the tool on Claude Code's prompt. Its record says
+ * so as `toolDenialKind: "user-rejected"`; a record without that field (older Claude Code) is
+ * known by the result's own opening words. Any other denial kind, such as a rule or hook that
+ * blocked the tool, stays an error.
+ */
+function claudeDeclined(denial: unknown, content: unknown): boolean {
+  if (denial !== undefined) return denial === "user-rejected";
+  const text = resultText(content, 256)?.text ?? "";
+  return CLAUDE_REJECTED.test(text.trimStart());
 }
 
 const CLAUDE_WRAPPED = /^\s*<([a-z-]+)>/;
@@ -1334,10 +1364,19 @@ function claude(
             const tool = key(block.tool_use_id);
             // A record's tool result details belong to its only result.
             const outcome = single ? object(value.toolUseResult) : null;
-            const entry = entries.mark(claudeResult(entries, block, outcome), {
+            const denial = single ? value.toolDenialKind : undefined;
+            const entry = entries.mark(claudeResult(entries, block, outcome, denial), {
               ...(tool && { link: tool }),
             });
             if (tool && entry) results.push(Object.freeze({ id: tool, entry: entry.id }));
+            // What the owner typed with their refusal, as Claude Code's screen shows it: their
+            // own words, right after the step they refused.
+            const feedback =
+              entry?.declined && single && typeof value.userFeedback === "string"
+                ? value.userFeedback.trim()
+                : "";
+            if (feedback)
+              entries.add("user", feedback, undefined, false, false, { declined: true });
           } else {
             resultsOnly = false;
             if (block.type === "text" && typeof block.text === "string") {
@@ -1426,7 +1465,8 @@ function addStep(
   tool: string,
   summary: string | undefined,
   detail: string | undefined,
-  failed = false,
+  /** `declined`: the owner refused the step on the agent's approval prompt, so it never ran. */
+  outcome: "failed" | "declined" | false = false,
   clipped = false,
 ): void {
   const head = summary === undefined ? undefined : preview(summary);
@@ -1436,8 +1476,15 @@ function addStep(
     detail || undefined,
     true,
     clipped,
-    failed ? { failed: true } : undefined,
+    outcome ? { [outcome]: true } : undefined,
   );
+}
+/** How a Codex item ended badly: the owner declined its approval, or it failed. */
+function codexOutcome(
+  item: Record<string, unknown>,
+  failed: boolean,
+): "failed" | "declined" | false {
+  return item.status === "declined" ? "declined" : failed ? "failed" : false;
 }
 
 /** The first tool a Codex `exec` script calls: `tools.exec_command({cmd: …})` and the like. */
@@ -1532,8 +1579,8 @@ function codexCommand(item: Record<string, unknown>, entries: Entries): void {
       : command.filter((part) => typeof part === "string").join(" ")
     : (str(command) ?? "");
   const exit = typeof item.exit_code === "number" ? item.exit_code : null;
-  const failed =
-    item.status === "failed" || item.status === "declined" || (exit !== null && exit !== 0);
+  const outcome = codexOutcome(item, item.status === "failed" || (exit !== null && exit !== 0));
+  const failed = outcome !== false;
   const output = str(item.aggregated_output) ?? "";
   // The end of a command's output is where its result and errors usually are, as in the terminal.
   const tail = transcriptTail(output, failed ? TRANSCRIPT_DETAIL_BYTES / 2 : RESULT_BYTES);
@@ -1549,7 +1596,7 @@ function codexCommand(item: Record<string, unknown>, entries: Entries): void {
   ]
     .filter(Boolean)
     .join("\n\n");
-  addStep(entries, look?.verb ?? "Shell", look?.summary ?? cmd, detail, failed, tail.truncated);
+  addStep(entries, look?.verb ?? "Shell", look?.summary ?? cmd, detail, outcome, tail.truncated);
 }
 
 /** Added and removed lines in a unified diff, not counting its file headers. */
@@ -1571,11 +1618,11 @@ function asDiff(content: string, mark: "+" | "-"): string {
 
 /** Each file a patch changed: `Edit · path (+3 −1)` with its diff, as the terminal shows it. */
 function codexFileChange(item: Record<string, unknown>, entries: Entries): void {
-  const failed = item.status === "failed" || item.status === "declined";
-  const problem = failed ? (str(item.stderr) ?? "").trim() : "";
+  const outcome = codexOutcome(item, item.status === "failed");
+  const problem = outcome ? (str(item.stderr) ?? "").trim() : "";
   const changes = Object.entries(object(item.changes) ?? {});
   if (changes.length > MAX_BLOCKS) entries.clipped = true;
-  if (!changes.length) addStep(entries, "Edit", undefined, problem, failed);
+  if (!changes.length) addStep(entries, "Edit", undefined, problem, outcome);
   for (const [path, value] of changes.slice(0, MAX_BLOCKS)) {
     const change = object(value);
     const type = str(change?.type) ?? str(object(change?.type)?.type);
@@ -1599,7 +1646,7 @@ function codexFileChange(item: Record<string, unknown>, entries: Entries): void 
       verb,
       counts ? `${name} (${counts})` : name,
       [problem, diff].filter(Boolean).join("\n\n"),
-      failed,
+      outcome,
     );
   }
 }
@@ -2253,6 +2300,9 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
       "operation",
       "promptSource",
       "isApiErrorMessage",
+      // The owner refused a tool, and what they typed instead.
+      "toolDenialKind",
+      "userFeedback",
       "preventedContinuation",
       "stopReason",
     ],

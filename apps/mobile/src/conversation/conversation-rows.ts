@@ -12,6 +12,8 @@ export interface ConversationStep {
   readonly call: Entry | null;
   readonly result: Entry | null;
   readonly failed: boolean;
+  /** The owner refused it on the agent's prompt, so it never ran; never `failed` too. */
+  readonly declined?: boolean;
   /** The call sent its work to the background, and how that work stands now. */
   readonly job?: JobState;
 }
@@ -39,6 +41,8 @@ export type ConversationRow =
       readonly steps: readonly ConversationStep[];
       readonly title: string;
       readonly failed: number;
+      /** Steps the owner refused, which never ran. */
+      readonly declined: number;
       /** The turn moved on: a call here still without a result never got one. */
       readonly settled: boolean;
       /** Steps whose work still runs in the background. */
@@ -207,7 +211,8 @@ export function sameChange(call: string, result: string): boolean {
 
 /** A result's own line, such as how a subagent ended; null for the plain result and error. */
 export function stepOutcome(entry: Entry | null): string | null {
-  if (entry?.kind !== "tool-result") return null;
+  // A refusal shows as the step's own mark, not as a line under it.
+  if (entry?.kind !== "tool-result" || entry.declined) return null;
   return entry.text === "Tool result" || entry.text === "Tool error" ? null : entry.text;
 }
 
@@ -219,10 +224,17 @@ export function stepWaiting(step: ConversationStep): boolean {
 /**
  * Where a step stands: `running` while the agent works on it; `background` while work it sent
  * there goes on; `none` when its result never came, because the turn moved on or the agent is
- * idle; `pending` when nothing says which, such as while the agent waits for an answer; else
- * `done` or `failed`.
+ * idle; `pending` when nothing says which, such as while the agent waits for an answer;
+ * `declined` when the owner refused it; else `done` or `failed`.
  */
-export type StepState = "running" | "background" | "none" | "pending" | "done" | "failed";
+export type StepState =
+  | "running"
+  | "background"
+  | "none"
+  | "pending"
+  | "done"
+  | "failed"
+  | "declined";
 export function stepState(
   step: ConversationStep,
   context: {
@@ -239,6 +251,7 @@ export function stepState(
     if (context.settled || context.idle) return "none";
     return context.working ? "running" : "pending";
   }
+  if (step.declined) return "declined";
   return step.failed ? "failed" : "done";
 }
 
@@ -360,8 +373,13 @@ export function runningJobs(entries: readonly Entry[]): number {
   return count;
 }
 
-/** `Ran 4 commands, read 2 files`: counts per kind of step, in first-seen order. */
-export function workTitle(steps: readonly ConversationStep[]): string {
+/**
+ * `Ran 4 commands, read 2 files`: counts per kind of step, in first-seen order. Steps the owner
+ * declined never ran, so they aren't counted; the card counts them on their own.
+ */
+export function workTitle(all: readonly ConversationStep[]): string {
+  const steps = all.filter((step) => !step.declined);
+  if (!steps.length) return "Nothing ran";
   const counts = new Map<number, number>();
   for (const step of steps) {
     const tool = stepTool(step.call);
@@ -400,7 +418,8 @@ const DISMISSED = /\b(?:doesn't want to proceed|declined|rejected)\b/i;
  */
 export function menuAnswers(result: Entry, questions: readonly Entry[]): string[] | null {
   const detail = result.detail ?? "";
-  if (failed(result)) return DISMISSED.test(detail) ? questions.map(() => NOT_ANSWERED) : null;
+  if (failed(result) || result.declined)
+    return DISMISSED.test(detail) ? questions.map(() => NOT_ANSWERED) : null;
   const said = new Map<string, string>();
   for (const [, question, answer] of detail.matchAll(ANSWER_PAIR))
     said.set(question!.replace(/\\"/g, '"'), answer!.replace(/\\"/g, '"'));
@@ -477,6 +496,7 @@ export function conversationRows(
       ...step,
       result,
       failed: failed(result) || job === "failed",
+      ...(result.declined && { declined: true }),
       ...(job && { job }),
     };
   };
@@ -496,7 +516,9 @@ export function conversationRows(
   const flush = () => {
     // A plan is a step for pairing its result, then shows on its own after the work around
     // it, as the terminal does. One its tool rejected stays a failed step.
-    const plans = steps.filter((step) => step.call?.style === "checklist" && !step.failed);
+    const plans = steps.filter(
+      (step) => step.call?.style === "checklist" && !step.failed && !step.declined,
+    );
     steps = steps.filter((step) => !plans.includes(step));
     const plan = plans.at(-1)?.call;
     const done = () => {
@@ -525,6 +547,7 @@ export function conversationRows(
       steps,
       title: workTitle(steps),
       failed: steps.filter((step) => step.failed).length,
+      declined: steps.filter((step) => step.declined).length,
       settled: false,
       background: steps.filter((step) => step.job === "running").length,
     });
@@ -566,6 +589,7 @@ export function conversationRows(
           call: entry,
           result: null,
           failed: entry.kind === "group" && failed(entry),
+          ...(entry.kind === "group" && entry.declined && { declined: true }),
         };
         const answer =
           entry.kind === "tool-call" && entry.link ? linked.get(entry.link) : undefined;

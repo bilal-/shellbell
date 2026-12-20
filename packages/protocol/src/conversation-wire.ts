@@ -64,6 +64,9 @@ export const QUESTION_OPTION_BYTES = 512;
  *   `detail` one step per line led by ✔, ◐ or □; the newest one replaces earlier ones.
  * - A `plan` is the agent's proposed plan as Markdown in `text`, shown as a card.
  * - `failed` marks a step that failed or a notice that reports an error (API error, hook).
+ * - `declined` marks a step the owner refused on the agent's approval prompt: it never ran and
+ *   is not an error. A `user` entry with `declined` is what the owner typed with that refusal,
+ *   right after the step.
  * - `link` pairs a `tool-result` with its `tool-call` when the agent records which call it
  *   answers, so parallel calls answered out of order land under the right call.
  * - `job` names work that goes on in the background, such as a shell or subagent the agent
@@ -99,6 +102,11 @@ export const ConversationEntrySchema = z
     reply: z.enum(["message", "menu"]).optional(),
     /** The step failed, or the notice reports an error, as the agent's own screen marks it. */
     failed: z.literal(true).optional(),
+    /**
+     * The owner refused the step on the agent's approval prompt, so it never ran; never with
+     * `failed`. On a `user` entry: what the owner told the agent instead when refusing.
+     */
+    declined: z.literal(true).optional(),
     /** `checklist`: the detail is a plan's steps, one per line, each led by ✔, ◐ or □. */
     style: z.enum(["checklist"]).optional(),
     /** When a call started, in Unix milliseconds on the computer's clock, for its running time. */
@@ -113,7 +121,8 @@ export const ConversationEntrySchema = z
   .refine(
     (entry) => (entry.job === undefined) === (entry.jobState === undefined),
     "a job needs its state",
-  );
+  )
+  .refine((entry) => !(entry.failed && entry.declined), "a declined step did not fail");
 export type ConversationWireEntry = z.infer<typeof ConversationEntrySchema>;
 
 /** One atomic bounded envelope. The sender waits for applied acknowledgement before another batch. */

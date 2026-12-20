@@ -50,6 +50,16 @@ describe("conversation direct wire", () => {
     expect(parse({ failed: false })).toBe(false);
     expect(parse({ style: "table" })).toBe(false);
   });
+  it("marks a step the owner declined, never as failed too", () => {
+    const parse = (extra: Record<string, unknown>) =>
+      ConversationEntrySchema.safeParse({ ...entry, kind: "tool-result", ...extra }).success;
+    expect(parse({ declined: true })).toBe(true);
+    expect(parse({ declined: false })).toBe(false);
+    expect(parse({ declined: true, failed: true })).toBe(false);
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, kind: "user", declined: true }).success,
+    ).toBe(true);
+  });
   it("allows bounded live ranges and rejects range anchors outside a patch", () => {
     expect(
       ConversationBatchSchema.safeParse({ ...patch, anchor: null, after: id("A") }).success,

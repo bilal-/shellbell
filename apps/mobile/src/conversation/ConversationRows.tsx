@@ -123,6 +123,8 @@ function tint(color: string, from: "left" | "right") {
 }
 
 export const AgentStyleContext = createContext<AgentStyle>(agentStyle(undefined));
+/** The agent's name, as the owner knows it, such as `Claude`; for words like "Told Claude instead". */
+export const AgentNameContext = createContext("the agent");
 /**
  * The terminal's last changed lines while the agent works, read from the screen the phone
  * already has; `null` when there are none or a password prompt is on screen.
@@ -490,10 +492,13 @@ function Shortened({ entry }: { entry: Readonly<ConversationWireEntry> }) {
 function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { prose, note, lineHeight } = useType();
   const colors = useContext(ChatColorsContext);
+  const agent = useContext(AgentNameContext);
+  // What the owner typed when refusing a step: their words, with what they were for.
+  const instead = entry.declined ? `Told ${agent} instead` : null;
   return (
     <View
       accessible
-      accessibilityLabel={`You: ${entry.text}`}
+      accessibilityLabel={`You${instead ? `, ${instead.toLowerCase()}` : ""}: ${entry.text}`}
       style={{ alignItems: "flex-end", paddingHorizontal: 12, marginVertical: lineHeight / 2 }}
     >
       <Text style={{ ...note, color: colors.you, fontWeight: "700" }}>You</Text>
@@ -513,6 +518,11 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
         </Text>
         <Shortened entry={entry} />
       </View>
+      {instead ? (
+        <Text testID="declined-feedback" style={{ ...note, color: tokens.textFaint }}>
+          {instead}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -649,7 +659,8 @@ function Diff({ text: diff, shortened = false }: { text: string; shortened?: boo
 
 /**
  * A step's state as a dot: breathing in the agent's colour while it runs, here or in the
- * background; a hollow ring while it has no result; then green or amber.
+ * background; a hollow ring while it has no result; then green or amber, or grey for a step the
+ * owner declined.
  */
 function StatusDot({ state }: { state: StepState }) {
   const { gutter, lineHeight } = useType();
@@ -678,7 +689,8 @@ function StatusDot({ state }: { state: StepState }) {
             width: 8,
             height: 8,
             borderRadius: 4,
-            backgroundColor: state === "failed" ? amber : green,
+            backgroundColor:
+              state === "failed" ? amber : state === "declined" ? tokens.textFaint : green,
           }}
         />
       )}
@@ -792,6 +804,7 @@ const STATE_LABELS: Readonly<Record<StepState, string>> = {
   pending: "",
   done: "",
   failed: ", failed",
+  declined: ", not run, you declined",
 };
 
 function Step({
@@ -835,11 +848,14 @@ function Step({
   const outputDiff = patch;
   const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
   const shown = quiet && running ? ongoing(title) : title;
-  // After the title, never cut with it: failed, no result, how long it has run.
+  // After the title, never cut with it: failed, declined, no result, how long it has run.
   const marks =
-    step.failed || state === "none" || (running && time) ? (
+    step.failed || step.declined || state === "none" || (running && time) ? (
       <>
         {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
+        {step.declined ? (
+          <Text style={{ color: tokens.textFaint }}> (not run · you declined)</Text>
+        ) : null}
         {state === "none" ? <Text style={{ color: tokens.textFaint }}> (no result)</Text> : null}
         {running && time ? <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text> : null}
       </>
@@ -981,6 +997,10 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
   const failedCount = row.failed ? (
     <Text style={{ color: amber }}> ·{`\u00a0${row.failed}\u00a0failed`}</Text>
   ) : null;
+  // Steps the owner refused never ran: counted apart, in a neutral grey, not as failures.
+  const declinedCount = row.declined ? (
+    <Text style={{ color: tokens.textFaint }}> ·{`\u00a0${row.declined}\u00a0declined`}</Text>
+  ) : null;
   return (
     <Resizes
       testID="work-card"
@@ -997,7 +1017,9 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${row.title}${row.failed ? `, ${row.failed} failed` : ""}`}
+        accessibilityLabel={`${row.title}${row.failed ? `, ${row.failed} failed` : ""}${
+          row.declined ? `, ${row.declined} declined` : ""
+        }`}
         onPress={() => setOpen((value) => !value)}
         // One blank row above and below, like every other block, and still a comfortable tap.
         style={{
@@ -1008,7 +1030,15 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
       >
         <Line
           marker={running ? style.working : style.step}
-          color={running ? style.workingColor : row.failed ? amber : green}
+          color={
+            running
+              ? style.workingColor
+              : row.failed
+                ? amber
+                : row.declined === row.steps.length
+                  ? tokens.textFaint
+                  : green
+          }
         >
           {/* Running, the latest step's title is cut on one line like a step's. Done, the
               summary wraps instead: cutting it would hide the counts in its middle. */}
@@ -1027,6 +1057,7 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
                     </Text>
                   ) : null}
                   {failedCount}
+                  {declinedCount}
                 </>
               }
             />
@@ -1039,6 +1070,7 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
                 </Text>
               ) : null}
               {failedCount}
+              {declinedCount}
               <Text style={{ color: tokens.textFaint }}>{`\u00a0${open ? "[−]" : "[+]"}`}</Text>
             </Text>
           )}
