@@ -207,6 +207,18 @@ describe("negotiated computer terminal subscriptions", () => {
     h.stream.cancel();
   });
 
+  it("keeps retained phone rows when reconnecting to an agent that is already idle", async () => {
+    const h = harness(CONTINUATION_EXTENSIONS, true);
+    await h.stream.start();
+    // A fresh Herdr source labels its first seed "herdr-idle" when the agent is idle; on a
+    // reconnect that is not a turn ending, so the phone's own history must survive.
+    h.source.seed("herdr-idle");
+    h.drain();
+    expect(h.chunks[0]!.meta).toMatchObject({ disposition: "discontinuity", reason: "reconnect" });
+    expect(Buffer.from(h.chunks[0]!.data).toString()).toBe("live screen only");
+    h.stream.cancel();
+  });
+
   it("rejects applied reports before acceptance and beyond admitted output", async () => {
     const early = harness();
     await early.stream.start();
