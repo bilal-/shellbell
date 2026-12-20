@@ -5,11 +5,13 @@ import { ANTIGRAVITY_STEP } from "../../src/conversation/antigravity.js";
 export type ProtobufValue = string | number | readonly (readonly [number, ProtobufValue])[];
 export function protobuf(fields: readonly (readonly [number, ProtobufValue])[]): Uint8Array {
   const out: Uint8Array[] = [];
-  const varint = (value: number) => {
+  const varint = (number: number) => {
     const bytes: number[] = [];
+    // A negative int64 is written as its 64-bit two's complement: ten bytes.
+    let value = BigInt.asUintN(64, BigInt(number));
     do {
-      let byte = value % 128;
-      value = Math.floor(value / 128);
+      let byte = Number(value % 128n);
+      value /= 128n;
       if (value) byte |= 0x80;
       bytes.push(byte);
     } while (value);

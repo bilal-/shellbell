@@ -300,7 +300,12 @@ function callView(name: string | undefined, args: Record<string, unknown>): Call
 function exitCode(payload: Uint8Array, output: string): number | undefined {
   for (const message of messages(payload, [140, 2, 3, 10, 3]))
     for (const field of protobufFields(message, 5) ?? [])
-      if (field.number === 3 && field.wire === 0) return field.value;
+      if (field.number === 3 && field.wire === 0) {
+        // A negative code, such as -1 for a killed process, is a ten-byte varint; the field
+        // reader keeps its low bits, which read as a signed 32-bit number.
+        const low = field.value % 2 ** 32;
+        return low >= 2 ** 31 ? low - 2 ** 32 : low;
+      }
   const match = /^(?:Duration: [^\n]*\n)?Command exited with code (\d{1,10})\./.exec(output);
   return match ? Number(match[1]) : undefined;
 }

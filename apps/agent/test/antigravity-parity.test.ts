@@ -84,6 +84,13 @@ describe("Antigravity commands", () => {
     ]);
   });
 
+  it("reads a negative exit code, as for a killed process", () => {
+    const entries = rows([
+      tool(0, { name: "run_command", args: { CommandLine: "sleep 99" }, output: "", exitCode: -1 }),
+    ]);
+    expect(entries[1]).toMatchObject({ text: "Exited with code -1", failed: true });
+  });
+
   it("reads the exit code from the output when the step has no number for it", () => {
     const entries = rows([
       tool(0, {
