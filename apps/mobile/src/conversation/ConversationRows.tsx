@@ -841,15 +841,24 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
           marker={running ? style.working : style.step}
           color={running ? style.workingColor : row.failed ? amber : green}
         >
-          <Text numberOfLines={1} ellipsizeMode="middle" style={running ? small : text}>
+          {/* Running, the latest step's title is cut in the middle like a step's. Done, the
+              summary wraps instead: cutting it would hide the counts in its middle. */}
+          <Text
+            numberOfLines={running ? 1 : undefined}
+            ellipsizeMode={running ? "middle" : undefined}
+            style={running ? small : text}
+          >
             {running ? (
               <StepTitle title={ongoing(latest.call!.text)} kind={stepKind(latest.call)} />
             ) : (
               row.title
             )}
-            {row.failed ? <Text style={{ color: amber }}> · {row.failed} failed</Text> : null}
+            {/* No-break spaces keep "1 failed" and the toggle together, at the end of the last line. */}
+            {row.failed ? (
+              <Text style={{ color: amber }}> ·{`\u00a0${row.failed}\u00a0failed`}</Text>
+            ) : null}
             {running ? null : (
-              <Text style={{ color: tokens.textFaint }}> {open ? "[−]" : "[+]"}</Text>
+              <Text style={{ color: tokens.textFaint }}>{`\u00a0${open ? "[−]" : "[+]"}`}</Text>
             )}
           </Text>
         </Line>
