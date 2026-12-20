@@ -106,7 +106,8 @@ export class ConversationCoordinator {
       if (event.type !== "conversation-changed" && event.type !== "session-removed") return;
       for (const entry of this.entries) {
         if (entry.source?.sessionId !== event.sessionId) continue;
-        entry.source.invalidate(event.type === "session-removed" ? "ended" : "changed");
+        if (event.type === "session-removed") entry.source.invalidate("ended");
+        else entry.source.reprove();
       }
       this.schedule();
     });

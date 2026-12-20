@@ -1095,7 +1095,7 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
-  it("reports prolonged shared-reader contention and recovers without clearing loaded rows", async () => {
+  it("keeps loaded rows ready through prolonged shared-reader contention", async () => {
     const f = fixture(3);
     await f.step();
     await f.step();
@@ -1104,15 +1104,14 @@ describe("owned Conversation source", () => {
     vi.mocked(f.follower.poll).mockResolvedValueOnce({ status: "busy" });
     f.state.now += CONVERSATION_LIMITS.progressMs;
     await f.step();
-    expect(f.frames.slice(liveFrames)).toContainEqual({
-      type: "conversation.status",
-      subscriptionId: id("sub"),
-      state: "checking",
-      reason: "busy",
-    });
     await f.step();
     await f.step();
-    expect(f.frames.at(-1)).toMatchObject({ type: "conversation.status", state: "ready" });
+    // A phone already showing the conversation is never told it is checking again.
+    expect(
+      f.frames
+        .slice(liveFrames)
+        .some((message) => message.type === "conversation.status" && message.state !== "ready"),
+    ).toBe(false);
     expect(f.frames.some((message) => message.type === "conversation.clear")).toBe(false);
     expect(f.batches()).toHaveLength(1);
     f.source.close();
