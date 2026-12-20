@@ -363,7 +363,7 @@ Antigravity CLI (`agy`) keeps each conversation in its own SQLite database under
 `~/.gemini/antigravity-cli/conversations`, one protobuf row per step and no published
 schema. Its adapter (`src/conversation/antigravity.ts`) reads only the fields its
 fixture pins: the owner's text, the visible reply, announced tool calls, each tool run's
-summary argument, output and failure text, API errors and background-task notices. The
+summary argument and its own tool name (beside its call ID), output and failure text, API errors and background-task notices. The
 model's private reasoning field is never read into a row. Herdr proves the binding
 (`agent_session` from its `antigravity_cli` integration), but that names the
 conversation whose hook ran last, which can be a background task's own conversation.

@@ -138,6 +138,55 @@ describe("Antigravity steps", () => {
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
   });
 
+  it("names each tool run from its own step, not from the order calls were announced", () => {
+    const call = (id: string, name: string) =>
+      [
+        7,
+        [
+          [1, id],
+          [2, name],
+        ],
+      ] as const;
+    const run = (idx: number, id: string, name: string, path: string) =>
+      step(
+        idx,
+        ANTIGRAVITY_STEP.tool,
+        message([
+          [
+            5,
+            [
+              [
+                4,
+                [
+                  [1, id],
+                  [2, name],
+                ],
+              ],
+            ],
+          ],
+          [140, [argument("Path", path)]],
+        ]),
+      );
+    const entries = antigravityEntries([
+      // A run whose announcing reply is older than the steps read, as at a page's start.
+      run(0, "call_0", "run_command", "a"),
+      // Two calls announced, one never run as a tool step, then another reply's call.
+      step(
+        1,
+        ANTIGRAVITY_STEP.reply,
+        message([[20, [call("call_1", "view_file"), call("call_2", "grep_search")]]]),
+      ),
+      run(2, "call_1", "view_file", "b"),
+      step(3, ANTIGRAVITY_STEP.reply, message([[20, [call("call_3", "write_to_file")]]])),
+      run(4, "call_3", "write_to_file", "c"),
+    ]);
+    expect(entries.filter((e) => e.kind === "tool-call").map((e) => e.text)).toEqual([
+      "Run command · a",
+      "View file · b",
+      "Write to file · c",
+    ]);
+  });
+
   it("caps a tool call's text like any other row", () => {
     const entries = antigravityEntries([
       step(
