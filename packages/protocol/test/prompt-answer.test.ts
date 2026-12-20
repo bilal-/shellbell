@@ -657,9 +657,9 @@ function codexScreen(name: string, typed = ""): PromptScreen {
   const rows = readFileSync(join(import.meta.dirname, "fixtures/prompt-screens", name), "utf8")
     .replace(/\n$/, "")
     .split("\n");
-  let y = rows.findLastIndex((row) => /^\s*›/.test(row));
+  let y = rows.length - 1;
+  while (y > 0 && !/^\s*›/.test(rows[y]!)) y--;
   if (typed) rows[y] = `› ${typed}`;
-  if (y < 0) y = rows.length - 1;
   return { cursor: { x: 2, y }, lines: rows.map((t) => ({ r: t ? [{ t }] : [] })) };
 }
 
