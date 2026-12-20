@@ -1398,6 +1398,11 @@ describe("running and background steps", () => {
     );
     expect(lines()).toEqual(["◌ | Subagent · researcher — Audit #1 | 6m 14s"]);
     expect(toggle()).toBeUndefined();
+    // Read as what runs, never with its ticking time, and not announced on every tick.
+    expect(strip()[0]!.props.accessibilityLabel).toBe(
+      "1 running in the background: Subagent · researcher — Audit #1",
+    );
+    expect(strip()[0]!.props.accessibilityLiveRegion).toBeUndefined();
     await act(async () =>
       root.render(
         createElement(ConversationView, {
@@ -1410,6 +1415,10 @@ describe("running and background steps", () => {
     // More than one: a count that opens into the list. The footer counts two more than named.
     expect(flat(strip()[0]!)).toBe("◌ 3 running\u00a0[+]");
     expect(toggle()!.props.accessibilityLabel).toBe("3 running in the background");
+    // The ticking list has no live region; only the count's toggle does, and it is a full target.
+    expect(strip()[0]!.props.accessibilityLiveRegion).toBeUndefined();
+    expect(toggle()!.props.accessibilityLiveRegion).toBe("polite");
+    expect(toggle()!.props.style).toMatchObject({ minHeight: 44 });
     await act(async () => toggle()!.props.onPress());
     expect(lines()).toEqual(["◌ | Subagent · researcher — Audit #1 | 6m 14s"]);
     expect(flat(strip()[0]!)).toContain("2 more running in the background");

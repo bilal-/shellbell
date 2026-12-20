@@ -1434,23 +1434,28 @@ export function RunningNow({ work, extra }: { work: readonly RunningItem[]; extr
       </Text>
     ) : null;
   const label = `${total} running in the background`;
-  if (total === 1)
+  if (total === 1) {
+    // What runs and what it does now, never its ticking time: a screen reader hears it on focus
+    // and isn't interrupted every second.
+    const only = work[0];
     return (
       <View
         testID="background-work"
         accessible
-        accessibilityLiveRegion="polite"
-        accessibilityLabel={label}
+        accessibilityLabel={
+          only ? [`${label}: ${only.title}`, only.activity].filter(Boolean).join(", ") : label
+        }
         style={{ paddingHorizontal: 12, paddingVertical: 4 }}
       >
-        {work[0] ? <RunningLine item={work[0]} now={now} /> : unnamed}
+        {only ? <RunningLine item={only} now={now} /> : unnamed}
       </View>
     );
+  }
   return (
     <View
       testID="background-work"
-      accessibilityLiveRegion="polite"
-      // Shrinks to the height its place allows; its list scrolls inside.
+      // Shrinks to the height its place allows; its list scrolls inside. No live region here:
+      // its lines tick every second.
       style={{ paddingHorizontal: 12, paddingVertical: 4, flexShrink: 1 }}
     >
       <Pressable
@@ -1458,8 +1463,10 @@ export function RunningNow({ work, extra }: { work: readonly RunningItem[]; extr
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={label}
+        // Its label is only the count, so a screen reader hears when that changes, nothing more.
+        accessibilityLiveRegion="polite"
         onPress={() => setOpen((value) => !value)}
-        hitSlop={{ top: 8, bottom: 8 }}
+        style={{ minHeight: 44, justifyContent: "center" }}
       >
         <Text style={small}>
           <Text style={{ color: style.workingColor }}>◌ </Text>

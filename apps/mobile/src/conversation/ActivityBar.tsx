@@ -20,8 +20,9 @@ interface Track {
 
 /**
  * Pinned above the composer in Chat while the agent works. It keeps its own one-second clock so
- * only this bar re-renders as the timer ticks. While the agent waits for you the waiting card
- * stands in its place, so this shows nothing then.
+ * only this bar re-renders as the timer ticks, and only while it shows work: hidden, it has
+ * nothing to tick, and a new screen or state brings it back. While the agent waits for you the
+ * waiting card stands in its place, so this shows nothing then.
  */
 export function ActivityBar({
   agentKind,
@@ -42,12 +43,8 @@ export function ActivityBar({
   waiting: boolean;
   secret: boolean;
 }) {
-  // Only re-renders this bar once a second; the time itself is read below.
+  // Only re-renders this bar once a second while it shows work; the time itself is read below.
   const [, setTick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setTick((tick) => tick + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
   const at = Date.now();
   const recent = (time: number | undefined) =>
     time !== undefined && Math.abs(at - time) <= ACTIVITY_FRESH_MS;
@@ -97,6 +94,13 @@ export function ActivityBar({
     runningSince: t.runningSince,
     now: at,
   });
+  // Ticks its time, and hides once nothing changed for a while; idle or waiting, no clock runs.
+  const ticking = bar?.kind === "working";
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = setInterval(() => setTick((tick) => tick + 1), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
   if (!bar || bar.kind === "waiting") return null;
   const color = agentHarness(agentKind)?.color ?? tokens.textMuted;
   const words = [bar.label, bar.elapsed, bar.detail, bar.problem, bar.info]
@@ -108,10 +112,8 @@ export function ActivityBar({
       accessible
       accessibilityRole="text"
       accessibilityLabel={words}
+      // Its tint edge to edge; what it says in the chat's column, so on a tablet it lines up.
       style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
         paddingHorizontal: 14,
         paddingVertical: 8,
         borderTopWidth: 1,
@@ -119,46 +121,58 @@ export function ActivityBar({
         backgroundColor: `${color}1A`,
       }}
     >
-      <BreathingDot color={color} size={12} />
-      <View style={{ flexShrink: 1 }}>
-        <View style={{ flexDirection: "row", gap: 10 }}>
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: tokens.text, fontSize: 13 }}>
-            {bar.label}
-          </Text>
-          {bar.elapsed || bar.detail ? (
+      <View
+        testID="activity-column"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          width: "100%",
+          maxWidth: tokens.readingWidth,
+          alignSelf: "center",
+        }}
+      >
+        <BreathingDot color={color} size={12} />
+        <View style={{ flexShrink: 1 }}>
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: tokens.text, fontSize: 13 }}>
+              {bar.label}
+            </Text>
+            {bar.elapsed || bar.detail ? (
+              <Text
+                numberOfLines={1}
+                style={{
+                  flexShrink: 1,
+                  color: tokens.textMuted,
+                  fontSize: 13,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {[bar.elapsed, bar.detail].filter(Boolean).join(" · ")}
+              </Text>
+            ) : null}
+          </View>
+          {/* The agent's own footer: model, how much context is used, the branch. */}
+          {bar.info ? (
             <Text
+              testID="activity-info"
               numberOfLines={1}
-              style={{
-                flexShrink: 1,
-                color: tokens.textMuted,
-                fontSize: 13,
-                fontVariant: ["tabular-nums"],
-              }}
+              style={{ color: tokens.textMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}
             >
-              {[bar.elapsed, bar.detail].filter(Boolean).join(" · ")}
+              {bar.info}
+            </Text>
+          ) : null}
+          {/* An API error the agent is retrying, as its own screen shows under the spinner. */}
+          {bar.problem ? (
+            <Text
+              testID="activity-problem"
+              numberOfLines={2}
+              style={{ color: tokens.accents.amber, fontSize: 13 }}
+            >
+              {bar.problem}
             </Text>
           ) : null}
         </View>
-        {/* The agent's own footer: model, how much context is used, the branch. */}
-        {bar.info ? (
-          <Text
-            testID="activity-info"
-            numberOfLines={1}
-            style={{ color: tokens.textMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}
-          >
-            {bar.info}
-          </Text>
-        ) : null}
-        {/* An API error the agent is retrying, as its own screen shows under the spinner. */}
-        {bar.problem ? (
-          <Text
-            testID="activity-problem"
-            numberOfLines={2}
-            style={{ color: tokens.accents.amber, fontSize: 13 }}
-          >
-            {bar.problem}
-          </Text>
-        ) : null}
       </View>
     </View>
   );
