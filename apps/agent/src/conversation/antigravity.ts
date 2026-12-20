@@ -165,6 +165,18 @@ export interface AntigravityStep {
   readonly payload: Uint8Array | null;
 }
 
+/**
+ * The conversation a finished `invoke_subagent` step created for its subagent: field
+ * 140.2.6.2.2.1 of the step, or the `conversationId` its output names. Null for any other step.
+ */
+export function antigravitySubagentChild(payload: Uint8Array): string | null {
+  if (text(payload, [5, 4, 2])?.trim() !== "invoke_subagent") return null;
+  const id =
+    text(payload, [140, 2, 6, 2, 2, 1]) ?? CHILD.exec(text(payload, [140, 2, 1]) ?? "")?.[1];
+  return id && UUID.test(id) ? id.toLowerCase() : null;
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const UNKNOWN = "(Something this version can't show)";
 function line(value: string): string {
   const first = value.trim().split("\n", 1)[0]!.trim();
