@@ -25,6 +25,10 @@ import { RiseIn } from "./motion";
 const ARRIVAL_MS = 400;
 /** How far ahead of the top, in screen heights, older messages start loading. */
 const LOAD_AHEAD_SCREENS = 2;
+/** How far up from the newest row, in points, the list counts as scrolled away. */
+const AWAY_PX = 160;
+/** The longest a jump to the latest row can take before scroll events count again. */
+const JUMP_MS = 1500;
 
 /** How to let the computer tell which Codex session a terminal shows. */
 export const CODEX_INTEGRATION_HINT =
@@ -103,6 +107,15 @@ export const ConversationView = memo(function ConversationView({
   const chrome = type.note;
   const [away, setAway] = useState(false);
   const [nearTop, setNearTop] = useState(false);
+  // Set while the list animates to the latest row after a tap on the button. Scroll events
+  // from that animation still report it part way up, and Android can drop the last one at the
+  // bottom, so they must not bring the button back.
+  const jumping = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const endJump = () => {
+    if (jumping.current) clearTimeout(jumping.current);
+    jumping.current = null;
+  };
+  useEffect(() => endJump, []);
   // Sizes for deciding whether the oldest row is near the screen, including before any scroll.
   const size = useRef({ offset: 0, content: 0, layout: 0 });
   const measure = (next: Partial<typeof size.current>) => {
@@ -143,6 +156,22 @@ export const ConversationView = memo(function ConversationView({
     if (track.seen.size > rows.length) track.seen = new Set(rows.map((row) => row.key));
     track.rows = rows;
   }
+  /** Shows or clears the button for where the list now is; at the newest rows nothing is unseen. */
+  const settle = (offset: number) => {
+    const nowAway = offset > AWAY_PX;
+    if (!nowAway) {
+      endJump();
+      track.unseen = 0;
+    } else if (jumping.current) return;
+    setAway(nowAway);
+  };
+  const jumpToLatest = () => {
+    endJump();
+    jumping.current = setTimeout(endJump, JUMP_MS);
+    track.unseen = 0;
+    setAway(false);
+    list.current?.scrollToOffset({ offset: 0, animated: true });
+  };
   const canLoad = snapshot.canRequestOlder && snapshot.historyStatus === "idle";
   // The list only reports reaching the top once per content size. A cursor that arrives
   // later, or a finished page that leaves the owner at the top, must still load the next one.
@@ -216,16 +245,22 @@ export const ConversationView = memo(function ConversationView({
                       }}
                       onScroll={(event) => {
                         const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-                        const nowAway = contentOffset.y > 160;
-                        if (!nowAway) track.unseen = 0;
-                        setAway(nowAway);
+                        settle(contentOffset.y);
                         measure({
                           offset: contentOffset.y,
                           content: contentSize.height,
                           layout: layoutMeasurement.height,
                         });
                       }}
-                      onContentSizeChange={(_width, height) => measure({ content: height })}
+                      // The owner taking over the scroll ends a jump; where they stop decides.
+                      onScrollBeginDrag={endJump}
+                      onScrollEndDrag={(event) => settle(event.nativeEvent.contentOffset.y)}
+                      onMomentumScrollEnd={(event) => settle(event.nativeEvent.contentOffset.y)}
+                      onContentSizeChange={(_width, height) => {
+                        measure({ content: height });
+                        // Rows that arrive while the owner reads the newest ones are already seen.
+                        if (size.current.offset <= AWAY_PX) settle(size.current.offset);
+                      }}
                       onLayout={(event) => measure({ layout: event.nativeEvent.layout.height })}
                       scrollEventThrottle={100}
                       ListEmptyComponent={
@@ -263,7 +298,7 @@ export const ConversationView = memo(function ConversationView({
                             ? `${track.unseen} new ${track.unseen === 1 ? "message" : "messages"}, go to latest`
                             : "Go to latest message"
                         }
-                        onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+                        onPress={jumpToLatest}
                         testID="latest-pill"
                         // At the right edge, clear of the reading column's middle, and solid with
                         // a border and shadow so it reads as a button above the rows, not part of them.

@@ -1,23 +1,31 @@
-import { act, createElement, Fragment } from "react";
+import { act, createElement, Fragment, type Ref, useImperativeHandle } from "react";
 import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
 import type { MobileConversationSnapshot } from "../src/net/mobile-conversation";
+
+const scrollToOffset = vi.hoisted(() => vi.fn());
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: undefined,
   Alert: { alert: vi.fn() },
   // Renders its rows, like the real list, beneath whatever providers wrap it.
-  FlatList: (props: {
+  FlatList: ({
+    ref,
+    ...props
+  }: {
+    ref?: Ref<unknown>;
     data: { key: string }[];
     renderItem: (info: { item: unknown; index: number }) => unknown;
-  }) =>
-    createElement(
+  }) => {
+    useImperativeHandle(ref, () => ({ scrollToOffset }));
+    return createElement(
       "FlatList",
       props,
       props.data.map((item, index) =>
         createElement(Fragment, { key: item.key }, props.renderItem({ item, index }) as never),
       ),
-    ),
+    );
+  },
   Pressable: "Pressable",
   ScrollView: "ScrollView",
   Text: "Text",
@@ -704,6 +712,86 @@ describe("motion", () => {
     ).toBe("↓ 2 new");
     await scroll(0);
     expect(pill()).toBeUndefined();
+    await act(async () => root.unmount());
+  });
+
+  it("clears the new-messages button once the jump to the latest row is under way", async () => {
+    vi.useFakeTimers();
+    const root = createRoot();
+    const show = (entries: ReturnType<typeof entry>[]) =>
+      act(async () =>
+        root.render(
+          createElement(ConversationView, {
+            snapshot: snapshot({ entries }),
+            onLoadOlder: vi.fn(),
+          }),
+        ),
+      );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 5000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    const scroll = (y: number) => act(async () => list().props.onScroll(event(y)));
+    const pill = () => root.container.queryAll((n) => n.props.testID === "latest-pill")[0];
+    try {
+      await show([entry(1)]);
+      await scroll(900);
+      await show([entry(1), entry(2)]);
+      await show([entry(1), entry(2), entry(3)]);
+      expect(pill()!.props.accessibilityLabel).toBe("2 new messages, go to latest");
+      await act(async () => pill()!.props.onPress());
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: true });
+      expect(pill()).toBeUndefined();
+      // The jump's own scroll events, part way down, and its final one never arriving.
+      await scroll(600);
+      await scroll(250);
+      expect(pill()).toBeUndefined();
+      // A reply landing while the list sits at the newest rows isn't counted as unseen.
+      await show([entry(1), entry(2), entry(3), entry(4)]);
+      expect(pill()).toBeUndefined();
+      await act(async () => vi.advanceTimersByTime(2000));
+      expect(pill()).toBeUndefined();
+      // Afterwards the owner scrolling up brings it back, with nothing counted yet.
+      await act(async () => list().props.onScrollBeginDrag(event(250)));
+      await scroll(700);
+      expect(pill()!.props.accessibilityLabel).toBe("Go to latest message");
+      // Coming to rest at the bottom clears it even if no scroll event said so.
+      await act(async () => list().props.onMomentumScrollEnd(event(3)));
+      expect(pill()).toBeUndefined();
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops ignoring scroll events as soon as the owner drags during a jump", async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: [entry(1)] }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 5000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    const pill = () => root.container.queryAll((n) => n.props.testID === "latest-pill")[0];
+    await act(async () => list().props.onScroll(event(900)));
+    await act(async () => pill()!.props.onPress());
+    await act(async () => list().props.onScrollBeginDrag(event(800)));
+    await act(async () => list().props.onScroll(event(1200)));
+    expect(pill()).toBeDefined();
     await act(async () => root.unmount());
   });
 
