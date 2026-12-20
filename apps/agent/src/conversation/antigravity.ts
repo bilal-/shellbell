@@ -285,7 +285,7 @@ function editView(name: string, args: Record<string, unknown>): CallView | null 
     added = lines.length;
   } else {
     const edits =
-      args.Target !== undefined || args.TargetContent !== undefined
+      typeof args.Target === "string" || typeof args.TargetContent === "string"
         ? [args]
         : structured(args.Edits ?? args.ReplacementChunks);
     if (!Array.isArray(edits) || !edits.length || edits.length > MAX_EDITS) return null;
@@ -297,7 +297,8 @@ function editView(name: string, args: Record<string, unknown>): CallView | null 
       if (before === undefined || after === undefined) return null;
       const diff = lineDiff(before, after);
       if (index > 0) lines.push("@@");
-      lines.push(...diff.lines);
+      // One at a time: an edit can have more lines than a call's arguments may.
+      for (const line of diff.lines) lines.push(line);
       added += diff.added;
       removed += diff.removed;
     }
@@ -381,6 +382,31 @@ function lookup(table: Readonly<Record<string, string>>, key: string): string | 
 
 /** `manage_task` actions that stop a background task. */
 const STOPS = /^(?:kill|stop|terminate|cancel)$/i;
+/** `manage_subagents` actions that stop subagents, which then never reply. */
+const KILLS = /^kill(?:_all)?$/i;
+
+/**
+ * The subagents a finished `manage_subagents` kill stopped: each named in its result
+ * (140.2.3.10.4, conversation then role), else the conversations its arguments name.
+ */
+function killedSubagents(
+  payload: Uint8Array,
+  args: Record<string, unknown>,
+): { id: string; role: string | undefined }[] {
+  const action = textArgument(args, "Action") ?? text(payload, [140, 2, 6, 2, 1]) ?? "";
+  if (!KILLS.test(action.trim())) return [];
+  const killed = new Map<string, string | undefined>();
+  for (const item of messages(payload, [140, 2, 3, 10, 4]).slice(0, MAX_EDITS)) {
+    const id = text(item, [1])?.trim();
+    if (id && UUID.test(id)) killed.set(id.toLowerCase(), text(item, [2])?.trim() || undefined);
+  }
+  const named = structured(args.ConversationIds);
+  if (!killed.size && Array.isArray(named))
+    for (const id of named.slice(0, MAX_EDITS))
+      if (typeof id === "string" && UUID.test(id.trim()))
+        killed.set(id.trim().toLowerCase(), undefined);
+  return [...killed].map(([id, role]) => ({ id, role }));
+}
 /** A background task's action, as `status task-3`: the task's own short name, not the path. */
 function taskView(args: Record<string, unknown>): CallView | null {
   const action = textArgument(args, "Action")?.trim();
@@ -396,7 +422,7 @@ function callView(name: string | undefined, args: Record<string, unknown>): Call
       ? editView(name, args)
       : name === "update_steps"
         ? stepsView(args)
-        : name === "manage_task"
+        : name === "manage_task" || name === "manage_subagents"
           ? taskView(args)
           : name === "invoke_subagent"
             ? subagentView(args)
@@ -432,7 +458,7 @@ function exitCode(
         const low = field.value % 2 ** 32;
         return low >= 2 ** 31 ? low - 2 ** 32 : low;
       }
-  const match = /^(?:Duration: [^\n]*\n)?Command exited with code (\d{1,10})\./.exec(output);
+  const match = /^(?:Duration: [^\n]*\n)?Command exited with code (-?\d{1,10})\./.exec(output);
   return match ? Number(match[1]) : undefined;
 }
 
@@ -444,24 +470,29 @@ const ENDED: Readonly<Record<number, { text: string; failed: boolean }>> = {
   9: { text: "Permission denied", failed: true },
 };
 
-/** The model the owner switched to, from the notice Antigravity gives the model about it. */
+/**
+ * The model the owner switched to, from the notice Antigravity gives the model about it: its
+ * name ends the first sentence, and any sentences after it are instructions to the model.
+ */
 const MODEL_CHANGE =
-  /^\s*<USER_SETTINGS_CHANGE>\s*The user changed setting `Model Selection` from [^\n]*? to ([^\n<]+?)\.?\s*<\/USER_SETTINGS_CHANGE>\s*$/;
+  /^\s*<USER_SETTINGS_CHANGE>\s*The user changed setting `Model Selection` from [^\n]*? to ([^\n<]+?)(?:\.\s[^<]*?)?\.?\s*<\/USER_SETTINGS_CHANGE>\s*$/;
 const CONTEXT_TEXT_BYTES = 4096;
 function modelChange(payload: Uint8Array): string | null {
   for (const value of messages(payload, [103])) {
-    const [field] = (protobufFields(value, 1) ?? []).filter((f) => f.number === 1);
-    if (field?.wire !== 2 || field.value.length > CONTEXT_TEXT_BYTES) continue;
-    let content: string;
-    try {
-      content = decoder.decode(field.value);
-    } catch {
-      continue;
+    for (const field of protobufFields(value, 1) ?? []) {
+      if (field.number !== 1 || field.wire !== 2 || field.value.length > CONTEXT_TEXT_BYTES)
+        continue;
+      let content: string;
+      try {
+        content = decoder.decode(field.value);
+      } catch {
+        continue;
+      }
+      const model = MODEL_CHANGE.exec(content)?.[1]
+        ?.replace(/^[`"']|[`"']$/g, "")
+        .trim();
+      if (model) return model;
     }
-    const model = MODEL_CHANGE.exec(content)?.[1]
-      ?.replace(/^[`"']|[`"']$/g, "")
-      .trim();
-    if (model) return model;
   }
   return null;
 }
@@ -484,6 +515,8 @@ export type ParsedStep =
       readonly view: CallView;
       readonly final: boolean;
       readonly result: ConversationEntry | undefined;
+      /** Rows after its result, such as each subagent a kill stopped. */
+      readonly after?: readonly ConversationEntry[];
       /** When the step was made, in Unix milliseconds. */
       readonly at?: number;
     };
@@ -568,6 +601,11 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     // A schedule names itself as the terminal's tray does, such as `cron (every 20 minutes)`.
     const label = own === "schedule" ? text(payload, [148, 7]) : null;
     if (label?.trim()) view = { ...view, summary: line(label) };
+    // Kept between reads: only as much of the details as a row shows, not a whole large file.
+    if (view.detail !== undefined) {
+      const cut = transcriptText(view.detail, DETAIL_BYTES);
+      if (cut.truncated) view = { ...view, detail: cut.text, truncated: true };
+    }
     const final = FINAL.has(step.status);
     // A command sent to the background names its task (field 148); it runs on after the turn.
     const task = taskId(text(payload, [148, 1]));
@@ -577,6 +615,7 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
         ? taskId(textArgument(args, "TaskId") ?? null)
         : undefined;
     let result: ConversationEntry | undefined;
+    const after: ConversationEntry[] = [];
     if (final) {
       const ended = ENDED[step.status];
       const output = ended
@@ -616,6 +655,22 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
               : stopping && !failed && { job: { id: stopping, state: "stopped" as const } }),
           },
         );
+      // Killed subagents never reply: each ends here instead.
+      if (own === "manage_subagents" && !ended)
+        for (const { id, role } of killedSubagents(payload, args))
+          after.push(
+            entry(
+              step.idx,
+              2 + after.length,
+              "status",
+              `${role ? line(role) : "A subagent"} stopped`,
+              undefined,
+              {
+                collapsed: true,
+                job: { id, state: "stopped" },
+              },
+            ),
+          );
     } else if (task)
       // Still running, but in the background: the turn goes on without it.
       result = entry(step.idx, 1, "tool-result", "Running in the background", undefined, {
@@ -629,6 +684,7 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
       view,
       final,
       result,
+      ...(after.length && { after: Object.freeze(after) }),
       ...(stepTime(payload) !== undefined && { at: stepTime(payload) }),
     };
   } else if (step.type === ANTIGRAVITY_STEP.error) {
@@ -640,13 +696,19 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     }
   } else if (step.type === ANTIGRAVITY_STEP.notice) {
     const kind = text(payload, [114, 3]) ?? "";
-    const title = text(payload, [114, 2, 1]);
+    const title = text(payload, [114, 2, 1])?.trim() || null;
+    // What the notice says: a subagent's reply, a schedule's prompt, a cancelled task's reason.
+    const body = text(payload, [114, 2, 10, 1]) ?? "";
     const task = kind === "task_notification" ? taskId(text(payload, [114, 4, 3])) : undefined;
     const sender = kind === "agent_message" ? taskId(text(payload, [114, 4, 3])) : undefined;
+    // The system tells of a subagent that failed, naming its conversation (114.4.12.4).
+    const broken =
+      !kind && text(payload, [114, 4, 3])?.trim() === "system" && /^Error\b/.test(title ?? "")
+        ? text(payload, [114, 4, 12, 4])?.trim()
+        : undefined;
     if (sender) {
       // A subagent's reply: what it said, one tap away, and its call marked as answered.
       const who = title?.replace(/^Message\s+(?:from\s+)?/i, "").trim();
-      const body = text(payload, [114, 2, 10, 1]) ?? "";
       add("status", who ? `${line(who)} replied` : "A subagent replied", body || undefined, {
         collapsed: true,
         tail: true,
@@ -660,19 +722,37 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
       const output = text(payload, [114, 2, 10, 3, 4]) ?? "";
       const code = exitCode(payload, "", [114, 2, 10, 3]);
       const failed = code !== undefined && code !== 0;
-      const detail = [output.trimEnd(), code === undefined ? "" : `Exit code ${code}`]
+      const detail = [(output || body).trimEnd(), code === undefined ? "" : `Exit code ${code}`]
         .filter(Boolean)
         .join("\n\n");
+      // How the task ended (114.4.5): 1 when the agent cancelled it.
+      const cancelled = numberAt(payload, [114, 4], 5) === 1;
+      // A recurring schedule's trigger: the schedule runs on, so it ends nothing.
+      const tick = /\bCron trigger #\d+$/.test(title ?? "");
       add("status", title ? line(title) : "A background task finished", detail || undefined, {
         collapsed: true,
         tail: true,
         failed,
-        job: { id: task, state: failed ? "failed" : "finished" },
+        ...(!tick && {
+          job: { id: task, state: failed ? "failed" : cancelled ? "stopped" : "finished" },
+        }),
       });
-    } else
-      add("group", title ? `Background task · ${line(title)}` : "Background task", undefined, {
+    } else if (broken && UUID.test(broken))
+      add("status", line(title ?? ""), body || undefined, {
         collapsed: true,
+        tail: true,
+        failed: true,
+        job: { id: broken.toLowerCase(), state: "failed" },
       });
+    else
+      add(
+        "group",
+        title ? `Background task · ${line(title)}` : "Background task",
+        body || undefined,
+        {
+          collapsed: true,
+        },
+      );
   } else add("unsupported", UNKNOWN);
   return done();
 }
@@ -705,6 +785,7 @@ export function assembleAntigravity(parsed: readonly ParsedStep[]): Conversation
       }),
     );
     if (step.result) entries.push(step.result);
+    if (step.after) entries.push(...step.after);
   }
   return entries;
 }

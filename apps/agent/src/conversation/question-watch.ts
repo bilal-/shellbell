@@ -353,7 +353,10 @@ export class QuestionWatch {
         if (s.active) this.locate(sessionId, s);
       });
     } catch {
+      // Gone since it was found, such as moved while the agent worked: find it again now, a
+      // bounded number of times, as a lookup may name the same missing file again.
       s.stale = true;
+      if (s.active && ++s.tries < LOCATE_TRIES) this.locate(sessionId, s);
       return;
     }
     this.read(sessionId, s);

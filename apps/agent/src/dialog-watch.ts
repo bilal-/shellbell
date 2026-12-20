@@ -42,6 +42,8 @@ interface Watched {
   asked: string | null;
   /** The transcript grew while no dialog was shown since `asked` was shown: a new turn. */
   turned: boolean;
+  /** The transcript closed `askedCall` since `asked` was shown: that question was answered. */
+  answered: boolean;
   reading: boolean;
   again: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -101,6 +103,7 @@ export class DialogWatch {
       // A question the terminal itself reports rang too: a later dialog in a new turn is another.
       s.asked = event.state === "blocked" ? "" : null;
       s.turned = false;
+      s.answered = false;
       this.o.deliver(event);
       return;
     }
@@ -148,6 +151,7 @@ export class DialogWatch {
   onTranscriptQuestion(sessionId: string, call: string | null): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s) return;
+    if (s.askedCall !== null && call !== s.askedCall) s.answered = true;
     s.call = call;
     s.armedUntil = call === null ? 0 : this.now() + this.armMs;
     // The call behind a dialog already shown, read only now: that dialog's own.
@@ -168,21 +172,25 @@ export class DialogWatch {
   }
 
   /**
-   * `event` as waiting on the dialog now shown. A different question than the last one, asked
-   * after the transcript showed a new turn, is marked to ring again: Herdr may never have
-   * reported that turn as work. Moving between a dialog's tabs adds nothing to the transcript.
+   * Whether the dialog now shown is a new question to ring again: Herdr may never have reported
+   * its turn as work. While the transcript names the open question call, only a new call is a
+   * new question, even with the same words, such as a second plan: tabs and glitches of one
+   * AskUserQuestion stay one. Otherwise the last call having been answered, or any transcript
+   * growth with no dialog shown in between and a different question, marks a new one.
    */
+  private renews(s: Watched): boolean {
+    if (s.asked === null) return false;
+    if (s.call !== null && s.askedCall !== null) return s.call !== s.askedCall;
+    return s.answered || (s.asked !== s.dialog && s.turned);
+  }
+
+  /** `event` as waiting on the dialog now shown, which becomes the question last asked. */
   private blocked(s: Watched, event: AgentStateEvent): AgentStateEvent {
-    // While the transcript names the open question call, only a new call is a new question: tabs
-    // and glitches of one AskUserQuestion stay one. Otherwise any transcript growth with no
-    // dialog shown in between marks a new turn.
-    const renew =
-      s.asked !== null &&
-      s.asked !== s.dialog &&
-      (s.call !== null && s.askedCall !== null ? s.call !== s.askedCall : s.turned);
+    const renew = this.renews(s);
     s.asked = s.dialog;
     s.askedCall = s.call;
     s.turned = false;
+    s.answered = false;
     return { ...event, state: "blocked", ...(renew && { renew: true as const }) };
   }
 
@@ -208,6 +216,7 @@ export class DialogWatch {
         askedCall: null,
         asked: null,
         turned: false,
+        answered: false,
         reading: false,
         again: false,
         timer: null,
@@ -255,11 +264,18 @@ export class DialogWatch {
           at: this.now(),
         });
         if (was === null && question !== null) this.o.deliver(this.blocked(s, event(state)));
-        else if (was !== null && question !== null && question !== was) {
-          // One dialog replaced by another between two reads: a new question rings.
-          const next = this.blocked(s, event(state));
-          if (next.renew) this.o.deliver(next);
-        } else if (was !== null && question === null) this.o.deliver(event(state));
+        else if (
+          was !== null &&
+          question !== null &&
+          (question !== was ||
+            (s.asked !== question && s.call !== null && s.call !== s.askedCall)) &&
+          this.renews(s)
+        )
+          // One dialog replaced by another between two reads, or one not yet rung whose call the
+          // transcript showed only now: a new question rings. Until then the question last rung
+          // stays the one asked, so a call read later still tells this one apart from it.
+          this.o.deliver(this.blocked(s, event(state)));
+        else if (was !== null && question === null) this.o.deliver(event(state));
       }
       if (s.again) this.schedule(sessionId, s);
     });

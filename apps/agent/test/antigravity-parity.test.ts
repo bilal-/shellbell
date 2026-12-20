@@ -3,6 +3,7 @@ import {
   ANTIGRAVITY_STEP,
   type AntigravityStep,
   antigravityEntries,
+  parseAntigravityStep,
 } from "../src/conversation/antigravity.js";
 import { antigravityToolPayload, protobuf } from "./fakes/antigravity-db.js";
 
@@ -716,5 +717,257 @@ describe("Antigravity subagents and schedules", () => {
     ]);
     expect(entries[0]?.text).toBe("Schedule · cron (hourly)");
     expect(entries.some((entry) => entry.jobState === "started")).toBe(false);
+  });
+});
+
+describe("Antigravity subagents and tasks that end without a reply", () => {
+  const parent = "55555555-5555-4555-8555-555555555555";
+  const first = "66666666-6666-4666-8666-666666666666";
+  const second = "77777777-7777-4777-8777-777777777777";
+  const subagent = (idx: number, child: string) =>
+    tool(idx, {
+      name: "invoke_subagent",
+      args: { Role: "checker", Prompt: "Check it" },
+      output: `Created the following subagent:\n{\n  "conversationId": "${child}"\n}`,
+    });
+  const manage = (idx: number, action: string, status = 3, ids = [first, second]) =>
+    tool(
+      idx,
+      {
+        name: "manage_subagents",
+        args: { Action: action },
+        output: action === "list" ? "You have 2 active subagent(s)" : "Successfully killed",
+        subagents: ids.map((id, n) => [id, `Checker ${n + 1}`] as const),
+      },
+      status,
+    );
+  const jobs = (steps: AntigravityStep[]) =>
+    Object.fromEntries(
+      antigravityEntries(steps)
+        .filter((entry) => entry.job)
+        .map((entry) => [entry.job, entry.jobState]),
+    );
+
+  it("stops every subagent that killing them names, as no reply ever comes", () => {
+    const entries = antigravityEntries([
+      subagent(1, first),
+      subagent(2, second),
+      manage(3, "kill_all"),
+    ]);
+    expect(entries.find((entry) => entry.id === "agy:3:0")?.text).toBe(
+      "Manage subagents · kill_all",
+    );
+    expect(jobs([subagent(1, first), subagent(2, second), manage(3, "kill_all")])).toEqual({
+      [first]: "stopped",
+      [second]: "stopped",
+    });
+    expect(jobs([subagent(1, first), manage(3, "kill", 3, [first])])).toEqual({
+      [first]: "stopped",
+    });
+  });
+
+  it("leaves subagents running when they are only listed, or killing them failed", () => {
+    for (const steps of [
+      [subagent(1, first), subagent(2, second), manage(3, "list")],
+      [subagent(1, first), subagent(2, second), manage(3, "kill_all", 7)],
+      [subagent(1, first), subagent(2, second), manage(3, "kill_all", 2)],
+    ])
+      expect(jobs(steps)).toEqual({ [first]: "started", [second]: "started" });
+  });
+
+  /** A task notice (step 101): its title, body, task and how it ended (114.4.5). */
+  const notice = (
+    idx: number,
+    options: {
+      title?: string;
+      body?: string;
+      task?: string;
+      kind?: string;
+      ended?: number;
+      child?: string;
+    },
+  ) =>
+    step(
+      idx,
+      ANTIGRAVITY_STEP.notice,
+      protobuf([
+        [
+          114,
+          [
+            [
+              2,
+              [
+                ...(options.title !== undefined ? [[1, options.title] as const] : []),
+                ...(options.body !== undefined ? [[10, [[1, options.body]]] as const] : []),
+              ],
+            ],
+            ...(options.kind !== undefined ? [[3, options.kind] as const] : []),
+            [
+              4,
+              [
+                ...(options.task !== undefined ? [[3, options.task] as const] : []),
+                ...(options.ended !== undefined ? [[5, options.ended] as const] : []),
+                ...(options.child !== undefined ? [[12, [[4, options.child]]] as const] : []),
+              ],
+            ],
+          ],
+        ],
+      ]),
+    );
+  const cron = `${parent}/task-4`;
+  const schedule = (status: number) =>
+    tool(
+      2,
+      { name: "schedule", args: { Prompt: "say hi" }, task: cron, taskLabel: "cron (hourly)" },
+      status,
+    );
+
+  it("keeps a schedule running through each of its triggers, with what it asked", () => {
+    const tick = notice(5, {
+      title: "cron (hourly): Cron trigger #2",
+      body: "> say hi",
+      task: cron,
+      kind: "task_notification",
+      ended: 3,
+    });
+    const entries = antigravityEntries([schedule(2), tick]);
+    expect(entries.at(-1)).toMatchObject({
+      kind: "status",
+      text: "cron (hourly): Cron trigger #2",
+      detail: "> say hi",
+    });
+    expect(entries.at(-1)?.job).toBeUndefined();
+    expect(jobs([schedule(2), tick])).toEqual({ [cron]: "started" });
+    // Its end still ends it.
+    const completed = notice(9, {
+      title: "cron (hourly): Cron schedule completed",
+      task: cron,
+      kind: "task_notification",
+      ended: 3,
+    });
+    expect(jobs([schedule(2), tick, completed])).toEqual({ [cron]: "finished" });
+  });
+
+  it("marks a background task the agent cancelled as stopped, not finished", () => {
+    const task = `${parent}/task-9`;
+    const cancelled = notice(5, {
+      title: "Search the repos was canceled",
+      body: "Tool execution was canceled",
+      task,
+      kind: "task_notification",
+      ended: 1,
+    });
+    expect(antigravityEntries([cancelled])[0]).toMatchObject({
+      text: "Search the repos was canceled",
+      detail: "Tool execution was canceled",
+      job: task,
+      jobState: "stopped",
+    });
+  });
+
+  it("ends a subagent that failed, from the notice the system sends for it", () => {
+    const failed = notice(5, {
+      title: "Error Checker 1 (checker)",
+      body: "The subagent Checker 1 (checker) stopped with an error.",
+      task: "system",
+      child: first,
+    });
+    expect(antigravityEntries([subagent(1, first), failed]).at(-1)).toMatchObject({
+      kind: "status",
+      text: "Error Checker 1 (checker)",
+      detail: "The subagent Checker 1 (checker) stopped with an error.",
+      failed: true,
+      job: first,
+      jobState: "failed",
+    });
+    // Any other system notice keeps what it says, and ends nothing.
+    const other = notice(6, {
+      title: "System Message",
+      body: "[Notice] Something",
+      task: "system",
+      child: first,
+    });
+    const entries = antigravityEntries([subagent(1, first), other]);
+    expect(entries.at(-1)).toMatchObject({
+      text: "Background task · System Message",
+      detail: "[Notice] Something",
+    });
+    expect(jobs([subagent(1, first), other])).toEqual({ [first]: "started" });
+  });
+
+  it("never shows a blank notice title", () => {
+    for (const kind of ["task_notification", undefined]) {
+      const [entry] = antigravityEntries([
+        notice(5, { title: " \n ", task: `${parent}/task-1`, ...(kind && { kind }) }),
+      ]);
+      expect(entry?.text.trim()).toBeTruthy();
+      expect(entry?.text).not.toMatch(/·\s*$/);
+    }
+  });
+});
+
+describe("Antigravity limits", () => {
+  it("shows an edit of very many lines without overflowing the stack", () => {
+    const before = "a\n".repeat(150_000);
+    const after = "b\n".repeat(150_000);
+    const entries = antigravityEntries([
+      tool(0, {
+        name: "edit_file",
+        args: { Path: "/repo/big.txt", Cwd: "/repo", Target: before, Replacement: after },
+      }),
+    ]);
+    expect(entries[0]?.text).toBe("Edit file · big.txt · +150000 −150000");
+    expect(entries[0]?.truncated).toBe(true);
+  });
+
+  it("reads a list of edits beside an empty single-edit argument", () => {
+    const entries = antigravityEntries([
+      tool(0, {
+        name: "edit_file",
+        args: {
+          Path: "/repo/a.ts",
+          Cwd: "/repo",
+          Target: null,
+          Edits: [{ Target: "x", Replacement: "y" }],
+        },
+      }),
+    ]);
+    expect(entries[0]?.text).toBe("Edit file · a.ts · +1 −1");
+  });
+
+  it("keeps only the shown part of a large call's details between reads", () => {
+    const parsed = parseAntigravityStep(
+      tool(0, {
+        name: "write_file",
+        args: { Path: "/repo/big.txt", Content: "x\n".repeat(100_000) },
+      }),
+    );
+    expect(parsed.kind).toBe("tool");
+    if (parsed.kind !== "tool") return;
+    expect(Buffer.byteLength(parsed.view.detail ?? "")).toBeLessThanOrEqual(8 * 1024);
+    expect(parsed.view.truncated).toBe(true);
+  });
+
+  it("reads a negative exit code from a command's output when the step has no number for it", () => {
+    const entries = rows([
+      tool(0, {
+        name: "run_command",
+        args: { CommandLine: "sleep 99" },
+        output: "Command exited with code -1.\n\nCommand output:\n",
+      }),
+    ]);
+    expect(entries[1]).toMatchObject({ text: "Exited with code -1", failed: true });
+  });
+
+  it("names the model the owner switched to, as Antigravity words the change", () => {
+    const change = (text: string) =>
+      step(0, ANTIGRAVITY_STEP.context, protobuf([[103, [[1, text]]]]));
+    expect(
+      rows([
+        change(
+          "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 9.1 Flash (High). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>",
+        ),
+      ]),
+    ).toEqual([{ kind: "status", text: "Model changed to Gemini 9.1 Flash (High)" }]);
   });
 });

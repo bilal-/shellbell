@@ -133,6 +133,8 @@ export function antigravityToolPayload(options: {
   taskLabel?: string;
   /** When the step was made, in Unix seconds, at 5.1.1. */
   created?: number;
+  /** Subagents a `manage_subagents` result names, each its conversation and role, at 140.2.3.10.4. */
+  subagents?: readonly (readonly [string, string])[];
 }): Uint8Array {
   const args = options.args ?? {};
   const list =
@@ -161,6 +163,25 @@ export function antigravityToolPayload(options: {
               ],
             ],
           ],
+        ],
+      ],
+    ]);
+  if (options.subagents)
+    result.push([
+      3,
+      [
+        [
+          10,
+          options.subagents.map(
+            ([id, role]) =>
+              [
+                4,
+                [
+                  [1, id],
+                  [2, role],
+                ],
+              ] as [number, ProtobufValue],
+          ),
         ],
       ],
     ]);
