@@ -414,6 +414,7 @@ describe("Antigravity reader", () => {
     }
   });
 
+  // Writes more than the 16 MiB budget into SQLite: slow when the whole suite runs at once.
   it("never fetches a row that grew past the budget after its size was read", async () => {
     const f = setup();
     const writer = new DatabaseSync(f.path);
@@ -454,7 +455,7 @@ describe("Antigravity reader", () => {
       writer.close();
       f.reader.close();
     }
-  });
+  }, 30_000);
 
   it("stays idle without proving anything, and wakes on a commit that changes only the -wal file", async () => {
     const f = setup();
