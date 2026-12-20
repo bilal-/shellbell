@@ -261,6 +261,29 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     expect(h.rings).toHaveLength(2);
   });
 
+  it("rings a dialog in a new turn after a question the terminal reported blocked itself", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("blocked");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    // The same dialog still up after a blocked -> done flap is not another question.
+    h.show(MULTI);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    h.show(COMPOSER);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, true);
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(2);
+  });
+
   it("finds a question drawn before its transcript call was read", async () => {
     const h = harness(COMPOSER);
     h.state("working");

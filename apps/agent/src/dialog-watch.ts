@@ -26,7 +26,10 @@ interface Watched {
   watchUntil: number;
   /** The agent's transcript shows a question it waits on: screen changes are read until answered. */
   armed: boolean;
-  /** The question last shown as waiting, kept after it goes until the agent works again. */
+  /**
+   * The question last shown as waiting, kept after it goes until the agent works again; `""` for
+   * one the terminal reported blocked itself.
+   */
   asked: string | null;
   /** The transcript grew while no dialog was shown since `asked` was shown: a new turn. */
   turned: boolean;
@@ -81,7 +84,8 @@ export class DialogWatch {
       s.dialog = null;
       s.watchUntil = 0;
       s.armed = false;
-      s.asked = null;
+      // A question the terminal itself reports rang too: a later dialog in a new turn is another.
+      s.asked = event.state === "blocked" ? "" : null;
       s.turned = false;
       this.o.deliver(event);
       return;
