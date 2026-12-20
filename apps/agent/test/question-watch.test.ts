@@ -121,7 +121,7 @@ describe("QuestionWatch", () => {
   let enabled: boolean;
   let references: number;
   const activity: number[] = [];
-  const questions: boolean[] = [];
+  const questions: (string | null)[] = [];
   const reference: ConversationReference = {
     agent: "claude",
     kind: "id",
@@ -152,7 +152,7 @@ describe("QuestionWatch", () => {
         }),
       },
       activity: () => activity.push(Date.now()),
-      question: (_id, open) => questions.push(open),
+      question: (_id, call) => questions.push(call),
       gapMs: 20,
     });
   });
@@ -173,21 +173,21 @@ describe("QuestionWatch", () => {
     appendFileSync(file, userText("second prompt"));
     await vi.waitFor(() => expect(activity.length).toBeGreaterThan(0));
     appendFileSync(file, ask("toolu_1"));
-    await vi.waitFor(() => expect(questions).toEqual([true]));
+    await vi.waitFor(() => expect(questions).toEqual(["toolu_1"]));
     appendFileSync(file, result("toolu_1", "User declined"));
-    await vi.waitFor(() => expect(questions).toEqual([true, false]));
+    await vi.waitFor(() => expect(questions).toEqual(["toolu_1", null]));
   });
 
   it("finds a question already open when the agent stops, and locates the transcript once", async () => {
     appendFileSync(file, ask("toolu_1"));
     state("done");
-    await vi.waitFor(() => expect(questions).toEqual([true]));
+    await vi.waitFor(() => expect(questions).toEqual(["toolu_1"]));
     const proofs = references;
     // Working closes the watch and its question; stopping again reuses the found file.
     state("working");
-    expect(questions).toEqual([true, false]);
+    expect(questions).toEqual(["toolu_1", null]);
     state("done");
-    await vi.waitFor(() => expect(questions).toEqual([true, false, true]));
+    await vi.waitFor(() => expect(questions).toEqual(["toolu_1", null, "toolu_1"]));
     expect(references).toBe(proofs);
   });
 
@@ -206,10 +206,10 @@ describe("QuestionWatch", () => {
     state("done");
     await vi.waitFor(() => expect(references).toBeGreaterThan(0));
     appendFileSync(file, ask("toolu_1"));
-    await vi.waitFor(() => expect(questions).toEqual([true]));
+    await vi.waitFor(() => expect(questions).toEqual(["toolu_1"]));
     enabled = false;
     watch.onEnabledChanged();
-    expect(questions).toEqual([true, false]);
+    expect(questions).toEqual(["toolu_1", null]);
     appendFileSync(file, userText("more"));
     await new Promise((r) => setTimeout(r, 150));
     expect(activity).toEqual([]);

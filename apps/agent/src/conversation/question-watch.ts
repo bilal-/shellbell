@@ -107,8 +107,8 @@ export interface QuestionWatchOptions {
   locator: Pick<TranscriptLocator, "locate">;
   /** The transcript grew. */
   activity(sessionId: string): void;
-  /** Whether the newest turn waits on a question tool call; said again for each new call. */
-  question(sessionId: string, open: boolean): void;
+  /** The question tool call the newest turn waits on, or null; said again for each new call. */
+  question(sessionId: string, call: string | null): void;
   tailBytes?: number;
   gapMs?: number;
 }
@@ -262,7 +262,7 @@ export class QuestionWatch {
     s.size = -1;
     if (s.open !== null) {
       s.open = null;
-      this.o.question(sessionId, false);
+      this.o.question(sessionId, null);
     }
   }
 
@@ -297,6 +297,8 @@ export class QuestionWatch {
         } else if (found) {
           s.stale = false;
           if (found.path !== s.path || !s.watcher) {
+            // A read of the old file still in flight must not count.
+            s.epoch++;
             this.detach(sessionId, s);
             s.path = found.path;
             s.kind = found.kind;
@@ -346,8 +348,9 @@ export class QuestionWatch {
       s.watcher.on("error", () => {
         s.watcher?.close();
         s.watcher = null;
-        // Renamed or removed: find it again the next time the agent stops.
+        // Renamed or removed: find it again now.
         s.stale = true;
+        if (s.active) this.locate(sessionId, s);
       });
     } catch {
       s.stale = true;
@@ -385,7 +388,7 @@ export class QuestionWatch {
         const open = openQuestion(read.text, s.kind, read.whole);
         if (open !== s.open) {
           s.open = open;
-          this.o.question(sessionId, open !== null);
+          this.o.question(sessionId, open);
         }
       }
       if (s.again) this.schedule(sessionId, s);

@@ -11,6 +11,8 @@ export interface DialogWatchOptions {
   now?: () => number;
   /** How long after an agent stops that its screen changes are read. */
   watchMs?: number;
+  /** How long an open question call in the transcript keeps screen changes read. */
+  armMs?: number;
   /** The least time between two reads of one session's screen. */
   gapMs?: number;
 }
@@ -24,8 +26,15 @@ interface Watched {
   dialog: string | null;
   /** Until when screen changes are read after the agent stopped. */
   watchUntil: number;
-  /** The agent's transcript shows a question it waits on: screen changes are read until answered. */
-  armed: boolean;
+  /**
+   * Until when screen changes are read because the transcript shows a question call still
+   * waiting; 0 when none. Bounded, as a killed agent may never write the answer.
+   */
+  armedUntil: number;
+  /** The id of the question call the transcript shows open, or null. */
+  call: string | null;
+  /** The open call when `asked` was shown, so a new call is a new question even on one screen. */
+  askedCall: string | null;
   /**
    * The question last shown as waiting, kept after it goes until the agent works again; `""` for
    * one the terminal reported blocked itself.
@@ -40,6 +49,7 @@ interface Watched {
 }
 
 const WATCH_MS = 10_000;
+const ARM_MS = 15 * 60_000;
 const GAP_MS = 500;
 
 /**
@@ -59,12 +69,14 @@ export class DialogWatch {
   private readonly sessions = new Map<string, Watched>();
   private readonly now: () => number;
   private readonly watchMs: number;
+  private readonly armMs: number;
   private readonly gapMs: number;
   private stopped = false;
 
   constructor(private readonly o: DialogWatchOptions) {
     this.now = o.now ?? (() => Date.now());
     this.watchMs = o.watchMs ?? WATCH_MS;
+    this.armMs = o.armMs ?? ARM_MS;
     this.gapMs = o.gapMs ?? GAP_MS;
   }
 
@@ -83,7 +95,9 @@ export class DialogWatch {
     if (event.state !== "idle" && event.state !== "done") {
       s.dialog = null;
       s.watchUntil = 0;
-      s.armed = false;
+      s.armedUntil = 0;
+      s.call = null;
+      s.askedCall = null;
       // A question the terminal itself reports rang too: a later dialog in a new turn is another.
       s.asked = event.state === "blocked" ? "" : null;
       s.turned = false;
@@ -108,7 +122,8 @@ export class DialogWatch {
   onScreenChanged(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
-    if (s.dialog === null && !s.armed && this.now() >= s.watchUntil) return;
+    const now = this.now();
+    if (s.dialog === null && now >= s.armedUntil && now >= s.watchUntil) return;
     this.read(sessionId, s);
   }
 
@@ -119,8 +134,10 @@ export class DialogWatch {
   onTranscriptActivity(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
+    // A dialog drawn before the growth was seen redraws no more: read once now too.
     s.watchUntil = Math.max(s.watchUntil, this.now() + this.watchMs);
     if (s.dialog === null && s.asked !== null) s.turned = true;
+    this.read(sessionId, s);
   }
 
   /**
@@ -128,11 +145,14 @@ export class DialogWatch {
    * it does, screen changes are read whenever the terminal reports the agent stopped; arming
    * reads once now too, as the dialog may have been drawn before the transcript was read.
    */
-  onTranscriptQuestion(sessionId: string, open: boolean): void {
+  onTranscriptQuestion(sessionId: string, call: string | null): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s) return;
-    s.armed = open;
-    if (open && (s.backend === "idle" || s.backend === "done")) this.read(sessionId, s);
+    s.call = call;
+    s.armedUntil = call === null ? 0 : this.now() + this.armMs;
+    // The call behind a dialog already shown, read only now: that dialog's own.
+    if (call !== null && s.dialog !== null && s.askedCall === null) s.askedCall = call;
+    if (call !== null && (s.backend === "idle" || s.backend === "done")) this.read(sessionId, s);
   }
 
   forget(sessionId: string): void {
@@ -153,8 +173,15 @@ export class DialogWatch {
    * reported that turn as work. Moving between a dialog's tabs adds nothing to the transcript.
    */
   private blocked(s: Watched, event: AgentStateEvent): AgentStateEvent {
-    const renew = s.turned && s.asked !== null && s.asked !== s.dialog;
+    // While the transcript names the open question call, only a new call is a new question: tabs
+    // and glitches of one AskUserQuestion stay one. Otherwise any transcript growth with no
+    // dialog shown in between marks a new turn.
+    const renew =
+      s.asked !== null &&
+      s.asked !== s.dialog &&
+      (s.call !== null && s.askedCall !== null ? s.call !== s.askedCall : s.turned);
     s.asked = s.dialog;
+    s.askedCall = s.call;
     s.turned = false;
     return { ...event, state: "blocked", ...(renew && { renew: true as const }) };
   }
@@ -176,7 +203,9 @@ export class DialogWatch {
         seq: 0,
         dialog: null,
         watchUntil: 0,
-        armed: false,
+        armedUntil: 0,
+        call: null,
+        askedCall: null,
         asked: null,
         turned: false,
         reading: false,
@@ -226,7 +255,11 @@ export class DialogWatch {
           at: this.now(),
         });
         if (was === null && question !== null) this.o.deliver(this.blocked(s, event(state)));
-        else if (was !== null && question === null) this.o.deliver(event(state));
+        else if (was !== null && question !== null && question !== was) {
+          // One dialog replaced by another between two reads: a new question rings.
+          const next = this.blocked(s, event(state));
+          if (next.renew) this.o.deliver(next);
+        } else if (was !== null && question === null) this.o.deliver(event(state));
       }
       if (s.again) this.schedule(sessionId, s);
     });

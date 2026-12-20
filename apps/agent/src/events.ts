@@ -161,7 +161,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
         // analogue of `command-end` (with a duration, but never an exit code).
         const x = this.get(e.sessionId);
         const prev = x.agentState;
-        if (prev === e.state) return;
+        // A new question can replace one still shown: still blocked, but it rings.
+        if (prev === e.state && !e.renew) return;
         x.agentState = e.state;
         if (e.state === "working") {
           x.blockedNotified = false;

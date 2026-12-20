@@ -225,7 +225,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     h.show(COMPOSER);
     h.redraw();
     h.watch.onTranscriptActivity(SESSION);
-    h.watch.onTranscriptQuestion(SESSION, false);
+    h.watch.onTranscriptQuestion(SESSION, null);
     h.state("done");
     await vi.advanceTimersByTimeAsync(600);
     expect(h.engine.stateOf(SESSION)).toBe("finished");
@@ -242,7 +242,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
 
     // Its AskUserQuestion call lands in the transcript, then the dialog is drawn.
     h.watch.onTranscriptActivity(SESSION);
-    h.watch.onTranscriptQuestion(SESSION, true);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_B");
     await vi.advanceTimersByTimeAsync(600);
     expect(h.rings).toHaveLength(1);
     h.show(MULTI_B);
@@ -277,7 +277,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     h.redraw();
     await vi.advanceTimersByTimeAsync(600);
     h.watch.onTranscriptActivity(SESSION);
-    h.watch.onTranscriptQuestion(SESSION, true);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
     h.show(MULTI_B);
     h.redraw();
     await vi.advanceTimersByTimeAsync(600);
@@ -293,7 +293,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     h.redraw();
     await vi.advanceTimersByTimeAsync(600);
     expect(h.engine.stateOf(SESSION)).toBe("finished");
-    h.watch.onTranscriptQuestion(SESSION, true);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
     await vi.advanceTimersByTimeAsync(600);
     expect(h.engine.stateOf(SESSION)).toBe("blocked");
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
@@ -304,7 +304,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     h.state("working");
     h.state("done");
     await vi.advanceTimersByTimeAsync(0);
-    h.watch.onTranscriptQuestion(SESSION, true);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
     for (const screen of [COMPOSER, MULTI, COMPOSER, MULTI_B]) {
       h.show(screen);
       h.redraw();
@@ -312,6 +312,68 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     }
     expect(h.engine.stateOf(SESSION)).toBe("blocked");
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+  });
+
+  it("rings question B drawn straight over question A, once it is a new call", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_A");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_B");
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.rings).toHaveLength(2);
+  });
+
+  it("keeps one call's tabs one question, even with transcript growth while a tab reads as none", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(600);
+    h.show(COMPOSER);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    // A background task writes to the transcript meanwhile.
+    h.watch.onTranscriptActivity(SESSION);
+    await vi.advanceTimersByTimeAsync(600);
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.rings).toHaveLength(1);
+  });
+
+  it("reads once on transcript growth, for a dialog drawn while nothing was read", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.show(MULTI);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    h.watch.onTranscriptActivity(SESSION);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+  });
+
+  it("stops reading for a question call left open, after the arming limit", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    const reads = h.reads();
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.reads()).toBe(reads);
   });
 
   it("rings a new question again after the agent works, as before", async () => {
@@ -332,7 +394,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     h.state("done");
     await vi.advanceTimersByTimeAsync(30_000);
     const start = h.reads();
-    h.watch.onTranscriptQuestion(SESSION, true);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
     await vi.advanceTimersByTimeAsync(600);
     expect(h.reads()).toBe(start + 1);
     // A quiet screen is not read at all, however long the question stays open.
@@ -345,7 +407,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     }
     expect(h.reads() - start - 1).toBeLessThanOrEqual(3);
     const answered = h.reads();
-    h.watch.onTranscriptQuestion(SESSION, false);
+    h.watch.onTranscriptQuestion(SESSION, null);
     await vi.advanceTimersByTimeAsync(600);
     h.redraw();
     await vi.advanceTimersByTimeAsync(600);
@@ -356,7 +418,7 @@ describe("a question asked in a turn the terminal reports as done throughout", (
   it("does not arm while the agent works or is reported blocked", async () => {
     const h = harness(MULTI);
     h.state("working");
-    h.watch.onTranscriptQuestion(SESSION, true);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
     h.watch.onTranscriptActivity(SESSION);
     h.redraw();
     await vi.advanceTimersByTimeAsync(600);
@@ -378,7 +440,7 @@ describe("an open question in the transcript with no dialog on screen", () => {
       h.state("done");
       await vi.advanceTimersByTimeAsync(30_000);
       h.watch.onTranscriptActivity(SESSION);
-      h.watch.onTranscriptQuestion(SESSION, true);
+      h.watch.onTranscriptQuestion(SESSION, "toolu_1");
       for (let i = 0; i < 5; i++) {
         h.redraw();
         await vi.advanceTimersByTimeAsync(600);
