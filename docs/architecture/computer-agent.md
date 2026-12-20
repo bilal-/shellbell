@@ -378,7 +378,10 @@ metadata query: a step's payload is fetched and decoded again only when its stat
 size or last bytes changed, within the newest 2,000 steps and 16 MiB. Outside Herdr,
 Antigravity is bound by the presence lock it holds, so an idle `agy` that has
 released it shows Terminal until it takes the lock again.
-There are no older pages; a longer conversation shows that earlier steps aren't loaded.
+Older pages are read by step index, before the anchor row's step and position, at most
+128 steps and 2 MiB of payload each, so scrolling up reaches the first message however
+long the conversation is; a tool run whose announcing reply is on the next page shows
+as a plain tool.
 `pnpm --filter shellbell conversation:fixture:agy` makes an anonymised fixture.
 
 Herdr reports which conversation a pane runs. tmux and iTerm2 don't, so for them the
