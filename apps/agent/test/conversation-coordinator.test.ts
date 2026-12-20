@@ -129,7 +129,7 @@ describe("shared Conversation coordinator", () => {
     }
   });
 
-  it("gives each reader its session's agent state as the terminal last reported it", async () => {
+  it("gives each reader its session's agent state, and when it last turned idle or busy", async () => {
     const f = fixture();
     const a = f.route("a");
     const b = f.route("b");
@@ -137,23 +137,28 @@ describe("shared Conversation coordinator", () => {
       a.subscribe();
       b.subscribe();
       await vi.advanceTimersByTimeAsync(600);
-      const idle = (name: "a" | "b") => f.readers[name === "a" ? 0 : 1]!.options.agentIdle!();
+      const state = (name: "a" | "b") => f.readers[name === "a" ? 0 : 1]!.options.agentState!();
       // Nothing reported, as from tmux or iTerm2: unknown, which never hides anything.
-      expect(idle("a")).toBeUndefined();
+      expect(state("a")).toBeUndefined();
       const at = Date.now();
       f.event({ type: "agent-state", sessionId: "herdr:a", state: "working", at });
-      expect(idle("a")).toBe(false);
+      expect(state("a")).toEqual({ idle: false, since: at });
+      await vi.advanceTimersByTimeAsync(100);
       f.event({ type: "agent-state", sessionId: "herdr:a", state: "idle", at });
-      expect(idle("a")).toBe(true);
-      expect(idle("b")).toBeUndefined();
+      expect(state("a")).toEqual({ idle: true, since: at + 100 });
+      // Done is idle too, and no new turn: the time it turned idle stays.
+      await vi.advanceTimersByTimeAsync(100);
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "done", at });
+      expect(state("a")).toEqual({ idle: true, since: at + 100 });
+      expect(state("b")).toBeUndefined();
       f.event({ type: "agent-state", sessionId: "herdr:b", state: "done", at });
-      expect(idle("b")).toBe(true);
+      expect(state("b")?.idle).toBe(true);
       f.event({ type: "agent-state", sessionId: "herdr:a", state: "blocked", at });
-      expect(idle("a")).toBe(false);
+      expect(state("a")).toEqual({ idle: false, since: at + 200 });
       f.event({ type: "agent-state", sessionId: "herdr:a", state: "unknown", at });
-      expect(idle("a")).toBeUndefined();
+      expect(state("a")).toBeUndefined();
       f.event({ type: "session-removed", sessionId: "herdr:b" });
-      expect(idle("b")).toBeUndefined();
+      expect(state("b")).toBeUndefined();
     } finally {
       f.coordinator.close();
     }

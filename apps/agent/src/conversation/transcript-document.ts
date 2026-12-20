@@ -281,6 +281,10 @@ export class TranscriptDocument {
     this.latest = null;
     this.revision++;
   }
+  /** Where the newest model request read in this window starts, or -1. */
+  get requestedAt(): number {
+    return this.requested;
+  }
   /** The idle state last told and still standing; see `agentIdle`. */
   get agentIsIdle(): boolean {
     return this.idle;
@@ -704,8 +708,18 @@ export class TranscriptDocument {
       return this.finish("unbound", [], history);
     const dropped = this.superseded(main);
     const before = !anchor && leaf ? this.cancelled(leaf, main) : null;
+    // The dropped prompt and what hangs from it stay branch evidence, though not shown: the
+    // phone may have it as its newest row, and losing it there would read as a rewind.
+    const hidden: NodeRecord[] = [];
     if (before) {
       dropped.add(leaf!);
+      const tip = this.trailingNotice(leaf!, main);
+      for (let cursor: NodeRecord | undefined = tip; cursor && cursor !== before; ) {
+        if (hidden.includes(cursor)) break;
+        hidden.push(cursor);
+        dropped.add(cursor);
+        cursor = this.parentRecord(cursor.node, main);
+      }
       leaf = before;
     }
     if (anchor) leaf = anchor.nodeId ? (main.get(anchor.nodeId) ?? null) : null;
@@ -834,14 +848,17 @@ export class TranscriptDocument {
         nodes: Object.freeze(
           chain.map((record) => Object.freeze({ id: record.node.id, start: record.start })),
         ),
-        parallel: Object.freeze(
-          [...selected]
+        parallel: Object.freeze([
+          ...[...selected]
             .filter((id) => !onChain.has(id))
             .flatMap((id) => {
               const record = main.get(id);
               return record ? [Object.freeze({ id, start: record.start })] : [];
             }),
-        ),
+          ...hidden
+            .filter((record) => !selected.has(record.node.id))
+            .map((record) => Object.freeze({ id: record.node.id, start: record.start })),
+        ]),
       },
       groupEnds,
     );

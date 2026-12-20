@@ -32,11 +32,17 @@ export const TRANSCRIPT_WINDOW_BYTES = 256 * 1024;
 export { TRANSCRIPT_REACH_BYTES } from "./transcript-history.js";
 export const TRANSCRIPT_FOLLOW_MS = 10_000;
 /**
- * How long the agent's own state must stay idle, with nothing new in the transcript, before a
- * prompt Claude Code dropped on Esc is hidden. A terminal's state can lag a moment behind the
- * transcript, so one idle reading alone never hides a prompt just sent.
+ * How long the agent's own state must stay idle, after it turned idle since its newest model
+ * request was read, before a prompt Claude Code dropped on Esc is hidden.
  */
 export const AGENT_IDLE_SETTLE_MS = 2000;
+/** The agent's own state, as its terminal last reported it, such as Herdr's. */
+export interface AgentActivity {
+  /** Idle, or else working or waiting for an answer. */
+  readonly idle: boolean;
+  /** When it last turned idle or busy, by the follower's `now`. */
+  readonly since: number;
+}
 /**
  * How far behind a follower may fall before it skips to the newest window. Reading through
  * a large burst, such as one big tool output, keeps the conversation continuous on the phone.
@@ -100,11 +106,8 @@ interface Admission {
   release(): void;
 }
 export interface TranscriptFollowOptions extends TranscriptFileOptions {
-  /**
-   * The agent's own state from its terminal, such as Herdr's: true idle, false working or
-   * waiting, undefined unknown. Unknown never hides anything.
-   */
-  agentIdle?: () => boolean | undefined;
+  /** The agent's own state from its terminal; undefined when unknown, which hides nothing. */
+  agentState?: () => AgentActivity | undefined;
   now?: () => number;
 }
 export interface TranscriptFollowersOptions {
@@ -198,10 +201,11 @@ class Follower implements TranscriptFollower {
   private watcher: FSWatcher | null = null;
   private antigravityReference: Readonly<ConversationReference> | undefined;
   private changeListener: (() => void) | null = null;
-  private readonly agentIdleSource: (() => boolean | undefined) | undefined;
+  private readonly agentState: (() => AgentActivity | undefined) | undefined;
   private readonly now: () => number;
-  /** When the agent was first seen idle with nothing appended since, or null. */
-  private idleSince: number | null = null;
+  /** When the newest model request in the document was read, or null before any. */
+  private requestRead: number | null = null;
+  private lastRequest = -1;
   private finishStopped!: (result: Stopped) => void;
   private readonly stopped = new Promise<Stopped>((resolve) => {
     this.finishStopped = resolve;
@@ -224,7 +228,7 @@ class Follower implements TranscriptFollower {
       for (let i = 0; i < count; i++) owned.push(roots[i]!);
       return owned;
     };
-    this.agentIdleSource = options.agentIdle?.bind(options);
+    this.agentState = options.agentState?.bind(options);
     this.now = options.now?.bind(options) ?? (() => performance.now());
     this.options = {
       enabled: options.enabled.bind(options),
@@ -515,7 +519,11 @@ class Follower implements TranscriptFollower {
       }
       if (framed.lines.length) {
         this.currentRevision = null;
-        this.idleSince = null;
+        const requested = this.document!.requestedAt;
+        if (requested !== this.lastRequest) {
+          this.lastRequest = requested;
+          this.requestRead = this.now();
+        }
       }
       if (this.header && this.decoder!.offset > TRANSCRIPT_LINE_BYTES + 1)
         return this.stop("unsupported");
@@ -547,24 +555,24 @@ class Follower implements TranscriptFollower {
   }
 
   /**
-   * Whether the agent has stayed idle, by its own state, since nothing new was read for at least
-   * `AGENT_IDLE_SETTLE_MS`. Only Claude Code drops prompts without a record.
+   * Whether the agent turned idle after its newest model request was read, by its own state, and
+   * has stayed idle for `AGENT_IDLE_SETTLE_MS`. An idle state from before that request, such as
+   * the last turn's, is no evidence about it. Only Claude Code drops prompts without a record.
    */
   private settledIdle(): boolean {
-    if (this.file?.identity.agent !== "claude" || !this.agentIdleSource) return false;
-    let idle: boolean | undefined;
-    try {
-      idle = this.agentIdleSource();
-    } catch {
-      idle = undefined;
-    }
-    if (idle !== true) {
-      this.idleSince = null;
+    if (this.file?.identity.agent !== "claude" || !this.agentState || this.requestRead === null)
       return false;
+    let state: AgentActivity | undefined;
+    try {
+      state = this.agentState();
+    } catch {
+      state = undefined;
     }
-    const now = this.now();
-    this.idleSince ??= now;
-    return now - this.idleSince >= AGENT_IDLE_SETTLE_MS;
+    return (
+      !!state?.idle &&
+      state.since > this.requestRead &&
+      this.now() - state.since >= AGENT_IDLE_SETTLE_MS
+    );
   }
 
   private lagged(): boolean {

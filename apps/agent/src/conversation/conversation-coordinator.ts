@@ -9,14 +9,17 @@ import {
   toBase64Url,
 } from "@shellbell/protocol";
 import type { BackendRegistry } from "../backends/registry.js";
-import type { AgentState } from "../backends/types.js";
 import type { ServiceViewLease } from "../service-view-coordinator.js";
 import { AgentConversationStream } from "./agent-conversation-stream.js";
 import { claudeFolders } from "./claude-dirs.js";
 import type { ConversationReference } from "./reference.js";
 import { createTranscriptIdentityProbe } from "./transcript-binding.js";
 import type { TranscriptAgent, TranscriptFileOptions } from "./transcript-file.js";
-import { type TranscriptFollower, TranscriptFollowers } from "./transcript-follower.js";
+import {
+  type AgentActivity,
+  type TranscriptFollower,
+  TranscriptFollowers,
+} from "./transcript-follower.js";
 import { TranscriptLocator } from "./transcript-locator.js";
 
 export interface ConversationLease {
@@ -59,7 +62,7 @@ export class ConversationCoordinator {
   private readonly locator: Pick<TranscriptLocator, "locate">;
   private readonly entries = new Set<Entry>();
   /** Each session's agent state, as its terminal last reported it, such as Herdr's. */
-  private readonly agentStates = new Map<string, AgentState>();
+  private readonly agentStates = new Map<string, AgentActivity>();
   private readonly off: () => void;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private working: object | null = null;
@@ -83,8 +86,15 @@ export class ConversationCoordinator {
       });
     this.off = options.backend.on((event) => {
       if (event.type === "agent-state") {
-        if (event.state === "unknown") this.agentStates.delete(event.sessionId);
-        else this.agentStates.set(event.sessionId, event.state);
+        if (event.state === "unknown") {
+          this.agentStates.delete(event.sessionId);
+          return;
+        }
+        // Idle and done are both idle, working and blocked both busy; only a change between
+        // the two moves `since`.
+        const idle = event.state === "idle" || event.state === "done";
+        if (this.agentStates.get(event.sessionId)?.idle !== idle)
+          this.agentStates.set(event.sessionId, Object.freeze({ idle, since: this.now() }));
         return;
       }
       if (event.type === "session-removed") this.agentStates.delete(event.sessionId);
@@ -163,15 +173,15 @@ export class ConversationCoordinator {
           source = new AgentConversationStream({
             subscriptionId: message.subscriptionId,
             sessionId,
-            now: () => this.options.now?.() ?? performance.now(),
+            now: () => this.now(),
             newId: () => this.options.newId?.() ?? toBase64Url(randomBytes(16)),
             enabled,
             follow: () => {
               follower = this.followers.create({
                 enabled,
                 roots: this.roots,
-                agentIdle: () => this.agentIdle(sessionId),
-                ...(this.options.now && { now: this.options.now }),
+                agentState: () => this.agentStates.get(sessionId),
+                now: () => this.now(),
                 identity: createTranscriptIdentityProbe({
                   enabled,
                   locator: this.locator,
@@ -240,10 +250,8 @@ export class ConversationCoordinator {
     this.followers.close();
   }
 
-  /** True idle, false working or waiting, undefined when the terminal reports no state. */
-  private agentIdle(sessionId: string): boolean | undefined {
-    const state = this.agentStates.get(sessionId);
-    return state === undefined ? undefined : state === "idle" || state === "done";
+  private now(): number {
+    return this.options.now?.() ?? performance.now();
   }
   private current(entry: Entry): boolean {
     return !this.closed && this.entries.has(entry) && entry.current();

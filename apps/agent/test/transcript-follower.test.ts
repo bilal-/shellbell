@@ -13,6 +13,7 @@ import {
 } from "../src/conversation/transcript-file.js";
 import {
   AGENT_IDLE_SETTLE_MS,
+  type AgentActivity,
   TRANSCRIPT_FOLLOW_MS,
   TRANSCRIPT_REACH_BYTES,
   TRANSCRIPT_WINDOW_BYTES,
@@ -1262,7 +1263,8 @@ describe("a prompt Claude Code dropped on Esc", () => {
     message: { role: "assistant", id: `r-${uuid}`, content: [{ type: "text", text }] },
   });
   const request = { type: "api-request", sessionId: session, id: "req" };
-  async function cancelled(state: () => boolean | undefined) {
+  /** A session whose newest message is a typed prompt with a request sent after it. */
+  async function cancelled() {
     const f = await fixture(
       encode(
         message("root", null, "Question"),
@@ -1272,7 +1274,8 @@ describe("a prompt Claude Code dropped on Esc", () => {
       ),
     );
     let now = 1000;
-    const follower = f.pool.create({ ...f.options, agentIdle: state, now: () => now })!;
+    let state: AgentActivity | undefined;
+    const follower = f.pool.create({ ...f.options, agentState: () => state, now: () => now })!;
     followers.push(follower);
     const texts = async () => {
       const result = await snapshot(follower);
@@ -1287,18 +1290,23 @@ describe("a prompt Claude Code dropped on Esc", () => {
       advance(ms: number) {
         now += ms;
       },
+      /** The terminal reports the agent turning idle or busy now. */
+      report(idle: boolean | undefined) {
+        state = idle === undefined ? undefined : { idle, since: now };
+      },
     };
   }
 
-  it("hides it once the agent stays idle, with no file change, and shows it again on a reply", async () => {
-    let state: boolean | undefined = false;
-    const c = await cancelled(() => state);
+  it("hides it once the agent turns idle and stays so, with no file change, until a reply", async () => {
+    const c = await cancelled();
+    c.report(false);
     // Working: the prompt shows.
     expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
     c.advance(AGENT_IDLE_SETTLE_MS * 2);
     expect(await c.follower.idle!()).toBe(true);
-    // Esc: idle, and Claude Code writes nothing. One idle reading is not enough.
-    state = true;
+    // Esc: the agent turns idle and Claude Code writes nothing. Not at once.
+    c.advance(1);
+    c.report(true);
     expect(await c.follower.idle!()).toBe(true);
     c.advance(AGENT_IDLE_SETTLE_MS - 1);
     expect(await c.follower.idle!()).toBe(true);
@@ -1306,17 +1314,25 @@ describe("a prompt Claude Code dropped on Esc", () => {
     // The settled state is due: the stream polls and the next projection hides it.
     expect(await c.follower.idle!()).toBe(false);
     const size = (await fs.stat(c.f.path)).size;
-    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    const hidden = await snapshot(c.follower);
+    expect(hidden.snapshot.entries.map((entry) => entry.text)).toEqual(["Question", "Answer"]);
     expect((await fs.stat(c.f.path)).size).toBe(size);
+    // It stays branch evidence, so a phone showing it as its newest row sees no rewind.
+    expect(hidden.snapshot.branch).toMatchObject({
+      kind: "claude",
+      parallel: [expect.objectContaining({ id: "A" })],
+    });
     expect(await c.follower.idle!()).toBe(true);
-    // Working again, such as the prompt sent again from the terminal: it shows at once.
-    state = false;
+    // Bookkeeping written afterwards, such as a title, doesn't bring it back.
+    await appendFile(c.f.path, encode({ type: "custom-title", sessionId: session, title: "x" }));
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    // Working again: it shows at once.
+    c.report(false);
     expect(await c.follower.idle!()).toBe(false);
     expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
-    // A reply after all while the state still reads idle: shown, with its reply.
-    state = true;
-    c.advance(AGENT_IDLE_SETTLE_MS);
-    await c.follower.idle!();
+    // Idle again, then a reply after all: shown, with its reply.
+    c.advance(1);
+    c.report(true);
     c.advance(AGENT_IDLE_SETTLE_MS);
     expect(await c.texts()).toEqual(["Question", "Answer"]);
     await appendFile(c.f.path, encode(reply("a1", "A", "Fixing")));
@@ -1324,7 +1340,7 @@ describe("a prompt Claude Code dropped on Esc", () => {
   });
 
   it("never hides it while the agent's state is unknown", async () => {
-    const c = await cancelled(() => undefined);
+    const c = await cancelled();
     expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
     for (let i = 0; i < 5; i++) {
       c.advance(AGENT_IDLE_SETTLE_MS);
@@ -1333,17 +1349,27 @@ describe("a prompt Claude Code dropped on Esc", () => {
     expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
   });
 
-  it("never hides a prompt just sent on an idle reading from before it", async () => {
-    const c = await cancelled(() => true);
-    // Idle since before the prompt was read: the reading starts again from that read.
-    c.advance(AGENT_IDLE_SETTLE_MS);
+  it("never hides a prompt on an idle state from before its request was read", async () => {
+    const c = await cancelled();
+    // Idle since the last turn, and the terminal hasn't said otherwise yet.
+    c.report(true);
+    c.advance(1);
     expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    for (let i = 0; i < 5; i++) {
+      c.advance(AGENT_IDLE_SETTLE_MS);
+      expect(await c.follower.idle!()).toBe(true);
+    }
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    // Turned idle after it: hidden once settled.
+    c.report(false);
+    c.advance(1);
+    c.report(true);
     c.advance(AGENT_IDLE_SETTLE_MS);
     expect(await c.texts()).toEqual(["Question", "Answer"]);
-    // A new prompt and request: a stale idle state never hides it until it settles again.
+    // A new prompt and request: the same idle state is no evidence about it.
     await appendFile(c.f.path, encode(typed("B", "a0", "Try again"), request));
     expect(await c.texts()).toEqual(["Question", "Answer", "Try again"]);
-    c.advance(AGENT_IDLE_SETTLE_MS - 1);
+    c.advance(AGENT_IDLE_SETTLE_MS * 3);
     expect(await c.follower.idle!()).toBe(true);
     expect(await c.texts()).toEqual(["Question", "Answer", "Try again"]);
   });
