@@ -67,7 +67,7 @@ describe("Herdr conversation identity lifetime", () => {
   let backend: HerdrBackend;
   let snapshot: SessionSnapshotResult;
   let pane: PaneInfo;
-  let processProof: () => Promise<string>;
+  let processProof: (file?: string, args?: readonly string[]) => Promise<string>;
   const events: BackendEvent[] = [];
   const signal = () => new AbortController().signal;
   const proof = () => backend.conversationReference("term_a", signal());
@@ -91,7 +91,11 @@ describe("Herdr conversation identity lifetime", () => {
       reconnectMs: 10,
       hostAppPollMs: 0,
       hostApps: async () => [],
-      processBinding: { claudeDirs: [join(server.dir, "claude")], run: async () => processProof() },
+      processBinding: {
+        claudeDirs: [join(server.dir, "claude")],
+        antigravityDir: join(server.dir, "agy"),
+        run: async (file, args) => processProof(file, args),
+      },
       mouse: {
         available: false,
         configure: async () => {},
@@ -148,6 +152,51 @@ describe("Herdr conversation identity lifetime", () => {
     }));
     return { original, current };
   }
+
+  it("follows the Antigravity conversation the pane's agent holds open, not a background task's", async () => {
+    const interactive = "39a39238-0000-4000-8000-000000000001";
+    const background = "9eaa690c-0000-4000-8000-000000000002";
+    const presence = join(server.dir, "agy", "presence");
+    // Herdr's hook names the background task's conversation, which holds no presence lock.
+    pane.agent = "agy";
+    pane.agent_session = {
+      source: "herdr:antigravity_cli",
+      agent: "agy",
+      kind: "id",
+      value: background,
+    };
+    server.reply("pane.process_info", () => ({
+      type: "pane_process_info",
+      process_info: {
+        pane_id: pane.pane_id,
+        foreground_processes: [
+          { pid: 4100, name: "agy" },
+          { pid: 4101, name: "node" },
+        ],
+      },
+    }));
+    const lsof: string[] = [];
+    let held = [interactive];
+    processProof = async (file, args) => {
+      if (file !== "lsof") return "";
+      lsof.push(args?.at(-2) ?? "");
+      return held.map((id) => `p4100\nn${presence}/${id}.lock\n`).join("");
+    };
+    const first = await proof();
+    expect(first).toMatchObject({ agent: "agy", kind: "id", value: interactive });
+    // Only the agent's own process is listed, not its helpers.
+    expect(lsof).toEqual(["4100"]);
+    expect(JSON.stringify(await backend.listSessions())).not.toContain(interactive);
+    // Herdr's report is kept as the native identity; a lock on that conversation agrees with it.
+    held = [background];
+    expect((await proof())?.value).toBe(background);
+    // Two locks can't say which conversation is on screen: Herdr's report stands.
+    held = [interactive, background];
+    expect((await proof())?.value).toBe(background);
+    // No lock, such as an older Antigravity: Herdr's report stands.
+    held = [];
+    expect((await proof())?.value).toBe(background);
+  });
 
   it("resolves a parked Claude conversation without replacing Herdr's native identity", async () => {
     const { original, current } = backgroundConversation();

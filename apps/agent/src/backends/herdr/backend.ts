@@ -8,9 +8,11 @@ import type {
   SessionInfo,
   TerminalMouseClick,
 } from "@shellbell/protocol";
+import { canonicalAgent } from "../../agents.js";
 import { resolveClaudeBackgroundIn } from "../../conversation/claude-background.js";
 import { claudeConfigDirs } from "../../conversation/claude-dirs.js";
 import {
+  antigravityHeld,
   type ProcessBindingOptions,
   runProcessCommand,
 } from "../../conversation/process-binding.js";
@@ -268,8 +270,11 @@ export interface HerdrBackendOptions {
   hostAppPollMs?: number;
   /** For `waitForVisibleAttach`; macOS's process table by default. */
   processTable?: () => Promise<ReadonlyMap<number, ProcessEntry> | undefined>;
-  /** Claude's process-owned registry resolves conversations moved into a background agent. */
-  processBinding?: Pick<ProcessBindingOptions, "claudeDirs" | "run">;
+  /**
+   * Claude's process-owned registry resolves conversations moved into a background agent, and
+   * Antigravity's presence locks the conversation its process has open.
+   */
+  processBinding?: Pick<ProcessBindingOptions, "claudeDirs" | "run" | "antigravityDir">;
   platform?: string;
 }
 
@@ -528,10 +533,9 @@ export class HerdrBackend implements TerminalBackend {
       if (result?.pane?.pane_id !== pane.paneId || result.pane.terminal_id !== sessionId)
         return null;
       const nativeReference = herdrPaneReference(result.pane);
-      const background = await resolveClaudeBackgroundIn(
-        this.opts.processBinding?.claudeDirs ?? claudeConfigDirs(),
-        nativeReference,
-        async () => {
+      let listed: Promise<readonly { pid: number; name?: string }[]> | null = null;
+      const processes = () =>
+        (listed ??= (async () => {
           let processes: PaneProcessInfoResult;
           try {
             processes = await this.client.request<PaneProcessInfoResult>(
@@ -548,11 +552,20 @@ export class HerdrBackend implements TerminalBackend {
             !Array.isArray(processes.process_info.foreground_processes)
           )
             throw new Error("Missing native process evidence");
-          return processes.process_info.foreground_processes.map((process) => process.pid);
-        },
-        signal,
-        this.opts.processBinding?.run ?? runProcessCommand,
-      );
+          return processes.process_info.foreground_processes;
+        })());
+      const foreground = async () => (await processes()).map((process) => process.pid);
+      const run = this.opts.processBinding?.run ?? runProcessCommand;
+      const background =
+        nativeReference?.agent === "agy"
+          ? await this.antigravityForeground(nativeReference, processes, signal, run)
+          : await resolveClaudeBackgroundIn(
+              this.opts.processBinding?.claudeDirs ?? claudeConfigDirs(),
+              nativeReference,
+              foreground,
+              signal,
+              run,
+            );
       if (background.status === "unavailable") return null;
       const reference =
         background.status === "resolved" && nativeReference
@@ -605,6 +618,45 @@ export class HerdrBackend implements TerminalBackend {
         this.scheduleSync("snapshot");
       }
       return null;
+    }
+  }
+
+  /**
+   * Antigravity's Herdr integration names the conversation whose hook ran last, which can be a
+   * background task's own conversation. The pane's agent holds exactly one presence lock, for
+   * the conversation on screen: that one is followed. No lock, such as an older Antigravity,
+   * leaves Herdr's report as it is.
+   */
+  private async antigravityForeground(
+    reference: AgentTranscriptReference,
+    foreground: () => Promise<readonly { pid: number; name?: string }[]>,
+    signal: AbortSignal,
+    run: NonNullable<ProcessBindingOptions["run"]>,
+  ): Promise<
+    { status: "unchanged" | "unavailable" } | { status: "resolved"; session: string; owner: string }
+  > {
+    try {
+      const listed = await foreground();
+      if (listed.length > 256 || listed.some(({ pid }) => !Number.isSafeInteger(pid) || pid < 1))
+        return { status: "unavailable" };
+      // Only the agent's own process holds the lock; its helpers needn't be listed one by one.
+      const named = listed.filter(
+        ({ name }) => typeof name === "string" && canonicalAgent(name) === "agy",
+      );
+      const pids = [...new Set((named.length ? named : listed).map(({ pid }) => pid))];
+      const held = await antigravityHeld(
+        pids,
+        this.opts.processBinding?.antigravityDir ?? join(homedir(), ".gemini", "antigravity-cli"),
+        signal,
+        run,
+        (this.opts.platform as NodeJS.Platform | undefined) ?? process.platform,
+      );
+      const value = reference.value.toLowerCase();
+      if (held.size !== 1 || held.has(value)) return { status: "unchanged" };
+      const session = [...held][0]!;
+      return { status: "resolved", session, owner: `agy-presence:${session}` };
+    } catch {
+      return { status: "unavailable" };
     }
   }
 

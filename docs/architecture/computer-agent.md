@@ -365,7 +365,10 @@ schema. Its adapter (`src/conversation/antigravity.ts`) reads only the fields it
 fixture pins: the owner's text, the visible reply, announced tool calls, each tool run's
 summary argument, output and failure text, API errors and background-task notices. The
 model's private reasoning field is never read into a row. Herdr proves the binding
-(`agent_session` from its `antigravity_cli` integration). Because the database changes
+(`agent_session` from its `antigravity_cli` integration), but that names the
+conversation whose hook ran last, which can be a background task's own conversation.
+So when the pane's `agy` process holds exactly one other `presence/<id>.lock`, that
+conversation, the one on screen, is followed instead. Because the database changes
 in place, the follower hands these sessions to `AntigravityReader`, which opens the file
 read-only through Node's built-in SQLite (Node 22.13 or later; older runtimes keep the
 Terminal view). It proves the binding before opening the file and once after every
