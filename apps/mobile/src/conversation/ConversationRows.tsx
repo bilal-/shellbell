@@ -710,8 +710,13 @@ function CutTitle({
       <Text numberOfLines={1} ellipsizeMode="tail" style={{ ...style, flexShrink: 1, minWidth: 0 }}>
         {cut.file}
         <Counts title={title} />
-        {after}
       </Text>
+      {/* Its own piece, so a long file name can't cut the failed mark off. */}
+      {after ? (
+        <Text numberOfLines={1} style={{ ...style, flexShrink: 0 }}>
+          {after}
+        </Text>
+      ) : null}
     </View>
   );
 }

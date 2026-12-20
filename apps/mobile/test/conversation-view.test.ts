@@ -377,6 +377,7 @@ it("keeps a file step's name whole, shortening only its folders", async () => {
     { id: id(2), kind: "tool-result", text: "Tool error", failed: true },
     { id: id(3), kind: "tool-call", text: title, detail: "+x" },
     { id: id(4), kind: "tool-call", text: "Read · src/f22.ts" },
+    { id: id(5), kind: "tool-result", text: "Tool error", failed: true },
   ]);
   const root = createRoot();
   await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
@@ -395,6 +396,12 @@ it("keeps a file step's name whole, shortening only its folders", async () => {
   expect(folder!.props).toMatchObject({ numberOfLines: 1, ellipsizeMode: "head" });
   expect(text(folder as never)).toBe("a-very-long-folder-name/another-long-folder/");
   expect(text(file as never)).toBe("f3.ts · +1");
+  // A failed file step's mark stands apart from the name, which may be cut; a step that
+  // didn't fail has none.
+  const mark = paths[0]!.children[3] as unknown as { props: { style: { flexShrink: number } } };
+  expect(text(mark as never)).toBe(" (failed)");
+  expect(mark.props.style.flexShrink).toBe(0);
+  expect(paths[1]!.children).toHaveLength(3);
   // The folder gives way long before the name.
   expect((folder!.props.style as { flexShrink: number }).flexShrink).toBeGreaterThan(
     (file!.props.style as { flexShrink: number }).flexShrink * 100,
