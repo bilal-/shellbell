@@ -351,7 +351,7 @@ describe("shared Conversation coordinator", () => {
     const a = f.route("a");
     try {
       // Each new reader reads the conversation its proof names at the time it opens.
-      let value = "39a39238-0000-4000-8000-000000000001";
+      let value = "0a000000-0000-4000-8000-000000000001";
       let owner = 0;
       const create = f.followers.create.getMockImplementation()!;
       f.followers.create.mockImplementation((options) => {
@@ -396,7 +396,7 @@ describe("shared Conversation coordinator", () => {
       expect(f.readers.length).toBeGreaterThan(10);
 
       // A new top-level conversation in the same pane does end the generation.
-      value = "a1b2c3d4-0000-4000-8000-000000000005";
+      value = "0e000000-0000-4000-8000-000000000005";
       f.event({ type: "conversation-changed", sessionId: "herdr:a" });
       await vi.advanceTimersByTimeAsync(400);
       expect(a.frames.slice(shown).at(-1)).toMatchObject({

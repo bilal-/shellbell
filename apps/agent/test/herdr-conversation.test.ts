@@ -156,7 +156,7 @@ describe("Herdr conversation identity lifetime", () => {
   }
 
   it("follows the Antigravity conversation the pane's agent holds open, not a background task's", async () => {
-    const interactive = "39a39238-0000-4000-8000-000000000001";
+    const interactive = "0a000000-0000-4000-8000-000000000001";
     const background = "9eaa690c-0000-4000-8000-000000000002";
     const presence = join(server.dir, "agy", "presence");
     // Herdr's hook names the background task's conversation, which holds no presence lock.
@@ -209,11 +209,11 @@ describe("Herdr conversation identity lifetime", () => {
   });
 
   describe("Antigravity subagents", () => {
-    const main = "39a39238-0000-4000-8000-000000000001";
+    const main = "0a000000-0000-4000-8000-000000000001";
     const children = [
-      "7af71761-0000-4000-8000-000000000002",
-      "fcaa2eb0-0000-4000-8000-000000000003",
-      "55d31536-0000-4000-8000-000000000004",
+      "0b000000-0000-4000-8000-000000000002",
+      "0c000000-0000-4000-8000-000000000003",
+      "0d000000-0000-4000-8000-000000000004",
     ];
     const reports = (value: string): AgentSessionInfo => ({
       source: "herdr:antigravity_cli",
@@ -275,7 +275,7 @@ describe("Herdr conversation identity lifetime", () => {
       expect(first?.value).toBe(main);
       const before = changes();
       // `/new`: the agent releases its lock and takes the new conversation's.
-      const fresh = "a1b2c3d4-0000-4000-8000-000000000005";
+      const fresh = "0e000000-0000-4000-8000-000000000005";
       held = [fresh];
       await names(fresh);
       await waitFor(() => changes() > before);
