@@ -5,11 +5,13 @@ import { ANTIGRAVITY_STEP } from "../../src/conversation/antigravity.js";
 export type ProtobufValue = string | number | readonly (readonly [number, ProtobufValue])[];
 export function protobuf(fields: readonly (readonly [number, ProtobufValue])[]): Uint8Array {
   const out: Uint8Array[] = [];
-  const varint = (value: number) => {
+  const varint = (number: number) => {
     const bytes: number[] = [];
+    // A negative int64 is written as its 64-bit two's complement: ten bytes.
+    let value = BigInt.asUintN(64, BigInt(number));
     do {
-      let byte = value % 128;
-      value = Math.floor(value / 128);
+      let byte = Number(value % 128n);
+      value /= 128n;
       if (value) byte |= 0x80;
       bytes.push(byte);
     } while (value);
@@ -108,4 +110,73 @@ export function writeLongAntigravity(
   db.exec("COMMIT");
   db.close();
   return { steps: idx, users, replies };
+}
+
+/**
+ * One Antigravity 1.6.1 tool step, laid out as the CLI writes it: the call's ID, tool name and
+ * JSON arguments under 5.4, the same arguments as a key/value list under 140.1, the output text
+ * at 140.2.1 and, for a command, its exit code at 140.2.3.10.3.3. Values are synthetic.
+ */
+export function antigravityToolPayload(options: {
+  name?: string;
+  args?: Record<string, unknown>;
+  /** Overrides the 140.1 list, such as an entry whose empty value proto3 leaves out. */
+  list?: readonly (readonly [string, string | undefined])[];
+  /** Leave the JSON arguments out, as versions before 1.6 did. */
+  json?: false;
+  output?: string;
+  exitCode?: number;
+  error?: string;
+}): Uint8Array {
+  const args = options.args ?? {};
+  const list =
+    options.list ??
+    Object.entries(args).map(
+      ([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)] as const,
+    );
+  const call: [number, ProtobufValue][] = [[1, "call_1"]];
+  if (options.name) call.push([2, options.name]);
+  if (options.json !== false) call.push([3, JSON.stringify(args)]);
+  const result: [number, ProtobufValue][] = [];
+  if (options.output !== undefined) result.push([1, options.output]);
+  if (options.exitCode !== undefined)
+    result.push([
+      3,
+      [
+        [5, "Ran"],
+        [
+          10,
+          [
+            [
+              3,
+              [
+                [1, String(args.CommandLine ?? "")],
+                [3, options.exitCode],
+              ],
+            ],
+          ],
+        ],
+      ],
+    ]);
+  const fields: [number, ProtobufValue][] = [[5, [[4, call]]]];
+  if (options.error !== undefined) fields.push([31, [[2, options.error]]]);
+  fields.push([
+    140,
+    [
+      ...list.map(
+        ([key, value]) =>
+          [
+            1,
+            value === undefined
+              ? [[1, key]]
+              : [
+                  [1, key],
+                  [2, value],
+                ],
+          ] as [number, ProtobufValue],
+      ),
+      ...(result.length ? [[2, result] as [number, ProtobufValue]] : []),
+    ],
+  ]);
+  return protobuf(fields);
 }

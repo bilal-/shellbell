@@ -23,6 +23,7 @@ import {
   type TranscriptRecord,
   transcriptOutline,
 } from "../src/conversation/transcript-record.js";
+import { antigravityToolPayload } from "./fakes/antigravity-db.js";
 
 const DIR = join(import.meta.dirname, "fixtures/transcripts");
 const SESSION = "11111111-1111-4111-8111-111111111111";
@@ -225,6 +226,12 @@ describe("agent transcript formats", () => {
       // And the leak check sees it in an unscrubbed step.
       expect(protobufFixtureProblems(Buffer.from(hex, "hex"), protobufFields)).not.toEqual([]);
     }
+    // A tool step keeps its own listed tool name (5.4.2); its JSON arguments (5.4.3) are content.
+    const call = antigravityToolPayload({ name: "update_steps", args: { secret: "PAPAPA" } });
+    const scrubbedCall = Buffer.from(scrubProtobuf(call, protobufFields));
+    expect(scrubbedCall.includes("update_steps")).toBe(true);
+    expect(scrubbedCall.includes("PAPAPA")).toBe(false);
+    expect(protobufFixtureProblems(scrubbedCall, protobufFields)).toEqual([]);
   });
 
   it("doesn't version-check agents without a declared range", () => {

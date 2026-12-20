@@ -1,6 +1,6 @@
 import { titlePath } from "./path-title.js";
 import type { ConversationEntry } from "./transcript-record.js";
-import { transcriptTail, transcriptText } from "./transcript-record.js";
+import { editLines, lineDiff, transcriptTail, transcriptText } from "./transcript-record.js";
 
 /**
  * Antigravity CLI (`agy`) keeps each conversation in its own SQLite database, one protobuf row
@@ -15,12 +15,12 @@ export const ANTIGRAVITY_STEP = {
   context: 90,
   notice: 101,
   tool: 132,
+  /** Bookkeeping that never shows a row. */
+  checkpoint: 23,
 } as const;
 /** Step statuses Antigravity writes: done, invalid arguments, cancelled, failed or denied. */
-const DONE = 3;
-const FINAL = new Set([3, 4, 6, 7, 9]);
-/** Steps that never show a row: injected context and bookkeeping. */
-const HIDDEN = new Set<number>([ANTIGRAVITY_STEP.context, 23]);
+const CANCELLED = 6;
+const FINAL = new Set([3, 4, CANCELLED, 7, 9]);
 
 const TEXT_BYTES = 16 * 1024;
 const DETAIL_BYTES = 8 * 1024;
@@ -102,15 +102,6 @@ function text(bytes: Uint8Array, path: readonly number[]): string | null {
     return null;
   }
 }
-function texts(bytes: Uint8Array, path: readonly number[]): string[] {
-  return messages(bytes, path).flatMap((value) => {
-    try {
-      return [decoder.decode(value)];
-    } catch {
-      return [];
-    }
-  });
-}
 
 export interface AntigravityStep {
   readonly idx: number;
@@ -131,8 +122,223 @@ function toolName(name: string): string {
   const words = name.replace(/_/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Tool";
 }
-const SUMMARY_ARGUMENTS = ["toolSummary", "CommandLine", "Path", "Query", "Url", "SearchPath"];
-const PATH_ARGUMENTS: ReadonlySet<string> = new Set(["Path", "SearchPath"]);
+/**
+ * The argument a call's title shows, first found first: what the terminal itself shows (the
+ * command, the file), then the agent's own summary of the call.
+ */
+const SUMMARY_ARGUMENTS = [
+  "CommandLine",
+  "Path",
+  "TargetFile",
+  "AbsolutePath",
+  "DirectoryPath",
+  "SearchPath",
+  "Query",
+  "query",
+  "Url",
+  "toolSummary",
+];
+/** Arguments that name a file or folder: titled short by `titlePath`, whole in the details. */
+const PATH_ARGUMENTS: ReadonlySet<string> = new Set([
+  "Path",
+  "TargetFile",
+  "AbsolutePath",
+  "DirectoryPath",
+  "SearchPath",
+]);
+/** A path as a title shows it, from the step's own folder when it names one. */
+function shortPath(path: string, args: Record<string, unknown>): string {
+  return titlePath(path.trim(), textArgument(args, "Cwd"));
+}
+
+/** A tool step's arguments: the call's JSON (5.4.3) where it parses, else the 140.1 list. */
+function toolArguments(payload: Uint8Array): Record<string, unknown> {
+  const json = text(payload, [5, 4, 3]);
+  if (json) {
+    try {
+      const parsed: unknown = JSON.parse(json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        return parsed as Record<string, unknown>;
+    } catch {
+      // Older versions, or a call cut short: the list below has the same arguments.
+    }
+  }
+  // Each entry is its own message: proto3 leaves an empty value out, so the keys and values
+  // can't be read as two lists side by side.
+  const args: Record<string, unknown> = {};
+  for (const item of messages(payload, [140, 1])) {
+    const key = text(item, [1]);
+    if (key && !Object.hasOwn(args, key)) args[key] = text(item, [2]) ?? "";
+  }
+  return args;
+}
+/** A JSON argument the list form keeps as a string, such as an edit's list of changes. */
+function structured(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+function textArgument(args: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = args[key];
+    if (typeof value === "string") return value;
+  }
+  return undefined;
+}
+
+interface CallView {
+  readonly summary?: string;
+  readonly detail?: string;
+  /** Appended to the title after the summary, such as an edit's `+n −m`. */
+  readonly suffix?: string;
+  readonly style?: "checklist";
+  readonly truncated?: boolean;
+}
+
+/** Edit tools, by their own names, and the arguments each change is in. */
+const EDIT_NAMES = new Set(["edit_file", "replace_file_content", "multi_replace_file_content"]);
+const WRITE_NAMES = new Set(["write_file", "write_to_file"]);
+const MAX_EDITS = 64;
+
+/** An edit or write as the terminal shows it: the file, `+n −m`, and the change as a diff. */
+function editView(name: string, args: Record<string, unknown>): CallView | null {
+  const path = textArgument(args, "Path", "TargetFile", "AbsolutePath");
+  if (!path?.trim()) return null;
+  const lines: string[] = [];
+  let added = 0;
+  let removed = 0;
+  if (WRITE_NAMES.has(name)) {
+    const content = textArgument(args, "Content", "CodeContent");
+    if (content === undefined) return null;
+    for (const value of editLines(content)) lines.push(`+${value}`);
+    added = lines.length;
+  } else {
+    const edits =
+      args.Target !== undefined || args.TargetContent !== undefined
+        ? [args]
+        : structured(args.Edits ?? args.ReplacementChunks);
+    if (!Array.isArray(edits) || !edits.length || edits.length > MAX_EDITS) return null;
+    for (const [index, item] of edits.entries()) {
+      if (!item || typeof item !== "object") return null;
+      const edit = item as Record<string, unknown>;
+      const before = textArgument(edit, "Target", "TargetContent");
+      const after = textArgument(edit, "Replacement", "ReplacementContent");
+      if (before === undefined || after === undefined) return null;
+      const diff = lineDiff(before, after);
+      if (index > 0) lines.push("@@");
+      lines.push(...diff.lines);
+      added += diff.added;
+      removed += diff.removed;
+    }
+  }
+  return {
+    summary: line(shortPath(path, args)),
+    detail: lines.join("\n"),
+    suffix: WRITE_NAMES.has(name) ? `+${added}` : `+${added} −${removed}`,
+  };
+}
+
+/** `update_steps` states, as the checklist marks every agent's rows share. */
+const STEP_MARKS: Readonly<Record<string, string>> = {
+  done: "✔",
+  in_progress: "◐",
+  pending: "□",
+  skipped: "□",
+  failed: "□",
+};
+/** The whole list of steps, which replaces any earlier one, as checklist lines. */
+function stepsView(args: Record<string, unknown>): CallView | null {
+  const list = structured(args.steps);
+  if (!Array.isArray(list) || list.length > MAX_EDITS) return null;
+  const lines: string[] = [];
+  let done = 0;
+  for (const item of list) {
+    const entry = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+    const status = typeof entry?.status === "string" ? entry.status : "";
+    const title = typeof entry?.title === "string" ? entry.title.trim().split("\n", 1)[0]! : "";
+    if (!Object.hasOwn(STEP_MARKS, status) || !title.trim()) return null;
+    const note = status === "skipped" || status === "failed" ? ` (${status})` : "";
+    lines.push(`${STEP_MARKS[status]} ${title.trim()}${note}`);
+    if (status === "done") done++;
+  }
+  return {
+    summary: lines.length ? `${done} of ${lines.length} done` : "cleared",
+    detail: lines.join("\n"),
+    style: "checklist",
+  };
+}
+
+/** A call's title summary and details, from its own tool name and arguments. */
+function callView(name: string | undefined, args: Record<string, unknown>): CallView {
+  const special =
+    name && (EDIT_NAMES.has(name) || WRITE_NAMES.has(name))
+      ? editView(name, args)
+      : name === "update_steps"
+        ? stepsView(args)
+        : null;
+  if (special) return special;
+  const key = SUMMARY_ARGUMENTS.find((item) => {
+    const value = args[item];
+    return typeof value === "string" && !!value.trim();
+  });
+  if (key === undefined) return {};
+  const value = args[key] as string;
+  if (PATH_ARGUMENTS.has(key)) {
+    const shown = shortPath(value, args);
+    return { summary: line(shown), ...(shown !== value.trim() && { detail: value.trim() }) };
+  }
+  const summary = line(value);
+  // A command cut to its first line keeps the whole of it in the details.
+  const whole = summary !== value.trim() && key === "CommandLine";
+  return { summary, ...(whole && { detail: value }) };
+}
+
+/** A command's exit code: the step's own number for it, else the line its output starts with. */
+function exitCode(payload: Uint8Array, output: string): number | undefined {
+  for (const message of messages(payload, [140, 2, 3, 10, 3]))
+    for (const field of protobufFields(message, 5) ?? [])
+      if (field.number === 3 && field.wire === 0) {
+        // A negative code, such as -1 for a killed process, is a ten-byte varint; the field
+        // reader keeps its low bits, which read as a signed 32-bit number.
+        const low = field.value % 2 ** 32;
+        return low >= 2 ** 31 ? low - 2 ** 32 : low;
+      }
+  const match = /^(?:Duration: [^\n]*\n)?Command exited with code (\d{1,10})\./.exec(output);
+  return match ? Number(match[1]) : undefined;
+}
+
+/** How a tool step that didn't finish normally ended, by its status. */
+const ENDED: Readonly<Record<number, { text: string; failed: boolean }>> = {
+  4: { text: "Invalid arguments", failed: true },
+  6: { text: "Cancelled", failed: false },
+  7: { text: "Tool error", failed: true },
+  9: { text: "Permission denied", failed: true },
+};
+
+/** The model the owner switched to, from the notice Antigravity gives the model about it. */
+const MODEL_CHANGE =
+  /^\s*<USER_SETTINGS_CHANGE>\s*The user changed setting `Model Selection` from [^\n]*? to ([^\n<]+?)\.?\s*<\/USER_SETTINGS_CHANGE>\s*$/;
+const CONTEXT_TEXT_BYTES = 4096;
+function modelChange(payload: Uint8Array): string | null {
+  for (const value of messages(payload, [103])) {
+    const [field] = (protobufFields(value, 1) ?? []).filter((f) => f.number === 1);
+    if (field?.wire !== 2 || field.value.length > CONTEXT_TEXT_BYTES) continue;
+    let content: string;
+    try {
+      content = decoder.decode(field.value);
+    } catch {
+      continue;
+    }
+    const model = MODEL_CHANGE.exec(content)?.[1]
+      ?.replace(/^[`"']|[`"']$/g, "")
+      .trim();
+    if (model) return model;
+  }
+  return null;
+}
 
 /**
  * One step decoded on its own. Only a tool run depends on other steps, for the name of the
@@ -149,9 +355,7 @@ export type ParsedStep =
       readonly idx: number;
       /** The tool's own name, which the step carries beside its call ID (field 5.4.2). */
       readonly name: string | undefined;
-      readonly summary: string | undefined;
-      /** The whole path when the summary shortened one. */
-      readonly detail?: string;
+      readonly view: CallView;
       readonly final: boolean;
       readonly result: ConversationEntry | undefined;
     };
@@ -162,7 +366,13 @@ function entry(
   kind: ConversationEntry["kind"],
   value: string,
   detail?: string,
-  options: { collapsed?: boolean; truncated?: boolean; tail?: boolean } = {},
+  options: {
+    collapsed?: boolean;
+    truncated?: boolean;
+    tail?: boolean;
+    failed?: boolean;
+    style?: "checklist";
+  } = {},
 ): ConversationEntry {
   const main = transcriptText(value, TEXT_BYTES);
   const body =
@@ -179,6 +389,8 @@ function entry(
     ...(body && { detail: body.text }),
     ...(options.collapsed && { collapsed: true }),
     ...((options.truncated || main.truncated || body?.truncated) && { truncated: true }),
+    ...(options.failed && { failed: true as const }),
+    ...(options.style && { style: options.style }),
   });
 }
 
@@ -186,16 +398,21 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
   const entries: ConversationEntry[] = [];
   const calls: string[] = [];
   const done = (): ParsedStep => ({ kind: "entries", entries: Object.freeze(entries), calls });
-  if (HIDDEN.has(step.type)) return done();
+  if (step.type === ANTIGRAVITY_STEP.checkpoint) return done();
   const add = (
     ...args: Parameters<typeof entry> extends [number, number, ...infer R] ? R : never
   ) => entries.push(entry(step.idx, entries.length, ...args));
   const payload = step.payload;
   if (!payload) {
-    add("status", "A step was too large to show here", undefined, { truncated: true });
+    if (step.type !== ANTIGRAVITY_STEP.context)
+      add("status", "A step was too large to show here", undefined, { truncated: true });
     return done();
   }
-  if (step.type === ANTIGRAVITY_STEP.user) {
+  if (step.type === ANTIGRAVITY_STEP.context) {
+    // Injected context stays hidden, except the owner switching models, which the terminal shows.
+    const model = modelChange(payload);
+    if (model) add("status", `Model changed to ${model}`);
+  } else if (step.type === ANTIGRAVITY_STEP.user) {
     const value = text(payload, [19, 2]);
     if (value?.trim()) add("user", value);
     else add("unsupported", UNKNOWN);
@@ -204,40 +421,44 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     const reply = text(payload, [20, 1]);
     if (reply?.trim()) add("assistant", reply);
     for (const call of messages(payload, [20, 7])) calls.push(toolName(text(call, [2]) ?? ""));
+    if (step.status === CANCELLED) add("status", "Interrupted");
   } else if (step.type === ANTIGRAVITY_STEP.tool) {
-    const keys = texts(payload, [140, 1, 1]);
-    const values = texts(payload, [140, 1, 2]);
-    const args = new Map(keys.map((key, index) => [key, values[index] ?? ""]));
-    const field = SUMMARY_ARGUMENTS.find((key) => args.get(key)?.trim());
-    const summary = field === undefined ? undefined : args.get(field)!;
-    // A path is titled short, from the command's own folder when it names one; details keep it.
-    const path = PATH_ARGUMENTS.has(field ?? "") ? summary!.trim() : undefined;
-    const shown = path === undefined ? undefined : titlePath(path, args.get("Cwd"));
+    const own = text(payload, [5, 4, 2])?.trim() || undefined;
+    const view = callView(own, toolArguments(payload));
     const final = FINAL.has(step.status);
     let result: ConversationEntry | undefined;
     if (final) {
-      const failed = step.status !== DONE;
-      const output = failed
+      const ended = ENDED[step.status];
+      const output = ended
         ? (text(payload, [31, 2]) ?? text(payload, [140, 2, 1]) ?? "")
         : (text(payload, [140, 2, 1]) ?? "");
-      result = entry(step.idx, 1, "tool-result", failed ? "Tool error" : "Tool result", output, {
-        collapsed: true,
-        tail: failed,
-      });
+      const code = !ended && own === "run_command" ? exitCode(payload, output) : undefined;
+      const exited = code !== undefined && code !== 0;
+      const failed = exited || !!ended?.failed;
+      result = entry(
+        step.idx,
+        1,
+        "tool-result",
+        exited ? `Exited with code ${code}` : (ended?.text ?? "Tool result"),
+        output,
+        { collapsed: true, tail: failed, failed },
+      );
     }
-    const own = text(payload, [5, 4, 2]);
     return {
       kind: "tool",
       idx: step.idx,
-      name: own?.trim() ? toolName(own) : undefined,
-      summary: summary === undefined ? undefined : line(shown ?? summary),
-      ...(shown !== undefined && shown !== path && { detail: path }),
+      name: own ? toolName(own) : undefined,
+      view,
       final,
       result,
     };
   } else if (step.type === ANTIGRAVITY_STEP.error) {
-    const message = text(payload, [24, 3, 2]);
-    add("status", message ? line(message) : "Agent reported an error");
+    const message = (text(payload, [24, 3, 2]) ?? text(payload, [31, 2]))?.trim();
+    if (!message) add("status", "Agent reported an error", undefined, { failed: true });
+    else {
+      const title = line(message);
+      add("status", title, title === message ? undefined : message, { failed: true });
+    }
   } else if (step.type === ANTIGRAVITY_STEP.notice) {
     const title = text(payload, [114, 2, 1]);
     add("group", title ? `Background task · ${line(title)}` : "Background task", undefined, {
@@ -263,9 +484,12 @@ export function assembleAntigravity(parsed: readonly ParsedStep[]): Conversation
     }
     const announced = step.final ? calls.shift() : calls[0];
     const name = step.name ?? announced ?? "Tool";
+    const { summary, suffix, detail, style, truncated } = step.view;
     // The same limits and shortened mark as every other row.
-    const text = step.summary ? `${name} · ${step.summary}` : name;
-    entries.push(entry(step.idx, 0, "tool-call", text, step.detail, { collapsed: true }));
+    const text = [name, summary, suffix].filter(Boolean).join(" · ");
+    entries.push(
+      entry(step.idx, 0, "tool-call", text, detail, { collapsed: true, style, truncated }),
+    );
     if (step.result) entries.push(step.result);
   }
   return entries;

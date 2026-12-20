@@ -558,7 +558,7 @@ function claudeCall(
 
 const EDIT_TOOLS: ReadonlySet<string> = new Set(["Edit", "MultiEdit", "Write"]);
 /** Lines as an edit sees them; a final newline adds no empty line. */
-function editLines(value: string): string[] {
+export function editLines(value: string): string[] {
   if (!value) return [];
   const lines = value.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -567,7 +567,7 @@ function editLines(value: string): string[] {
 /** Past this many cells the changed middle is shown as removed then added, without matching. */
 const DIFF_CELLS = 40_000;
 /** One edit as ` `, `-` and `+` lines, and how many lines it adds and removes. */
-function lineDiff(
+export function lineDiff(
   before: string,
   after: string,
 ): { lines: string[]; added: number; removed: number } {

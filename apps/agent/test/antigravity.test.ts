@@ -128,7 +128,8 @@ describe("Antigravity steps", () => {
       ["tool-result", "Tool result", "ok"],
       ["tool-call", "View file · View AGENTS.md", undefined],
       ["tool-result", "Tool error", "user denied permission"],
-      ["status", "API error: quota…", undefined],
+      // A message longer than one line opens in place, whole.
+      ["status", "API error: quota…", "API error: quota\nmore"],
       ["user", "Next", undefined],
       ["tool-call", "Tool · a.ts", undefined],
       ["unsupported", "(Something this version can't show)", undefined],

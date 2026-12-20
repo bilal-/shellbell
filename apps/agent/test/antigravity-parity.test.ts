@@ -1,0 +1,370 @@
+import { describe, expect, it } from "vitest";
+import {
+  ANTIGRAVITY_STEP,
+  type AntigravityStep,
+  antigravityEntries,
+} from "../src/conversation/antigravity.js";
+import { antigravityToolPayload, protobuf } from "./fakes/antigravity-db.js";
+
+/** Everything here is synthetic, shaped like agy 1.6.1's steps. */
+const step = (idx: number, type: number, payload: Uint8Array, status = 3): AntigravityStep => ({
+  idx,
+  type,
+  status,
+  payload,
+});
+const tool = (idx: number, options: Parameters<typeof antigravityToolPayload>[0], status = 3) =>
+  step(idx, ANTIGRAVITY_STEP.tool, antigravityToolPayload(options), status);
+const rows = (steps: AntigravityStep[]) =>
+  antigravityEntries(steps).map(({ kind, text, detail, failed, style }) => ({
+    kind,
+    text,
+    ...(detail !== undefined && { detail }),
+    ...(failed && { failed }),
+    ...(style && { style }),
+  }));
+
+describe("Antigravity tool arguments", () => {
+  it("reads each argument from its own entry, even when proto3 leaves an empty value out", () => {
+    const entries = rows([
+      tool(0, {
+        name: "run_command",
+        json: false,
+        list: [
+          ["Cwd", undefined],
+          ["CommandLine", "make test"],
+          ["toolSummary", "Run the tests"],
+        ],
+        output: "ok",
+      }),
+    ]);
+    expect(entries[0]).toEqual({ kind: "tool-call", text: "Run command · make test" });
+  });
+});
+
+describe("Antigravity commands", () => {
+  it("titles a command with its command line, not the agent's summary of it", () => {
+    const entries = rows([
+      tool(0, {
+        name: "run_command",
+        args: { CommandLine: "ls src", toolSummary: "List sources", WaitMsBeforeAsync: 5000 },
+        output: "Command exited with code 0.\n\nCommand output:\na.ts\r\n",
+        exitCode: 0,
+      }),
+    ]);
+    expect(entries).toEqual([
+      { kind: "tool-call", text: "Run command · ls src" },
+      {
+        kind: "tool-result",
+        text: "Tool result",
+        detail: "Command exited with code 0.\n\nCommand output:\na.ts\n",
+      },
+    ]);
+  });
+
+  it("marks a command that exited non-zero as failed, with its output", () => {
+    const entries = rows([
+      tool(0, {
+        name: "run_command",
+        args: { CommandLine: "ls agy-missing", toolSummary: "List missing path" },
+        output:
+          "Command exited with code 1.\n\nCommand output:\nls: agy-missing: No such file or directory\r\n",
+        exitCode: 1,
+      }),
+    ]);
+    expect(entries).toEqual([
+      { kind: "tool-call", text: "Run command · ls agy-missing" },
+      {
+        kind: "tool-result",
+        text: "Exited with code 1",
+        detail:
+          "Command exited with code 1.\n\nCommand output:\nls: agy-missing: No such file or directory\n",
+        failed: true,
+      },
+    ]);
+  });
+
+  it("reads a negative exit code, as for a killed process", () => {
+    const entries = rows([
+      tool(0, { name: "run_command", args: { CommandLine: "sleep 99" }, output: "", exitCode: -1 }),
+    ]);
+    expect(entries[1]).toMatchObject({ text: "Exited with code -1", failed: true });
+  });
+
+  it("reads the exit code from the output when the step has no number for it", () => {
+    const entries = rows([
+      tool(0, {
+        name: "run_command",
+        args: { CommandLine: "false" },
+        output: "Command exited with code 2.\n\nCommand output:\n",
+      }),
+    ]);
+    expect(entries[1]).toMatchObject({ text: "Exited with code 2", failed: true });
+  });
+
+  it("never marks a command failed from text its output merely contains", () => {
+    const entries = rows([
+      tool(0, {
+        name: "run_command",
+        args: { CommandLine: "cat log" },
+        output: "Command exited with code 0.\n\nCommand output:\nCommand exited with code 1.\n",
+        exitCode: 0,
+      }),
+      tool(1, {
+        name: "view_file",
+        args: { Path: "/repo/notes.md" },
+        output: "Command exited with code 3.",
+      }),
+    ]);
+    expect(entries.filter((entry) => entry.failed)).toEqual([]);
+    expect(entries.map((entry) => entry.text)).toEqual([
+      "Run command · cat log",
+      "Tool result",
+      "View file · /repo/notes.md",
+      "Tool result",
+    ]);
+  });
+
+  it("keeps a long or multiline command whole in the call's details", () => {
+    const command = "for f in *.ts; do\n  echo $f\ndone";
+    const entries = rows([tool(0, { name: "run_command", args: { CommandLine: command } }, 1)]);
+    expect(entries).toEqual([
+      { kind: "tool-call", text: "Run command · for f in *.ts; do…", detail: command },
+    ]);
+  });
+
+  it("says how a tool step ended when it didn't finish normally", () => {
+    const entries = rows([
+      tool(0, { name: "run_command", args: { CommandLine: "a" }, error: "denied by owner" }, 9),
+      tool(1, { name: "run_command", args: { CommandLine: "b" } }, 6),
+      tool(2, { name: "view_file", args: { Path: "c" }, error: "bad arguments" }, 4),
+      tool(3, { name: "view_file", args: { Path: "d" }, error: "boom" }, 7),
+    ]);
+    expect(entries.filter((entry) => entry.kind === "tool-result")).toEqual([
+      { kind: "tool-result", text: "Permission denied", detail: "denied by owner", failed: true },
+      { kind: "tool-result", text: "Cancelled", detail: "" },
+      { kind: "tool-result", text: "Invalid arguments", detail: "bad arguments", failed: true },
+      { kind: "tool-result", text: "Tool error", detail: "boom", failed: true },
+    ]);
+  });
+});
+
+describe("Antigravity edits", () => {
+  it("shows an edit as a diff, titled with the file and its line counts", () => {
+    const entries = rows([
+      tool(0, {
+        name: "edit_file",
+        args: {
+          Path: "/repo/f7.ts",
+          Target: "export function f7(x: number) {",
+          Replacement: "// agy parity\nexport function f7(x: number) {",
+        },
+        output: "Made 1 replacement in /repo/f7.ts starting at line 1 (+1/-0 lines).",
+      }),
+    ]);
+    expect(entries[0]).toEqual({
+      kind: "tool-call",
+      text: "Edit file · /repo/f7.ts · +1 −0",
+      detail: "+// agy parity\n export function f7(x: number) {",
+    });
+    expect(entries[1]).toMatchObject({ kind: "tool-result", text: "Tool result" });
+  });
+
+  it("joins several edits to one file with hunk marks", () => {
+    const entries = rows([
+      tool(0, {
+        name: "edit_file",
+        args: {
+          Path: "/repo/a.ts",
+          Edits: [
+            { Target: "a = 1", Replacement: "a = 2" },
+            { Target: "b = 1\nc = 1", Replacement: "c = 1" },
+          ],
+        },
+      }),
+      tool(1, {
+        name: "multi_replace_file_content",
+        args: {
+          TargetFile: "/repo/b.ts",
+          ReplacementChunks: [{ TargetContent: "x", ReplacementContent: "y" }],
+        },
+      }),
+      tool(2, {
+        name: "replace_file_content",
+        args: { TargetFile: "/repo/c.ts", TargetContent: "old", ReplacementContent: "new" },
+      }),
+    ]);
+    expect(entries.filter((entry) => entry.kind === "tool-call")).toEqual([
+      {
+        kind: "tool-call",
+        text: "Edit file · /repo/a.ts · +1 −2",
+        detail: "-a = 1\n+a = 2\n@@\n-b = 1\n c = 1",
+      },
+      {
+        kind: "tool-call",
+        text: "Multi replace file content · /repo/b.ts · +1 −1",
+        detail: "-x\n+y",
+      },
+      {
+        kind: "tool-call",
+        text: "Replace file content · /repo/c.ts · +1 −1",
+        detail: "-old\n+new",
+      },
+    ]);
+  });
+
+  it("shows a written file as added lines", () => {
+    const entries = rows([
+      tool(0, { name: "write_file", args: { Path: "/repo/new.ts", Content: "a\nb\n" } }, 1),
+      tool(1, { name: "write_to_file", args: { TargetFile: "/repo/x.ts", CodeContent: "z" } }, 1),
+    ]);
+    expect(entries).toEqual([
+      { kind: "tool-call", text: "Write file · /repo/new.ts · +2", detail: "+a\n+b" },
+      { kind: "tool-call", text: "Write to file · /repo/x.ts · +1", detail: "+z" },
+    ]);
+  });
+
+  it("falls back to a plain call when an edit's arguments can't make a diff", () => {
+    const entries = rows([
+      tool(0, { name: "edit_file", args: { Path: "/repo/a.ts", Target: 3 } }, 1),
+      tool(1, { name: "edit_file", args: { Path: "/repo/b.ts", Edits: "not a list" } }, 1),
+      tool(2, { name: "write_file", args: { Content: "no path" } }, 1),
+    ]);
+    expect(entries).toEqual([
+      { kind: "tool-call", text: "Edit file · /repo/a.ts" },
+      { kind: "tool-call", text: "Edit file · /repo/b.ts" },
+      { kind: "tool-call", text: "Write file" },
+    ]);
+  });
+
+  it("keeps a large edit's diff within the detail budget and says it was shortened", () => {
+    const big = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join("\n");
+    const [call] = antigravityEntries([
+      tool(0, { name: "write_file", args: { Path: "/repo/big.ts", Content: big } }, 1),
+    ]);
+    expect(call!.text).toBe("Write file · /repo/big.ts · +2000");
+    expect(Buffer.byteLength(call!.detail!)).toBeLessThanOrEqual(8 * 1024);
+    expect(call!.truncated).toBe(true);
+  });
+});
+
+describe("Antigravity paths in titles", () => {
+  it("titles a file relative to the step's folder, or short, keeping it whole in details", () => {
+    const deep = "/home/me/repo/src/deep/f7.ts";
+    const entries = rows([
+      tool(
+        0,
+        {
+          name: "edit_file",
+          args: { Path: deep, Cwd: "/home/me/repo", Target: "a", Replacement: "b" },
+        },
+        1,
+      ),
+      tool(1, { name: "view_file", args: { Path: deep } }, 1),
+      tool(2, { name: "run_command", args: { CommandLine: `cat ${deep}` } }, 1),
+    ]);
+    expect(entries).toEqual([
+      { kind: "tool-call", text: "Edit file · src/deep/f7.ts · +1 −1", detail: "-a\n+b" },
+      { kind: "tool-call", text: "View file · …/deep/f7.ts", detail: deep },
+      // A command is shown as typed, paths and all.
+      { kind: "tool-call", text: `Run command · cat ${deep}` },
+    ]);
+  });
+});
+
+describe("Antigravity step checklists", () => {
+  const steps = (idx: number, list: unknown) =>
+    tool(idx, { name: "update_steps", args: { steps: list }, output: "Steps updated." });
+
+  it("shows update_steps as a checklist with the agent's marks", () => {
+    const entries = rows([
+      steps(0, [
+        { title: "Read the code", status: "done" },
+        { title: "Fix the bug", status: "in_progress" },
+        { title: "Run tests", status: "pending" },
+        { title: "Deploy", status: "skipped" },
+        { title: "Lint", status: "failed" },
+      ]),
+    ]);
+    expect(entries[0]).toEqual({
+      kind: "tool-call",
+      text: "Update steps · 1 of 5 done",
+      detail: "✔ Read the code\n◐ Fix the bug\n□ Run tests\n□ Deploy (skipped)\n□ Lint (failed)",
+      style: "checklist",
+    });
+  });
+
+  it("shows each list in turn, for the phone to keep the newest", () => {
+    const entries = rows([
+      steps(0, [{ title: "A", status: "in_progress" }]),
+      steps(1, [{ title: "A", status: "done" }]),
+    ]);
+    expect(entries.filter((entry) => entry.style === "checklist").map((e) => e.detail)).toEqual([
+      "◐ A",
+      "✔ A",
+    ]);
+  });
+
+  it("shows a list it can't read as a plain call, never as a checklist", () => {
+    const entries = rows([
+      steps(0, "nope"),
+      steps(1, [{ title: 5, status: "done" }, { status: "done" }]),
+      steps(2, [{ title: "A", status: "weird" }]),
+    ]);
+    expect(entries.filter((entry) => entry.style)).toEqual([]);
+    expect(entries.filter((entry) => entry.kind === "tool-call").map((e) => e.text)).toEqual([
+      "Update steps",
+      "Update steps",
+      "Update steps",
+    ]);
+  });
+});
+
+describe("Antigravity notices", () => {
+  it("shows an error's whole message, marked failed", () => {
+    const message = "Quota exceeded for model.\nResets at 14:00.\nSee your plan.";
+    const entries = rows([
+      step(0, ANTIGRAVITY_STEP.error, protobuf([[24, [[3, [[2, message]]]]]])),
+      step(1, ANTIGRAVITY_STEP.error, protobuf([[24, [[3, [[2, "Short error"]]]]]])),
+      step(2, ANTIGRAVITY_STEP.error, protobuf([[31, [[2, "Step error"]]]])),
+      step(3, ANTIGRAVITY_STEP.error, protobuf([[1, 17]])),
+    ]);
+    expect(entries).toEqual([
+      { kind: "status", text: "Quota exceeded for model.…", detail: message, failed: true },
+      { kind: "status", text: "Short error", failed: true },
+      { kind: "status", text: "Step error", failed: true },
+      { kind: "status", text: "Agent reported an error", failed: true },
+    ]);
+  });
+
+  it("says a reply or message was interrupted", () => {
+    const entries = rows([
+      step(0, ANTIGRAVITY_STEP.user, protobuf([[19, [[2, "Do it"]]]])),
+      step(1, ANTIGRAVITY_STEP.reply, protobuf([[20, [[1, "Starting"]]]]), 6),
+      step(2, ANTIGRAVITY_STEP.reply, protobuf([[20, [[1, "Done"]]]]), 3),
+    ]);
+    expect(entries).toEqual([
+      { kind: "user", text: "Do it" },
+      { kind: "assistant", text: "Starting" },
+      { kind: "status", text: "Interrupted" },
+      { kind: "assistant", text: "Done" },
+    ]);
+  });
+
+  it("shows a model change and hides every other injected context", () => {
+    const change = (text: string) =>
+      step(0, ANTIGRAVITY_STEP.context, protobuf([[103, [[1, text]]]]));
+    const model =
+      "<USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from Gemini 4 Neon to Gemini 4 Carbon.</USER_SETTINGS_CHANGE>";
+    expect(rows([change(model)])).toEqual([
+      { kind: "status", text: "Model changed to Gemini 4 Carbon" },
+    ]);
+    for (const hidden of [
+      "<ADDITIONAL_METADATA>The user changed setting `Model Selection` from A to B.</ADDITIONAL_METADATA>",
+      "<USER_SETTINGS_CHANGE>The user changed setting `Theme` from dark to light.</USER_SETTINGS_CHANGE>",
+      "<SYSTEM_MESSAGE>hook output</SYSTEM_MESSAGE>",
+      "The user changed setting `Model Selection` from A to B.",
+    ])
+      expect(rows([change(hidden)])).toEqual([]);
+  });
+});
