@@ -441,6 +441,27 @@ describe("owned Conversation source", () => {
     await f.step();
     await f.step();
     expect(f.batches().at(-1)).toMatchObject({ operation: "prepend" });
+    f.acknowledge();
+    // Herdr names one subagent after another: the phone's loaded rows, the older page
+    // included, never shrink and it never goes back to Checking.
+    const loaded = f.frames.length;
+    for (let turn = 0; turn < 10; turn++) {
+      if (turn % 3 === 1)
+        vi.mocked(f.follower.poll).mockResolvedValueOnce({ status: "stopped", reason: "changed" });
+      f.source.reprove();
+      await f.step();
+      await f.step();
+    }
+    expect(
+      f.frames
+        .slice(loaded)
+        .filter(
+          (m) =>
+            m.type === "conversation.clear" ||
+            (m.type === "conversation.batch" && m.operation !== "patch") ||
+            (m.type === "conversation.status" && m.state !== "ready"),
+        ),
+    ).toEqual([]);
     f.source.close();
   });
 
