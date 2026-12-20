@@ -80,8 +80,9 @@ const VERBS: readonly [RegExp, string, string][] = [
     "looked up 1 page",
     "looked up # pages",
   ],
-  [/^(task|agent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
+  [/^(task|agent|subagent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
   [/^background task\b/, "ran 1 background task", "ran # background tasks"],
+  [/^schedule$/, "scheduled 1 job", "scheduled # jobs"],
   [
     /^(taskstop|killshell|killbash|taskoutput|manage task)$/,
     "managed 1 background task",
@@ -221,6 +222,27 @@ export function jobStates(entries: readonly Entry[]): Map<string, JobState> {
   return jobs;
 }
 
+/** One piece of work still running in the background: its step's title and start time. */
+export interface RunningWork {
+  readonly key: string;
+  readonly title: string;
+  readonly at?: number;
+}
+/** What still runs in the background, oldest first, from built rows. */
+export function runningWork(rows: readonly ConversationRow[]): RunningWork[] {
+  const found: RunningWork[] = [];
+  for (const row of rows)
+    if (row.kind === "work")
+      for (const step of row.steps)
+        if (step.job === "running")
+          found.push({
+            key: step.key,
+            title: step.call?.text ?? step.result?.text ?? "Background task",
+            ...(step.call?.at !== undefined && { at: step.call.at }),
+          });
+  return found;
+}
+
 /** How many jobs the agent sent to the background still run, as far as these rows say. */
 export function runningJobs(entries: readonly Entry[]): number {
   let count = 0;
@@ -323,11 +345,22 @@ export function conversationRows(
         for (const part of [step.call, step.result]) if (part) earlier.set(part.id, row.key);
   const used = new Set<string>();
   const jobs = jobStates(entries);
-  /** The work a result started, unless it only stopped another step's work. */
-  const jobOf = (result: Entry): JobState | undefined =>
-    result.job && result.jobState && result.jobState !== "stopped"
-      ? jobs.get(result.job)
-      : undefined;
+  /** Where each job was seen to start. */
+  const starts = new Map<string, string>();
+  for (const entry of entries)
+    if (entry.job && entry.jobState === "started" && !starts.has(entry.job))
+      starts.set(entry.job, entry.id);
+  /**
+   * The work a result started or ended, unless it only stopped work another step started,
+   * such as a stop call's result.
+   */
+  const jobOf = (result: Entry): JobState | undefined => {
+    if (!result.job || !result.jobState) return undefined;
+    const start = starts.get(result.job);
+    if (result.jobState === "stopped" && start !== undefined && start !== result.id)
+      return undefined;
+    return jobs.get(result.job);
+  };
   const answered = (step: ConversationStep, result: Entry): ConversationStep => {
     const job = jobOf(result);
     return {

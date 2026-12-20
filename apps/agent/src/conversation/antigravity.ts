@@ -310,6 +310,28 @@ function stepsView(args: Record<string, unknown>): CallView | null {
   };
 }
 
+/** A subagent as `role (type) — first line of its task`, with the whole task in details. */
+function subagentView(args: Record<string, unknown>): CallView | null {
+  const role = textArgument(args, "Role", "TypeName")?.trim();
+  const type = textArgument(args, "TypeName")?.trim();
+  const prompt = textArgument(args, "Prompt")?.trim();
+  if (!role && !prompt) return null;
+  const who = role && type && type !== role ? `${role} (${type})` : role;
+  return {
+    summary: line([who, prompt && line(prompt)].filter(Boolean).join(" — ")),
+    ...(prompt && { detail: prompt }),
+  };
+}
+/** The child conversation a subagent call created, from its output. */
+const CHILD =
+  /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
+
+/** Tools whose own names read worse than the terminal's words for them. */
+const TOOL_NAMES: Readonly<Record<string, string>> = { invoke_subagent: "Subagent" };
+function lookup(table: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 /** `manage_task` actions that stop a background task. */
 const STOPS = /^(?:kill|stop|terminate|cancel)$/i;
 /** A background task's action, as `status task-3`: the task's own short name, not the path. */
@@ -329,7 +351,9 @@ function callView(name: string | undefined, args: Record<string, unknown>): Call
         ? stepsView(args)
         : name === "manage_task"
           ? taskView(args)
-          : null;
+          : name === "invoke_subagent"
+            ? subagentView(args)
+            : null;
   if (special) return special;
   const key = SUMMARY_ARGUMENTS.find((item) => {
     const value = args[item];
@@ -486,7 +510,10 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
   } else if (step.type === ANTIGRAVITY_STEP.tool) {
     const own = text(payload, [5, 4, 2])?.trim() || undefined;
     const args = toolArguments(payload);
-    const view = callView(own, args);
+    let view = callView(own, args);
+    // A schedule names itself as the terminal's tray does, such as `cron (every 20 minutes)`.
+    const label = own === "schedule" ? text(payload, [148, 7]) : null;
+    if (label?.trim()) view = { ...view, summary: line(label) };
     const final = FINAL.has(step.status);
     // A command sent to the background names its task (field 148); it runs on after the turn.
     const task = taskId(text(payload, [148, 1]));
@@ -504,21 +531,36 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
       const code = !ended && own === "run_command" ? exitCode(payload, output) : undefined;
       const exited = code !== undefined && code !== 0;
       const failed = exited || !!ended?.failed;
-      result = entry(
-        step.idx,
-        1,
-        "tool-result",
-        exited ? `Exited with code ${code}` : (ended?.text ?? "Tool result"),
-        ended ? output : editOutput(own, args, view, output),
-        {
+      const child = !ended && own === "invoke_subagent" ? CHILD.exec(output)?.[1] : undefined;
+      // A schedule ends when it is cancelled; it never finishes on its own.
+      const cancelled = own === "schedule" && /\bcancell?ed\b/i.test(output);
+      if (child)
+        // The subagent was created and now works on its own: its reply comes as a notice.
+        result = entry(step.idx, 1, "tool-result", "Running in the background", undefined, {
           collapsed: true,
-          tail: failed,
-          failed,
-          ...(task
-            ? { job: { id: task, state: failed ? "failed" : ended ? "stopped" : "finished" } }
-            : stopping && !failed && { job: { id: stopping, state: "stopped" as const } }),
-        },
-      );
+          job: { id: child, state: "started" },
+        });
+      else
+        result = entry(
+          step.idx,
+          1,
+          "tool-result",
+          exited ? `Exited with code ${code}` : (ended?.text ?? "Tool result"),
+          ended ? output : editOutput(own, args, view, output),
+          {
+            collapsed: true,
+            tail: failed,
+            failed,
+            ...(task
+              ? {
+                  job: {
+                    id: task,
+                    state: failed ? "failed" : ended || cancelled ? "stopped" : "finished",
+                  },
+                }
+              : stopping && !failed && { job: { id: stopping, state: "stopped" as const } }),
+          },
+        );
     } else if (task)
       // Still running, but in the background: the turn goes on without it.
       result = entry(step.idx, 1, "tool-result", "Running in the background", undefined, {
@@ -528,7 +570,7 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     return {
       kind: "tool",
       idx: step.idx,
-      name: own ? toolName(own) : undefined,
+      name: own ? (lookup(TOOL_NAMES, own) ?? toolName(own)) : undefined,
       view,
       final,
       result,
@@ -545,7 +587,17 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     const kind = text(payload, [114, 3]) ?? "";
     const title = text(payload, [114, 2, 1]);
     const task = kind === "task_notification" ? taskId(text(payload, [114, 4, 3])) : undefined;
-    if (/^hook_/.test(kind)) {
+    const sender = kind === "agent_message" ? taskId(text(payload, [114, 4, 3])) : undefined;
+    if (sender) {
+      // A subagent's reply: what it said, one tap away, and its call marked as answered.
+      const who = title?.replace(/^Message\s+(?:from\s+)?/i, "").trim();
+      const body = text(payload, [114, 2, 10, 1]) ?? "";
+      add("status", who ? `${line(who)} replied` : "A subagent replied", body || undefined, {
+        collapsed: true,
+        tail: true,
+        job: { id: sender, state: "finished" },
+      });
+    } else if (/^hook_/.test(kind)) {
       // Context a hook added for the model, which the terminal doesn't show.
     } else if (task) {
       // A background command ended: a notice, as the terminal prints it, with its output and

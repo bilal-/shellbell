@@ -1248,10 +1248,11 @@ describe("running and background steps", () => {
     await act(async () => ended.root.unmount());
   });
 
-  it("shows how many tasks still run in the background under the chat", async () => {
+  it("lists what still runs in the background under the chat, with how long each has run", async () => {
     const root = createRoot();
+    const at = Date.now() - 374_000;
     const entries = [
-      { id: id(1), kind: "tool-call" as const, text: "Agent · a" },
+      { id: id(1), kind: "tool-call" as const, text: "Subagent · researcher — Audit #1", at },
       {
         id: id(2),
         kind: "tool-result" as const,
@@ -1275,22 +1276,36 @@ describe("running and background steps", () => {
         jobState: "finished" as const,
       },
     ];
-    await act(async () =>
-      root.render(
-        createElement(ConversationView, { snapshot: snapshot({ entries }), onLoadOlder: vi.fn() }),
-      ),
-    );
-    const line = root.container.queryAll((n) => n.props.testID === "background-work")[0]!;
-    expect(line.children.join("")).toBe("◌ 1 task running in the background");
+    const strip = () => root.container.queryAll((n) => n.props.testID === "background-work");
+    const lines = () =>
+      strip()[0]!
+        .queryAll((n) => n.type === "Text" && n.props.numberOfLines === 1)
+        .map((n) => flat(n));
+    const flat = (n: { children: unknown[] }): string =>
+      n.children.map((c) => (typeof c === "string" ? c : flat(c as never))).join("");
     await act(async () =>
       root.render(
         createElement(ConversationView, {
-          snapshot: snapshot({ entries: entries.slice(0, 1) }),
+          snapshot: snapshot({ entries }),
+          onLoadOlder: vi.fn(),
+          screenBackground: 3,
+        }),
+      ),
+    );
+    expect(lines()).toEqual(["◌ Subagent · researcher — Audit #1 · 6m 14s"]);
+    // The agent's footer counts two more than its records name.
+    expect(strip()[0]!.props.accessibilityLabel).toBe("3 running in the background");
+    expect(flat(strip()[0]!)).toContain("2 more running in the background");
+    // A finished command never stays in the strip.
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: entries.slice(2) }),
           onLoadOlder: vi.fn(),
         }),
       ),
     );
-    expect(root.container.queryAll((n) => n.props.testID === "background-work")).toHaveLength(0);
+    expect(strip()).toHaveLength(0);
     await act(async () => root.unmount());
   });
 });

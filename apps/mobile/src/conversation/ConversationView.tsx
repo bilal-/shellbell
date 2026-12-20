@@ -15,6 +15,7 @@ import {
   LiveTailContext,
   OpenQuestionContext,
   Row,
+  RunningNow,
   ScreenReaderContext,
   TurnContext,
   WaitingCardContext,
@@ -24,6 +25,7 @@ import {
   conversationRows,
   openQuestion,
   runningJobs,
+  runningWork,
 } from "./conversation-rows";
 import { RiseIn } from "./motion";
 
@@ -152,9 +154,10 @@ export const ConversationView = memo(function ConversationView({
   const turn = useMemo(() => ({ working, idle }), [working, idle]);
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;
+  const running = useMemo(() => runningWork(rows).reverse(), [rows]);
   const recorded = useMemo(() => runningJobs(snapshot.entries), [snapshot.entries]);
   // The agent's own count, when its screen shows one, covers work its records don't name.
-  const background = Math.max(recorded, screenBackground ?? 0);
+  const extra = Math.max(0, (screenBackground ?? 0) - Math.max(recorded, running.length));
   // Rows that arrive live, at the newest end, rise in; the first page and older pages don't.
   const arrivals = useRef<{
     rows: readonly ConversationRow[] | null;
@@ -313,15 +316,7 @@ export const ConversationView = memo(function ConversationView({
                           ) : null
                         }
                       />
-                      {background > 0 ? (
-                        <Text
-                          testID="background-work"
-                          accessibilityLiveRegion="polite"
-                          style={{ ...chrome, paddingHorizontal: 12, paddingVertical: 4 }}
-                        >
-                          {`◌ ${background} ${background === 1 ? "task" : "tasks"} running in the background`}
-                        </Text>
-                      ) : null}
+                      <RunningNow work={running} extra={extra} />
                       {away ? (
                         <Pressable
                           accessibilityRole="button"

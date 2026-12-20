@@ -23,6 +23,7 @@ import {
   isDiff,
   JOB_OUTCOMES,
   NOT_ANSWERED,
+  type RunningWork,
   type StepKind,
   type StepState,
   sameChange,
@@ -1244,6 +1245,52 @@ function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
         );
       })}
       <Shortened entry={entry} />
+    </View>
+  );
+}
+
+/** At most this many lines in the Running now strip; the rest are counted. */
+const RUNNING_LINES = 3;
+/**
+ * A compact strip under the chat of what still runs in the background, as the agent's own
+ * terminal tray lists it: each shell, subagent or schedule with how long it has run. `extra`
+ * is how many more the agent's screen counts than its records name.
+ */
+export function RunningNow({ work, extra }: { work: readonly RunningWork[]; extra: number }) {
+  const { small } = useType();
+  const style = useContext(AgentStyleContext);
+  const now = useNow(work.length > 0);
+  const total = work.length + extra;
+  if (!total) return null;
+  const shown = work.slice(-RUNNING_LINES);
+  const more = total - shown.length;
+  return (
+    <View
+      testID="background-work"
+      accessible
+      accessibilityLiveRegion="polite"
+      accessibilityLabel={`${total} running in the background`}
+      style={{ paddingHorizontal: 12, paddingVertical: 4 }}
+    >
+      {shown.map((item) => (
+        <Text key={item.key} numberOfLines={1} ellipsizeMode="tail" style={small}>
+          <Text style={{ color: style.workingColor }}>◌ </Text>
+          {item.title}
+          {item.at === undefined ? null : (
+            <Text style={{ color: tokens.textFaint }}>
+              {` · ${formatElapsed(Math.max(0, now - item.at) / 1000)}`}
+            </Text>
+          )}
+        </Text>
+      ))}
+      {more > 0 ? (
+        <Text style={small}>
+          <Text style={{ color: style.workingColor }}>◌ </Text>
+          {shown.length
+            ? `${more} more running in the background`
+            : `${more} ${more === 1 ? "task" : "tasks"} running in the background`}
+        </Text>
+      ) : null}
     </View>
   );
 }

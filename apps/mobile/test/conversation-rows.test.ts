@@ -765,6 +765,17 @@ describe("running, background and missing results", () => {
     expect(work(failedRows).failed).toBe(1);
   });
 
+  it("lets a job's own step say it stopped, such as a cancelled schedule", () => {
+    const row = work(
+      conversationRows([
+        entry("tool-call", "Schedule · cron (every 20 minutes)"),
+        entry("tool-result", "Tool result", { job: "jobAAAAAAAAA", jobState: "stopped" }),
+      ]),
+    );
+    expect(row.steps[0]?.job).toBe("stopped");
+    expect(row.title).toBe("Scheduled 1 job");
+  });
+
   it("ends a job its stop call stopped, without marking the stop call itself", () => {
     const entries = [
       call("Bash · sleep 120"),
