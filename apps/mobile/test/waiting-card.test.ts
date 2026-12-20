@@ -172,6 +172,88 @@ describe("the waiting card's controls for each kind of question", () => {
     }
   });
 
+  it("answers a permission taller than the terminal, and says only its end shows", async () => {
+    const card = await mount("claude-2.1.353-bash-tall.txt");
+    try {
+      expect(card.byId("waiting-cut")!.children.join("")).toContain("26 more lines are above");
+      expect(card.texts().join("\n")).toContain("touch out-40.txt");
+      await card.press("answer-amend");
+      await act(async () => card.byId("answer-field")!.props.onChangeText("one per file"));
+      await card.press("answer-send");
+      expect(card.answers).toEqual([{ kind: "amend", digit: "4", text: "one per file" }]);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("takes no choice while the terminal's own No field is open, only Esc", async () => {
+    const card = await mount("claude-2.1.353-bash-tall-amend-typed.txt");
+    try {
+      expect(card.byId("waiting-editing")).toBeDefined();
+      expect(card.byId("answer-amend")).toBeUndefined();
+      expect(card.byId("answer-1")!.props.disabled).toBe(true);
+      expect(card.byId("answer-4")!.props.disabled).toBe(true);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("approves a plan, or keeps planning with the owner's words", async () => {
+    const card = await mount("claude-2.1.353-plan.txt");
+    try {
+      expect(card.texts()).toContain("Claude's plan is in the chat above.");
+      await card.press("answer-2");
+      await card.press("answer-3");
+      const field = card.byId("answer-field")!;
+      expect(field.props.placeholder).toBe("What should Claude change?");
+      await act(async () => field.props.onChangeText("also add a test"));
+      await card.press("answer-send");
+      expect(card.answers).toEqual([
+        { kind: "choose", digit: "2" },
+        { kind: "text", digit: "3", text: "also add a test" },
+      ]);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("offers Yes and No for a trust prompt without digits and a shell's [y/N]", async () => {
+    for (const [name, yes] of [
+      ["claude-2.1.353-trust.txt", "2"],
+      ["bash-shell-yn-line.txt", "1"],
+    ] as const) {
+      const card = await mount(name);
+      try {
+        await card.press(`answer-${yes}`);
+        expect(card.answers).toEqual([{ kind: "choose", digit: yes }]);
+      } finally {
+        await act(async () => card.root.unmount());
+      }
+    }
+  });
+
+  it("says why it offers no choices when they run off the terminal", async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(WaitingCard, {
+          agent: "claude",
+          question: "Do you want to proceed?",
+          clipped: true,
+          onEscape: () => {},
+          onShowTerminal: () => {},
+        }),
+      ),
+    );
+    try {
+      const clipped = root.container.queryAll((n) => n.props.testID === "waiting-clipped")[0];
+      expect(clipped!.children.join("")).toContain("don't all fit on the terminal");
+      expect(root.container.queryAll((n) => /^answer-/.test(n.props.testID ?? ""))).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("tells the screen while a field of its own has the keyboard, and keeps it in sight", async () => {
     const typing: boolean[] = [];
     const onTyping = (now: boolean) => void typing.push(now);

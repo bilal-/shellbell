@@ -1124,6 +1124,7 @@ function SessionScreen() {
                   agent={agentKind}
                   question={waiting.question}
                   dialog={dialog}
+                  clipped={waiting.clipped === true}
                   answerable={answerable}
                   onAnswer={answer}
                   onEscape={sendEscape}

@@ -212,8 +212,13 @@ describe("an agent's whole dialog, for answering it", () => {
   });
 
   it("can't answer the menus the waiting check can't read", () => {
-    for (const vector of vectors.filter((v) => v.evidence !== "menu"))
+    for (const vector of vectors.filter((v) => v.evidence === null))
       expect(promptDialog(vector.screen), vector.name).toBeNull();
+  });
+
+  it("answers the y/n prompts the waiting check reads with Yes and No", () => {
+    for (const vector of vectors.filter((v) => v.evidence === "yes-no"))
+      expect(promptDialog(vector.screen)?.kind, vector.name).toBe("yes-no");
   });
 });
 
@@ -425,3 +430,235 @@ describe("Claude Code 2.1.353's dialogs, as captured on a device", () => {
     expect(dialog.options[1]!.label).toBe("Blue\nNext");
   });
 });
+
+describe("Claude Code 2.1.353's dialogs taller than the screen, captured in a plain pty", () => {
+  it("reads every choice of a Bash permission whose command runs off the top", () => {
+    const tall = screen("claude-2.1.353-bash-tall.txt");
+    const dialog = promptDialog(tall)!;
+    expect(dialog.kind).toBe("permission");
+    expect(dialog.hiddenAbove).toBe(26);
+    expect(dialog.options.map((o) => [o.digit, o.role])).toEqual([
+      ["1", "primary"],
+      ["2", "allow-more"],
+      ["3", "allow-more"],
+      ["4", "deny"],
+    ]);
+    expect(dialog.amend).toBe(true);
+    // The end of the command shows, and how much is cut off is part of what must match.
+    expect(dialog.body).toContain("touch out-40.txt");
+    expect(dialog.body.at(-1)).toBe("Do you want to proceed?");
+    expect(dialog.key).toContain("↑ 26 more lines");
+    expect(promptEvidence(blockedPrompt(tall))).toBe("menu");
+  });
+
+  it("doesn't let a command with a different cut-off length match", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/claude-2.1.353-bash-tall.txt"),
+      "utf8",
+    );
+    const other = promptDialog(textScreen(text.replace("↑ 26 more lines", "↑ 27 more lines")))!;
+    expect(other.key).not.toBe(promptDialog(textScreen(text))!.key);
+  });
+
+  it("reads the same dialog on a 13-row screen, and a big Edit diff", () => {
+    expect(promptDialog(screen("claude-2.1.353-bash-tall-13rows.txt"))?.options).toHaveLength(4);
+    const edit = promptDialog(screen("claude-2.1.353-edit-tall.txt"))!;
+    expect(edit.kind).toBe("permission");
+    expect(edit.body.at(-1)).toBe("Do you want to make this edit to data.py?");
+    expect(edit.hiddenAbove).toBe(72);
+    expect(edit.options.map((o) => o.label)).toEqual([
+      "Yes",
+      "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this\nsession (shift+tab)",
+      "No",
+    ]);
+  });
+
+  it.each([
+    "claude-2.1.353-bash-tall-cut-11rows.txt",
+    "claude-2.1.353-bash-tall-cut-10rows.txt",
+    "claude-2.1.353-bash-tall-cut-9rows.txt",
+  ])("offers no choices when some are cut off below (%s), but says it waits", (name) => {
+    const cut = screen(name);
+    expect(promptDialog(cut)).toBeNull();
+    const prompt = blockedPrompt(cut);
+    expect(prompt.options).toBeNull();
+    expect(prompt.clipped).toBe(true);
+    expect(promptEvidence(prompt)).toBe("menu");
+    expect(prompt.question).toBe("Do you want to proceed?");
+  });
+});
+
+describe("Claude Code 2.1.353's No, and tell Claude what to do differently", () => {
+  it("reads No highlighted, with Tab to amend, as answerable", () => {
+    const dialog = promptDialog(screen("claude-2.1.353-bash-tall-no-highlighted.txt"))!;
+    expect(dialog.highlighted).toBe(3);
+    expect(dialog.amend).toBe(true);
+    expect(dialog.editing).toBeUndefined();
+  });
+
+  it("reads the field Tab opens, empty and with words, as the agent's own field", () => {
+    const open = promptDialog(screen("claude-2.1.353-bash-tall-amend-open.txt"))!;
+    expect(open.options[3]).toMatchObject({
+      label: "No, and tell Claude what to do differently",
+      role: "deny-feedback",
+    });
+    expect(open.editing).toBe(true);
+    expect(open.amend).toBeUndefined();
+    const typed = promptDialog(screen("claude-2.1.353-bash-tall-amend-typed.txt"))!;
+    expect(typed.options[3]!.label).toBe("No, use one touch per file instead");
+    expect(typed.editing).toBe(true);
+    // The same question as before Tab: an answer typed into it is still matched.
+    expect(typed.body).toEqual(open.body);
+  });
+
+  it("doesn't read Codex's own No, and tell Codex as a field being typed in", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/codex-0.172.0-exec.txt"),
+      "utf8",
+    )
+      .replace("› 1. Yes, proceed", "  1. Yes, proceed")
+      .replace("  3. No, and tell", "› 3. No, and tell");
+    const dialog = promptDialog(textScreen(text))!;
+    expect(dialog.highlighted).toBe(2);
+    expect(dialog.editing).toBeUndefined();
+  });
+
+  it("finds no prompt once the denied dialog is gone and the composer is back", () => {
+    const after = screen("claude-2.1.353-bash-denied-scrollback.txt");
+    expect(promptDialog(after)).toBeNull();
+    expect(promptEvidence(blockedPrompt(after))).toBeNull();
+  });
+});
+
+describe("Claude Code 2.1.353's plan approval", () => {
+  it("reads its three choices, the last a field for what to change", () => {
+    const plan = screen("claude-2.1.353-plan.txt");
+    const dialog = promptDialog(plan)!;
+    expect(dialog.kind).toBe("plan");
+    expect(dialog.body).toEqual(["Would you like to proceed?"]);
+    expect(dialog.options.map((o) => [o.label, o.description, o.role])).toEqual([
+      ["Yes, and use auto mode", undefined, "primary"],
+      ["Yes, manually approve edits", undefined, "allow-more"],
+      ["Tell Claude what to change", "shift+tab to approve with this feedback", "free-text"],
+    ]);
+    expect(dialog.highlighted).toBe(0);
+    // The end of the plan is part of what must match, so another plan can't take the answer.
+    expect(dialog.key).toContain("1830.");
+    expect(blockedPrompt(plan).question).toBe("Would you like to proceed?");
+  });
+
+  it("keeps the field's role while it is highlighted and holds the owner's words", () => {
+    const highlighted = promptDialog(screen("claude-2.1.353-plan-feedback-highlighted.txt"))!;
+    expect(highlighted.highlighted).toBe(2);
+    expect(highlighted.options[2]!.role).toBe("free-text");
+    const typed = promptDialog(screen("claude-2.1.353-plan-feedback-typed.txt"))!;
+    expect(typed.options[2]).toMatchObject({ label: "also add a test", role: "free-text" });
+    expect(typed.kind).toBe("plan");
+    // Words already in the field are the terminal's: more from the phone would join them.
+    expect(typed.editing).toBe(true);
+    expect(highlighted.editing).toBeUndefined();
+  });
+
+  it("reads it on a short screen, where the plan runs off the top", () => {
+    const dialog = promptDialog(screen("claude-2.1.353-plan-20rows.txt"))!;
+    expect(dialog.kind).toBe("plan");
+    expect(dialog.options).toHaveLength(3);
+  });
+
+  it("doesn't read the plan's own numbered steps as a menu", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/claude-2.1.353-plan-20rows.txt"),
+      "utf8",
+    );
+    const steps = text.slice(0, text.indexOf("  ────"));
+    expect(promptDialog(textScreen(steps))).toBeNull();
+    expect(promptEvidence(blockedPrompt(textScreen(steps)))).toBeNull();
+  });
+});
+
+describe("yes or no", () => {
+  it("reads Claude Code 2.1.353's trust prompt, whose choices have no digits", () => {
+    const trust = screen("claude-2.1.353-trust.txt");
+    const dialog = promptDialog(trust)!;
+    expect(dialog.kind).toBe("trust");
+    expect(dialog.unnumbered).toBe(true);
+    expect(dialog.options.map((o) => [o.digit, o.label, o.role])).toEqual([
+      ["1", "No, exit", "deny"],
+      ["2", "Yes, I trust this folder", "primary"],
+    ]);
+    expect(dialog.highlighted).toBe(0);
+    expect(dialog.body[0]).toBe("Trust this folder?");
+    const prompt = blockedPrompt(trust);
+    expect(promptEvidence(prompt)).toBe("menu");
+    expect(prompt.trust).toBe("Trust this folder?");
+    expect(promptDialog(screen("claude-2.1.353-trust-yes-highlighted.txt"))!.highlighted).toBe(1);
+  });
+
+  it("reads a shell's [y/N] line prompt and a one-key (y/n) prompt on the cursor row", () => {
+    const line = promptDialog(screen("bash-shell-yn-line.txt"))!;
+    expect(line.kind).toBe("yes-no");
+    expect(line.body).toEqual([
+      "Found 3 files that would be replaced:",
+      "out-01.txt",
+      "out-02.txt",
+      "Overwrite them? [y/N]",
+    ]);
+    expect(line.options.map((o) => [o.label, o.role])).toEqual([
+      ["Yes", "primary"],
+      ["No", "deny"],
+    ]);
+    expect(line.reply).toEqual({ yes: "y", no: "n" });
+    expect(promptDialog(screen("bash-shell-yn-key.txt"))!.body.at(-1)).toBe(
+      "Delete the backup too? (y/n)",
+    );
+  });
+
+  it("finds nothing once the prompt is answered, or above the cursor", () => {
+    expect(promptDialog(screen("bash-shell-yn-line-typed.txt"))).toBeNull();
+    expect(promptDialog(screen("bash-shell-yn-key-done.txt"))).toBeNull();
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/bash-shell-yn-line.txt"),
+      "utf8",
+    );
+    expect(promptDialog(textScreen(`${text}\nmore output`))).toBeNull();
+  });
+
+  it("finds nothing in the agent's composer holding the owner's own [y/N]", () => {
+    for (const composer of ["❯ should I delete it? [y/N]", "› ok? (y/n)"]) {
+      const typed = textScreen(["⏺ Done.", "", "─".repeat(60), composer].join("\n"));
+      expect(promptDialog(typed)).toBeNull();
+      expect(promptEvidence(blockedPrompt(typed))).toBeNull();
+    }
+  });
+});
+
+describe("screens that must not raise a card", () => {
+  it.each([
+    "claude-2.1.353-user-numbered-list.txt",
+    "claude-2.1.353-reply-checklist.txt",
+    "codex-0.173-reply-numbered-list.txt",
+    "codex-0.173-user-numbered-list.txt",
+    "claude-2.1.353-bash-denied-scrollback.txt",
+  ])("%s", (name) => {
+    expect(promptDialog(screen(name))).toBeNull();
+    expect(promptEvidence(blockedPrompt(screen(name)))).toBeNull();
+  });
+
+  it("a reply's numbered list with the cursor in the composer below it", () => {
+    const reply = [
+      "⏺ Here are the steps:",
+      "  1. Install it",
+      "  2. Run it",
+      "",
+      "─".repeat(60),
+      "❯ 1. and then?",
+      "─".repeat(60),
+    ].join("\n");
+    expect(promptDialog(screenAt(reply, 5))).toBeNull();
+    expect(promptEvidence(blockedPrompt(screenAt(reply, 5)))).toBeNull();
+  });
+});
+
+function screenAt(text: string, y: number): PromptScreen {
+  return { ...textScreen(text), cursor: { x: 0, y } };
+}

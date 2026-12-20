@@ -26,6 +26,19 @@ describe("Chat waits for the owner", () => {
     });
   });
 
+  it("when a menu's choices run off the screen, saying so", () => {
+    const cut = blockedPrompt(
+      textScreen(
+        [" Do you want to proceed?", " ❯ 1. Yes", " ↑ 42 more lines", " esc to cancel"],
+        2,
+      ),
+    );
+    expect(agentWaiting({ sessionState: "running", prompt: cut, secret: false })).toEqual({
+      question: "Do you want to proceed?",
+      clipped: true,
+    });
+  });
+
   it("never for an unknown or working state without evidence", () => {
     for (const sessionState of ["unknown", "running", "editing", "finished", undefined])
       expect(agentWaiting({ sessionState, prompt: plain, secret: false })).toBeNull();
