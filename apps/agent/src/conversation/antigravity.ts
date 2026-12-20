@@ -145,6 +145,8 @@ export type ParsedStep =
   | {
       readonly kind: "tool";
       readonly idx: number;
+      /** The tool's own name, which the step carries beside its call ID (field 5.4.2). */
+      readonly name: string | undefined;
       readonly summary: string | undefined;
       readonly final: boolean;
       readonly result: ConversationEntry | undefined;
@@ -215,9 +217,11 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
         tail: failed,
       });
     }
+    const own = text(payload, [5, 4, 2]);
     return {
       kind: "tool",
       idx: step.idx,
+      name: own?.trim() ? toolName(own) : undefined,
       summary: summary === undefined ? undefined : line(summary),
       final,
       result,
@@ -235,8 +239,9 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
 }
 
 /**
- * Turns decoded steps into rows. Calls are announced in a reply and run as later tool steps, in
- * order, so each tool step takes its name from the oldest announced call still waiting.
+ * Turns decoded steps into rows. A tool step names its own tool; one that doesn't, from an older
+ * version, takes its name from the oldest call announced in a reply and still waiting, as calls
+ * run in order.
  */
 export function assembleAntigravity(parsed: readonly ParsedStep[]): ConversationEntry[] {
   const entries: ConversationEntry[] = [];
@@ -247,7 +252,8 @@ export function assembleAntigravity(parsed: readonly ParsedStep[]): Conversation
       calls.push(...step.calls);
       continue;
     }
-    const name = (step.final ? calls.shift() : calls[0]) ?? "Tool";
+    const announced = step.final ? calls.shift() : calls[0];
+    const name = step.name ?? announced ?? "Tool";
     // The same limits and shortened mark as every other row.
     const text = step.summary ? `${name} · ${step.summary}` : name;
     entries.push(entry(step.idx, 0, "tool-call", text, undefined, { collapsed: true }));

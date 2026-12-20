@@ -3,8 +3,9 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { assembleAntigravity, type ParsedStep, parseAntigravityStep } from "./antigravity.js";
 import { sameTranscriptReference } from "./reference.js";
-import type { ConversationSnapshot } from "./transcript-document.js";
+import type { ConversationSnapshot, TranscriptPageAnchor } from "./transcript-document.js";
 import type { TranscriptFileOptions, TranscriptIdentity } from "./transcript-file.js";
+import type { TranscriptHistoryEntry } from "./transcript-history.js";
 
 /** Newest steps read per change; older ones are summarised as not loaded. */
 export const ANTIGRAVITY_STEPS = 2000;
@@ -12,6 +13,42 @@ export const ANTIGRAVITY_STEPS = 2000;
 const STEP_BYTES = 1024 * 1024;
 /** Total payload kept for one conversation; older steps past it are shown as not loaded. */
 export const ANTIGRAVITY_BYTES = 16 * 1024 * 1024;
+/** Steps and payload one older page reads at most, newest first. */
+export const ANTIGRAVITY_PAGE_STEPS = 128;
+export const ANTIGRAVITY_PAGE_BYTES = 2 * 1024 * 1024;
+const ENTRY = /^agy:(\d{1,15}):(\d{1,6})$/;
+
+/**
+ * Where an older page ends: the rows before entry `end` of step `start`. Every row is a step's
+ * idx and position, so any row can start a page, and a page never depends on the newest window.
+ */
+export function antigravityAnchor(entryId: string): Readonly<TranscriptPageAnchor> | null {
+  const match = ENTRY.exec(entryId);
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return null;
+  return Object.freeze({
+    agent: "agy" as const,
+    start,
+    end,
+    recordHash: "",
+    entryId,
+    entryHash: "",
+    nodeId: null,
+  });
+}
+
+export type AntigravityPage =
+  | {
+      readonly status: "page";
+      readonly entries: readonly Readonly<TranscriptHistoryEntry>[];
+      readonly history: "complete" | "unloaded";
+      readonly more: boolean;
+    }
+  | { readonly status: "unavailable" }
+  | Extract<AntigravityRead, { status: "stopped" }>;
+
 interface CachedStep {
   readonly version: string;
   readonly parsed: ParsedStep;
@@ -79,7 +116,9 @@ export class AntigravityReader {
   ) {}
 
   /** The native proof and file must still be the ones first opened. */
-  private async proven(signal: AbortSignal): Promise<AntigravityRead | null> {
+  private async proven(
+    signal: AbortSignal,
+  ): Promise<Extract<AntigravityRead, { status: "stopped" }> | null> {
     const now = await this.options.identity(signal);
     if (
       now?.agent !== "agy" ||
@@ -181,6 +220,83 @@ export class AntigravityReader {
       return { status: "snapshot", snapshot };
     } catch {
       // SQLite errors can name paths or contents. Keep only a fixed reason.
+      return { status: "stopped", reason: "unreadable" };
+    }
+  }
+
+  /**
+   * The rows before an anchor, read by idx: at most `ANTIGRAVITY_PAGE_STEPS` steps and
+   * `ANTIGRAVITY_PAGE_BYTES` of payload, one step's bytes at a time, then proven like a read.
+   */
+  async older(
+    anchor: Readonly<TranscriptPageAnchor>,
+    signal: AbortSignal,
+  ): Promise<AntigravityPage> {
+    try {
+      const database = this.database;
+      if (!database || anchor.agent !== "agy") return { status: "unavailable" };
+      const rows = database
+        .prepare(
+          `SELECT idx, step_type AS type, status, length(step_payload) AS size
+           FROM steps WHERE idx <= ? ORDER BY idx DESC LIMIT ?`,
+        )
+        .all(anchor.start, ANTIGRAVITY_PAGE_STEPS + 1) as {
+        idx: number;
+        type: number;
+        status: number;
+        size: number | null;
+      }[];
+      const read = database.prepare(
+        `SELECT CASE WHEN length(step_payload) <= ? THEN step_payload END AS payload,
+           length(step_payload) AS size
+         FROM steps WHERE idx = ?`,
+      );
+      let more = rows.length > ANTIGRAVITY_PAGE_STEPS;
+      let total = 0;
+      const parsed: ParsedStep[] = [];
+      for (const row of rows.slice(0, ANTIGRAVITY_PAGE_STEPS)) {
+        const idx = Number(row.idx);
+        const size = Number(row.size ?? 0);
+        const large = size > STEP_BYTES;
+        // Always at least one step, so a page past one large step still moves on.
+        if (parsed.length && !large && total + size > ANTIGRAVITY_PAGE_BYTES) {
+          more = true;
+          break;
+        }
+        const fetched = large
+          ? null
+          : (read.get(STEP_BYTES, idx) as
+              | { payload: Uint8Array | null; size: number | null }
+              | undefined);
+        const payload = fetched?.payload ?? null;
+        total += payload?.byteLength ?? 0;
+        parsed.push(
+          parseAntigravityStep({
+            idx,
+            type: Number(row.type),
+            status: Number(row.status),
+            payload,
+          }),
+        );
+      }
+      const after = await this.proven(signal);
+      if (after) return after;
+      const entries = assembleAntigravity(parsed.reverse()).flatMap((entry) => {
+        const at = antigravityAnchor(entry.id);
+        if (!at) return [];
+        // The anchor's own step contributes only the rows before the anchor's row.
+        if (at.start > anchor.start || (at.start === anchor.start && at.end >= anchor.end))
+          return [];
+        return [Object.freeze({ entry, anchor: at })];
+      });
+      if (!entries.length && more) return { status: "unavailable" };
+      return {
+        status: "page",
+        entries: Object.freeze(entries),
+        history: more ? "unloaded" : "complete",
+        more,
+      };
+    } catch {
       return { status: "stopped", reason: "unreadable" };
     }
   }

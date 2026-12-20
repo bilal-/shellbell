@@ -1,6 +1,6 @@
 import { type FSWatcher, watch } from "node:fs";
 import { MAX_PAIRINGS } from "@shellbell/protocol";
-import { AntigravityReader } from "./antigravity-reader.js";
+import { AntigravityReader, antigravityAnchor } from "./antigravity-reader.js";
 import type { ConversationReference } from "./reference.js";
 import {
   type ConversationSnapshot,
@@ -236,8 +236,10 @@ class Follower implements TranscriptFollower {
         const changed = await this.antigravity.changed(this.controller.signal);
         if (!this.available()) return this.stopResult();
         if (changed === null) return this.stop("changed");
-        if (changed) this.currentRevision = null;
-        return changed ? { status: "changed" } : { status: "confirmed", caughtUp: true };
+        // A commit is like lines appended to a transcript: the rows already read stay what the
+        // proven source showed, and the next read patches whatever changed. Calling them stale
+        // would clear the phone whenever a reply's acknowledgement is slow while the agent works.
+        return { status: "confirmed", caughtUp: !changed };
       }
       if (
         !Number.isSafeInteger(revision) ||
@@ -266,13 +268,24 @@ class Follower implements TranscriptFollower {
 
   anchor(revision: number, entryId: string): Readonly<TranscriptPageAnchor> | null {
     if (!this.available() || revision !== this.currentRevision) return null;
-    const anchor = this.document?.anchor(entryId) ?? null;
+    const anchor = this.antigravity
+      ? antigravityAnchor(entryId)
+      : (this.document?.anchor(entryId) ?? null);
     if (anchor) this.anchors.add(anchor);
     return anchor;
   }
 
   older(anchor: Readonly<TranscriptPageAnchor>): Promise<TranscriptOlder> {
     return this.run(async () => {
+      if (this.antigravity) {
+        if (!this.anchors.has(anchor)) return { status: "unavailable" };
+        const result = await this.antigravity.older(anchor, this.controller.signal);
+        if (!this.available()) return this.stopResult();
+        if (result.status === "stopped") return this.stop(result.reason);
+        if (result.status === "page")
+          for (const item of result.entries) if (item.anchor) this.anchors.add(item.anchor);
+        return result;
+      }
       if (!this.file || !this.anchors.has(anchor)) return { status: "unavailable" };
       if (this.history?.anchor !== anchor) {
         this.history?.reader.close();
