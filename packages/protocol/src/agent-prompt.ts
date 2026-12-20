@@ -219,7 +219,7 @@ export function blockedPrompt(screen: PromptScreen | undefined): BlockedPrompt {
     (menu) =>
       menu.options.length >= 2 &&
       menu.markers > 0 &&
-      !rows.slice(menu.last + 1).some((r) => COMPOSER.test(r.text)),
+      !rows.slice(menu.last + 1).some((r) => COMPOSER.test(r.text) && !OPTION.test(r.text)),
   );
   const menu = marked.length === 1 && marked[0]!.markers === 1 ? marked[0]! : null;
   const trust = trustQuestion(rows);
