@@ -12,6 +12,7 @@ import {
   diffCounts,
   diffLineCounts,
   isDiff,
+  NOT_ANSWERED,
   type StepKind,
   sameChange,
   stepKind,
@@ -925,7 +926,12 @@ function Question({ entry, answer }: { entry: Readonly<ConversationWireEntry>; a
         <Text selectable style={{ ...prose, color: tokens.textMuted }}>
           {entry.text}
         </Text>
-        <Text testID="question-answer" selectable style={{ ...prose, color: colors.you }}>
+        <Text
+          testID="question-answer"
+          selectable
+          // A dismissed question reads as secondary, not in the colour of a real answer.
+          style={answer === NOT_ANSWERED ? note : { ...prose, color: colors.you }}
+        >
           {answer}
         </Text>
       </View>

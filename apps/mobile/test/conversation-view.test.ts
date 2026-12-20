@@ -333,6 +333,32 @@ it("gives a reply that starts with a list one marker on its first line, not two"
   await act(async () => root.unmount());
 });
 
+it("mutes a question the owner dismissed, unlike a real answer", async () => {
+  const { Row, ChatColorsContext } = await import("../src/conversation/ConversationRows");
+  const { tokens } = await import("../src/theme/tokens");
+  const entry = { id: "1".padStart(22, "0"), kind: "question", text: "Tea?", reply: "menu" };
+  const root = createRoot();
+  const answer = async (text: string) => {
+    await act(async () =>
+      root.render(
+        createElement(
+          ChatColorsContext.Provider,
+          { value: { agent: "#f00", agentName: "Claude", you: "#0f0" } },
+          createElement(Row, {
+            row: { kind: "question", key: "q", entry, answer: text } as never,
+            live: false,
+          }),
+        ),
+      ),
+    );
+    return root.container.queryAll((n) => n.props.testID === "question-answer")[0]!.props.style;
+  };
+  expect((await answer("Red, Blue")).color).toBe("#0f0");
+  const dismissed = await answer("Not answered");
+  expect(dismissed.color).toBe(tokens.textMuted);
+  await act(async () => root.unmount());
+});
+
 it("shows a lone tool step as a quiet line and keeps the card for two or more", async () => {
   const { Row } = await import("../src/conversation/ConversationRows");
   const { conversationRows } = await import("../src/conversation/conversation-rows");
