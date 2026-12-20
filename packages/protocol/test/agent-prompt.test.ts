@@ -56,6 +56,13 @@ describe("an agent's whole dialog, for answering it", () => {
     expect(dialog.submit).toBe("Submit");
   });
 
+  it("reads a multi-select while its Submit row is highlighted", () => {
+    const dialog = promptDialog(screen("claude-2.1.353-ask-multi-submit-highlighted.txt"))!;
+    expect(dialog.options.map((o) => o.checked)).toEqual([true, false, true, false]);
+    expect(dialog.highlighted).toBe(4);
+    expect(dialog.submit).toBe("Submit");
+  });
+
   it("doesn't read checkboxes without their menu's hint row", () => {
     const text = readFileSync(
       join(

@@ -48,7 +48,8 @@ class FakeQuestion {
       if (!free) rows.push(`         ${label}s`);
     });
     if (this.multi)
-      rows.push(this.highlight === this.labels.length ? "     ❯ Next" : "       Next");
+      // As Claude Code 2.1.353 draws it: the marker sits left of the choices' numbers.
+      rows.push(this.highlight === this.labels.length ? "  ❯    Next" : "       Next");
     // As Claude Code 2.1.353 draws it: on the free-text row the hint is about typing.
     rows.push(
       this.labels[this.highlight]?.startsWith("Type something")

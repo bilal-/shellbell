@@ -204,10 +204,13 @@ function menus(rows: Row[]): Menu[] {
       }
       // A checkbox menu ends at its own "Next" row, which is not a choice's description. It sits
       // indented under the choices; the agent's composer ("❯ Next" typed by the owner) doesn't.
+      // Claude Code draws a highlighted Submit row's marker two columns left of the choices.
+      const marked = /^[❯›▶➤▸]/u.test(current.text);
+      const firstIndent = rows[i]!.indent + (OPTION.exec(rows[i]!.text)?.[1] ? 2 : 0);
       const submit =
         menu.options.some((o) => o.checked !== undefined) &&
         current.indent > 0 &&
-        current.indent >= rows[i]!.indent
+        current.indent + (marked ? 2 : 0) >= firstIndent
           ? SUBMIT_ROW.exec(current.text)
           : null;
       if (submit) {
