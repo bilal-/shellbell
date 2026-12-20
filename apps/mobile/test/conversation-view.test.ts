@@ -367,23 +367,44 @@ it("mutes a question the owner dismissed, unlike a real answer", async () => {
   await act(async () => root.unmount());
 });
 
-it("cuts a long step title in the middle, so the file name at its end still shows", async () => {
+it("keeps a file step's name whole, shortening only its folders", async () => {
   const { Row } = await import("../src/conversation/ConversationRows");
   const { conversationRows } = await import("../src/conversation/conversation-rows");
   const id = (n: number) => String(n).padStart(22, "0");
-  const title = "Write · …/a-very-long-folder-name/another-long-folder/f3.ts · +1";
+  const title = "Write · a-very-long-folder-name/another-long-folder/f3.ts · +1";
   const rows = conversationRows([
-    { id: id(1), kind: "tool-call", text: title, detail: "+x" },
-    { id: id(2), kind: "tool-call", text: "Read · src/f22.ts" },
+    { id: id(1), kind: "tool-call", text: "Bash · git commit -m 'x' && git ls-files" },
+    { id: id(2), kind: "tool-result", text: "Tool error", failed: true },
+    { id: id(3), kind: "tool-call", text: title, detail: "+x" },
+    { id: id(4), kind: "tool-call", text: "Read · src/f22.ts" },
   ]);
   const root = createRoot();
   await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
   // Each step inside the card, once opened.
   const card = root.container.queryAll((n) => n.props.accessibilityRole === "button")[0]!;
   await act(async () => card.props.onPress());
-  const lines = root.container.queryAll((n) => n.type === "Text" && n.props.numberOfLines === 1);
-  expect(lines.length).toBe(2);
-  for (const line of lines) expect(line.props.ellipsizeMode).toBe("middle");
+  const text = (node: { children: unknown[] }): string =>
+    node.children.map((c) => (typeof c === "string" ? c : text(c as never))).join("");
+  const paths = root.container.queryAll((n) => n.props.testID === "step-path");
+  expect(paths).toHaveLength(2);
+  const [tool, folder, file] = paths[0]!.children as unknown as {
+    props: Record<string, unknown>;
+    children: unknown[];
+  }[];
+  expect(text(tool as never)).toBe("Write · ");
+  expect(folder!.props).toMatchObject({ numberOfLines: 1, ellipsizeMode: "head" });
+  expect(text(folder as never)).toBe("a-very-long-folder-name/another-long-folder/");
+  expect(text(file as never)).toBe("f3.ts · +1");
+  // The folder gives way long before the name.
+  expect((folder!.props.style as { flexShrink: number }).flexShrink).toBeGreaterThan(
+    (file!.props.style as { flexShrink: number }).flexShrink * 100,
+  );
+  // A command keeps its start, on up to two lines, with its failed mark.
+  const command = root.container
+    .queryAll((n) => n.type === "Text" && n.props.numberOfLines === 2)
+    .map((n) => [n.props.ellipsizeMode, text(n as never)]);
+  expect(command).toEqual([["tail", "Bash · git commit -m 'x' && git ls-files (failed)"]]);
+  expect(root.container.queryAll((n) => n.props.ellipsizeMode === "middle")).toEqual([]);
   await act(async () => root.unmount());
 });
 
