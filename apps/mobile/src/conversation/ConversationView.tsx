@@ -252,19 +252,27 @@ export const ConversationView = memo(function ConversationView({
                           : "Go to latest message"
                       }
                       onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+                      testID="latest-pill"
+                      // At the right edge, clear of the reading column's middle, and solid with
+                      // a border and shadow so it reads as a button above the rows, not part of them.
                       style={{
                         position: "absolute",
                         bottom: 12,
-                        alignSelf: "center",
+                        right: 12,
                         backgroundColor: tokens.surface2,
-                        borderRadius: 20,
+                        borderWidth: 1,
+                        borderColor: tokens.textFaint,
+                        borderRadius: 22,
+                        minWidth: 44,
                         minHeight: 44,
-                        paddingHorizontal: 16,
+                        paddingHorizontal: track.unseen > 0 ? 14 : 0,
+                        alignItems: "center",
                         justifyContent: "center",
+                        boxShadow: "0 2px 10px rgba(0, 0, 0, 0.9)",
                       }}
                     >
-                      <Text style={{ ...chrome, color: tokens.text }}>
-                        {track.unseen > 0 ? `↓ ${track.unseen} new` : "latest ↓"}
+                      <Text style={{ ...chrome, color: tokens.text, fontWeight: "600" }}>
+                        {track.unseen > 0 ? `↓ ${track.unseen} new` : "↓"}
                       </Text>
                     </Pressable>
                   ) : null}

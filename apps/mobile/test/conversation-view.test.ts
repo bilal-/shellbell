@@ -597,6 +597,9 @@ describe("motion", () => {
     const pill = () =>
       root.container.queryAll((n) => n.props.accessibilityLabel?.includes?.("latest"))[0];
     expect(pill()!.props.accessibilityLabel).toBe("Go to latest message");
+    // A solid, bordered button at the right edge, clear of the middle of the rows.
+    expect(pill()!.props.style).toMatchObject({ position: "absolute", right: 12, borderWidth: 1 });
+    expect(pill()!.props.style).not.toHaveProperty("alignSelf");
     await show([entry(1), entry(2)]);
     await show([entry(1), entry(2), entry(3)]);
     expect(pill()!.props.accessibilityLabel).toBe("2 new messages, go to latest");
