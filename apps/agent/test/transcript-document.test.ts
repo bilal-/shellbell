@@ -1230,6 +1230,7 @@ describe("Claude's queue of messages typed while it works", () => {
       queue("enqueue", "<system-reminder>internal</system-reminder>"),
       // A message the owner typed that merely mentions a tag keeps its words.
       queue("enqueue", "why does <task-notification> show up?"),
+      queue("enqueue", "<div> needs a fix"),
     );
     const queued = document.snapshot().queued!.map((item) => item.text);
     expect(queued).toEqual([
@@ -1238,8 +1239,8 @@ describe("Claude's queue of messages typed while it works", () => {
       "/review PR 4",
       "Message from Claude Code",
       "why does <task-notification> show up?",
+      "<div> needs a fix",
     ]);
-    for (const text of queued) expect(text).not.toMatch(/^</);
   });
 
   it("shows attachment-only messages as attachments", () => {

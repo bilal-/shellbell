@@ -39,6 +39,23 @@ describe("activity bar", () => {
     );
   });
 
+  it("carries the agent's footer line along, whether or not a status line reads", () => {
+    const info = "Gemini 3 Pro · 74% context (375k/1M) · ⎇ main";
+    expect(bar({ agentKind: "agy", info })).toMatchObject({
+      label: "Antigravity is working",
+      info,
+    });
+    const status = { label: "Delegating…", seconds: null, detail: null };
+    expect(bar({ agentKind: "agy", status, statusAt: NOW, info })).toMatchObject({
+      label: "Delegating…",
+      elapsed: "12s",
+      info,
+    });
+    expect(bar({ info: null })).not.toHaveProperty("info");
+    // Hidden with the bar.
+    expect(bar({ info, sessionState: "finished" })).toBeNull();
+  });
+
   it("falls back to the session's state when no status line reads", () => {
     expect(bar({})).toEqual({
       kind: "working",

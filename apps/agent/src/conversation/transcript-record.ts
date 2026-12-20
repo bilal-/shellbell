@@ -253,8 +253,16 @@ function queuedText(text: string): string {
     }
     case "bash-input":
       return `! ${inner("bash-input") ?? ""}`.trim();
-    default:
+    case "system-reminder":
+    case "local-command-stdout":
+    case "local-command-stderr":
+    case "bash-stdout":
+    case "bash-stderr":
+    case "local-command-caveat":
       return "Message from Claude Code";
+    default:
+      // Something the owner typed that starts with a tag of their own keeps its words.
+      return text;
   }
 }
 

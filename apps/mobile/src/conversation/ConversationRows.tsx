@@ -30,6 +30,7 @@ import {
   stepKind,
   stepOutcome,
   stepState,
+  titleCut,
 } from "./conversation-rows";
 import { type MarkdownInline, markdownBlocks } from "./markdown";
 import { BreathingDot, Expand, Resizes } from "./motion";
@@ -680,12 +681,10 @@ function StatusDot({ state }: { state: StepState }) {
   );
 }
 
-/** `Bash · npm test` with the tool name in its kind's colour, and an edit's `+n −m` in green and red. */
-function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
-  const counts = diffCounts(whole);
-  const title = counts?.title ?? whole;
-  const split = title.indexOf(" · ");
-  const tail = counts ? (
+/** An edit's `· +n −m` from the end of its title, in green and red; nothing without one. */
+function Counts({ title }: { title: string }) {
+  const counts = diffCounts(title);
+  return counts ? (
     <>
       {" · "}
       <Text style={{ color: green }}>{`+${counts.added}`}</Text>
@@ -697,6 +696,13 @@ function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
       )}
     </>
   ) : null;
+}
+
+/** `Bash · npm test` with the tool name in its kind's colour, and an edit's `+n −m` in green and red. */
+function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
+  const title = diffCounts(whole)?.title ?? whole;
+  const split = title.indexOf(" · ");
+  const tail = <Counts title={whole} />;
   if (split < 0)
     return (
       <>
@@ -710,6 +716,66 @@ function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
       {title.slice(split)}
       {tail}
     </>
+  );
+}
+
+/**
+ * A step's title on its line, cut by `titleCut`: a file's folders give way before its name, and
+ * anything else keeps its start. `after` follows the title, such as `(failed)`.
+ */
+function CutTitle({
+  title,
+  kind,
+  style,
+  lines,
+  after,
+  grow = false,
+}: {
+  title: string;
+  kind: StepKind;
+  style: object;
+  /** Fills the rest of a row, beside a status dot. */
+  grow?: boolean;
+  /** At most this many lines for a title that isn't a file's; 1 for a file's. */
+  lines?: 1 | 2;
+  after?: ReactNode;
+}) {
+  const cut = titleCut(title, kind);
+  if (cut.kind === "text")
+    return (
+      <Text
+        numberOfLines={lines === 1 ? 1 : cut.lines}
+        ellipsizeMode="tail"
+        style={{ ...style, ...(grow && { flex: 1 }) }}
+      >
+        <StepTitle title={title} kind={kind} />
+        {after}
+      </Text>
+    );
+  return (
+    <View testID="step-path" style={{ flexDirection: "row", ...(grow && { flex: 1 }) }}>
+      <Text numberOfLines={1} style={{ ...style, flexShrink: 0 }}>
+        <StepTitle title={`${cut.tool} · `} kind={kind} />
+      </Text>
+      {/* Shrinks long before the name: a folder cut at its start keeps the part nearest. */}
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="head"
+        style={{ ...style, flexShrink: 1000, minWidth: 0 }}
+      >
+        {cut.folder}
+      </Text>
+      <Text numberOfLines={1} ellipsizeMode="tail" style={{ ...style, flexShrink: 1, minWidth: 0 }}>
+        {cut.file}
+        <Counts title={title} />
+      </Text>
+      {/* Its own piece, so a long file name can't cut the failed mark off. */}
+      {after ? (
+        <Text numberOfLines={1} style={{ ...style, flexShrink: 0 }}>
+          {after}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 
@@ -760,6 +826,16 @@ function Step({
   const foreign = resultDiff && detailsDiff && !patch && !sameChange(details!, output!);
   const outputDiff = patch;
   const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
+  const shown = quiet && running ? ongoing(title) : title;
+  // After the title, never cut with it: failed, no result, how long it has run.
+  const marks =
+    step.failed || state === "none" || (running && time) ? (
+      <>
+        {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
+        {state === "none" ? <Text style={{ color: tokens.textFaint }}> (no result)</Text> : null}
+        {running && time ? <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text> : null}
+      </>
+    ) : null;
   return (
     <View>
       <Pressable
@@ -772,28 +848,14 @@ function Step({
       >
         <View style={{ flexDirection: "row" }}>
           <StatusDot state={state} />
-          {/* Cut in the middle: a path's file name and the step's state are at the end. */}
-          {/* Its state and time stand apart from the title, so the cut never runs into them. */}
-          <View style={{ flex: 1, flexDirection: "row" }}>
-            <Text
-              numberOfLines={open ? undefined : 1}
-              ellipsizeMode="middle"
-              style={{ ...(quiet ? muted : text), flexShrink: 1 }}
-            >
-              <StepTitle title={quiet && running ? ongoing(title) : title} kind={kind} />
+          {open ? (
+            <Text style={{ ...(quiet ? muted : text), flex: 1 }}>
+              <StepTitle title={shown} kind={kind} />
+              {marks}
             </Text>
-            {step.failed || state === "none" || (running && time) ? (
-              <Text numberOfLines={1} style={{ ...(quiet ? muted : text), flexShrink: 0 }}>
-                {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
-                {state === "none" ? (
-                  <Text style={{ color: tokens.textFaint }}> (no result)</Text>
-                ) : null}
-                {running && time ? (
-                  <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text>
-                ) : null}
-              </Text>
-            ) : null}
-          </View>
+          ) : (
+            <CutTitle title={shown} kind={kind} style={quiet ? muted : text} after={marks} grow />
+          )}
         </View>
       </Pressable>
       {outcome ? (
@@ -907,6 +969,10 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
   const now = useNow(running);
   const time = running ? elapsed(latest, now) : null;
   const others = running ? states.filter((state) => state === "running").length - 1 : 0;
+  // No-break spaces keep "1 failed" and the toggle together, at the end of the last line.
+  const failedCount = row.failed ? (
+    <Text style={{ color: amber }}> ·{`\u00a0${row.failed}\u00a0failed`}</Text>
+  ) : null;
   return (
     <Resizes
       testID="work-card"
@@ -936,33 +1002,26 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
           marker={running ? style.working : style.step}
           color={running ? style.workingColor : row.failed ? amber : green}
         >
-          {/* Running, the latest step's title is cut in the middle like a step's, and its time
-              stands apart so the cut never runs into it. Done, the summary wraps instead:
-              cutting it would hide the counts in its middle. */}
+          {/* Running, the latest step's title is cut on one line like a step's. Done, the
+              summary wraps instead: cutting it would hide the counts in its middle. */}
           {running ? (
-            <View style={{ flexDirection: "row" }}>
-              <Text
-                testID="work-title"
-                numberOfLines={1}
-                ellipsizeMode="middle"
-                style={{ ...small, flexShrink: 1 }}
-              >
-                <StepTitle title={ongoing(latest.call!.text)} kind={stepKind(latest.call)} />
-              </Text>
-              {time || others > 0 || row.failed ? (
-                <Text testID="work-time" numberOfLines={1} style={{ ...small, flexShrink: 0 }}>
-                  <Text style={{ color: tokens.textFaint }}>
-                    {[time, others > 0 ? `${others}\u00a0more running` : null]
-                      .filter(Boolean)
-                      .map((part) => ` · ${part}`)
-                      .join("")}
-                  </Text>
-                  {row.failed ? (
-                    <Text style={{ color: amber }}>{` · ${row.failed}\u00a0failed`}</Text>
+            <CutTitle
+              title={ongoing(latest.call!.text)}
+              kind={stepKind(latest.call)}
+              style={small}
+              lines={1}
+              after={
+                <>
+                  {time ? <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text> : null}
+                  {others > 0 ? (
+                    <Text style={{ color: tokens.textFaint }}>
+                      {` · ${others}\u00a0more running`}
+                    </Text>
                   ) : null}
-                </Text>
-              ) : null}
-            </View>
+                  {failedCount}
+                </>
+              }
+            />
           ) : (
             <Text style={text}>
               {row.title}
@@ -971,10 +1030,7 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
                   {` ·\u00a0${row.background}\u00a0in\u00a0the\u00a0background`}
                 </Text>
               ) : null}
-              {/* No-break spaces keep "1 failed" and the toggle together, at the end of the last line. */}
-              {row.failed ? (
-                <Text style={{ color: amber }}> ·{`\u00a0${row.failed}\u00a0failed`}</Text>
-              ) : null}
+              {failedCount}
               <Text style={{ color: tokens.textFaint }}>{`\u00a0${open ? "[−]" : "[+]"}`}</Text>
             </Text>
           )}
