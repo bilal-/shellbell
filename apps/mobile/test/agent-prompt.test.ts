@@ -337,8 +337,10 @@ describe("agents' folder-trust prompts", () => {
   it("shows Claude's question in a few words", () => {
     const prompt = blockedPrompt(screen(CLAUDE_TRUST));
     expect(provenQuestion(prompt)).toBe("Is this a project you trust?");
-    // Its unnumbered choices are no evidence by themselves: the computer agrees.
-    expect(promptEvidence(prompt)).toBeNull();
+    // Its unnumbered choices, one highlighted over its confirm hint, are a menu that waits:
+    // the computer agrees.
+    expect(promptEvidence(prompt)).toBe("menu");
+    expect(prompt.options?.map((o) => o.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
     // The numbered form of the same prompt reads as a menu with the same short question.
     const numbered = blockedPrompt(
       screen(

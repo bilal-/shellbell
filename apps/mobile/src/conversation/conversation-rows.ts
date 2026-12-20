@@ -2,12 +2,17 @@ import type { ConversationWireEntry } from "@shellbell/protocol";
 
 type Entry = Readonly<ConversationWireEntry>;
 
+/** How work the agent sent to the background stands, as the newest row about it says. */
+export type JobState = "running" | "finished" | "failed" | "stopped";
+
 /** One tool call and the result that answered it, when the result has arrived. */
 export interface ConversationStep {
   readonly key: string;
   readonly call: Entry | null;
   readonly result: Entry | null;
   readonly failed: boolean;
+  /** The call sent its work to the background, and how that work stands now. */
+  readonly job?: JobState;
 }
 export type ConversationRow =
   | {
@@ -33,7 +38,14 @@ export type ConversationRow =
       readonly steps: readonly ConversationStep[];
       readonly title: string;
       readonly failed: number;
+      /** The turn moved on: a call here still without a result never got one. */
+      readonly settled: boolean;
+      /** Steps whose work still runs in the background. */
+      readonly background: number;
     };
+
+/** The lines agents end a turn with: how long it took, or that it was stopped. */
+const TURN_ENDS = /^(?:Worked for |Interrupted$)/;
 
 const WORK = new Set<ConversationWireEntry["kind"]>(["tool-call", "tool-result", "group"]);
 
@@ -68,8 +80,14 @@ const VERBS: readonly [RegExp, string, string][] = [
     "looked up 1 page",
     "looked up # pages",
   ],
-  [/^(task|agent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
+  [/^(task|agent|subagent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
   [/^background task\b/, "ran 1 background task", "ran # background tasks"],
+  [/^schedule$/, "scheduled 1 job", "scheduled # jobs"],
+  [
+    /^(taskstop|killshell|killbash|taskoutput|manage task)$/,
+    "managed 1 background task",
+    "managed # background tasks",
+  ],
   [
     /^(todowrite|todos|update plan|updated plan|update steps|taskcreate|taskupdate)$/,
     "updated the plan",
@@ -195,6 +213,77 @@ export function stepWaiting(step: ConversationStep): boolean {
   return step.call?.kind === "tool-call" && !step.result;
 }
 
+/**
+ * Where a step stands: `running` while the agent works on it; `background` while work it sent
+ * there goes on; `none` when its result never came, because the turn moved on or the agent is
+ * idle; `pending` when nothing says which, such as while the agent waits for an answer; else
+ * `done` or `failed`.
+ */
+export type StepState = "running" | "background" | "none" | "pending" | "done" | "failed";
+export function stepState(
+  step: ConversationStep,
+  context: {
+    /** The agent is working now. */
+    readonly working: boolean;
+    /** The agent is idle: its turn is over. */
+    readonly idle: boolean;
+    /** The turn moved on past the step's row. */
+    readonly settled: boolean;
+  },
+): StepState {
+  if (step.job === "running") return "background";
+  if (stepWaiting(step)) {
+    if (context.settled || context.idle) return "none";
+    return context.working ? "running" : "pending";
+  }
+  return step.failed ? "failed" : "done";
+}
+
+/** What a background step's line says about its work, by how it stands. */
+export const JOB_OUTCOMES: Readonly<Record<JobState, string>> = {
+  running: "Running in the background",
+  finished: "Finished in the background",
+  failed: "Failed in the background",
+  stopped: "Stopped",
+};
+
+/** How each background job stands, by its key: the newest entry about it wins. */
+export function jobStates(entries: readonly Entry[]): Map<string, JobState> {
+  const jobs = new Map<string, JobState>();
+  for (const entry of entries)
+    if (entry.job && entry.jobState)
+      jobs.set(entry.job, entry.jobState === "started" ? "running" : entry.jobState);
+  return jobs;
+}
+
+/** One piece of work still running in the background: its step's title and start time. */
+export interface RunningWork {
+  readonly key: string;
+  readonly title: string;
+  readonly at?: number;
+}
+/** What still runs in the background, oldest first, from built rows. */
+export function runningWork(rows: readonly ConversationRow[]): RunningWork[] {
+  const found: RunningWork[] = [];
+  for (const row of rows)
+    if (row.kind === "work")
+      for (const step of row.steps)
+        if (step.job === "running")
+          found.push({
+            key: step.key,
+            title: step.call?.text ?? step.result?.text ?? "Background task",
+            ...(step.call?.at !== undefined && { at: step.call.at }),
+          });
+  return found;
+}
+
+/** How many jobs the agent sent to the background still run, as far as these rows say. */
+export function runningJobs(entries: readonly Entry[]): number {
+  let count = 0;
+  for (const state of jobStates(entries).values()) if (state === "running") count++;
+  return count;
+}
+
 /** `Ran 4 commands, read 2 files`: counts per kind of step, in first-seen order. */
 export function workTitle(steps: readonly ConversationStep[]): string {
   const counts = new Map<number, number>();
@@ -289,6 +378,41 @@ export function conversationRows(
       for (const step of row.steps)
         for (const part of [step.call, step.result]) if (part) earlier.set(part.id, row.key);
   const used = new Set<string>();
+  const jobs = jobStates(entries);
+  /** Where each job was seen to start. */
+  const starts = new Map<string, string>();
+  for (const entry of entries)
+    if (entry.job && entry.jobState === "started" && !starts.has(entry.job))
+      starts.set(entry.job, entry.id);
+  /**
+   * The work a result started or ended, unless it only stopped work another step started,
+   * such as a stop call's result.
+   */
+  const jobOf = (result: Entry): JobState | undefined => {
+    if (!result.job || !result.jobState) return undefined;
+    const start = starts.get(result.job);
+    if (result.jobState === "stopped" && start !== undefined && start !== result.id)
+      return undefined;
+    return jobs.get(result.job);
+  };
+  const answered = (step: ConversationStep, result: Entry): ConversationStep => {
+    const job = jobOf(result);
+    return {
+      ...step,
+      result,
+      failed: failed(result) || job === "failed",
+      ...(job && { job }),
+    };
+  };
+  // A result that names its call goes under it, even when the agent's text came between them,
+  // as Claude Code writes between parallel calls: each linked call's result, found up front.
+  const linked = new Map<string, Entry>();
+  const calls = new Set<string>();
+  for (const entry of entries)
+    if (entry.kind === "tool-call" && entry.link) calls.add(entry.link);
+    else if (entry.kind === "tool-result" && entry.link && calls.has(entry.link))
+      if (!linked.has(entry.link)) linked.set(entry.link, entry);
+  const claimed = new Set<string>();
   const rows: ConversationRow[] = [];
   let steps: ConversationStep[] = [];
   /** Calls still waiting for a result, as indexes into `steps`. */
@@ -325,6 +449,8 @@ export function conversationRows(
       steps,
       title: workTitle(steps),
       failed: steps.filter((step) => step.failed).length,
+      settled: false,
+      background: steps.filter((step) => step.job === "running").length,
     });
     done();
   };
@@ -333,23 +459,41 @@ export function conversationRows(
       if (entry.kind === "group" && entry.text === "Conversation summary") {
         flush();
         rows.push({ kind: "summary", key: entry.id, entry });
+      } else if (entry.kind === "tool-result" && claimed.has(entry.id)) {
+        // Already shown under its call.
       } else if (entry.kind === "tool-result" && !steps.length && answersMenu(rows, entry)) {
         // The result of the agent's question tool says what the owner chose: it belongs on the
         // question, not in a work row of its own.
       } else if (entry.kind === "tool-result") {
-        // Results carry no call ID on the wire. Parallel calls are answered in order.
-        const waiting = open.shift();
-        if (waiting !== undefined)
-          steps[waiting] = { ...steps[waiting]!, result: entry, failed: failed(entry) };
-        else steps.push({ key: entry.id, call: null, result: entry, failed: failed(entry) });
+        // A result that names its call goes under it. One that doesn't is answered in order,
+        // as parallel calls are, by a call that names none.
+        const at = entry.link ? open.findIndex((i) => steps[i]!.call?.link === entry.link) : -1;
+        const index = at >= 0 ? at : open.findIndex((i) => !steps[i]!.call?.link || !entry.link);
+        const waiting = index >= 0 ? open.splice(index, 1)[0] : undefined;
+        const alone: ConversationStep = {
+          key: entry.id,
+          call: null,
+          result: null,
+          failed: false,
+        };
+        if (waiting !== undefined) steps[waiting] = answered(steps[waiting]!, entry);
+        else steps.push(answered(alone, entry));
       } else {
-        steps.push({
+        const step: ConversationStep = {
           key: entry.id,
           call: entry,
           result: null,
           failed: entry.kind === "group" && failed(entry),
-        });
-        if (entry.kind === "tool-call") open.push(steps.length - 1);
+        };
+        const answer =
+          entry.kind === "tool-call" && entry.link ? linked.get(entry.link) : undefined;
+        if (answer && !claimed.has(answer.id)) {
+          claimed.add(answer.id);
+          steps.push(answered(step, answer));
+        } else {
+          steps.push(step);
+          if (entry.kind === "tool-call") open.push(steps.length - 1);
+        }
       }
       continue;
     }
@@ -368,6 +512,16 @@ export function conversationRows(
     );
   }
   flush();
+  // Once the turn is over, a call without a result won't get one: a later message of the
+  // owner's or the line that ends a turn says so. The agent's own words don't: Claude Code can
+  // write text between parallel calls, which still run after it.
+  let over = false;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (row.kind === "user" || (row.kind === "notice" && TURN_ENDS.test(row.entry.text)))
+      over = true;
+    else if (row.kind === "work" && over) rows[i] = { ...row, settled: true };
+  }
   // A newer plan replaces the earlier ones; one the agent cleared shows no card.
   const plan = rows.findLastIndex((row) => row.kind === "checklist");
   const cleared = plan >= 0 && "entry" in rows[plan]! && !rows[plan]!.entry.detail?.trim();

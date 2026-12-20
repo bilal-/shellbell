@@ -47,9 +47,15 @@ export interface BlockedPrompt {
   yesNo?: "y/n" | "yes/no";
   /**
    * The agent's own folder-trust prompt, recognised by its words, a highlighted choice and its
-   * confirm hint: the short question to show. Not evidence of waiting by itself.
+   * confirm hint: the short question to show. Its choices, numbered or not, are `options`.
    */
   trust?: string;
+  /**
+   * A highlighted menu whose choices don't all fit on the screen: Claude Code marks the last one
+   * it could draw with `↓`, or draws only the highlighted one over its "↑ N more lines" row. The
+   * agent waits, but the choices can't be offered: some are missing.
+   */
+  clipped?: true;
 }
 
 /**
@@ -67,6 +73,8 @@ const TRUST_QUESTIONS: readonly [RegExp, string][] = [
 ];
 /** A highlighted choice row, numbered or not. */
 const MARKED = /^[❯›▶➤▸]\s*\S/u;
+/** An unnumbered choice row, highlighted or not, as Claude Code 2.1.353's trust prompt draws. */
+const PLAIN_CHOICE = /^(?:([❯›▶➤▸])\s*)?(\S.*)$/u;
 /** The hint under a trust prompt's choices. */
 const CONFIRM_HINT = /\b(?:enter to confirm|enter continue|press enter to (?:confirm|continue))\b/i;
 
@@ -93,6 +101,13 @@ const CHECKBOX = /^\[([ xX✔✓×■●*])\]\s+(\S.*)$/u;
  * "Submit" on the last question) unnumbered below the choices, and highlights it like a choice.
  */
 const SUBMIT_ROW = /^(?:([❯›▶➤▸])\s*)?(Next|Submit)(?:\s+→)?$/u;
+/**
+ * Claude Code's row under a dialog too tall for the screen: how many of its rows are cut off at
+ * the top, such as "↑ 26 more lines".
+ */
+const MORE_ABOVE = /^↑ (\d+) more lines?$/u;
+/** Claude Code's last choice it could draw when more follow below it: `↓ 2. Yes, and …`. */
+const MORE_BELOW = /^↓\s*([1-9])[.)]\s+\S/u;
 /** Box edges and side bars that frame a dialog; stripped before a row is read. */
 const EDGE_START = /^\s*[│┃║▌▐]/u;
 const EDGE_END = /[│┃║▌▐]\s*$/u;
@@ -101,7 +116,7 @@ export function isTerminalRule(text: string): boolean {
   return RULE.test(text);
 }
 /** A row drawn only with rule and corner characters. */
-const RULE = /^[\s─━═┄┈╌╭╮╰╯┌┐└┘├┤┬┴┼-]*$/u;
+const RULE = /^[\s─━═▔┄┈╌╭╮╰╯┌┐└┘├┤┬┴┼-]*$/u;
 /** A trailing keyboard hint such as `(esc)`, `(y)` or `(shift+tab)`. */
 const KEY_HINT = /\s+\((?:esc|enter|tab|shift\+tab|ctrl\+[a-z]|[a-z])\)$/i;
 const REPLY_HINT = /\s+\((esc|enter|[a-z])\)$/i;
@@ -115,8 +130,8 @@ interface Row {
   edge?: boolean;
 }
 
-/** A solid rule row (`────`) or a box's top edge (`╭──╮`). */
-const SOLID_EDGE = /^\s*(?:[─━═]{40,}|[╭┌][─━═]{38,}[╮┐]?)\s*$/u;
+/** A solid rule row (`────`), a box's top edge (`╭──╮`) or Claude Code's plan edge (`▔▔▔`). */
+const SOLID_EDGE = /^\s*(?:[─━═▔]{40,}|[╭┌][─━═]{38,}[╮┐]?)\s*$/u;
 /** The header Codex starts its approval dialogs with, which have no frame. */
 const CODEX_HEADER = /^Would you like to .+\?$/;
 /** The hint under Codex's list pickers, such as "enter select · esc back". */
@@ -163,6 +178,8 @@ interface Menu {
   highlighted: number;
   /** A checkbox menu's own row that moves on, such as "Next", and where it is. */
   submit?: { label: string; row: number };
+  /** Its choices go on past what the screen shows (Claude Code's `↓` or "↑ N more lines"). */
+  cut?: boolean;
 }
 
 /**
@@ -229,6 +246,14 @@ function menus(rows: Row[]): Menu[] {
       }
       break;
     }
+    // Claude Code draws `↓` on the last choice that fits when more follow, and on a screen with
+    // room for one choice only that one, over its "↑ N more lines" row.
+    const after = rows[j]?.text ?? "";
+    if (
+      MORE_BELOW.exec(after)?.[1] === String(menu.options.length + 1) ||
+      (menu.options.length === 1 && menu.markers === 1 && MORE_ABOVE.test(after))
+    )
+      menu.cut = true;
     found.push(menu);
     i = j - 1;
   }
@@ -252,12 +277,11 @@ export function blockedPrompt(screen: PromptScreen | undefined): BlockedPrompt {
   const rows = all.slice(from, to + 1);
   // A message prompt below a menu means the agent has moved on: the "menu" is history, such as
   // the owner's own numbered message that Codex draws with its `›`.
-  const marked = menus(rows).filter(
-    (menu) =>
-      menu.options.length >= 2 &&
-      menu.markers > 0 &&
-      !rows.slice(menu.last + 1).some((r) => COMPOSER.test(r.text) && !OPTION.test(r.text)),
-  );
+  const current = (menu: Menu) =>
+    menu.markers > 0 &&
+    !rows.slice(menu.last + 1).some((r) => COMPOSER.test(r.text) && !OPTION.test(r.text));
+  const found = menus(rows);
+  const marked = found.filter((menu) => menu.options.length >= 2 && !menu.cut && current(menu));
   const menu = marked.length === 1 && marked[0]!.markers === 1 ? marked[0]! : null;
   const trust = trustQuestion(rows);
   if (menu)
@@ -266,10 +290,22 @@ export function blockedPrompt(screen: PromptScreen | undefined): BlockedPrompt {
       options: menu.options,
       ...(trust ? { trust } : {}),
     };
+  // A menu cut off by the screen's edge: the agent waits, but not every choice can be read.
+  const cut = found.filter((m) => m.cut && m.markers === 1 && current(m));
+  if (marked.length === 0 && cut.length === 1)
+    return { question: questionAbove(rows, cut[0]!.first), options: null, clipped: true };
+  // Claude Code 2.1.353's trust prompt draws its choices without numbers.
+  const plain = trust ? plainChoices(rows) : null;
+  if (trust && plain)
+    return {
+      question: trust,
+      options: plain.options.map((o) => ({ digit: o.digit, label: clip(o.label, MENU_LABEL_MAX) })),
+      trust,
+    };
   // Only the cursor row can offer y/n. A prompt above an empty row may already have been
   // answered with Enter; an older question or unknown cursor must not offer reply buttons.
-  const current = cursor >= 0 ? all[cursor]?.text : undefined;
-  const yesNo = current && YES_NO.exec(current)?.[0];
+  const at = cursor >= 0 ? all[cursor]?.text : undefined;
+  const yesNo = at && !COMPOSER.test(at) && YES_NO.exec(at)?.[0];
   return {
     question: cursorQuestion(all, cursor >= 0 ? cursor : lastContent),
     options: null,
@@ -291,6 +327,43 @@ function questionAbove(rows: Row[], first: number): string | null {
   return closest === null ? null : clip(closest, QUESTION_MAX);
 }
 
+/** An unnumbered list of choices with one highlighted, as Claude Code 2.1.353's trust prompt draws. */
+interface PlainChoices {
+  first: number;
+  last: number;
+  options: { digit: string; label: string }[];
+  highlighted: number;
+}
+
+/**
+ * The one unnumbered list of choices in `rows`: a highlighted row and its siblings in the same
+ * column right above and below it, two to nine in all, none numbered. `null` unless exactly one
+ * row carries the highlight.
+ */
+function plainChoices(rows: Row[]): PlainChoices | null {
+  const markedRows = rows
+    .map((r, i) => (MARKED.test(r.text) && !OPTION.test(r.text) ? i : -1))
+    .filter((i) => i >= 0);
+  if (markedRows.length !== 1) return null;
+  const at = markedRows[0]!;
+  const column = rows[at]!.indent + 2;
+  const sibling = (i: number) => {
+    const r = rows[i];
+    return !!r && !!r.text && r.indent === column && !MARKED.test(r.text) && !OPTION.test(r.text);
+  };
+  let first = at;
+  while (first > 0 && sibling(first - 1)) first--;
+  let last = at;
+  while (last + 1 < rows.length && sibling(last + 1)) last++;
+  const count = last - first + 1;
+  if (count < 2 || count > 9) return null;
+  const options = rows.slice(first, last + 1).map((r, i) => ({
+    digit: String(i + 1),
+    label: PLAIN_CHOICE.exec(r.text)![2]!,
+  }));
+  return { first, last, options, highlighted: at - first };
+}
+
 /** The cursor row's text, or the closest row of text just above it. */
 function cursorQuestion(rows: Row[], at: number): string | null {
   for (let i = at; i >= Math.max(0, at - 3); i--) {
@@ -305,7 +378,7 @@ export type PromptEvidence = "menu" | "yes-no" | null;
 
 /** The kind of evidence a read prompt carries, apart from the words it read. */
 export function promptEvidence(prompt: BlockedPrompt): PromptEvidence {
-  if (prompt.options) return "menu";
+  if (prompt.options || prompt.clipped) return "menu";
   if (prompt.yesNo) return "yes-no";
   return null;
 }
@@ -358,6 +431,23 @@ export interface PromptDialog {
   steps?: { label: string; done: boolean }[];
   /** The agent's hint under the choices offers Tab to add words to an answer ("tab to amend"). */
   amend?: boolean;
+  /**
+   * The choices carry no digits (Claude Code 2.1.353's trust prompt): a choice is answered by
+   * moving the highlight to it and pressing Enter. `digit` is then its place, from 1.
+   */
+  unnumbered?: true;
+  /**
+   * A dialog taller than the screen: how many of its rows the agent cut off at the top ("↑ 26
+   * more lines"). `body` then holds only the end of what is asked.
+   */
+  hiddenAbove?: number;
+  /**
+   * The agent's own field for words is open on the highlighted No (Claude Code after Tab):
+   * a digit would be typed into it, so only Esc answers from the phone.
+   */
+  editing?: true;
+  /** A y/n line prompt: the words that answer it. */
+  reply?: { yes: string; no: string };
   /** The text an answer must match: the rows as drawn, one per line. */
   key: string;
 }
@@ -368,9 +458,10 @@ export interface PromptDialog {
  *   checkboxes.
  * - `plan`: Claude Code's plan approval.
  * - `trust`: the agent's folder-trust question.
+ * - `yes-no`: a program's y/n prompt on the cursor row, such as `Continue? [y/N]`.
  * - `menu`: any other numbered menu.
  */
-export type PromptKind = "permission" | "question" | "plan" | "trust" | "menu";
+export type PromptKind = "permission" | "question" | "plan" | "trust" | "yes-no" | "menu";
 
 /**
  * How a choice is shown: the main Yes, a broader Yes ("and don't ask again"), a No, a No that
@@ -398,6 +489,13 @@ export interface DialogOption {
 
 /** The choice of an agent's question tool that takes the owner's own words. */
 const FREE_TEXT = /^Type something\b/i;
+/**
+ * The row Claude Code 2.1.353 draws under its plan approval's "Tell Claude what to change":
+ * that choice is a field for the owner's words, whatever it shows.
+ */
+const FEEDBACK_HINT = /^shift\+tab to approve with this feedback$/i;
+/** That field's own words while it is empty. */
+const PLAN_FIELD = /^Tell \S+ what to change$/i;
 const AMEND_HINT = /\btab to amend\b/i;
 /**
  * The hint under a checkbox menu: "space to toggle", or, while its free-text row is highlighted,
@@ -405,6 +503,8 @@ const AMEND_HINT = /\btab to amend\b/i;
  */
 const TOGGLE_HINT = /\btoggle\b|\benter to confirm\b/i;
 const PLAN_CHOICE = /\bkeep planning\b/i;
+/** Plan text kept above the plan approval's own rule in what must match, at most. */
+const PLAN_CONTEXT_ROWS = 8;
 
 function optionRole(label: string, index: number, freeText: boolean): OptionRole {
   if (freeText) return "free-text";
@@ -433,8 +533,8 @@ function tabSteps(text: string): { label: string; done: boolean }[] | null {
   return steps.every((step) => step.label && step.label.length <= 40) ? steps : null;
 }
 
-export function promptDialog(screen: PromptScreen | undefined): PromptDialog | null {
-  if (!screen || screen.lines.length === 0) return null;
+/** The screen's rows, read, and the window around its cursor that a prompt is looked for in. */
+function view(screen: PromptScreen) {
   const raws = screen.lines.map((line) => lineText(line).trimEnd());
   const all = raws.map(row);
   let lastContent = all.length - 1;
@@ -442,8 +542,98 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
   const cursor = screen.cursor.y >= 0 && screen.cursor.y < all.length ? screen.cursor.y : -1;
   const from = Math.max(0, (cursor >= 0 ? cursor : lastContent) - WINDOW);
   const to = Math.min(all.length - 1, cursor >= 0 ? cursor + WINDOW : lastContent);
-  const rows = all.slice(from, to + 1);
-  const marked = menus(rows).filter((menu) => menu.options.length >= 2 && menu.markers > 0);
+  return { raws, all, cursor, from, to, rows: all.slice(from, to + 1) };
+}
+
+/** The top of a dialog over row `first`: the row under the nearest full rule or box edge. */
+function edgeTop(all: Row[], first: number): number {
+  for (let i = first - 1; i >= Math.max(0, first - DIALOG_ROWS); i--)
+    if (all[i]!.edge) return i + 1;
+  return -1;
+}
+
+/**
+ * Claude Code 2.1.353's trust prompt, whose two choices carry no digits: from the rule over it to
+ * its last choice, with its "enter to confirm" hint below.
+ */
+function plainDialog(v: ReturnType<typeof view>): PromptDialog | null {
+  const trust = trustQuestion(v.rows);
+  const plain = trust ? plainChoices(v.rows) : null;
+  if (!plain) return null;
+  const first = v.from + plain.first;
+  const last = v.from + plain.last;
+  const top = edgeTop(v.all, first);
+  if (top < 0) return null;
+  let footer = last + 1;
+  while (footer < v.all.length && !v.all[footer]!.text) footer++;
+  if (footer >= v.all.length || !CONFIRM_HINT.test(v.all[footer]!.text)) return null;
+  for (let i = last + 1; i < v.all.length; i++) if (COMPOSER.test(v.all[i]!.text)) return null;
+  const dialog = v.raws.slice(top, last + 1);
+  while (dialog.length && !dialog[0]) dialog.shift();
+  const key = dialog.join("\n");
+  if (key.length > DIALOG_MAX) return null;
+  return {
+    kind: "trust",
+    rows: dialog,
+    body: v.all
+      .slice(top, first)
+      .map((r) => r.text)
+      .filter(Boolean),
+    options: plain.options.map((o) => ({
+      ...o,
+      role: /^No\b/i.test(o.label) ? "deny" : /^Yes\b/i.test(o.label) ? "primary" : "choice",
+    })),
+    highlighted: plain.highlighted,
+    unnumbered: true,
+    key,
+  };
+}
+
+/** Rows of a y/n prompt's question read above its own row, at most. */
+const YES_NO_CONTEXT_ROWS = 3;
+
+/**
+ * A program's y/n prompt on the cursor row, such as `Overwrite? [y/N]`, with the rows of text
+ * right above it. Never the agent's own message prompt, where the owner may type anything.
+ */
+function yesNoDialog(v: ReturnType<typeof view>): PromptDialog | null {
+  if (v.cursor < 0) return null;
+  const at = v.all[v.cursor]!.text;
+  const yesNo = at && !COMPOSER.test(at) ? YES_NO.exec(at)?.[0] : undefined;
+  if (!yesNo) return null;
+  let top = v.cursor;
+  while (top > 0 && v.cursor - top < YES_NO_CONTEXT_ROWS && v.all[top - 1]!.text) top--;
+  const dialog = v.raws.slice(top, v.cursor + 1);
+  const key = dialog.join("\n");
+  if (key.length > DIALOG_MAX) return null;
+  const words = /yes|no/i.test(yesNo);
+  return {
+    kind: "yes-no",
+    rows: dialog,
+    body: v.all
+      .slice(top, v.cursor + 1)
+      .map((r) => r.text)
+      .filter(Boolean),
+    options: [
+      { digit: "1", label: "Yes", role: "primary" },
+      { digit: "2", label: "No", role: "deny" },
+    ],
+    // No highlight: neither is chosen until a key is typed.
+    highlighted: -1,
+    reply: words ? { yes: "yes", no: "no" } : { yes: "y", no: "n" },
+    key,
+  };
+}
+
+export function promptDialog(screen: PromptScreen | undefined): PromptDialog | null {
+  if (!screen || screen.lines.length === 0) return null;
+  const v = view(screen);
+  const { raws, all, from, to, rows } = v;
+  const found = menus(rows);
+  const marked = found.filter((menu) => menu.options.length >= 2 && menu.markers > 0);
+  // A menu the screen cut off can't be answered: some of its choices aren't there to offer.
+  if (found.some((menu) => menu.cut && menu.markers > 0)) return null;
+  if (marked.length === 0) return plainDialog(v) ?? yesNoDialog(v);
   if (marked.length !== 1 || marked[0]!.markers !== 1) return null;
   const menu = marked[0]!;
   // The dialog's top, in screen rows: a full-width rule (Claude Code), or Codex's own header
@@ -467,6 +657,14 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
   const last = from + menu.last;
   let footer = last + 1;
   while (footer < all.length && !all[footer]!.text) footer++;
+  // Claude Code's dialog taller than the screen: its "↑ N more lines" row sits between the
+  // choices and the footer, and its top is cut off.
+  const more = footer < all.length ? MORE_ABOVE.exec(all[footer]!.text) : null;
+  const moreRow = more ? footer : -1;
+  if (more) {
+    footer++;
+    while (footer < all.length && !all[footer]!.text) footer++;
+  }
   if (footer >= all.length || footer > to + 1) return null;
   // Codex's pickers ("Approaching rate limits") have no frame or fixed header: their title and
   // subtitle sit right over the choices, under a blank row, with the picker's own hint below.
@@ -475,20 +673,19 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
     while (start > 0 && all[start - 1]!.text) start--;
     if (start < first && start > 0 && first - start <= PICKER_TITLE_ROWS) top = start;
   }
+  // A dialog cut off at the top: what is in view of it, a fixed number of rows over its choices,
+  // is what must match. Any rule in view sits inside what is asked, not over it.
+  if (more) top = Math.max(0, first - DIALOG_ROWS);
   // A dialog that starts above what can be seen can't be matched whole.
   if (top < 0) return null;
   // A solid rule between an odd number of dashed rules sits inside a command, not over a dialog.
-  if (all[top - 1]?.edge) {
+  if (!more && all[top - 1]?.edge) {
     let dashed = 0;
     for (let i = top; i < first; i++) if (DASHED.test(raws[i]!)) dashed++;
     if (dashed % 2 === 1) return null;
   }
   // A message prompt below the menu: the agent has moved on, and the menu is only history.
   for (let i = last + 1; i < all.length; i++) if (COMPOSER.test(all[i]!.text)) return null;
-  // What must match is every row as drawn, indentation and blank rows included: a command's
-  // spaces and lines are part of it.
-  const dialog = raws.slice(top, last + 1);
-  while (dialog.length && !dialog[0]) dialog.shift();
   // What shows: the rows of text, without rules or blank rows.
   const body = all
     .slice(top, first)
@@ -503,6 +700,8 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
   // The agent's own question tool: the rows under a choice are its description, not its wrap.
   const asks = boxes || steps !== null || menu.options.some((o) => FREE_TEXT.test(o.label));
   const options: Omit<DialogOption, "role">[] = [];
+  /** Whether each choice as drawn carries a reply key such as `(esc)`. */
+  const hinted: boolean[] = [];
   const submitRow = menu.submit ? from + menu.submit.row : -1;
   for (let i = from + menu.first; i <= from + menu.last; i++) {
     if (i === submitRow) continue;
@@ -511,6 +710,7 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
     if (option && option[2] === String(options.length + 1)) {
       const box = CHECKBOX.exec(option[3]!);
       const { label, description } = columns((box?.[2] ?? option[3]!).replace(KEY_HINT, ""));
+      hinted.push(REPLY_HINT.test(option[3]!));
       options.push({
         digit: option[2]!,
         label,
@@ -519,38 +719,74 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
       });
     } else if (current && options.length) {
       const last = options.at(-1)!;
-      if (asks) last.description = last.description ? `${last.description} ${current}` : current;
+      if (asks || FEEDBACK_HINT.test(current))
+        last.description = last.description ? `${last.description} ${current}` : current;
       // A wrapped choice continues on deeper rows; it shows whole and as drawn, line by line, as
       // a wrap can split a word.
       else last.label += `\n${current}`;
     }
   }
   if (options.length !== menu.options.length) return null;
-  const key = dialog.join("\n");
-  if (key.length > DIALOG_MAX) return null;
+  const feedback = (o: { description?: string }) => FEEDBACK_HINT.test(o.description ?? "");
   const trust = trustQuestion(rows);
   const kind: PromptKind = trust
     ? "trust"
     : asks
       ? "question"
-      : options.some((o) => PLAN_CHOICE.test(o.label))
+      : options.some((o) => PLAN_CHOICE.test(o.label) || feedback(o))
         ? "plan"
         : options.some((o) => /^Yes\b/i.test(o.label)) &&
             options.some((o) => /^No\b/i.test(o.label))
           ? "permission"
           : "menu";
+  // What must match is every row as drawn, indentation and blank rows included: a command's
+  // spaces and lines are part of it. A plan approval's own rows hold no plan, so the end of the
+  // plan over them is part of it too: another plan never takes the answer meant for this one.
+  let start = top;
+  if (kind === "plan") {
+    let kept = 0;
+    for (let i = top - 1; i >= Math.max(0, top - DIALOG_ROWS) && kept < PLAN_CONTEXT_ROWS; i--) {
+      if (/^\s*▔/u.test(raws[i]!)) break;
+      start = i;
+      if (all[i]!.text) kept++;
+    }
+  }
+  const dialog = raws.slice(start, last + 1);
+  if (moreRow >= 0) dialog.push(raws[moreRow]!);
+  while (dialog.length && !dialog[0]) dialog.shift();
+  const key = dialog.join("\n");
+  if (key.length > DIALOG_MAX) return null;
+  // Claude Code after Tab on its No: the No row is the agent's own field for words ("No, and
+  // tell Claude what to do differently", then what is typed) and its hint has no Tab any more.
+  const highlightedOption = options[menu.highlighted];
+  // The plan approval's field for what to change, once it holds words: they are the agent's,
+  // and more typed there would join them.
+  const editing =
+    (kind === "permission" &&
+      !!highlightedOption &&
+      /^No,\s/i.test(highlightedOption.label) &&
+      !hinted[menu.highlighted] &&
+      !AMEND_HINT.test(all[footer]!.text) &&
+      menu.highlighted === options.length - 1) ||
+    (kind === "plan" && options.some((o) => feedback(o) && !PLAN_FIELD.test(o.label)));
   return {
     kind,
     rows: dialog,
     body,
     options: options.map((option, index) => ({
       ...option,
-      role: optionRole(option.label, index, asks && FREE_TEXT.test(option.label)),
+      role: optionRole(
+        option.label,
+        index,
+        (asks && FREE_TEXT.test(option.label)) || (kind === "plan" && feedback(option)),
+      ),
     })),
     highlighted: menu.highlighted,
     ...(menu.submit && { submit: menu.submit.label }),
     ...(steps && { steps }),
     ...(AMEND_HINT.test(all[footer]!.text) && { amend: true }),
+    ...(more && { hiddenAbove: Number(more[1]) }),
+    ...(editing && { editing: true as const }),
     key,
   };
 }

@@ -18,7 +18,15 @@ const DIALOG_MAX_HEIGHT = 360;
 /** What the card shows of a dialog. */
 export type CardDialog = Pick<
   PromptDialog,
-  "kind" | "body" | "options" | "highlighted" | "submit" | "steps" | "amend"
+  | "kind"
+  | "body"
+  | "options"
+  | "highlighted"
+  | "submit"
+  | "steps"
+  | "amend"
+  | "hiddenAbove"
+  | "editing"
 >;
 
 /** The same question, wherever the terminal's highlight is or whichever boxes it ticked. */
@@ -42,6 +50,7 @@ export function WaitingCard({
   agent,
   question,
   dialog = null,
+  clipped = false,
   answerable = false,
   onAnswer,
   onEscape,
@@ -53,6 +62,8 @@ export function WaitingCard({
   question: string | null;
   /** The whole dialog, when Chat can answer it. */
   dialog?: CardDialog | null;
+  /** The agent's choices run off the terminal's screen, so not all of them can be read. */
+  clipped?: boolean;
   /** The choices take a tap: shown a moment already, and not answered from here yet. */
   answerable?: boolean;
   onAnswer?: (answer: PromptAnswer) => void;
@@ -147,6 +158,8 @@ export function WaitingCard({
   const choiceButton = (option: DialogOption, index: number) => {
     const color = roleColor(option);
     const free = option.role === "free-text";
+    // While the agent's own field for words is open, a tap would type into it.
+    const enabled = answerable && !dialog?.editing;
     return (
       <Pressable
         key={option.digit}
@@ -154,8 +167,8 @@ export function WaitingCard({
         accessibilityRole="button"
         accessibilityLabel={`${option.label}${option.description ? `. ${option.description}` : ""}`}
         accessibilityHint={free ? "Opens a field for your answer" : undefined}
-        accessibilityState={{ disabled: !answerable }}
-        disabled={!answerable}
+        accessibilityState={{ disabled: !enabled }}
+        disabled={!enabled}
         onPress={() => {
           if (free) {
             setDraft("");
@@ -171,7 +184,7 @@ export function WaitingCard({
           borderColor: color ?? (index === dialog?.highlighted ? WAITING_COLOR : tokens.border),
           backgroundColor: option.role === "primary" ? `${ALLOW_COLOR}22` : tokens.surface2,
           justifyContent: "center",
-          opacity: !answerable ? 0.45 : pressed ? 0.6 : 1,
+          opacity: !enabled ? 0.45 : pressed ? 0.6 : 1,
         })}
       >
         <Text
@@ -327,6 +340,18 @@ export function WaitingCard({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ gap: 8 }}
         >
+          {dialog.hiddenAbove ? (
+            <Text testID="waiting-cut" style={{ color: WAITING_COLOR, fontSize: 12 }}>
+              {`Only the end fits on the terminal: ${dialog.hiddenAbove} more ${
+                dialog.hiddenAbove === 1 ? "line is" : "lines are"
+              } above. The whole request is in the step above.`}
+            </Text>
+          ) : null}
+          {dialog.kind === "plan" ? (
+            <Text style={{ color: tokens.textMuted, fontSize: 12 }}>
+              {`${name ?? "The agent"}'s plan is in the chat above.`}
+            </Text>
+          ) : null}
           {dialog.body.length ? (
             <Text
               selectable
@@ -351,7 +376,9 @@ export function WaitingCard({
                 placeholder={
                   field.kind === "amend"
                     ? `What should ${name ?? "the agent"} do instead?`
-                    : "Your answer"
+                    : dialog.kind === "plan"
+                      ? `What should ${name ?? "the agent"} change?`
+                      : "Your answer"
                 }
                 placeholderTextColor={tokens.textFaint}
                 multiline
@@ -400,6 +427,13 @@ export function WaitingCard({
                     "answer-submit",
                   )
                 : null}
+              {dialog.editing ? (
+                <Text testID="waiting-editing" style={{ color: tokens.textMuted, fontSize: 12 }}>
+                  {
+                    "You're typing an answer in the terminal. Finish it there, or press Esc to cancel."
+                  }
+                </Text>
+              ) : null}
               {dialog.amend && deny && !multi ? (
                 <Pressable
                   testID="answer-amend"
@@ -430,10 +464,21 @@ export function WaitingCard({
             </View>
           )}
         </ScrollView>
-      ) : question ? (
-        <Text numberOfLines={3} style={{ color: tokens.text, fontSize: 14 }}>
-          {question}
-        </Text>
+      ) : question || clipped ? (
+        <View style={{ gap: 6 }}>
+          {question ? (
+            <Text numberOfLines={3} style={{ color: tokens.text, fontSize: 14 }}>
+              {question}
+            </Text>
+          ) : null}
+          {clipped ? (
+            <Text testID="waiting-clipped" style={{ color: WAITING_COLOR, fontSize: 12 }}>
+              {
+                "Its choices don't all fit on the terminal, so they can't be shown here. Open the terminal to answer."
+              }
+            </Text>
+          ) : null}
+        </View>
       ) : null}
       <View style={{ flexDirection: "row", gap: 8 }}>
         {button("Esc", "Press Esc", onEscape, escapeReady)}

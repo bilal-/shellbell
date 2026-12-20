@@ -127,6 +127,12 @@ export function antigravityToolPayload(options: {
   output?: string;
   exitCode?: number;
   error?: string;
+  /** A command sent to the background: its task ID, at 148.1. */
+  task?: string;
+  /** How the terminal's tray names that task, at 148.7, such as `cron (every 20 minutes)`. */
+  taskLabel?: string;
+  /** When the step was made, in Unix seconds, at 5.1.1. */
+  created?: number;
 }): Uint8Array {
   const args = options.args ?? {};
   const list =
@@ -158,7 +164,24 @@ export function antigravityToolPayload(options: {
         ],
       ],
     ]);
-  const fields: [number, ProtobufValue][] = [[5, [[4, call]]]];
+  const fields: [number, ProtobufValue][] = [
+    [
+      5,
+      [
+        ...(options.created ? [[1, [[1, options.created]]] as [number, ProtobufValue]] : []),
+        [4, call],
+      ],
+    ],
+  ];
+  if (options.task !== undefined)
+    fields.push([
+      148,
+      [
+        [1, options.task],
+        [4, String(args.CommandLine ?? "")],
+        ...(options.taskLabel ? [[7, options.taskLabel] as [number, ProtobufValue]] : []),
+      ],
+    ]);
   if (options.error !== undefined) fields.push([31, [[2, options.error]]]);
   fields.push([
     140,

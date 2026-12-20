@@ -195,3 +195,26 @@ export function formatElapsed(total: number): string {
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
+
+/**
+ * How many tasks the agent's own footer says run in the background: Claude Code's
+ * `· 3 background tasks ·` mode line, Codex's `2 background terminals running`. Null when the
+ * bottom of the screen says nothing about it.
+ */
+const BACKGROUND: Readonly<Record<string, RegExp>> = {
+  claude: /(?:^|·)\s*(\d{1,3}) background tasks?\s*(?:·|$)/,
+  codex: /^(?:[•◦·]\s+)?(\d{1,3}) background terminals? running\b/,
+};
+export function readBackgroundCount(
+  kind: string | undefined,
+  rows: readonly string[],
+): number | null {
+  const key = kind?.trim().toLowerCase() ?? "";
+  const pattern = Object.hasOwn(BACKGROUND, key) ? BACKGROUND[key] : undefined;
+  if (!pattern) return null;
+  for (let i = rows.length - 1, seen = 0; i >= 0 && seen < ROWS; i--, seen++) {
+    const match = pattern.exec(rows[i]!.trim());
+    if (match) return Number(match[1]);
+  }
+  return null;
+}

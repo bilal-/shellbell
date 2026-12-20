@@ -514,3 +514,194 @@ describe("Antigravity long conversations", () => {
       ).toEqual([{ kind: "tool-call", text: "Run command · sleep 9" }]);
   });
 });
+
+describe("Antigravity background commands", () => {
+  const task = "33333333-3333-4333-8333-333333333333/task-3";
+  /** A task notice (step 101) as agy 1.6.1 writes it when a background command ends. */
+  const finished = (idx: number, exitCode: number, kind = "task_notification") =>
+    step(
+      idx,
+      ANTIGRAVITY_STEP.notice,
+      protobuf([
+        [
+          114,
+          [
+            [
+              2,
+              [
+                [1, "Background sleep command finished"],
+                [
+                  10,
+                  [
+                    [
+                      3,
+                      [
+                        [1, "sleep 20; echo bg-done"],
+                        [3, exitCode],
+                        [4, "bg-done\n"],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+            [3, kind],
+            [4, [[3, task]]],
+          ],
+        ],
+      ]),
+    );
+  const background = (status: number, extra: { output?: string; exitCode?: number } = {}) =>
+    tool(
+      3,
+      {
+        name: "run_command",
+        args: { CommandLine: "sleep 20; echo bg-done", WaitMsBeforeAsync: 500 },
+        task,
+        created: 1_797_791_241,
+        ...extra,
+      },
+      status,
+    );
+
+  it("shows a command still running in the background as started, with when it began", () => {
+    const entries = antigravityEntries([background(2)]);
+    expect(entries[0]).toMatchObject({
+      kind: "tool-call",
+      text: "Run command · sleep 20; echo bg-done",
+      at: 1_797_791_241_000,
+    });
+    expect(entries[1]).toMatchObject({
+      kind: "tool-result",
+      text: "Running in the background",
+      job: task,
+      jobState: "started",
+    });
+  });
+
+  it("marks it ended when the step is final, and failed for a non-zero exit", () => {
+    const done = antigravityEntries([background(3, { output: "bg-done\n", exitCode: 0 })]);
+    expect(done[1]).toMatchObject({ job: task, jobState: "finished" });
+    const failed = antigravityEntries([background(3, { output: "x", exitCode: 3 })]);
+    expect(failed[1]).toMatchObject({ job: task, jobState: "failed", failed: true });
+  });
+
+  it("shows the task's notice with its output and exit code, as the end of that job", () => {
+    expect(antigravityEntries([finished(7, 0)])).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "Background sleep command finished",
+        detail: "bg-done\n\nExit code 0",
+        job: task,
+        jobState: "finished",
+      }),
+    ]);
+    expect(antigravityEntries([finished(7, 3)])[0]).toMatchObject({
+      failed: true,
+      jobState: "failed",
+    });
+  });
+
+  it("hides a hook's injected context instead of counting it as a background task", () => {
+    expect(antigravityEntries([finished(1, 0, "hook_json_PreInvocation")])).toEqual([]);
+  });
+
+  it("titles a task status check by its action and the task's short name", () => {
+    const rows = antigravityEntries([
+      tool(9, { name: "manage_task", args: { Action: "status", TaskId: task }, output: "DONE" }),
+    ]);
+    expect(rows[0]?.text).toBe("Manage task · status task-3");
+    expect(rows[1]?.job).toBeUndefined();
+    const stop = antigravityEntries([
+      tool(9, { name: "manage_task", args: { Action: "kill", TaskId: task }, output: "Killed" }),
+    ]);
+    expect(stop[1]).toMatchObject({ job: task, jobState: "stopped" });
+  });
+});
+
+describe("Antigravity subagents and schedules", () => {
+  const child = "44444444-4444-4444-8444-444444444444";
+  const subagent = (status = 3) =>
+    tool(
+      3,
+      {
+        name: "invoke_subagent",
+        args: { Role: "red-teamer", TypeName: "self", Prompt: "Audit #12\nCheck every total." },
+        output: `Created the following subagent:\n{\n  "conversationId": "${child}"\n}`,
+      },
+      status,
+    );
+  /** A subagent's reply, as agy 1.6.1 writes it: a 101 notice of kind agent_message. */
+  const reply = (idx: number) =>
+    step(
+      idx,
+      ANTIGRAVITY_STEP.notice,
+      protobuf([
+        [
+          114,
+          [
+            [
+              2,
+              [
+                [1, "Message from red-teamer (self)"],
+                [10, [[1, "All totals match."]]],
+              ],
+            ],
+            [3, "agent_message"],
+            [4, [[3, child]]],
+          ],
+        ],
+      ]),
+    );
+
+  it("titles a subagent by its role and task, running in the background once created", () => {
+    const entries = antigravityEntries([subagent()]);
+    expect(entries[0]).toMatchObject({
+      kind: "tool-call",
+      text: "Subagent · red-teamer (self) — Audit #12…",
+      detail: "Audit #12\nCheck every total.",
+    });
+    expect(entries[1]).toMatchObject({
+      text: "Running in the background",
+      job: child,
+      jobState: "started",
+    });
+    // Its creation note, with log paths, is bookkeeping.
+    expect(entries[1]?.detail).toBeUndefined();
+  });
+
+  it("shows the subagent's reply as a notice that ends its job", () => {
+    expect(antigravityEntries([subagent(), reply(5)])[2]).toMatchObject({
+      kind: "status",
+      text: "red-teamer (self) replied",
+      detail: "All totals match.",
+      job: child,
+      jobState: "finished",
+    });
+  });
+
+  it("names a schedule as the terminal's tray does, running until it is cancelled", () => {
+    const task = `${child}/task-4`;
+    const schedule = (status: number, output?: string) =>
+      antigravityEntries([
+        tool(
+          4,
+          {
+            name: "schedule",
+            args: { CronExpression: "*/20 * * * *", Prompt: "say hi" },
+            task,
+            taskLabel: "cron (every 20 minutes)",
+            ...(output !== undefined && { output }),
+          },
+          status,
+        ),
+      ]);
+    const running = schedule(2);
+    expect(running[0]?.text).toBe("Schedule · cron (every 20 minutes)");
+    expect(running[1]).toMatchObject({ job: task, jobState: "started" });
+    expect(schedule(3, "Cron schedule cancelled after 0 iterations.")[1]).toMatchObject({
+      job: task,
+      jobState: "stopped",
+    });
+  });
+});

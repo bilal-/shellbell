@@ -44,6 +44,9 @@ export const ConversationQueuedSchema = z
   .refine((item) => item.text !== undefined || item.attachment === true, "empty queued message");
 export type ConversationQueued = z.infer<typeof ConversationQueuedSchema>;
 
+/** An opaque key for pairing entries, unique within one subscription. */
+export const ConversationKeySchema = z.string().regex(/^[A-Za-z0-9_-]{8,32}$/);
+
 /** At most this many choices per question, each at most this many bytes. */
 export const QUESTION_OPTIONS = 9;
 export const QUESTION_OPTION_BYTES = 512;
@@ -61,38 +64,56 @@ export const QUESTION_OPTION_BYTES = 512;
  *   `detail` one step per line led by ✔, ◐ or □; the newest one replaces earlier ones.
  * - A `plan` is the agent's proposed plan as Markdown in `text`, shown as a card.
  * - `failed` marks a step that failed or a notice that reports an error (API error, hook).
+ * - `link` pairs a `tool-result` with its `tool-call` when the agent records which call it
+ *   answers, so parallel calls answered out of order land under the right call.
+ * - `job` names work that goes on in the background, such as a shell or subagent the agent
+ *   sent there: the result that started it says `started`, and a later step or notice that
+ *   reports it says how it ended. A job with no end seen is still running.
  */
-export const ConversationEntrySchema = z.strictObject({
-  id: StreamIdSchema,
-  kind: z.enum([
-    "user",
-    "assistant",
-    "tool-call",
-    "tool-result",
-    "status",
-    "group",
-    "unsupported",
-    // The agent asks the owner something, with choices it offers.
-    "question",
-    // The agent's proposed plan, as Markdown.
-    "plan",
-  ]),
-  text: text(CONVERSATION_LIMITS.textBytes),
-  detail: text(CONVERSATION_LIMITS.detailBytes).optional(),
-  collapsed: z.boolean().optional(),
-  truncated: z.boolean().optional(),
-  /** A question's choices, as the agent words them. */
-  options: z.array(text(QUESTION_OPTION_BYTES)).min(1).max(QUESTION_OPTIONS).optional(),
-  /**
-   * How a question is answered: `message`, by sending the choice as the next message (Codex's
-   * questions that don't wait); `menu`, on the agent's own menu, which the waiting card answers.
-   */
-  reply: z.enum(["message", "menu"]).optional(),
-  /** The step failed, or the notice reports an error, as the agent's own screen marks it. */
-  failed: z.literal(true).optional(),
-  /** `checklist`: the detail is a plan's steps, one per line, each led by ✔, ◐ or □. */
-  style: z.enum(["checklist"]).optional(),
-});
+export const ConversationEntrySchema = z
+  .strictObject({
+    id: StreamIdSchema,
+    kind: z.enum([
+      "user",
+      "assistant",
+      "tool-call",
+      "tool-result",
+      "status",
+      "group",
+      "unsupported",
+      // The agent asks the owner something, with choices it offers.
+      "question",
+      // The agent's proposed plan, as Markdown.
+      "plan",
+    ]),
+    text: text(CONVERSATION_LIMITS.textBytes),
+    detail: text(CONVERSATION_LIMITS.detailBytes).optional(),
+    collapsed: z.boolean().optional(),
+    truncated: z.boolean().optional(),
+    /** A question's choices, as the agent words them. */
+    options: z.array(text(QUESTION_OPTION_BYTES)).min(1).max(QUESTION_OPTIONS).optional(),
+    /**
+     * How a question is answered: `message`, by sending the choice as the next message (Codex's
+     * questions that don't wait); `menu`, on the agent's own menu, which the waiting card answers.
+     */
+    reply: z.enum(["message", "menu"]).optional(),
+    /** The step failed, or the notice reports an error, as the agent's own screen marks it. */
+    failed: z.literal(true).optional(),
+    /** `checklist`: the detail is a plan's steps, one per line, each led by ✔, ◐ or □. */
+    style: z.enum(["checklist"]).optional(),
+    /** When a call started, in Unix milliseconds on the computer's clock, for its running time. */
+    at: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Pairs a result with its call: an opaque key both carry, never the agent's own ID. */
+    link: ConversationKeySchema.optional(),
+    /** A background job this entry starts or reports: an opaque key, never the agent's own ID. */
+    job: ConversationKeySchema.optional(),
+    /** What this entry says about its `job`. */
+    jobState: z.enum(["started", "finished", "failed", "stopped"]).optional(),
+  })
+  .refine(
+    (entry) => (entry.job === undefined) === (entry.jobState === undefined),
+    "a job needs its state",
+  );
 export type ConversationWireEntry = z.infer<typeof ConversationEntrySchema>;
 
 /** One atomic bounded envelope. The sender waits for applied acknowledgement before another batch. */

@@ -105,6 +105,16 @@ export interface ConversationEntry {
   readonly failed?: true;
   /** `checklist`: the detail is a plan's steps, one per line, each led by ✔, ◐ or □. */
   readonly style?: "checklist";
+  /** When a call started, in Unix milliseconds, from its record's own time. */
+  readonly at?: number;
+  /**
+   * The agent's own ID of the call a call or result belongs to. Private: the stream sends an
+   * opaque key in its place.
+   */
+  readonly link?: string;
+  /** The agent's own ID of a background job this entry starts or reports; private likewise. */
+  readonly job?: string;
+  readonly jobState?: "started" | "finished" | "failed" | "stopped";
 }
 
 /** Private graph evidence; a projector must select the active branch before exposing entries. */
@@ -259,6 +269,8 @@ class Entries {
   readonly items: ConversationEntry[] = [];
   /** The folder the record's agent worked in, when the record says, for titling paths. */
   cwd: string | undefined;
+  /** When the record was written, in Unix milliseconds; each call made in it carries it. */
+  at: number | undefined;
   private bytes = 2;
   clipped = false;
   /** Where the current prefix's rows start, so each prefix numbers its rows from 0. */
@@ -286,7 +298,10 @@ class Entries {
     detail?: string,
     collapsed = false,
     clipped = false,
-    extra?: Pick<ConversationEntry, "options" | "reply" | "failed" | "style">,
+    extra?: Pick<
+      ConversationEntry,
+      "options" | "reply" | "failed" | "style" | "link" | "job" | "jobState"
+    >,
   ): ConversationEntry | undefined {
     if (this.full) {
       this.clipped = true;
@@ -310,6 +325,9 @@ class Entries {
       ...(extra?.reply && { reply: extra.reply }),
       ...(extra?.failed && { failed: true as const }),
       ...(extra?.style && { style: extra.style }),
+      ...(kind === "tool-call" && this.at !== undefined && { at: this.at }),
+      ...(extra?.link && { link: extra.link }),
+      ...(extra?.job && extra.jobState && { job: extra.job, jobState: extra.jobState }),
     };
     const bytes = Buffer.byteLength(JSON.stringify(entry)) + 1;
     if (bytes + this.bytes > TRANSCRIPT_RECORD_BYTES - 512) {
@@ -322,6 +340,32 @@ class Entries {
   }
   unknown(): ConversationEntry | undefined {
     return this.add("unsupported", UNKNOWN);
+  }
+  /**
+   * Adds the call or job an entry already added belongs to. IDs that aren't plain keys are left
+   * out: a row is better unpaired than paired by a malformed ID.
+   */
+  mark(
+    entry: ConversationEntry | undefined,
+    fields: Pick<ConversationEntry, "link" | "job" | "jobState">,
+  ): ConversationEntry | undefined {
+    const index = entry ? this.items.indexOf(entry) : -1;
+    if (index < 0) return entry;
+    const link = fields.link !== undefined && KEY.test(fields.link) ? fields.link : undefined;
+    const job =
+      fields.job !== undefined && fields.jobState && KEY.test(fields.job) ? fields.job : undefined;
+    if (!link && !job) return entry;
+    const marked: ConversationEntry = Object.freeze({
+      ...entry!,
+      ...(link && { link }),
+      ...(job && { job, jobState: fields.jobState }),
+    });
+    const grown =
+      Buffer.byteLength(JSON.stringify(marked)) - Buffer.byteLength(JSON.stringify(entry));
+    if (grown + this.bytes > TRANSCRIPT_RECORD_BYTES - 512) return entry;
+    this.bytes += grown;
+    this.items[index] = marked;
+    return marked;
   }
   finish(): readonly ConversationEntry[] {
     if (this.clipped)
@@ -852,6 +896,32 @@ function claudeResult(
   const failed = block.is_error === true;
   const content = block.content ?? "";
   if (!failed && outcome) {
+    // A shell or subagent sent to the background: its result only says it started.
+    const job =
+      str(outcome.backgroundTaskId) ??
+      (outcome.status === "async_launched" ? str(outcome.agentId) : undefined);
+    if (job) {
+      const result = resultText(content);
+      return entries.mark(
+        entries.add(
+          "tool-result",
+          "Running in the background",
+          result?.text,
+          true,
+          result?.clipped,
+        ),
+        { job, jobState: "started" },
+      );
+    }
+    // Stopping one ends it, as its own notice would.
+    const stopped = str(outcome.task_id) ?? str(outcome.shell_id);
+    if (stopped && /\b(?:stopped|killed)\b/i.test(str(outcome.message) ?? "")) {
+      const result = resultText(content);
+      return entries.mark(
+        entries.add("tool-result", "Tool result", result?.text ?? "", true, result?.clipped),
+        { job: stopped, jobState: "stopped" },
+      );
+    }
     const patch = patchText(outcome.structuredPatch);
     if (patch) return entries.add("tool-result", "Tool result", patch.text, true, patch.clipped);
     const ended = agentOutcome(outcome);
@@ -869,6 +939,14 @@ function claudeResult(
 }
 
 const CLAUDE_WRAPPED = /^\s*<([a-z-]+)>/;
+/** How a Claude Code task notification says its background shell or subagent ended. */
+const TASK_ENDINGS: Readonly<Record<string, "finished" | "failed" | "stopped">> = {
+  completed: "finished",
+  failed: "failed",
+  killed: "stopped",
+  stopped: "stopped",
+  cancelled: "stopped",
+};
 // biome-ignore lint/suspicious/noControlCharactersInRegex: terminal colour and title escapes.
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 /** What Claude Code records, as the owner's text, when Esc stops a turn. */
@@ -889,9 +967,22 @@ function claudeUserText(entries: Entries, text: string): void {
       .map((line) => line.trim())
       .find(Boolean);
   switch (tag) {
-    case "task-notification":
-      entries.add("status", inner("summary") ?? "A background task finished");
+    case "task-notification": {
+      // Says how a background shell or subagent ended, and which one: its start shows it.
+      const status = inner("status")?.toLowerCase();
+      const ended = status ? lookup(TASK_ENDINGS, status) : undefined;
+      const notice = entries.add(
+        "status",
+        inner("summary") ?? "A background task finished",
+        undefined,
+        false,
+        false,
+        ended === "failed" ? { failed: true } : undefined,
+      );
+      const task = inner("task-id");
+      if (task && ended) entries.mark(notice, { job: task, jobState: ended });
       return;
+    }
     case "command-name":
     case "command-message": {
       const name = inner("command-name") ?? `/${inner("command-message") ?? ""}`;
@@ -1074,6 +1165,7 @@ function claude(
   entries: Entries,
 ): Omit<TranscriptRecord, "start" | "end" | "entries"> {
   const value = line.value;
+  entries.at = recordTime(value) ?? undefined;
   const message = object(value.message);
   const id = key(value.uuid);
   const calls: TranscriptToolLink[] = [];
@@ -1203,7 +1295,9 @@ function claude(
             const tool = key(block.tool_use_id);
             // A record's tool result details belong to its only result.
             const outcome = single ? object(value.toolUseResult) : null;
-            const entry = claudeResult(entries, block, outcome);
+            const entry = entries.mark(claudeResult(entries, block, outcome), {
+              ...(tool && { link: tool }),
+            });
             if (tool && entry) results.push(Object.freeze({ id: tool, entry: entry.id }));
           } else {
             resultsOnly = false;
@@ -1216,9 +1310,12 @@ function claude(
               const tool = key(block.id);
               const asked = block.name === "AskUserQuestion" ? agentQuestions(block.input) : null;
               // Claude Code shows its questions as a menu and waits on it.
+              const call = asked ? undefined : claudeCall(entries, block.name, block.input);
               const entry = asked
                 ? addQuestions(entries, asked, "menu")
-                : claudeCall(entries, block.name, block.input);
+                : call?.kind === "tool-call" && tool
+                  ? entries.mark(call, { link: tool })
+                  : call;
               if (tool && entry) calls.push(Object.freeze({ id: tool, entry: entry.id }));
             } else if (block.type === "server_tool_use" && role === "assistant") {
               // Tools the API runs itself, such as web search; their results arrive inline.
@@ -1260,12 +1357,12 @@ function claude(
     kind,
     ...(evidence && { node: evidence }),
     ...(queue && { queue }),
-    ...(value.type === "api-request" && { request: Object.freeze({ at: claudeTime(value) }) }),
+    ...(value.type === "api-request" && { request: Object.freeze({ at: recordTime(value) }) }),
   };
 }
 
 /** A record's own UTC timestamp in milliseconds, or null. */
-function claudeTime(value: Record<string, unknown>): number | null {
+function recordTime(value: Record<string, unknown>): number | null {
   const stamp = value.timestamp;
   if (
     typeof stamp !== "string" ||
@@ -1308,6 +1405,7 @@ function addStep(
 const SCRIPT_TOOL = /\btools\.([A-Za-z_]\w{0,127})\s*\(/;
 const SCRIPT_COMMAND =
   /\bcmd["']?\s*:\s*(`(?:[^`\\]|\\[\s\S])*`|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')/;
+const SCRIPT_SESSION = /\bsession_id["']?\s*:\s*(\d{1,9})\b/;
 const SCRIPT_PATCH = /\*\*\* (?:Update|Add|Delete) File: ([^\n\\`]+)/;
 const SCRIPT_TOOLS: Record<string, string> = {
   exec_command: "Shell",
@@ -1335,6 +1433,16 @@ function scriptCall(input: string): ArgumentsPreview & { tool: string } {
     const quoted = SCRIPT_COMMAND.exec(source)?.[1];
     summary = quoted?.slice(1, -1).replace(/\\([\s\S])/g, "$1");
   } else if (name === "apply_patch") summary = SCRIPT_PATCH.exec(source)?.[1]?.trim();
+  else if (name === "write_stdin") {
+    // Input to a command still running in the background; none at all only waits on it.
+    const session = SCRIPT_SESSION.exec(source)?.[1];
+    const quiet =
+      /\bchars["']?\s*:\s*(?:""|''|``)/.test(source) || !/\bchars["']?\s*:/.test(source);
+    if (session)
+      summary = quiet
+        ? `wait for background terminal ${session}`
+        : `input to background terminal ${session}`;
+  }
   const head = summary ? preview(summary) : null;
   return { ...base, tool, ...(head?.summary && { summary: head.summary }) };
 }
@@ -1606,6 +1714,7 @@ function codex(
   const value = line.value;
   const payload = object(value.payload);
   const metadata = object(value.metadata);
+  entries.at = recordTime(value) ?? undefined;
   if (value.type === "session_meta")
     return {
       kind: "session",
@@ -1805,76 +1914,90 @@ function codex(
         return { kind: "message" };
       }
     } else if (payload.type === "function_call" || payload.type === "custom_tool_call") {
-      const asking =
-        payload.name === "request_user_input" || payload.name === "request_user_input_async";
-      let asked: ReturnType<typeof agentQuestions> = null;
-      if (asking && typeof payload.arguments === "string" && payload.arguments.length < 65536)
-        try {
-          asked = agentQuestions(JSON.parse(payload.arguments));
-        } catch {}
-      if (asked) {
-        // Codex's questions that don't wait are answered by the next message; the others by
-        // the menu it shows.
-        addQuestions(
-          entries,
-          asked,
-          payload.name === "request_user_input_async" ? "message" : "menu",
-        );
-        return { kind: "message" };
-      }
-      const name = typeof payload.name === "string" ? payload.name : "";
-      const args = payload.type === "function_call" ? parsedArguments(payload.arguments) : null;
-      const plan = name === "update_plan" ? planChecklist(args) : null;
-      if (plan !== null) {
-        // A call, so the result Codex writes for it pairs with it on the phone.
-        entries.add("tool-call", "Updated Plan", plan, true, false, { style: "checklist" });
-        return { kind: "message" };
-      }
-      const agent = agentCall(name, args);
-      if (agent) {
-        addCall(entries, lookup(AGENT_TOOLS, name)!.tool, agent);
-        return { kind: "message" };
-      }
-      if (
-        payload.type === "custom_tool_call" &&
-        name === "exec" &&
-        typeof payload.input === "string"
-      ) {
-        const script = scriptCall(payload.input);
-        addCall(entries, script.tool, script);
-        const call = key(payload.call_id);
-        return { kind: "message", ...(call && { script: { call, output: false } }) };
-      }
-      addCall(
-        entries,
-        payload.name,
-        payload.type === "function_call"
-          ? jsonArgumentsPreview(payload.arguments, entries.cwd)
-          : argumentsPreview(payload.input, false, entries.cwd),
-      );
-      return { kind: "message" };
+      const decoded = codexCall(payload, entries);
+      linkLast(entries, "tool-call", key(payload.call_id));
+      return decoded;
     } else if (
       payload.type === "function_call_output" ||
       payload.type === "custom_tool_call_output"
     ) {
-      // A script's output starts `Script completed`, `Script failed` or `Script running`.
-      const first = resultText(payload.output, 32)?.text ?? "";
-      const call = key(payload.call_id);
-      // A script that yields (`Script running`) goes on, so only an ended one is marked.
-      const script = /^Script (completed|failed)\b/.exec(first)?.[1];
-      const failed = script === "failed";
-      addResult(entries, payload.output, failed);
-      return {
-        kind: "message",
-        ...(script &&
-          call && {
-            script: { call, output: true, ...(failed && { failed: true as const }) },
-          }),
-      };
+      const decoded = codexOutput(payload, entries);
+      linkLast(entries, "tool-result", key(payload.call_id));
+      return decoded;
     }
   }
   entries.unknown();
   return { kind: "unsupported" };
+}
+
+/** Marks the record's last row, when it is a call or result, with the agent's own call ID. */
+function linkLast(
+  entries: Entries,
+  kind: "tool-call" | "tool-result",
+  call: string | null | undefined,
+): void {
+  const last = entries.items.at(-1);
+  if (call && last?.kind === kind && last.link === undefined) entries.mark(last, { link: call });
+}
+
+type CodexDecoded = Omit<TranscriptRecord, "start" | "end" | "entries">;
+function codexCall(payload: Record<string, unknown>, entries: Entries): CodexDecoded {
+  const asking =
+    payload.name === "request_user_input" || payload.name === "request_user_input_async";
+  let asked: ReturnType<typeof agentQuestions> = null;
+  if (asking && typeof payload.arguments === "string" && payload.arguments.length < 65536)
+    try {
+      asked = agentQuestions(JSON.parse(payload.arguments));
+    } catch {}
+  if (asked) {
+    // Codex's questions that don't wait are answered by the next message; the others by
+    // the menu it shows.
+    addQuestions(entries, asked, payload.name === "request_user_input_async" ? "message" : "menu");
+    return { kind: "message" };
+  }
+  const name = typeof payload.name === "string" ? payload.name : "";
+  const args = payload.type === "function_call" ? parsedArguments(payload.arguments) : null;
+  const plan = name === "update_plan" ? planChecklist(args) : null;
+  if (plan !== null) {
+    // A call, so the result Codex writes for it pairs with it on the phone.
+    entries.add("tool-call", "Updated Plan", plan, true, false, { style: "checklist" });
+    return { kind: "message" };
+  }
+  const agent = agentCall(name, args);
+  if (agent) {
+    addCall(entries, lookup(AGENT_TOOLS, name)!.tool, agent);
+    return { kind: "message" };
+  }
+  if (payload.type === "custom_tool_call" && name === "exec" && typeof payload.input === "string") {
+    const script = scriptCall(payload.input);
+    addCall(entries, script.tool, script);
+    const call = key(payload.call_id);
+    return { kind: "message", ...(call && { script: { call, output: false } }) };
+  }
+  addCall(
+    entries,
+    payload.name,
+    payload.type === "function_call"
+      ? jsonArgumentsPreview(payload.arguments, entries.cwd)
+      : argumentsPreview(payload.input, false, entries.cwd),
+  );
+  return { kind: "message" };
+}
+function codexOutput(payload: Record<string, unknown>, entries: Entries): CodexDecoded {
+  // A script's output starts `Script completed`, `Script failed` or `Script running`.
+  const first = resultText(payload.output, 32)?.text ?? "";
+  const call = key(payload.call_id);
+  // A script that yields (`Script running`) goes on, so only an ended one is marked.
+  const script = /^Script (completed|failed)\b/.exec(first)?.[1];
+  const failed = script === "failed";
+  addResult(entries, payload.output, failed);
+  return {
+    kind: "message",
+    ...(script &&
+      call && {
+        script: { call, output: true, ...(failed && { failed: true as const }) },
+      }),
+  };
 }
 
 /** Context Gemini adds as a message of its own, wrapped in a tag it uses for that alone. */
@@ -2116,7 +2239,19 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
       }),
       // An edit's patch, never the whole file; how a subagent ended; an approved plan.
       toolUseResult: outline(
-        ["status", "totalToolUseCount", "totalTokens", "totalDurationMs", "plan"],
+        [
+          "status",
+          "totalToolUseCount",
+          "totalTokens",
+          "totalDurationMs",
+          "plan",
+          // A shell or subagent sent to the background, or stopped there.
+          "backgroundTaskId",
+          "agentId",
+          "task_id",
+          "shell_id",
+          "message",
+        ],
         {
           structuredPatch: {
             items: outline(["oldStart", "oldLines", "newStart", "newLines"], {

@@ -4,6 +4,7 @@ import {
   formatElapsed,
   readAgentFooter,
   readAgentStatus,
+  readBackgroundCount,
 } from "../src/conversation/agentStatus";
 
 /** A Claude Code screen while it works: transcript above, its box and hints below. */
@@ -195,4 +196,44 @@ it("formats elapsed time steadily", () => {
   expect(formatElapsed(65)).toBe("1m 05s");
   expect(formatElapsed(3725)).toBe("1h 02m");
   expect(formatElapsed(-3)).toBe("0s");
+});
+
+describe("readBackgroundCount", () => {
+  // The bottom of a real Claude Code 2.1.353 screen with two background shells and a
+  // background subagent running; the account line is replaced.
+  const claude = [
+    "⏺ STARTED",
+    "",
+    "✻ Waiting for 1 background agent to finish",
+    "",
+    "────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────",
+    "  someone@example.com · Opus 5.5 · probe · ctx 15% (2/1M)",
+    "  ⏵⏵ bypass permissions on · 3 background tasks · ← 1 agent · ↓ to manage",
+    "  ⏺ main",
+    "  ◯ general-purpose  Sleep 60 then reply done        23s · ↓ 42.6k tokens",
+  ];
+
+  it("reads Claude Code's mode line count", () => {
+    expect(readBackgroundCount("claude", claude)).toBe(3);
+    expect(readBackgroundCount("claude", ["  ⏵⏵ accept edits on · 1 background task"])).toBe(1);
+  });
+
+  it("reads Codex's background terminal footer", () => {
+    expect(
+      readBackgroundCount("codex", ["", "  2 background terminals running · /ps to view", "› "]),
+    ).toBe(2);
+  });
+
+  it("reads nothing when the footer says nothing, or the words are prose", () => {
+    expect(readBackgroundCount("claude", ["  ⏵⏵ bypass permissions on · ← 1 agent"])).toBeNull();
+    expect(
+      readBackgroundCount("claude", ["I started 3 background tasks for the build earlier."]),
+    ).toBeNull();
+    expect(
+      readBackgroundCount("codex", ["We had 2 background terminals running before."]),
+    ).toBeNull();
+    expect(readBackgroundCount("agy", claude)).toBeNull();
+  });
 });
