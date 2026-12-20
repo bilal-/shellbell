@@ -116,14 +116,13 @@ export function waitingCount(
 }
 
 /**
- * `ids` in their latest order, but changing order at most every `RESORT_MS`: new rows join in
- * their sorted place and keep it, removed ones leave at once, and a row whose rank changed waits
- * for the next re-sort.
+ * The rows on screen after `ids` changed, without moving any: ones still present keep their
+ * place, new ones join at the end, and removed ones leave at once. Re-sorting is the caller's.
  */
 export function settleOrder(shown: readonly string[], ids: readonly string[]): string[] {
   const present = new Set(ids);
   const kept = shown.filter((id) => present.has(id));
   const known = new Set(kept);
-  for (const [index, id] of ids.entries()) if (!known.has(id)) kept.splice(index, 0, id);
+  for (const id of ids) if (!known.has(id)) kept.push(id);
   return kept;
 }

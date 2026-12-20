@@ -560,6 +560,71 @@ describe("lean session header", () => {
       }
     });
 
+    it("shows Sent under a queued message once it lands, never under an older one", async () => {
+      vi.useFakeTimers();
+      const { m, store, acks, send } = await chatWithConnection();
+      const chat = (snapshot: object) =>
+        act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: { ...conversationReady.snapshot, ...snapshot },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+      const working = (state: string) =>
+        act(async () => {
+          store.getState().patch("f1", (c) => ({
+            sessions: c.sessions.map((s) => ({ ...s, state })) as never,
+          }));
+        });
+      const older = { id: "older", kind: "user", text: "typed on the computer" };
+      try {
+        await chat({ entries: [older] });
+        await working("running");
+        void send("r1");
+        expect(receiptText(m.root)).toBe("Sending…");
+        await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
+        // Confirmed, but the busy agent hasn't shown it yet: no "Sent" under the older message.
+        expect(receiptText(m.root)).toBeNull();
+        await chat({ entries: [older], queued: [{ text: "hello" }] });
+        // Queued for longer than the wait for a busy agent: still nothing under the older one.
+        await act(async () => vi.advanceTimersByTime(30_000));
+        expect(receiptText(m.root)).toBeNull();
+        // It lands: "Sent" shows under it, for five seconds from now.
+        await chat({ entries: [older, { id: "mine", kind: "user", text: "hello" }], queued: [] });
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        await act(async () => vi.advanceTimersByTime(4_999));
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        await act(async () => vi.advanceTimersByTime(1));
+        expect(receiptText(m.root)).toBeNull();
+      } finally {
+        await m.close();
+        vi.useRealTimers();
+      }
+    });
+
+    it("still shows Sent for a busy agent whose chat never shows the message", async () => {
+      vi.useFakeTimers();
+      const { m, store, acks, send } = await chatWithConnection();
+      try {
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            sessions: c.sessions.map((s) => ({ ...s, state: "running" })) as never,
+          }));
+        });
+        void send("r1");
+        await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
+        expect(receiptText(m.root)).toBeNull();
+        await act(async () => vi.advanceTimersByTime(4_000));
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+      } finally {
+        await m.close();
+        vi.useRealTimers();
+      }
+    });
+
     it("says why the computer refused, keeps it until tapped, and lets the next send replace it", async () => {
       const { m, acks, send } = await chatWithConnection();
       try {

@@ -130,8 +130,28 @@ describe("Antigravity commands", () => {
     const command = "for f in *.ts; do\n  echo $f\ndone";
     const entries = rows([tool(0, { name: "run_command", args: { CommandLine: command } }, 1)]);
     expect(entries).toEqual([
-      { kind: "tool-call", text: "Run command · for f in *.ts; do…", detail: command },
+      { kind: "tool-call", text: "Run command · for f in *.ts; do echo $f done", detail: command },
     ]);
+  });
+
+  it("folds a multiline script onto one useful line, cut at its end", () => {
+    const command = `python3 -c '\nimport json, sys\n\nfor row in json.load(sys.stdin):\n    print(row["id"])\n' < rows.json`;
+    const [call] = rows([tool(0, { name: "run_command", args: { CommandLine: command } }, 1)]);
+    expect(call).toEqual({
+      kind: "tool-call",
+      text: `Run command · python3 -c ' import json, sys for row in json.load(sys.stdin): print(row["id"]) ' < rows.json`,
+      detail: command,
+    });
+    const long = `python3 -c '\n${"x = 1\n".repeat(60)}'`;
+    const [cut] = rows([tool(0, { name: "run_command", args: { CommandLine: long } }, 1)]);
+    expect(cut!.text.startsWith("Run command · python3 -c ' x = 1 x = 1")).toBe(true);
+    expect(cut!.text.endsWith("…")).toBe(true);
+    expect(cut!.detail).toBe(long);
+    // Must not fire: a one-line command keeps its own spacing and has no details.
+    const [plain] = rows([
+      tool(0, { name: "run_command", args: { CommandLine: "echo 'a  b'" } }, 1),
+    ]);
+    expect(plain).toEqual({ kind: "tool-call", text: "Run command · echo 'a  b'" });
   });
 
   it("says how a tool step ended when it didn't finish normally", () => {

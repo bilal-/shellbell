@@ -77,6 +77,58 @@ describe("running step's live tail", () => {
     expect(nextTail(tail, ["four"].slice(1))).toBe(tail);
   });
 
+  it("shows a running Claude shell command's activity once, without its echo, hint or header", () => {
+    // Synthetic screen of Claude Code running `sleep 40`, as it redraws every second.
+    const box = ["────────────", "> ", "────────────"];
+    const screen = (s: number) => [
+      "⏺ Bash(sleep 40)",
+      `  ⎿  $ sleep 40 (${s}s)`,
+      "     (ctrl+b to run in background)",
+      `🟨 Waiting 40 seconds · ${s - 1}s`,
+      "",
+      `Waiting 40 seconds · ${s - 1}s`,
+      `✽ Choreographing… (${s + 2}s · ↓ 104 tokens)`,
+      ...box,
+    ];
+    const memory = newTailMemory();
+    const at = (rows: string[]) =>
+      advanceTail(memory, { rows, private: false, working: true, step: "bash-1" });
+    at(["", "", "", "", "", "", "", ...box]);
+    let tail: readonly string[] = [];
+    for (let s = 9; s <= 25; s++) tail = at(screen(s));
+    expect(tail).toEqual(["Waiting 40 seconds"]);
+    // The same, with the call line in Claude's newer words.
+    const fresh = newTailMemory();
+    advanceTail(fresh, { rows: ["", "", ""], private: false, working: true, step: "b" });
+    expect(
+      advanceTail(fresh, {
+        rows: ["⏺ Wait 40 seconds", "  ⎿  $ sleep 40 (9s)", "     (ctrl+b to run in background)"],
+        private: false,
+        working: true,
+        step: "b",
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps output that only looks like a command echo, a hint or a timed activity", () => {
+    const lines = [
+      "$ echo hi",
+      "press ctrl+b to run in background, or wait",
+      "Build · release",
+      "took 24s",
+      "✓ Waiting room ready · 3 guests",
+    ];
+    expect(changedLines(["", "", "", "", ""], lines)).toEqual(lines);
+    // A timed line keeps its words, and an ordinary symbol before them.
+    expect(changedLines([""], ["● Compiling · 3s"])).toEqual(["● Compiling"]);
+  });
+
+  it("shows a line once however often it is redrawn", () => {
+    expect(nextTail(["a"], ["b", "a", "b"])).toEqual(["a", "b"]);
+    const tail = ["a", "b"];
+    expect(nextTail(tail, ["a"])).toBe(tail);
+  });
+
   it("shortens a very long line", () => {
     const [line] = changedLines([""], ["x".repeat(500)]);
     expect(line).toHaveLength(160);

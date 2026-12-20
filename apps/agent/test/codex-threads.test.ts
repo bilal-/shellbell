@@ -83,6 +83,13 @@ describe("Codex window titles", () => {
     expect(codexTitleParts("⠹ shellbell")).toBeNull();
     expect(codexTitleParts("●")).toBeNull();
     expect(codexTitleParts(" | shellbell")).toBeNull();
+    expect(codexTitleParts("[ ! ] Action Required | shellbell")).toBeNull();
+    expect(codexTitleParts("[ . ] Working")).toBeNull();
+    // Must not fire: the owner's own brackets are part of the name.
+    expect(codexTitleParts("[WIP] fix login | shellbell")).toEqual({
+      name: "[WIP] fix login",
+      project: "shellbell",
+    });
   });
 });
 

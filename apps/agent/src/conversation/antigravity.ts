@@ -183,6 +183,16 @@ function line(value: string): string {
   const cut = transcriptText(first, SUMMARY_BYTES);
   return cut.truncated || first !== value.trim() ? `${cut.text}…` : cut.text;
 }
+/**
+ * A command on one line: each line break and the spaces around it folded to one space, then cut at the
+ * end, so `python3 -c '\nimport x\n…'` reads `python3 -c ' import x …` rather than its first line.
+ */
+function commandLine(value: string): string {
+  // Only the breaks and the indentation around them: spaces within a line may be quoted.
+  const folded = value.trim().replace(/\s*\n\s*/g, " ");
+  const cut = transcriptText(folded, SUMMARY_BYTES);
+  return cut.truncated ? `${cut.text}…` : cut.text;
+}
 function toolName(name: string): string {
   // `run_command` reads better as `Run command`, closer to the agent's own screen.
   const words = name.replace(/_/g, " ").trim();
@@ -438,8 +448,8 @@ function callView(name: string | undefined, args: Record<string, unknown>): Call
     const shown = shortPath(value, args);
     return { summary: line(shown), ...(shown !== value.trim() && { detail: value.trim() }) };
   }
-  const summary = line(value);
-  // A command cut to its first line keeps the whole of it in the details.
+  const summary = key === "CommandLine" ? commandLine(value) : line(value);
+  // A command folded onto one line, or cut short, keeps the whole of it in the details.
   const whole = summary !== value.trim() && key === "CommandLine";
   return { summary, ...(whole && { detail: value }) };
 }

@@ -256,6 +256,36 @@ describe("terminal naming", () => {
     ).toEqual({ kind: "claude", task: "Fix it" });
   });
 
+  it("never takes Codex's status for its task", () => {
+    const codex = (title: string) =>
+      nameSession({ cwd: "/r/shellbell", processName: "codex", title }).agent;
+    // Waiting for the owner, with only the project after it: no task at all.
+    expect(codex("[ ! ] Action Required | sb-loop")).toEqual({ kind: "codex" });
+    expect(codex("[ . ] Action Required | shellbell")).toEqual({ kind: "codex" });
+    expect(codex("● [ ! ] Action Required | sb-loop")).toEqual({ kind: "codex" });
+    expect(codex("[ ! ] Action Required")).toEqual({ kind: "codex" });
+    // With a session name, the name is the task.
+    expect(codex("[ ! ] Action Required | Fix the login | shellbell")).toEqual({
+      kind: "codex",
+      task: "Fix the login",
+    });
+    expect(codex("● ⠹ Fix the login | shellbell")).toEqual({
+      kind: "codex",
+      task: "Fix the login",
+    });
+    // Must not fire: an owner's own brackets stay, in Codex and in other agents.
+    expect(codex("[WIP] fix login | shellbell")).toEqual({
+      kind: "codex",
+      task: "[WIP] fix login",
+    });
+    expect(
+      nameSession({ cwd: "/r/shellbell", processName: "claude", title: "✳ [WIP] fix login" }).agent,
+    ).toEqual({ kind: "claude", task: "[WIP] fix login" });
+    expect(
+      nameSession({ cwd: "/r/shellbell", processName: "claude", title: "✳ [ ! ] keep this" }).agent,
+    ).toEqual({ kind: "claude", task: "[ ! ] keep this" });
+  });
+
   it("gives a shell pane only a project, and a manual name wins over the folder", () => {
     expect(nameSession({ cwd: "/r/shellbell", processName: "zsh", title: "example-host" })).toEqual(
       { project: "shellbell" },

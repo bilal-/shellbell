@@ -60,8 +60,8 @@ export function matchesFilter(
 }
 
 /**
- * The types the filter row offers: terminal apps when the list has more than one, and agents or
- * shells when it has more than one of those. Empty when filtering wouldn't change anything.
+ * The types the filter row offers: terminal apps by name when the list has more than one, and
+ * agents or shells (see `byRank`) when it has more than one of those. Empty when filtering wouldn't change anything.
  */
 export function filterOptions(
   sessions: readonly SessionInfoLoose[],
@@ -78,10 +78,26 @@ export function filterOptions(
   // the type can't name.
   const unnamed = sessions.some((session) => !sessionTypes(session, catalog).runs);
   return [
-    ...(terminals.size > 1 ? terminals.values() : []),
-    ...(runs.size > 1 || (runs.size === 1 && unnamed) ? runs.values() : []),
+    ...(terminals.size > 1 ? [...terminals.values()].sort(byLabel) : []),
+    ...(runs.size > 1 || (runs.size === 1 && unnamed) ? [...runs.values()].sort(byRank) : []),
   ];
 }
+
+/** The agents most used lead the filter row, in this order; the rest follow by name. */
+const LEADING_AGENTS = ["claude", "codex", "agy"];
+const byLabel = (a: SessionType, b: SessionType) =>
+  a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) ||
+  a.value.localeCompare(b.value);
+function rank(type: SessionType): number {
+  const leading = type.kind === "agent" ? LEADING_AGENTS.indexOf(type.value) : -1;
+  if (leading >= 0) return leading;
+  return type.kind === "agent" ? LEADING_AGENTS.length : LEADING_AGENTS.length + 1;
+}
+/**
+ * What runs, in one order whatever order the sessions arrive in: Claude, Codex, Antigravity,
+ * then other agents, then shells, each by name.
+ */
+const byRank = (a: SessionType, b: SessionType) => rank(a) - rank(b) || byLabel(a, b);
 
 const CHAT_STATE: Record<SessionChat["state"], string> = {
   finding: "Looking for the chat",

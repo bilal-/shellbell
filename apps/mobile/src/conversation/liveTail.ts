@@ -19,6 +19,18 @@ const FOOTER = /(?:^|·)\s*\d{1,3} background (?:tasks?|terminals?)\b|^⏵/u;
 /** How far up from the bottom the agent's input prompt may sit, under its footer and tray. */
 const PROMPT_ROWS = 25;
 const PROMPT = /^[>›❯](?:\s|$)/u;
+/** Claude Code's hint under a running shell command: `(ctrl+b to run in background)`. */
+const KEY_HINT = /^\(?\s*ctrl\+\w+ to [^()]{1,60}\)?$/iu;
+/** Claude Code's echo of the running shell command with its own timer: `⎿  $ sleep 40 (9s)`. */
+const COMMAND_ECHO = /^(?:⎿\s*)?\$\s.+\s\((?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s\)$/u;
+/** Claude Code's call or message header, `⏺ Bash(sleep 40)`: the step row already says it. */
+const CALL_HEADER = /^⏺(?:\s|$)/u;
+/**
+ * What a running step is doing with its ticking time after it, sometimes behind an emoji:
+ * `🟨 Waiting 40 seconds · 24s`. Shown as its words alone, so one activity is one line.
+ */
+const TIMED_ACTIVITY =
+  /^(?:\p{Extended_Pictographic}\uFE0F?\s+)?(\S.*?)\s+·\s+(?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s$/u;
 
 /**
  * Whether a screen row is the agent's own chrome rather than output: its input box, prompt,
@@ -32,6 +44,9 @@ function chrome(line: string): boolean {
     /esc to (?:interrupt|cancel)/i.test(line) ||
     /^\?\s+for shortcuts/i.test(line) ||
     TIMER_LINE.test(line) ||
+    KEY_HINT.test(line) ||
+    COMMAND_ECHO.test(line) ||
+    CALL_HEADER.test(line) ||
     AGENT_TRAY.test(line) ||
     FOOTER.test(line)
   );
@@ -57,8 +72,9 @@ export function outputRows(rows: readonly string[]): readonly string[] {
 
 /** A screen row as the tail would show it, or `null` for blank rows and the agent's chrome. */
 export function tailLine(raw: string): string | null {
-  const line = raw.replace(EDGE, "").trim();
-  if (!line || chrome(line)) return null;
+  const trimmed = raw.replace(EDGE, "").trim();
+  if (!trimmed || chrome(trimmed)) return null;
+  const line = TIMED_ACTIVITY.exec(trimmed)?.[1] ?? trimmed;
   return line.length > LINE_MAX ? `${line.slice(0, LINE_MAX - 1)}…` : line;
 }
 
@@ -82,10 +98,15 @@ export const SECRET_SETTLE_MS = 2000;
  */
 export const PRIVATE_LINES_MAX = 400;
 
-/** The tail after new lines: the latest three, oldest first. Unchanged input keeps its identity. */
+/**
+ * The tail after new lines: the latest three, oldest first, each line once, so a line redrawn
+ * every second or shown twice on screen doesn't crowd out the rest. Unchanged input keeps its
+ * identity.
+ */
 export function nextTail(tail: readonly string[], changed: readonly string[]): readonly string[] {
-  if (changed.length === 0) return tail;
-  const next = [...tail, ...changed].slice(-LIVE_TAIL_LINES);
+  const fresh = changed.filter((line, i) => !tail.includes(line) && changed.indexOf(line) === i);
+  if (fresh.length === 0) return tail;
+  const next = [...tail, ...fresh].slice(-LIVE_TAIL_LINES);
   return next.length === tail.length && next.every((line, i) => line === tail[i]) ? tail : next;
 }
 
