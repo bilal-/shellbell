@@ -687,3 +687,48 @@ it("lets the owner tap a choice of Codex's open question, once caught up, and re
   expect(choice("a.txt")).toBeUndefined();
   await act(async () => root.unmount());
 });
+
+it("shows the newest plan as a checklist, an error notice, and a failed step's diff", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { conversationRows } = await import("../src/conversation/conversation-rows");
+  const id = (n: number) => String(n).padStart(22, "0");
+  const rows = conversationRows([
+    { id: id(1), kind: "tool-call", text: "Updated Plan", detail: "□ Old", style: "checklist" },
+    { id: id(2), kind: "tool-result", text: "Tool result" },
+    {
+      id: id(3),
+      kind: "tool-call",
+      text: "Updated Plan",
+      detail: "Almost done\n\n✔ Read\n◐ Fix",
+      style: "checklist",
+    },
+    { id: id(4), kind: "tool-result", text: "Tool result" },
+    {
+      id: id(5),
+      kind: "group",
+      text: "Edit · a.ts (+1 −1)",
+      detail: "@@ -1 +1 @@\n-old\n+new",
+      failed: true,
+    },
+    { id: id(6), kind: "status", text: "You've hit your usage limit.", failed: true },
+  ]);
+  expect(rows.map((row) => row.kind)).toEqual(["work", "checklist", "notice"]);
+  const root = createRoot();
+  const texts = () =>
+    root.container
+      .queryAll((n) => n.type === "Text")
+      .map((n) => n.children.filter((c) => typeof c === "string").join(""));
+  await act(async () => root.render(createElement(Row, { row: rows[1]!, live: false })));
+  expect(root.container.queryAll((n) => n.props.testID === "plan-checklist")).toHaveLength(1);
+  expect(texts()).toEqual(["Updated Plan", "Almost done", "✔", "Read", "◐", "Fix"]);
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  const step = root.container.queryAll(
+    (n) => n.props.accessibilityLabel === "Edit · a.ts (+1 −1), failed",
+  )[0]!;
+  await act(async () => step.props.onPress());
+  expect(root.container.queryAll((n) => n.props.testID === "step-diff")).toHaveLength(1);
+  await act(async () => root.render(createElement(Row, { row: rows[2]!, live: false })));
+  expect(root.container.queryAll((n) => n.props.testID === "error-notice")).toHaveLength(1);
+  expect(texts()).toEqual(["■ You've hit your usage limit."]);
+  await act(async () => root.unmount());
+});

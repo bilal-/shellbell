@@ -70,6 +70,22 @@ describe("agent transcript formats", () => {
     expect(snapshot.entries.some((entry) => entry.kind === "unsupported")).toBe(false);
   });
 
+  it("shows what a Codex 0.179 script ran and a turn's error, not the script or a duration", () => {
+    const records = decode("codex", readFileSync(join(DIR, "codex-0.179.0.jsonl")));
+    const document = new TranscriptDocument("codex", SESSION);
+    document.append(records);
+    const entries = document.snapshot().entries;
+    // The command the script ran, as the terminal's Explored line names it.
+    expect(entries.filter((entry) => entry.kind === "group").map((entry) => entry.text)).toEqual([
+      expect.stringMatching(/^List · /),
+    ]);
+    expect(records.filter((record) => record.step)).toHaveLength(1);
+    // The usage limit ends the second turn in place of how long it took.
+    const last = entries.at(-1)!;
+    expect(last).toMatchObject({ kind: "status", failed: true });
+    expect(entries.filter((entry) => entry.text.startsWith("Worked for"))).toHaveLength(1);
+  });
+
   it("follows Claude Code's queue through a real transcript's operations, in order", () => {
     const name = "claude-2.1.309.jsonl";
     const records = decode("claude", readFileSync(join(DIR, name)));

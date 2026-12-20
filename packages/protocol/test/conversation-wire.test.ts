@@ -42,6 +42,14 @@ const prepend = {
 } as const;
 
 describe("conversation direct wire", () => {
+  it("marks a failed step or error and a checklist, and nothing else", () => {
+    const parse = (extra: Record<string, unknown>) =>
+      ConversationEntrySchema.safeParse({ ...entry, kind: "group", ...extra }).success;
+    expect(parse({ failed: true })).toBe(true);
+    expect(parse({ style: "checklist" })).toBe(true);
+    expect(parse({ failed: false })).toBe(false);
+    expect(parse({ style: "table" })).toBe(false);
+  });
   it("allows bounded live ranges and rejects range anchors outside a patch", () => {
     expect(
       ConversationBatchSchema.safeParse({ ...patch, anchor: null, after: id("A") }).success,

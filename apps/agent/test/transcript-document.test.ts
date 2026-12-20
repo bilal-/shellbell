@@ -1639,3 +1639,111 @@ describe("Claude Code prompts dropped by Esc, in edge cases", () => {
     expect(rows(f.document)).toEqual(["Question", "Answer"]);
   });
 });
+
+describe("Codex scripts", () => {
+  const script = (call: string, cmd: string) => ({
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call",
+      name: "exec",
+      call_id: call,
+      input: `text(await tools.exec_command({cmd:\`${cmd}\`}))`,
+    },
+  });
+  const ran = (cmd: string) => ({
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      item: {
+        type: "CommandExecution",
+        command: ["/bin/zsh", "-lc", cmd],
+        parsed_cmd: [{ type: "unknown", cmd }],
+        status: "completed",
+        exit_code: 0,
+        aggregated_output: "ok",
+      },
+    },
+  });
+  const output = (call: string, first = "Script completed") => ({
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call_output",
+      call_id: call,
+      output: [{ type: "input_text", text: `${first}\nWall time 0.1 seconds\nOutput:\n` }],
+    },
+  });
+
+  it("shows a running script until it ends, then only the steps it ran", () => {
+    const { append, document } = source("codex");
+    append(header, codex("Run it"), script("call_1", "ls"));
+    const rows = () => document.snapshot().entries.map((entry) => [entry.kind, entry.text]);
+    expect(rows().at(-1)).toEqual(["tool-call", "Shell · ls"]);
+    append(ran("ls"));
+    expect(rows().slice(1)).toEqual([
+      ["tool-call", "Shell · ls"],
+      ["group", "Shell · ls"],
+    ]);
+    append(output("call_1"));
+    expect(rows().slice(1)).toEqual([["group", "Shell · ls"]]);
+  });
+
+  it("keeps overlapping scripts, whose steps can't be told apart, and one that ran no step", () => {
+    const { append, texts } = source("codex");
+    append(
+      header,
+      script("call_1", "a"),
+      script("call_2", "b"),
+      ran("a"),
+      output("call_1"),
+      ran("b"),
+      output("call_2"),
+      script("call_3", "c"),
+      output("call_3"),
+    );
+    expect(texts()).toEqual([
+      "Shell · a",
+      "Shell · b",
+      "Shell · a",
+      "Tool result",
+      "Shell · b",
+      "Tool result",
+      "Shell · c",
+      "Tool result",
+    ]);
+    const next = source("codex");
+    next.append(header, script("call_1", "a"), ran("a"), output("call_1"));
+    next.append(script("call_2", "b"), ran("b"), output("call_2"));
+    expect(next.texts()).toEqual(["Shell · a", "Shell · b"]);
+  });
+
+  it("keeps a failed script with its error, so the error answers that call", () => {
+    const { append, document } = source("codex");
+    append(header, script("call_1", "a"), ran("a"), output("call_1", "Script failed"));
+    expect(document.snapshot().entries.map((entry) => [entry.kind, entry.text])).toEqual([
+      ["tool-call", "Shell · a"],
+      ["group", "Shell · a"],
+      ["tool-result", "Tool error"],
+    ]);
+  });
+
+  it("hides a script on an older page when its steps follow it there", () => {
+    const { append, document } = source("codex");
+    append(header, codex("Run it"), script("call_1", "a"), ran("a"));
+    const step = document.snapshot().entries.at(-1)!;
+    const anchor = document.anchor(step.id);
+    append(output("call_1"), codex("Next"));
+    expect(anchor).not.toBeNull();
+    const page = new TranscriptDocument("codex", session);
+    let offset = 0;
+    const records = [header, codex("Run it"), script("call_1", "a"), ran("a")].map((value) => {
+      const start = offset;
+      offset += Buffer.byteLength(JSON.stringify(value)) + 1;
+      return decodeTranscriptRecord("codex", { kind: "record", start, end: offset, value });
+    });
+    page.append(records);
+    expect(page.snapshot(anchor!).entries.map((entry) => entry.text)).toEqual([
+      "Run it",
+      "Shell · a",
+    ]);
+  });
+});

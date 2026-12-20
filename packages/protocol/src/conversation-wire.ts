@@ -73,6 +73,10 @@ export const ConversationEntrySchema = z.strictObject({
    * questions that don't wait); `menu`, on the agent's own menu, which the waiting card answers.
    */
   reply: z.enum(["message", "menu"]).optional(),
+  /** The step failed, or the notice reports an error, as the agent's own screen marks it. */
+  failed: z.literal(true).optional(),
+  /** `checklist`: the detail is a plan's steps, one per line, each led by ✔, ◐ or □. */
+  style: z.enum(["checklist"]).optional(),
 });
 export type ConversationWireEntry = z.infer<typeof ConversationEntrySchema>;
 

@@ -16,6 +16,8 @@ export type ConversationRow =
       readonly entry: Entry;
     }
   | { readonly kind: "summary"; readonly key: string; readonly entry: Entry }
+  /** The agent's plan, as a checklist; only the newest one shows. */
+  | { readonly kind: "checklist"; readonly key: string; readonly entry: Entry }
   | {
       readonly kind: "work";
       readonly key: string;
@@ -43,12 +45,12 @@ const VERBS: readonly [RegExp, string, string][] = [
   ],
   [/^(read|read file|view|view file|notebookread|cat)$/, "read 1 file", "read # files"],
   [
-    /^(edit|multiedit|write|write file|write to file|replace file content|multi replace file content|edit file|notebookedit|apply patch|str replace|create)$/,
+    /^(edit|multiedit|write|write file|write to file|replace file content|multi replace file content|edit file|notebookedit|apply patch|str replace|create|add|delete)$/,
     "edited 1 file",
     "edited # files",
   ],
   [
-    /^(grep|grep search|glob|search|find|find by name|ls|list dir|tool search)$/,
+    /^(grep|grep search|glob|search|find|find by name|ls|list|list dir|tool search)$/,
     "searched once",
     "searched # times",
   ],
@@ -59,7 +61,15 @@ const VERBS: readonly [RegExp, string, string][] = [
   ],
   [/^(task|agent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
   [/^background task\b/, "ran 1 background task", "ran # background tasks"],
-  [/^(todowrite|update plan|taskcreate|taskupdate)$/, "updated the plan", "updated the plan"],
+  [
+    /^(todowrite|update plan|updated plan|taskcreate|taskupdate)$/,
+    "updated the plan",
+    "updated the plan",
+  ],
+  [/^message agent$/, "messaged 1 agent", "messaged # agents"],
+  [/^view image$/, "viewed 1 image", "viewed # images"],
+  [/^agent message$/, "1 agent message", "# agent messages"],
+  [/^agent finished$/, "1 agent finished", "# agents finished"],
 ];
 
 /** The kinds of tool step Chat colours: running commands, reading, editing, searching, the web. */
@@ -68,7 +78,7 @@ const KINDS: readonly StepKind[] = ["run", "read", "edit", "search", "web"];
 
 /** What kind of step a call is, from its tool name across the agents' own names. */
 export function stepKind(entry: Entry | null): StepKind {
-  const tool = entry?.kind === "group" ? entry.text : stepTool(entry);
+  const tool = stepTool(entry);
   const name = tool.toLowerCase().replace(/_/g, " ").trim();
   const index = VERBS.findIndex(([pattern]) => pattern.test(name));
   return KINDS[index] ?? "other";
@@ -95,8 +105,7 @@ export function stepWaiting(step: ConversationStep): boolean {
 export function workTitle(steps: readonly ConversationStep[]): string {
   const counts = new Map<number, number>();
   for (const step of steps) {
-    const source = step.call ?? step.result;
-    const tool = source?.kind === "group" ? source.text : stepTool(step.call);
+    const tool = stepTool(step.call);
     const name = tool.toLowerCase().replace(/_/g, " ").trim();
     let kind = VERBS.findIndex(([pattern]) => pattern.test(name));
     if (kind < 0) kind = VERBS.length;
@@ -112,7 +121,7 @@ export function workTitle(steps: readonly ConversationStep[]): string {
 }
 
 function failed(entry: Entry): boolean {
-  return entry.kind === "tool-result" && entry.text === "Tool error";
+  return entry.failed === true || (entry.kind === "tool-result" && entry.text === "Tool error");
 }
 
 /**
@@ -138,7 +147,17 @@ export function conversationRows(
   /** Calls still waiting for a result, as indexes into `steps`. */
   let open: number[] = [];
   const flush = () => {
-    if (!steps.length) return;
+    // A plan is a step for pairing its result, then shows on its own after the work around
+    // it, as the terminal does. One its tool rejected stays a failed step.
+    const plans = steps.filter((step) => step.call?.style === "checklist" && !step.failed);
+    steps = steps.filter((step) => !plans.includes(step));
+    const plan = plans.at(-1)?.call;
+    const done = () => {
+      if (plan) rows.push({ kind: "checklist", key: plan.id, entry: plan });
+      steps = [];
+      open = [];
+    };
+    if (!steps.length) return done();
     const candidates = [
       ...steps.flatMap((step) =>
         [step.call, step.result].map((part) => part && earlier.get(part.id)),
@@ -160,8 +179,7 @@ export function conversationRows(
       title: workTitle(steps),
       failed: steps.filter((step) => step.failed).length,
     });
-    steps = [];
-    open = [];
+    done();
   };
   for (const entry of entries) {
     if (WORK.has(entry.kind)) {
@@ -175,7 +193,12 @@ export function conversationRows(
           steps[waiting] = { ...steps[waiting]!, result: entry, failed: failed(entry) };
         else steps.push({ key: entry.id, call: null, result: entry, failed: failed(entry) });
       } else {
-        steps.push({ key: entry.id, call: entry, result: null, failed: false });
+        steps.push({
+          key: entry.id,
+          call: entry,
+          result: null,
+          failed: entry.kind === "group" && failed(entry),
+        });
         if (entry.kind === "tool-call") open.push(steps.length - 1);
       }
       continue;
@@ -191,7 +214,9 @@ export function conversationRows(
     });
   }
   flush();
-  return rows;
+  // A newer plan replaces the earlier ones.
+  const plan = rows.findLastIndex((row) => row.kind === "checklist");
+  return rows.filter((row, index) => row.kind !== "checklist" || index === plan);
 }
 
 /**

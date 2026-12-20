@@ -220,6 +220,32 @@ describe("oversized transcript lines", () => {
     expect(record.entries[0]!.detail).toBe("Arguments too large to show here.");
   });
 
+  it("still shows a Codex command whose output was too long to read, failed and shortened", () => {
+    const text = `${JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "CommandExecution",
+          command: ["/bin/zsh", "-lc", "pnpm test"],
+          parsed_cmd: [{ type: "unknown", cmd: "pnpm test" }],
+          aggregated_output: "x".repeat(200_000),
+          exit_code: 1,
+          status: "failed",
+        },
+      },
+    })}\n`;
+    const [line] = lines(text, transcriptOutline("codex"));
+    const record = decodeTranscriptRecord("codex", line!);
+    expect(record.step).toBe(true);
+    expect(record.entries[0]).toMatchObject({
+      kind: "group",
+      text: "Shell · pnpm test",
+      failed: true,
+      truncated: true,
+    });
+  });
+
   it("keeps one array item past the decoder's block limit", () => {
     const result = read(
       JSON.stringify({ b: Array(100).fill(1) }),
