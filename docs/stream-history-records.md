@@ -19,7 +19,7 @@ provenance, a disposition and a reason:
 | --- | --- |
 | `initial` | Bounded source history and live screen for an empty phone buffer |
 | `discontinuity` | Live screen only; retain phone scrollback and insert a divider explaining that rows may be missing or repeated |
-| `replace` | Full bounded Herdr idle history; label that earlier phone rows were replaced |
+| `replace` | Full bounded Herdr idle history. For `herdr-idle`, keep older phone rows above the replacement where it overlaps them (no duplicates), or above a gap divider and label it when it does not; `refresh` replaces all phone rows |
 
 `retained: true` on subscribe requests a reconnect discontinuity. It has no effect
 without complete extension acceptance. Repeated reconnects must never append
