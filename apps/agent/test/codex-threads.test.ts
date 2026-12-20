@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -359,6 +360,23 @@ describe("binding a Codex window to the session its title names", () => {
           f.threads,
         )?.value,
       ).toBe(LOGIN);
+    });
+
+    it("matches the title's session when the pane names its folder through a symlink", () => {
+      const f = codexHome();
+      const real = realpathSync(mkdtempSync(join(tmpdir(), "shellbell-codex-real-")));
+      const project = join(real, "shellbell");
+      mkdirSync(project);
+      const link = join(f.home, "link");
+      symlinkSync(real, link);
+      f.session(LOGIN, project);
+      f.name(LOGIN, "Fix the login");
+      const shown = {
+        ...pane(null, "⠋ Fix the login | shellbell"),
+        cwd: `${join(link, "shellbell")}/`,
+        foreground_cwd: `${join(link, "shellbell")}/`,
+      };
+      expect(herdrPaneReference(shown, records(f), f.threads)?.value).toBe(LOGIN);
     });
   });
 

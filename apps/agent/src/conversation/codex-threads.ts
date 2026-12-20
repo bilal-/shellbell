@@ -138,7 +138,7 @@ export class CodexThreads {
         const meta = this.meta(id);
         // A session with this name whose folder can't be read yet might be the one shown.
         if (!meta) return null;
-        if (cwd !== undefined && meta.cwd !== cwd) continue;
+        if (cwd !== undefined && !sameFolder(meta.cwd, cwd)) continue;
         if (!projectNames(meta.cwd, this.exists).has(parts.project)) continue;
         found.set(id, meta);
       }
@@ -274,9 +274,11 @@ function parseMeta(line: string, id?: string): SessionMeta | null {
 
 /** Two folders are one: the same path, or the same folder once links are resolved. */
 export function sameFolder(a: string, b: string): boolean {
-  if (a === b) return true;
+  const trim = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
+  if (trim(a) === trim(b)) return true;
   try {
-    return realpathSync(a) === realpathSync(b);
+    // The native call also gives a case-insensitive volume's own spelling of each name.
+    return realpathSync.native(a) === realpathSync.native(b);
   } catch {
     return false;
   }
