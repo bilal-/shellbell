@@ -62,8 +62,10 @@ import { QueuedList } from "../../../../src/conversation/QueuedList";
 import { ReceiptView } from "../../../../src/conversation/ReceiptView";
 import {
   localRefusal,
+  RECEIPT_LAND_GRACE_MS,
   RECEIPT_SENT_FADE_MS,
   receiptFromOutcome,
+  receiptHeld,
   refusalText,
   type SendReceipt,
   sendingReceipt,
@@ -335,7 +337,13 @@ function SessionScreen() {
       else if (next.state === "refused") toast(next.text);
     };
     const expectChat = inChat ? inputChat : undefined;
-    if (inChat) updateReceipt(() => sendingReceipt(reqId));
+    // What was sent, so "Sent" can wait to show under it rather than under an older message.
+    const message = {
+      text,
+      after: conversation?.snapshot.entries.at(-1)?.id ?? null,
+      busy: session?.state === "running",
+    };
+    if (inChat) updateReceipt(() => sendingReceipt(reqId, message));
     // Chat sends only into the conversation it shows; without a found chat there is none to name.
     if (inChat && !expectChat) {
       report(localRefusal(reqId, "Not sent: the chat is still opening. Your draft is still here."));
@@ -534,7 +542,25 @@ function SessionScreen() {
   // "Sent" fades 5 s after the computer confirmed it. Only a different send's confirmation
   // restarts the five seconds, never a re-render or the same confirmation settling again.
   // A new agent's first message stays on its receipt until the first page shows it.
-  const sentId = receipt?.state === "sent" && !awaitingFirstPage ? receipt.id : null;
+  // A message the agent queued gets its "Sent" once it lands in the chat, under it, never under
+  // an older message meanwhile; a busy agent's, after a short wait for it to show either way.
+  const confirmedId = receipt?.state === "sent" ? receipt.id : null;
+  const [graceOver, setGraceOver] = useState<string | null>(null);
+  useEffect(() => {
+    if (confirmedId === null) return;
+    const timer = setTimeout(() => setGraceOver(confirmedId), RECEIPT_LAND_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [confirmedId]);
+  // A new agent's first message shows only on its receipt until the first page arrives.
+  const receiptWaits =
+    !awaitingFirstPage &&
+    receiptHeld(receipt, {
+      queued: conversation?.snapshot.queued,
+      entries: conversation?.snapshot.entries ?? [],
+      graceOver: graceOver !== null && graceOver === confirmedId,
+    });
+  const sentId =
+    receipt?.state === "sent" && !awaitingFirstPage && !receiptWaits ? receipt.id : null;
   useEffect(() => {
     if (sentId === null) return;
     const timer = setTimeout(
@@ -1123,7 +1149,7 @@ function SessionScreen() {
                   <ChatOpening agent={agentKind} />
                 )}
               </View>
-              {receipt ? (
+              {receipt && !receiptWaits ? (
                 <ReceiptView
                   key={receipt.id}
                   receipt={receipt}

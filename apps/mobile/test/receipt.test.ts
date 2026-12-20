@@ -3,8 +3,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/net/connection", () => ({ DeliveryUnknownError: class extends Error {} }));
 
 const { INPUT_DELIVERY_UNKNOWN, withDeliveryTimeout } = await import("../src/input/fireInput");
-const { receiptFromOutcome, refusalText, settleReceipt, sendingReceipt, unknownText } =
-  await import("../src/conversation/receipt");
+const {
+  receiptFromOutcome,
+  receiptHeld,
+  refusalText,
+  sameMessage,
+  settleReceipt,
+  sendingReceipt,
+  unknownText,
+} = await import("../src/conversation/receipt");
 
 afterEach(() => {
   vi.useRealTimers();
@@ -74,6 +81,62 @@ describe("send receipt", () => {
     );
     // A dismissed receipt stays dismissed.
     expect(settleReceipt(null, receiptFromOutcome("r2", { ok: true }, "claude"))).toBeNull();
+  });
+});
+
+describe("where Sent shows", () => {
+  const message = { text: "hello there", after: "e1", busy: true };
+  const sent = settleReceipt(
+    sendingReceipt("r1", message),
+    receiptFromOutcome("r1", { ok: true }, "claude"),
+  );
+  const older = { id: "e1", kind: "user", text: "hello there" };
+  const chat = (over: object = {}) => ({ queued: [], entries: [older], graceOver: false, ...over });
+
+  it("keeps the message through its outcome", () => {
+    expect(sent?.message).toEqual(message);
+  });
+
+  it("waits while the message is queued, even after the wait for a busy agent", () => {
+    expect(receiptHeld(sent, chat({ queued: [{ text: "hello  there" }], graceOver: true }))).toBe(
+      true,
+    );
+  });
+
+  it("waits for a busy agent until the message lands after the row it was sent under", () => {
+    // The same words typed earlier on the computer are not this message.
+    expect(receiptHeld(sent, chat())).toBe(true);
+    const landed = [older, { id: "e2", kind: "user", text: "hello there" }];
+    expect(receiptHeld(sent, chat({ entries: landed }))).toBe(false);
+    expect(receiptHeld(sent, chat({ graceOver: true }))).toBe(false);
+  });
+
+  it("must not hold an idle agent's, a refused one, or one with nothing to match", () => {
+    const idle = settleReceipt(
+      sendingReceipt("r1", { ...message, busy: false }),
+      receiptFromOutcome("r1", { ok: true }, "claude"),
+    );
+    expect(receiptHeld(idle, chat())).toBe(false);
+    const refused = settleReceipt(
+      sendingReceipt("r1", message),
+      receiptFromOutcome("r1", { ok: false, error: "busy" }, "claude"),
+    );
+    expect(receiptHeld(refused, chat({ queued: [{ text: "hello there" }] }))).toBe(false);
+    expect(receiptHeld(receiptFromOutcome("r1", { ok: true }, "claude"), chat())).toBe(false);
+    // An attachment-only queued item or another message doesn't hold it.
+    expect(
+      receiptHeld(
+        sent,
+        chat({ queued: [{ attachment: true }, { text: "other" }], graceOver: true }),
+      ),
+    ).toBe(false);
+  });
+
+  it("matches the start the computer kept of a long message, but not a short prefix", () => {
+    const long = `${"word ".repeat(150)}end`;
+    expect(sameMessage(long, `${long.slice(0, 499)}…`)).toBe(true);
+    expect(sameMessage("hello there", "hello")).toBe(false);
+    expect(sameMessage("a\n b", "a b")).toBe(true);
   });
 });
 
