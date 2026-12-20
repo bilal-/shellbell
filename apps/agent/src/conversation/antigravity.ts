@@ -20,6 +20,8 @@ export const ANTIGRAVITY_STEP = {
 } as const;
 /** Step statuses Antigravity writes: done, invalid arguments, cancelled, failed or denied. */
 const CANCELLED = 6;
+/** Long sessions compact old steps to this status; what they started may have ended since. */
+const COMPACTED = 5;
 const FINAL = new Set([3, 4, CANCELLED, 7, 9]);
 
 const TEXT_BYTES = 16 * 1024;
@@ -561,7 +563,7 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
               : stopping && !failed && { job: { id: stopping, state: "stopped" as const } }),
           },
         );
-    } else if (task)
+    } else if (task && step.status !== COMPACTED)
       // Still running, but in the background: the turn goes on without it.
       result = entry(step.idx, 1, "tool-result", "Running in the background", undefined, {
         collapsed: true,
