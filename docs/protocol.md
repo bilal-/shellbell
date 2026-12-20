@@ -4506,6 +4506,16 @@ remains an explicit hardening task.
               "message",
               "menu"
             ]
+          },
+          "failed": {
+            "type": "boolean",
+            "const": true
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "checklist"
+            ]
           }
         },
         "required": [
