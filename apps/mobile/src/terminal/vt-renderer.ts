@@ -15,6 +15,7 @@ import {
   STITCH_GAP_LABEL,
   stitchedRow,
   stitchVtHistory,
+  VT_STITCH_SEED_BYTES,
 } from "./vt-stitch";
 import {
   decodeVtBytes,
@@ -442,7 +443,7 @@ export class VtRenderer {
           throw new RenderFailure("invalid-transfer");
         if (this.stitch) {
           this.stitch.seedBytes += bytes.length;
-          if (this.stitch.seedBytes > STREAM_LIMITS.screenBytes || command.native)
+          if (this.stitch.seedBytes > VT_STITCH_SEED_BYTES || command.native)
             throw new RenderFailure("invalid-transfer");
           this.stitch.seed.push(bytes);
         }

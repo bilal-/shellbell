@@ -1,9 +1,11 @@
+import { VT_CONTINUATION_PREAMBLE } from "@shellbell/protocol";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { Terminal } from "@xterm/headless";
 import { afterEach, describe, expect, it } from "vitest";
 import { restoreVtHistory, writeVt } from "../src/terminal/vt-checkpoint";
 import {
   findStitch,
+  keepScrollback,
   planStitch,
   STITCH_GAP_LABEL,
   stitchedRow,
@@ -104,6 +106,16 @@ describe("Herdr idle stitch matching", () => {
     expect(stitchedRow(29, plan, 5, 25)).toBe(24);
     expect(stitchedRow(30, plan, 5, 25)).toBe(25);
     expect(stitchedRow(40, plan, 5, 25)).toBe(25 + 2 + 8);
+  });
+});
+
+describe("stitched seed bytes", () => {
+  it("replaces only a leading full reset with the scrollback-keeping preamble", () => {
+    const kept = new TextDecoder().decode(keepScrollback(encoder.encode("\x1bcrows\x1bc")));
+    expect(kept.startsWith(VT_CONTINUATION_PREAMBLE)).toBe(true);
+    expect(kept.slice(VT_CONTINUATION_PREAMBLE.length)).toBe("rows\x1bc");
+    const plain = encoder.encode(`${VT_CONTINUATION_PREAMBLE}rows`);
+    expect(keepScrollback(plain)).toEqual(plain);
   });
 });
 
