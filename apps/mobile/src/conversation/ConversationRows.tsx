@@ -773,20 +773,27 @@ function Step({
         <View style={{ flexDirection: "row" }}>
           <StatusDot state={state} />
           {/* Cut in the middle: a path's file name and the step's state are at the end. */}
-          <Text
-            numberOfLines={open ? undefined : 1}
-            ellipsizeMode="middle"
-            style={{ ...(quiet ? muted : text), flex: 1 }}
-          >
-            <StepTitle title={quiet && running ? ongoing(title) : title} kind={kind} />
-            {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
-            {state === "none" ? (
-              <Text style={{ color: tokens.textFaint }}> (no result)</Text>
+          {/* Its state and time stand apart from the title, so the cut never runs into them. */}
+          <View style={{ flex: 1, flexDirection: "row" }}>
+            <Text
+              numberOfLines={open ? undefined : 1}
+              ellipsizeMode="middle"
+              style={{ ...(quiet ? muted : text), flexShrink: 1 }}
+            >
+              <StepTitle title={quiet && running ? ongoing(title) : title} kind={kind} />
+            </Text>
+            {step.failed || state === "none" || (running && time) ? (
+              <Text numberOfLines={1} style={{ ...(quiet ? muted : text), flexShrink: 0 }}>
+                {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
+                {state === "none" ? (
+                  <Text style={{ color: tokens.textFaint }}> (no result)</Text>
+                ) : null}
+                {running && time ? (
+                  <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text>
+                ) : null}
+              </Text>
             ) : null}
-            {running && time ? (
-              <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text>
-            ) : null}
-          </Text>
+          </View>
         </View>
       </Pressable>
       {outcome ? (
@@ -929,35 +936,48 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
           marker={running ? style.working : style.step}
           color={running ? style.workingColor : row.failed ? amber : green}
         >
-          {/* Running, the latest step's title is cut in the middle like a step's. Done, the
-              summary wraps instead: cutting it would hide the counts in its middle. */}
-          <Text
-            numberOfLines={running ? 1 : undefined}
-            ellipsizeMode={running ? "middle" : undefined}
-            style={running ? small : text}
-          >
-            {running ? (
-              <StepTitle title={ongoing(latest.call!.text)} kind={stepKind(latest.call)} />
-            ) : (
-              row.title
-            )}
-            {time ? <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text> : null}
-            {others > 0 ? (
-              <Text style={{ color: tokens.textFaint }}>{` · ${others}\u00a0more running`}</Text>
-            ) : null}
-            {!running && row.background > 0 ? (
-              <Text style={{ color: style.workingColor }}>
-                {` ·\u00a0${row.background}\u00a0in\u00a0the\u00a0background`}
+          {/* Running, the latest step's title is cut in the middle like a step's, and its time
+              stands apart so the cut never runs into it. Done, the summary wraps instead:
+              cutting it would hide the counts in its middle. */}
+          {running ? (
+            <View style={{ flexDirection: "row" }}>
+              <Text
+                testID="work-title"
+                numberOfLines={1}
+                ellipsizeMode="middle"
+                style={{ ...small, flexShrink: 1 }}
+              >
+                <StepTitle title={ongoing(latest.call!.text)} kind={stepKind(latest.call)} />
               </Text>
-            ) : null}
-            {/* No-break spaces keep "1 failed" and the toggle together, at the end of the last line. */}
-            {row.failed ? (
-              <Text style={{ color: amber }}> ·{`\u00a0${row.failed}\u00a0failed`}</Text>
-            ) : null}
-            {running ? null : (
+              {time || others > 0 || row.failed ? (
+                <Text testID="work-time" numberOfLines={1} style={{ ...small, flexShrink: 0 }}>
+                  <Text style={{ color: tokens.textFaint }}>
+                    {[time, others > 0 ? `${others}\u00a0more running` : null]
+                      .filter(Boolean)
+                      .map((part) => ` · ${part}`)
+                      .join("")}
+                  </Text>
+                  {row.failed ? (
+                    <Text style={{ color: amber }}>{` · ${row.failed}\u00a0failed`}</Text>
+                  ) : null}
+                </Text>
+              ) : null}
+            </View>
+          ) : (
+            <Text style={text}>
+              {row.title}
+              {row.background > 0 ? (
+                <Text style={{ color: style.workingColor }}>
+                  {` ·\u00a0${row.background}\u00a0in\u00a0the\u00a0background`}
+                </Text>
+              ) : null}
+              {/* No-break spaces keep "1 failed" and the toggle together, at the end of the last line. */}
+              {row.failed ? (
+                <Text style={{ color: amber }}> ·{`\u00a0${row.failed}\u00a0failed`}</Text>
+              ) : null}
               <Text style={{ color: tokens.textFaint }}>{`\u00a0${open ? "[−]" : "[+]"}`}</Text>
-            )}
-          </Text>
+            </Text>
+          )}
         </Line>
       </Pressable>
       {live && running && !open ? <LiveTail /> : null}

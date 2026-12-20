@@ -1203,6 +1203,27 @@ describe("running and background steps", () => {
     await act(async () => root.unmount());
   });
 
+  it("keeps a running group's title apart from its time and count", async () => {
+    const at = Date.now() - 28_000;
+    const { root } = await render(
+      [
+        { id: id(1), kind: "tool-call", text: "Read · ~/logs/evidence/mt-b84.png", at },
+        { id: id(2), kind: "tool-call", text: "Bash · pnpm typecheck", at },
+      ],
+      { working: true, idle: false },
+    );
+    const flat = (n: { children: unknown[] }): string =>
+      n.children.map((c) => (typeof c === "string" ? c : flat(c as never))).join("");
+    const [title] = root.container.queryAll((n) => n.props.testID === "work-title");
+    const [time] = root.container.queryAll((n) => n.props.testID === "work-time");
+    // The middle cut applies to the title alone; the time and count are their own text.
+    expect(title!.props.ellipsizeMode).toBe("middle");
+    expect(flat(title!)).toBe("Bash · pnpm typecheck…");
+    expect(flat(time!)).toBe(" · 28s · 1\u00a0more running");
+    expect(time!.props.style.flexShrink).toBe(0);
+    await act(async () => root.unmount());
+  });
+
   it("says a call has no result once the agent is idle, without a spinner", async () => {
     const { root, texts, labels } = await render(
       [{ id: id(1), kind: "tool-call", text: "Bash · sleep 300", at: Date.now() }],

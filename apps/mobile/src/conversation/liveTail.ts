@@ -5,6 +5,20 @@ const LINE_MAX = 160;
 
 /** Box edges an agent draws around its input, and rows drawn only with rules. */
 const EDGE = /^[│┃║▌▐]\s?|\s?[│┃║▌▐]$/gu;
+/**
+ * A spinner or progress line with its own timer: Claude's `✶ Infusing… (35s · ↓ 494 tokens)`,
+ * a tool's `⎿ Running… (28s · 7 lines)`, or that timer alone where the line wrapped. Plain
+ * output such as `Tests passed (3s)` doesn't end its words with `…`, so it stays.
+ */
+const TIMER_LINE =
+  /^(?:[^\p{L}\p{N}\s(]\s*)?(?:\S[^()]{0,60}?…\s*)?\((?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s(?:\s*[·•,][^()]*)?\)\s*$/u;
+/** Claude's tray of background agents under its box: `○ general-purpose (+1)   Running…`. */
+const AGENT_TRAY = /^[○◯●◉]\s+[\w.-]+ \(\+\d{1,3}\)(?:\s|$)/u;
+/** The agent's footer counts and modes: `· 3 background tasks ·`, `⏵⏵ accept edits on`. */
+const FOOTER = /(?:^|·)\s*\d{1,3} background (?:tasks?|terminals?)\b|^⏵/u;
+/** How far up from the bottom the agent's input prompt may sit, under its footer and tray. */
+const PROMPT_ROWS = 25;
+const PROMPT = /^[>›❯](?:\s|$)/u;
 
 /**
  * Whether a screen row is the agent's own chrome rather than output: its input box, prompt,
@@ -16,8 +30,29 @@ function chrome(line: string): boolean {
     /^[>›❯]\s*$/u.test(line) ||
     /^[>›❯]\s/u.test(line) ||
     /esc to (?:interrupt|cancel)/i.test(line) ||
-    /^\?\s+for shortcuts/i.test(line)
+    /^\?\s+for shortcuts/i.test(line) ||
+    TIMER_LINE.test(line) ||
+    AGENT_TRAY.test(line) ||
+    FOOTER.test(line)
   );
+}
+
+/**
+ * The screen above the agent's input: its prompt row and the rule drawn over it, and everything
+ * below (hints, mode line, its tray of background work), are the agent's chrome, not output.
+ * The lowest prompt row near the bottom with a rule beside it marks it; without one the
+ * screen is kept whole.
+ */
+export function outputRows(rows: readonly string[]): readonly string[] {
+  for (let i = rows.length - 1; i >= 0 && i >= rows.length - PROMPT_ROWS; i--) {
+    const line = rows[i]!.replace(EDGE, "").trim();
+    if (!PROMPT.test(line)) continue;
+    // A prompt-like output line, such as a quote, has no box rule beside it.
+    const rule = (row: string | undefined) => !!row?.trim() && isTerminalRule(row.trim());
+    if (rule(rows[i - 1])) return rows.slice(0, i - 1);
+    if (rule(rows[i + 1])) return rows.slice(0, i);
+  }
+  return rows;
 }
 
 /** A screen row as the tail would show it, or `null` for blank rows and the agent's chrome. */
@@ -31,7 +66,7 @@ export function tailLine(raw: string): string | null {
 export function changedLines(before: readonly string[] | null, after: readonly string[]): string[] {
   if (!before) return [];
   const changed: string[] = [];
-  after.forEach((raw, index) => {
+  outputRows(after).forEach((raw, index) => {
     if (raw === before[index]) return;
     const line = tailLine(raw);
     if (line) changed.push(line);

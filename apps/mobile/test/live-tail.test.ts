@@ -6,6 +6,7 @@ import {
   LIVE_TAIL_LINES,
   newTailMemory,
   nextTail,
+  outputRows,
   PRIVATE_LINES_MAX,
 } from "../src/conversation/liveTail";
 
@@ -28,6 +29,43 @@ describe("running step's live tail", () => {
     expect(changedLines(before, after)).toEqual(["PASS src/a.test.ts"]);
     // The first screen seen is not news.
     expect(changedLines(null, after)).toEqual([]);
+  });
+
+  it("never shows the agent's spinner, timers, footer or tray of background agents", () => {
+    const box = ["────────────", "> ", "────────────"];
+    const before = [
+      "⏺ Read(evidence/mt.png)",
+      "  ⎿  Running… (27s · 6 lines)",
+      "✶ Infusing… (34s · ↓ 480 tokens)",
+      ...box,
+      "  ⏵⏵ accept edits on · 2 background tasks ·",
+      "○ general-purpose (+1)   Running typecheck",
+    ];
+    const after = [
+      "⏺ Read(evidence/mt.png)",
+      "  ⎿  Running… (28s · 7 lines)",
+      "✶ Infusing… (35s · ↓ 494 tokens)",
+      ...box,
+      "  ⏵⏵ accept edits on · 3 background tasks ·",
+      "○ general-purpose (+1)   Running typechec…",
+    ];
+    expect(changedLines(before, after)).toEqual([]);
+    // A wrapped timer alone on its row is chrome too.
+    expect(changedLines(["(27s · 6 lines)"], ["(28s · 7 lines)"])).toEqual([]);
+    expect(outputRows(after)).toEqual(after.slice(0, 3));
+  });
+
+  it("keeps output that only looks like chrome", () => {
+    const lines = [
+      "Tests passed (3s)",
+      "> quoted line from a file",
+      "● Running command in the reply",
+      "- a bullet list item",
+    ];
+    // (A prompt-like line was always left out of the tail itself.)
+    expect(changedLines(["", "", "", ""], lines)).toEqual([lines[0], lines[2], lines[3]]);
+    // A quote with no box rule beside it doesn't cut the screen.
+    expect(outputRows(lines)).toEqual(lines);
   });
 
   it("shows the latest three, and keeps its identity while nothing changes", () => {
