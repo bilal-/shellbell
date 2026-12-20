@@ -268,13 +268,13 @@ describe("Claude record decoding", () => {
     expect(progress.entries).toEqual([]);
     expect(progress.node).toMatchObject({ role: "other", parent: "previous" });
   });
-  it("omits hidden reasoning, including a legacy analysis channel", () => {
+  it("shows thinking only as Claude Code does and omits a legacy analysis channel", () => {
     const record = claude("assistant", [
-      { type: "thinking", thinking: "HIDDEN" },
       { type: "redacted_thinking", data: "ENCRYPTED" },
       { type: "text", text: "Visible" },
     ]);
-    expect(record.entries.map((entry) => entry.text)).toEqual(["Visible"]);
+    expect(record.entries.map((entry) => entry.text)).toEqual(["Thinking", "Visible"]);
+    expect(JSON.stringify(record.entries)).not.toContain("ENCRYPTED");
     const analysis = claude("assistant", [], {
       message: { role: "assistant", channel: "analysis", content: "HIDDEN" },
     });
@@ -1081,5 +1081,284 @@ describe("agent questions", () => {
       payload: { type: "function_call", name: "request_user_input", arguments: "{not json" },
     });
     expect(record.entries[0]).toMatchObject({ kind: "tool-call" });
+  });
+});
+
+describe("Claude Code terminal parity", () => {
+  const use = (name: string, input: unknown) =>
+    claude("assistant", [{ type: "tool_use", id: "call-1", name, input }]).entries[0];
+  const result = (toolUseResult: unknown, content: unknown = "Done", is_error = false) =>
+    claude("user", [{ type: "tool_result", tool_use_id: "call-1", content, is_error }], {
+      toolUseResult,
+    });
+
+  it("shows an edit as a diff with its added and removed line counts", () => {
+    const edit = use("Edit", {
+      file_path: "src/app.ts",
+      old_string: "const a = 1;\nconst b = 2;\nconst c = 3;",
+      new_string: "const a = 1;\nconst b = 20;\nconst bb = 21;\nconst c = 3;",
+    });
+    expect(edit).toMatchObject({
+      kind: "tool-call",
+      text: "Edit · src/app.ts · +2 −1",
+      detail: " const a = 1;\n-const b = 2;\n+const b = 20;\n+const bb = 21;\n const c = 3;",
+      collapsed: true,
+    });
+    const multi = use("MultiEdit", {
+      file_path: "a.md",
+      edits: [
+        { old_string: "one", new_string: "uno" },
+        { old_string: "two\nthree", new_string: "two" },
+      ],
+    });
+    expect(multi).toMatchObject({
+      text: "MultiEdit · a.md · +1 −2",
+      detail: "-one\n+uno\n@@\n two\n-three",
+    });
+    expect(use("Write", { file_path: "new.txt", content: "hello\nworld\n" })).toMatchObject({
+      text: "Write · new.txt · +2",
+      detail: "+hello\n+world",
+    });
+  });
+
+  it("keeps an edit's call readable when its strings are missing or too large", () => {
+    expect(use("Edit", { file_path: "x.ts" })).toMatchObject({ text: "Edit · x.ts" });
+    const huge = use("Edit", {
+      file_path: "x.ts",
+      old_string: "a\n".repeat(6000),
+      new_string: "b\n".repeat(6000),
+    });
+    expect(huge?.text).toBe("Edit · x.ts · +6000 −6000");
+    expect(Buffer.byteLength(huge!.detail!)).toBeLessThanOrEqual(TRANSCRIPT_DETAIL_BYTES);
+    expect(huge?.truncated).toBe(true);
+  });
+
+  it("shows the agent's own patch, with line numbers, on an edit's result", () => {
+    const patched = result(
+      {
+        filePath: "src/app.ts",
+        oldString: "x",
+        newString: "y",
+        originalFile: "PRIVATE WHOLE FILE",
+        structuredPatch: [
+          {
+            oldStart: 10,
+            oldLines: 3,
+            newStart: 10,
+            newLines: 3,
+            lines: [" keep", "-const b = 2;", "+const b = 20;", " keep"],
+          },
+        ],
+      },
+      "The file src/app.ts has been updated successfully.",
+    );
+    expect(patched.entries[0]).toMatchObject({
+      kind: "tool-result",
+      text: "Tool result",
+      detail: "@@ -10,3 +10,3 @@\n keep\n-const b = 2;\n+const b = 20;\n keep",
+    });
+    expect(JSON.stringify(patched.entries)).not.toContain("PRIVATE WHOLE FILE");
+    // A new file's patch is empty: the call's own lines already show it.
+    expect(
+      result({ type: "create", structuredPatch: [] }, "File created").entries[0],
+    ).toMatchObject({ text: "Tool result", detail: "File created" });
+  });
+
+  it("shows a todo list as a checklist on its call", () => {
+    const todo = use("TodoWrite", {
+      todos: [
+        { content: "Write tests", status: "completed", activeForm: "Writing tests" },
+        { content: "Build it", status: "in_progress", activeForm: "Building it" },
+        { content: "Ship", status: "pending", activeForm: "Shipping" },
+        { content: "", status: "pending" },
+      ],
+    });
+    expect(todo).toEqual({
+      id: "0:0",
+      kind: "tool-call",
+      text: "TodoWrite · 1 of 3 done",
+      collapsed: true,
+      items: [
+        { text: "Write tests", state: "done" },
+        { text: "Building it", state: "active" },
+        { text: "Ship", state: "pending" },
+      ],
+    });
+    expect(use("TodoWrite", { todos: [{ status: "unknown" }] })).toMatchObject({
+      text: "TodoWrite",
+      detail: "Structured arguments omitted.",
+    });
+  });
+
+  it("shows a proposed plan as a plan row, linked as the call", () => {
+    const record = claude("assistant", [
+      {
+        type: "tool_use",
+        id: "plan-1",
+        name: "ExitPlanMode",
+        input: { plan: "# Plan\n\n1. Do it" },
+      },
+    ]);
+    expect(record.entries).toEqual([{ id: "0:0", kind: "plan", text: "# Plan\n\n1. Do it" }]);
+    expect(record.node?.calls).toEqual([{ id: "plan-1", entry: "0:0" }]);
+    const approved = result({ plan: "# Plan", isAgent: false }, "User has approved your plan.");
+    expect(approved.entries[0]).toMatchObject({ kind: "status", text: "Plan approved" });
+    expect(approved.node?.results).toEqual([{ id: "call-1", entry: "0:0" }]);
+    const rejected = result("Rejected", "The user doesn't want to proceed", true);
+    expect(rejected.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool error" });
+  });
+
+  it("marks API errors and failed hooks as errors, never as replies", () => {
+    const api = claude("assistant", [{ type: "text", text: "API Error: 529 Overloaded" }], {
+      isApiErrorMessage: true,
+      error: "server_error",
+    });
+    expect(api.entries).toEqual([
+      { id: "0:0", kind: "status", text: "API Error: 529 Overloaded", error: true },
+    ]);
+    expect(api.node?.mainMessage).toBe(true);
+    const system = (extra: Record<string, unknown>) =>
+      decode("claude", { ...main, type: "system", subtype: "stop_hook_summary", ...extra });
+    expect(system({ hookErrors: [], preventedContinuation: false }).entries).toEqual([]);
+    expect(system({ hookErrors: ["lint failed: 2 errors"] }).entries).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "Stop hook error",
+        detail: "lint failed: 2 errors",
+        error: true,
+      }),
+    ]);
+    expect(
+      system({ hookErrors: [], preventedContinuation: true, stopReason: "Tests must pass" })
+        .entries,
+    ).toEqual([
+      expect.objectContaining({ text: "Stop hook stopped Claude: Tests must pass", error: true }),
+    ]);
+    const attachment = (fields: Record<string, unknown>) =>
+      decode("claude", { ...main, type: "attachment", attachment: fields });
+    expect(
+      attachment({
+        type: "hook_non_blocking_error",
+        hookName: "PostToolUse:Edit",
+        stderr: "formatter crashed",
+      }).entries,
+    ).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "PostToolUse:Edit hook error",
+        detail: "formatter crashed",
+        error: true,
+      }),
+    ]);
+    expect(attachment({ type: "hook_success", hookName: "Stop", stdout: "ok" }).entries).toEqual(
+      [],
+    );
+    // A failed tool's result stays a failed step, and says so on the wire.
+    expect(result("x", "boom", true).entries[0]).toMatchObject({ text: "Tool error", error: true });
+  });
+
+  it("keeps a slash or shell command's whole output one tap away", () => {
+    const shown = (text: string) => claude("user", text).entries;
+    expect(
+      shown(
+        "<local-command-stdout>\u001b[1mContext\u001b[22m\nline 2\nline 3</local-command-stdout>",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "Context",
+        detail: "Context\nline 2\nline 3",
+        collapsed: true,
+      }),
+    ]);
+    expect(shown("<bash-stdout>one\ntwo</bash-stdout><bash-stderr>warn</bash-stderr>")).toEqual([
+      expect.objectContaining({ text: "one", detail: "one\ntwo\nwarn" }),
+    ]);
+    expect(shown("<bash-stdout></bash-stdout><bash-stderr>fatal: no repo</bash-stderr>")).toEqual([
+      expect.objectContaining({ text: "fatal: no repo", error: true }),
+    ]);
+    expect(shown("<local-command-stdout>Set model to opus</local-command-stdout>")[0]).toEqual({
+      id: "0:0",
+      kind: "status",
+      text: "Set model to opus",
+    });
+  });
+
+  it("titles a subagent by its type and description and says how it finished", () => {
+    expect(
+      use("Agent", {
+        description: "Find the bug",
+        subagent_type: "Explore",
+        prompt: "Look through src for the bug",
+      }),
+    ).toMatchObject({
+      text: "Agent · Explore: Find the bug",
+      detail: "Look through src for the bug",
+    });
+    expect(use("Task", { description: "Plain", prompt: "Go" })).toMatchObject({
+      text: "Task · Plain",
+      detail: "Go",
+    });
+    const done = result(
+      {
+        status: "completed",
+        agentId: "private-agent",
+        totalToolUseCount: 12,
+        totalTokens: 45_123,
+        totalDurationMs: 63_000,
+      },
+      [{ type: "text", text: "Found it in src/a.ts" }],
+    );
+    expect(done.entries[0]).toMatchObject({
+      kind: "tool-result",
+      text: "Done (12 tool uses · 45.1k tokens · 1m 3s)",
+      detail: "Found it in src/a.ts",
+    });
+    expect(JSON.stringify(done.entries)).not.toContain("private-agent");
+    expect(result({ status: "async_launched", agentId: "a" }, "Started").entries[0]).toMatchObject({
+      text: "Running in the background",
+    });
+    expect(
+      result({ status: "completed", totalToolUseCount: 1, totalTokens: 900, totalDurationMs: 400 })
+        .entries[0],
+    ).toMatchObject({ text: "Done (1 tool use · 900 tokens · 1s)" });
+  });
+
+  it("shows thinking as a collapsed step, with its text when Claude Code kept it", () => {
+    // An empty block, a signature alone, shows nothing.
+    const record = claude("assistant", [
+      { type: "thinking", thinking: "Consider the cache first." },
+      { type: "thinking", thinking: "", signature: "sig" },
+      { type: "redacted_thinking", data: "ENCRYPTED" },
+      { type: "text", text: "Visible" },
+    ]);
+    expect(record.entries).toEqual([
+      {
+        id: "0:0",
+        kind: "group",
+        text: "Thinking",
+        detail: "Consider the cache first.",
+        collapsed: true,
+      },
+      { id: "0:1", kind: "group", text: "Thinking", collapsed: true },
+      { id: "0:2", kind: "assistant", text: "Visible" },
+    ]);
+    expect(JSON.stringify(record.entries)).not.toMatch(/ENCRYPTED|sig/);
+  });
+
+  it("summarises MCP and Skill arguments instead of omitting them", () => {
+    expect(
+      use("mcp__github__get_issue", { owner: "acme", repo: "app", number: 42, extra: { deep: 1 } }),
+    ).toMatchObject({
+      text: "github - get_issue (MCP) · owner: acme, repo: app, number: 42",
+      detail: "owner: acme\nrepo: app\nnumber: 42\nextra: {…}",
+    });
+    expect(use("Skill", { skill: "crossfire", args: "review the plan" })).toMatchObject({
+      text: "Skill · crossfire review the plan",
+    });
+    expect(use("SendMessage", { to: "worker", message: "hi", list: [1, 2] })).toMatchObject({
+      text: "SendMessage · to: worker, message: hi",
+      detail: "to: worker\nmessage: hi\nlist: [2 items]",
+    });
   });
 });

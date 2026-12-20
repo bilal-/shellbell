@@ -402,3 +402,75 @@ describe("oversized transcript lines", () => {
     expect(after.texts).toEqual(["First", "Bash · cat big", "Tool result", "Done", "Second"]);
   });
 });
+
+describe("oversized Claude records keep what terminal parity needs", () => {
+  it("keeps an edit's structured patch and drops the whole original file", () => {
+    const [record] = decode([
+      {
+        uuid: "result-1",
+        parentUuid: null,
+        sessionId: session,
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "call-1", content: "Updated" }],
+        },
+        toolUseResult: {
+          originalFile: LARGE,
+          structuredPatch: [
+            { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-old", "+new"] },
+          ],
+        },
+      },
+    ]);
+    expect(record!.entries[0]).toMatchObject({ detail: "@@ -1,1 +1,1 @@\n-old\n+new" });
+    expect(JSON.stringify(record!.entries)).not.toContain("xxxx");
+  });
+  it("keeps a large Write's lines, a plan, todos and thinking", () => {
+    const [write, plan] = decode([
+      {
+        uuid: "call-1",
+        parentUuid: null,
+        sessionId: session,
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Short thought" },
+            {
+              type: "tool_use",
+              id: "t1",
+              name: "Write",
+              input: { file_path: "a", content: LARGE },
+            },
+            {
+              type: "tool_use",
+              id: "t2",
+              name: "TodoWrite",
+              input: { todos: [{ content: "One", status: "pending" }] },
+            },
+          ],
+        },
+      },
+      {
+        uuid: "call-2",
+        parentUuid: "call-1",
+        sessionId: session,
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t3", name: "ExitPlanMode", input: { plan: "# P" } }],
+          filler: LARGE,
+        },
+      },
+    ]);
+    expect(write!.entries.map((entry) => entry.text)).toEqual([
+      "Thinking",
+      "Write · a",
+      "TodoWrite · 0 of 1 done",
+    ]);
+    expect(write!.entries[0]).toMatchObject({ detail: "Short thought" });
+    expect(write!.entries[2]).toMatchObject({ items: [{ text: "One", state: "pending" }] });
+    expect(plan!.entries[0]).toMatchObject({ kind: "plan", text: "# P" });
+  });
+});
