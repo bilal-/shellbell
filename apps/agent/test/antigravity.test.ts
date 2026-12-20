@@ -187,6 +187,20 @@ describe("Antigravity steps", () => {
     ]);
   });
 
+  it("shortens a long path in a tool run's title and keeps it whole in details", () => {
+    const path = "/private/tmp/claude-501/sb-loop/src/deep/f3.ts";
+    const [run] = antigravityEntries([
+      step(1, ANTIGRAVITY_STEP.tool, message([[140, [argument("Path", path)]]])),
+    ]);
+    expect(run).toMatchObject({ text: "Tool · …/deep/f3.ts", detail: path });
+    // A summary the agent wrote isn't a path and stays as written.
+    const [summary] = antigravityEntries([
+      step(2, ANTIGRAVITY_STEP.tool, message([[140, [argument("toolSummary", "a/b/c/d/e")]]])),
+    ]);
+    expect(summary).toMatchObject({ text: "Tool · a/b/c/d/e" });
+    expect(summary).not.toHaveProperty("detail");
+  });
+
   it("caps a tool call's text like any other row", () => {
     const entries = antigravityEntries([
       step(

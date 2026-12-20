@@ -1,3 +1,4 @@
+import { titlePath } from "./path-title.js";
 import type { ConversationEntry } from "./transcript-record.js";
 import { transcriptTail, transcriptText } from "./transcript-record.js";
 
@@ -131,6 +132,7 @@ function toolName(name: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Tool";
 }
 const SUMMARY_ARGUMENTS = ["toolSummary", "CommandLine", "Path", "Query", "Url", "SearchPath"];
+const PATH_ARGUMENTS: ReadonlySet<string> = new Set(["Path", "SearchPath"]);
 
 /**
  * One step decoded on its own. Only a tool run depends on other steps, for the name of the
@@ -148,6 +150,8 @@ export type ParsedStep =
       /** The tool's own name, which the step carries beside its call ID (field 5.4.2). */
       readonly name: string | undefined;
       readonly summary: string | undefined;
+      /** The whole path when the summary shortened one. */
+      readonly detail?: string;
       readonly final: boolean;
       readonly result: ConversationEntry | undefined;
     };
@@ -204,7 +208,11 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     const keys = texts(payload, [140, 1, 1]);
     const values = texts(payload, [140, 1, 2]);
     const args = new Map(keys.map((key, index) => [key, values[index] ?? ""]));
-    const summary = SUMMARY_ARGUMENTS.map((key) => args.get(key)).find((value) => value?.trim());
+    const field = SUMMARY_ARGUMENTS.find((key) => args.get(key)?.trim());
+    const summary = field === undefined ? undefined : args.get(field)!;
+    // A path is titled short, from the command's own folder when it names one; details keep it.
+    const path = PATH_ARGUMENTS.has(field ?? "") ? summary!.trim() : undefined;
+    const shown = path === undefined ? undefined : titlePath(path, args.get("Cwd"));
     const final = FINAL.has(step.status);
     let result: ConversationEntry | undefined;
     if (final) {
@@ -222,7 +230,8 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
       kind: "tool",
       idx: step.idx,
       name: own?.trim() ? toolName(own) : undefined,
-      summary: summary === undefined ? undefined : line(summary),
+      summary: summary === undefined ? undefined : line(shown ?? summary),
+      ...(shown !== undefined && shown !== path && { detail: path }),
       final,
       result,
     };
@@ -256,7 +265,7 @@ export function assembleAntigravity(parsed: readonly ParsedStep[]): Conversation
     const name = step.name ?? announced ?? "Tool";
     // The same limits and shortened mark as every other row.
     const text = step.summary ? `${name} · ${step.summary}` : name;
-    entries.push(entry(step.idx, 0, "tool-call", text, undefined, { collapsed: true }));
+    entries.push(entry(step.idx, 0, "tool-call", text, step.detail, { collapsed: true }));
     if (step.result) entries.push(step.result);
   }
   return entries;
