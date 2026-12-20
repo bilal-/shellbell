@@ -19,6 +19,9 @@ export const ANSWER_TEXT_MAX = 2000;
  * - `esc`: cancel the dialog.
  * - `text`: the owner's own words, for a choice that takes them ("Type something else").
  * - `amend`: a No that says what to do instead, where the dialog offers "tab to amend".
+ * - `instead`: a "No, and tell … what to do differently" that has no field of its own (Codex's,
+ *   answered by Esc): Esc, then once the agent's message prompt is back, the owner's words as
+ *   the next message.
  * - `multi`: exactly these boxes ticked, and the owner's words in its "Type something else" row
  *   when given (typing there ticks that row), then the dialog's own Next or Submit.
  */
@@ -27,6 +30,7 @@ export type PromptAnswer =
   | { kind: "esc" }
   | { kind: "text"; digit: string; text: string }
   | { kind: "amend"; digit: string; text: string }
+  | { kind: "instead"; digit: string; text: string }
   | { kind: "multi"; digits: string[]; text?: string };
 
 /** An answer stopped: the dialog changed under it, or never matched. */
@@ -100,6 +104,15 @@ export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean 
         dialog.amend === true && chosen === "deny" && !boxes(dialog) && !!cleanAnswer(answer.text)
       );
     }
+    case "instead":
+      // A No that only cancels: where the dialog takes words itself, they go there instead.
+      return (
+        dialog.kind === "permission" &&
+        !dialog.amend &&
+        option(dialog, answer.digit)?.role === "deny-feedback" &&
+        !boxes(dialog) &&
+        !!cleanAnswer(answer.text)
+      );
     case "multi": {
       // Words go only into an empty "Type something else" row: words already there would join.
       const free = dialog.options.find((o) => o.role === "free-text");
@@ -149,6 +162,16 @@ function screenText(screen: PromptScreen): string {
     .replace(/\s+/g, "");
 }
 
+/**
+ * The agent's message prompt with the cursor in it, such as Codex's `› ` once a dialog is gone:
+ * the row the cursor is on starts with the prompt's marker, and no dialog is on screen.
+ */
+const MESSAGE_PROMPT = /^\s*[›❯>](?:\s|$)/u;
+function messagePrompt(screen: PromptScreen): boolean {
+  const row = cursorRow(screen);
+  return !!row && MESSAGE_PROMPT.test(row.text) && promptDialog(screen) === null;
+}
+
 function count(haystack: string, needle: string): number {
   let n = 0;
   for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) n++;
@@ -173,7 +196,7 @@ export async function typeAnswer(
   start: PromptDialog,
   answer: PromptAnswer,
   io: AnswerIo,
-  timing: { settleMs?: number; pollMs?: number; echoMs?: number } = {},
+  timing: { settleMs?: number; pollMs?: number; echoMs?: number; promptMs?: number } = {},
 ): Promise<void> {
   if (!answerFits(start, answer)) throw new PromptAnswerError(false, "answer-does-not-fit");
   if (answer.kind === "esc") return io.send(ESC);
@@ -256,6 +279,37 @@ export async function typeAnswer(
     // Choices without digits: the highlight moves to the chosen one, then Enter.
     const dialog = await moveTo(index(answer.digit));
     if (!sameQuestion(start, dialog)) throw fail("prompt-changed");
+    await send(ENTER);
+    return;
+  }
+
+  if (answer.kind === "instead") {
+    // Still this very question, before Esc: Esc on another dialog would answer that one.
+    await until((d) => sameQuestion(start, d), "prompt-changed");
+    const words = cleanAnswer(answer.text).replace(/\s+/g, "");
+    await send(ESC);
+    // The agent cancels, ends its turn and puts its message prompt back: the words wait for it,
+    // so none lands on the dialog or anywhere else.
+    const deadline = Date.now() + (timing.promptMs ?? Math.max(settleMs, 5000));
+    let seen = 0;
+    for (;;) {
+      const screen = await io.read();
+      if (screen && messagePrompt(screen)) {
+        seen = count(screenText(screen), words);
+        break;
+      }
+      if (Date.now() >= deadline) throw fail("prompt-not-back");
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+    await send(pastedAnswer(answer.text));
+    // Enter only once all the words show in the message prompt, with no dialog come up since.
+    const shown = Date.now() + settleMs;
+    for (;;) {
+      const screen = await io.read();
+      if (screen && promptDialog(screen) === null && count(screenText(screen), words) > seen) break;
+      if (Date.now() >= shown) throw fail("text-not-shown");
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
     await send(ENTER);
     return;
   }

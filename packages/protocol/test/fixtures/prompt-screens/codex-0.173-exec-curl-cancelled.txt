@@ -1,0 +1,18 @@
+  >_ OpenAI Codex (v0.173.0)
+     ~/projects/example
+
+
+› Check the headers that example.com sends back
+
+
+• I’ll fetch just the response headers.
+
+✗ You canceled the request to run curl -sI https://example.com
+
+■ Conversation interrupted - tell the model what to do differently. Something went wrong? Hit
+`/feedback` to report the issue.
+
+
+› Ask Codex to do anything
+
+  ? for shortcuts                                                        100% context left
