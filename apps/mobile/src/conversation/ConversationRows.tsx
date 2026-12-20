@@ -814,7 +814,7 @@ function Step({
 }: {
   step: ConversationStep;
   state: StepState;
-  /** Standing alone in the chat: the summary after the tool name is muted, and running reads `…`. */
+  /** Standing alone in the chat: the summary after the tool name is muted, and running reads `…` until it has a time. */
   quiet?: boolean;
 }) {
   const { text, muted, gutter, lineHeight } = useType();
@@ -847,7 +847,9 @@ function Step({
   const foreign = resultDiff && detailsDiff && !patch && !sameChange(details!, output!);
   const outputDiff = patch;
   const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
-  const shown = quiet && running ? ongoing(title) : title;
+  // Its ticking time says it still runs; only a step with no time reads `…`, which beside a
+  // time would look like its command was cut short.
+  const shown = quiet && running && !time ? ongoing(title) : title;
   // After the title, never cut with it: failed, declined, no result, how long it has run.
   const marks =
     step.failed || step.declined || state === "none" || (running && time) ? (

@@ -1283,6 +1283,26 @@ describe("running and background steps", () => {
     await act(async () => root.unmount());
   });
 
+  it("reads a lone running command with its time, not cut short with `…`", async () => {
+    const timed = await render(
+      [{ id: id(1), kind: "tool-call", text: "Bash · sleep 40", at: Date.now() - 25_000 }],
+      { working: true, idle: false },
+    );
+    const all = timed.texts().join("\n");
+    expect(all).toContain(" · sleep 40");
+    expect(all).toContain(" · 25s");
+    expect(all).not.toContain("sleep 40…");
+    expect(timed.labels()).toContain("Bash · sleep 40, running, 25s");
+    await act(async () => timed.root.unmount());
+    // Must not fire: with no time to show, running still reads `…`.
+    const untimed = await render([{ id: id(1), kind: "tool-call", text: "Bash · sleep 40" }], {
+      working: true,
+      idle: false,
+    });
+    expect(untimed.texts().join("\n")).toContain("sleep 40…");
+    await act(async () => untimed.root.unmount());
+  });
+
   it("keeps a running group's title apart from its time and count", async () => {
     const at = Date.now() - 28_000;
     const { root } = await render(
