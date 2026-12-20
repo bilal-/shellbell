@@ -296,7 +296,8 @@ export function blockedPrompt(screen: PromptScreen | undefined): BlockedPrompt {
     return { question: questionAbove(rows, cut[0]!.first), options: null, clipped: true };
   // Claude Code 2.1.353's trust prompt draws its choices without numbers.
   const plain = trust ? plainChoices(rows) : null;
-  if (trust && plain)
+  // As for any menu, the agent's message prompt below it means it was answered.
+  if (trust && plain && !rows.slice(plain.last + 1).some((r) => COMPOSER.test(r.text)))
     return {
       question: trust,
       options: plain.options.map((o) => ({ digit: o.digit, label: clip(o.label, MENU_LABEL_MAX) })),
@@ -305,7 +306,7 @@ export function blockedPrompt(screen: PromptScreen | undefined): BlockedPrompt {
   // Only the cursor row can offer y/n. A prompt above an empty row may already have been
   // answered with Enter; an older question or unknown cursor must not offer reply buttons.
   const at = cursor >= 0 ? all[cursor]?.text : undefined;
-  const yesNo = at && !COMPOSER.test(at) && YES_NO.exec(at)?.[0];
+  const yesNo = at && !COMPOSER.test(at) && !inComposer(all, cursor) && YES_NO.exec(at)?.[0];
   return {
     question: cursorQuestion(all, cursor >= 0 ? cursor : lastContent),
     options: null,
@@ -341,9 +342,14 @@ interface PlainChoices {
  * row carries the highlight.
  */
 function plainChoices(rows: Row[]): PlainChoices | null {
-  const markedRows = rows
+  let markedRows = rows
     .map((r, i) => (MARKED.test(r.text) && !OPTION.test(r.text) ? i : -1))
     .filter((i) => i >= 0);
+  // Only the dialog's own rows: a shell prompt such as `❯ claude` above its rule is history.
+  const lastMarked = markedRows.at(-1) ?? -1;
+  let edge = lastMarked - 1;
+  while (edge >= 0 && !rows[edge]!.edge) edge--;
+  markedRows = markedRows.filter((i) => i > edge);
   if (markedRows.length !== 1) return null;
   const at = markedRows[0]!;
   const column = rows[at]!.indent + 2;
@@ -589,6 +595,16 @@ function plainDialog(v: ReturnType<typeof view>): PromptDialog | null {
   };
 }
 
+/**
+ * Whether the cursor's row belongs to the agent's message prompt: it, or a row of the same run of
+ * text above it, starts with the prompt's marker, as a draft of several rows wraps.
+ */
+const DRAFT = /^[❯›](?:\s|$)/u;
+function inComposer(all: Row[], at: number): boolean {
+  for (let i = at; i >= 0 && all[i]!.text; i--) if (DRAFT.test(all[i]!.text)) return true;
+  return false;
+}
+
 /** Rows of a y/n prompt's question read above its own row, at most. */
 const YES_NO_CONTEXT_ROWS = 3;
 
@@ -599,7 +615,8 @@ const YES_NO_CONTEXT_ROWS = 3;
 function yesNoDialog(v: ReturnType<typeof view>): PromptDialog | null {
   if (v.cursor < 0) return null;
   const at = v.all[v.cursor]!.text;
-  const yesNo = at && !COMPOSER.test(at) ? YES_NO.exec(at)?.[0] : undefined;
+  const yesNo =
+    at && !COMPOSER.test(at) && !inComposer(v.all, v.cursor) ? YES_NO.exec(at)?.[0] : undefined;
   if (!yesNo) return null;
   let top = v.cursor;
   while (top > 0 && v.cursor - top < YES_NO_CONTEXT_ROWS && v.all[top - 1]!.text) top--;
@@ -700,8 +717,11 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
   // The agent's own question tool: the rows under a choice are its description, not its wrap.
   const asks = boxes || steps !== null || menu.options.some((o) => FREE_TEXT.test(o.label));
   const options: Omit<DialogOption, "role">[] = [];
-  /** Whether each choice as drawn carries a reply key such as `(esc)`. */
+  /** Whether each choice as drawn carries a reply key such as `(esc)`, on any of its rows. */
   const hinted: boolean[] = [];
+  /** Each choice's first row as drawn, and the plan field's hint under it when there is one. */
+  const drawn: string[] = [];
+  const fed: (string | undefined)[] = [];
   const submitRow = menu.submit ? from + menu.submit.row : -1;
   for (let i = from + menu.first; i <= from + menu.last; i++) {
     if (i === submitRow) continue;
@@ -711,6 +731,8 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
       const box = CHECKBOX.exec(option[3]!);
       const { label, description } = columns((box?.[2] ?? option[3]!).replace(KEY_HINT, ""));
       hinted.push(REPLY_HINT.test(option[3]!));
+      drawn.push(option[3]!);
+      fed.push(undefined);
       options.push({
         digit: option[2]!,
         label,
@@ -719,14 +741,27 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
       });
     } else if (current && options.length) {
       const last = options.at(-1)!;
-      if (asks || FEEDBACK_HINT.test(current))
+      if (FEEDBACK_HINT.test(current)) fed[options.length - 1] = current;
+      else if (asks)
         last.description = last.description ? `${last.description} ${current}` : current;
       // A wrapped choice continues on deeper rows; it shows whole and as drawn, line by line, as
-      // a wrap can split a word.
-      else last.label += `\n${current}`;
+      // a wrap can split a word. Its reply key, such as `(esc)`, ends its last row.
+      else {
+        if (REPLY_HINT.test(current)) hinted[options.length - 1] = true;
+        last.label += `\n${current.replace(REPLY_HINT, "")}`;
+      }
     }
   }
   if (options.length !== menu.options.length) return null;
+  // The plan's field for what to change: whatever words it holds are its label, whole, even
+  // where they read as a second column, with its hint as the description.
+  for (const [i, hint] of fed.entries())
+    if (hint !== undefined)
+      options[i] = {
+        ...options[i]!,
+        label: drawn[i]!.replace(KEY_HINT, ""),
+        description: hint,
+      };
   const feedback = (o: { description?: string }) => FEEDBACK_HINT.test(o.description ?? "");
   const trust = trustQuestion(rows);
   const kind: PromptKind = trust

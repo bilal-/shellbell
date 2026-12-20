@@ -662,3 +662,82 @@ describe("screens that must not raise a card", () => {
 function screenAt(text: string, y: number): PromptScreen {
   return { ...textScreen(text), cursor: { x: 0, y } };
 }
+
+describe("reader findings from review, each on a synthetic screen", () => {
+  const fixtureText = (name: string) =>
+    readFileSync(join(import.meta.dirname, "fixtures/prompt-screens", name), "utf8").replace(
+      /\n+$/,
+      "",
+    );
+
+  it("keeps the plan's field open while its words hold a double space", () => {
+    const text = fixtureText("claude-2.1.353-plan-feedback-typed.txt").replace(
+      "❯ 3. also add a test",
+      "❯ 3. Fix the totals.  Then add a test",
+    );
+    const dialog = promptDialog(textScreen(text))!;
+    expect(dialog.kind).toBe("plan");
+    expect(dialog.options[2]!.role).toBe("free-text");
+    expect(dialog.editing).toBe(true);
+  });
+
+  it("finds no y/n prompt in a wrapped draft in the agent's composer", () => {
+    for (const marker of ["❯", "›"]) {
+      const draft = textScreen(
+        [
+          "⏺ Done.",
+          "",
+          "─".repeat(60),
+          `${marker} Update the deploy script so that it asks`,
+          "  Continue? [y/N]",
+        ].join("\n"),
+      );
+      expect(promptDialog(draft)).toBeNull();
+      expect(promptEvidence(blockedPrompt(draft))).toBeNull();
+    }
+  });
+
+  it("still reads a program's y/n prompt under output quoted with >", () => {
+    const quoted = textScreen(
+      ["$ ./replace.sh", "> out-01.txt exists", "Overwrite it? [y/N]"].join("\n"),
+    );
+    expect(promptDialog(quoted)?.kind).toBe("yes-no");
+    expect(promptEvidence(blockedPrompt(quoted))).toBe("yes-no");
+  });
+
+  it("raises no trust card for a trust prompt already answered above the composer", () => {
+    const answered = textScreen(
+      [fixtureText("claude-2.1.353-trust.txt"), "", "─".repeat(100), "❯ ", "─".repeat(100)].join(
+        "\n",
+      ),
+    );
+    expect(promptDialog(answered)).toBeNull();
+    expect(promptEvidence(blockedPrompt(answered))).toBeNull();
+  });
+
+  it("reads the trust prompt of an agent started from a shell whose prompt is ❯", () => {
+    const launched = textScreen(`❯ claude\n${fixtureText("claude-2.1.353-trust.txt")}`);
+    const dialog = promptDialog(launched)!;
+    expect(dialog?.kind).toBe("trust");
+    expect(dialog.options.map((o) => o.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
+    const prompt = blockedPrompt(launched);
+    expect(promptEvidence(prompt)).toBe("menu");
+    expect(prompt.options?.map((o) => o.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
+  });
+
+  it("reads Codex's wrapped No by its (esc) hint on the row it wraps to", () => {
+    const narrow = fixtureText("codex-0.173-exec-curl.txt")
+      .replace("› 1. Yes, proceed (y)", "  1. Yes, proceed (y)")
+      .replace(
+        "  3. No, and tell Codex what to do differently (esc)",
+        "› 3. No, and tell Codex what to do\n     differently (esc)",
+      );
+    const dialog = promptDialog(textScreen(narrow))!;
+    expect(dialog.highlighted).toBe(2);
+    expect(dialog.options[2]).toMatchObject({
+      label: "No, and tell Codex what to do\ndifferently",
+      role: "deny-feedback",
+    });
+    expect(dialog.editing).toBeUndefined();
+  });
+});

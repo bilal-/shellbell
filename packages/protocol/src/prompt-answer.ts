@@ -252,12 +252,17 @@ export async function typeAnswer(
     // A y/n prompt: the reply, then Enter only if the prompt shows it typed on its own row and
     // waits for the line. A prompt that takes one key has moved on by then, and an Enter would
     // land on whatever comes next.
+    // Still this very prompt: one gone by now leaves its row to whatever came next, such as a
+    // shell, where the reply and an Enter would run as a command.
     const before = await io.read();
-    const at = before ? cursorRow(before) : null;
+    const shown = before ? promptDialog(before) : null;
+    if (!shown || !sameQuestion(start, shown)) throw fail("prompt-changed");
+    const at = cursorRow(before!);
     const word = answer.digit === "1" ? start.reply.yes : start.reply.no;
     await send(word);
     if (at === null) return;
-    const echoed = `${at.text}${word}`.replace(/\s+/g, "");
+    const base = at.text.replace(/\s+/g, "");
+    const echoed = `${base}${word}`;
     const deadline = Date.now() + settleMs;
     // A one-key prompt shows the key on its row too, for a moment, before its program moves on:
     // the row must hold it a while before Enter.
@@ -276,9 +281,13 @@ export async function typeAnswer(
         continue;
       }
       since = null;
-      // Moved on (a one-key prompt), or no echo in time: nothing more is typed.
+      // Moved on (a one-key prompt), or no echo in time: nothing more is typed. A row showing
+      // only the start of the reply is still echoing it.
+      const text = now?.text.replace(/\s+/g, "");
       const moved =
-        !!now && (now.y !== at.y || now.text.replace(/\s+/g, "") !== at.text.replace(/\s+/g, ""));
+        !!now &&
+        text !== undefined &&
+        (now.y !== at.y || !text.startsWith(base) || !word.startsWith(text.slice(base.length)));
       if (moved || Date.now() >= deadline) return;
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
@@ -388,8 +397,22 @@ export async function typeAnswer(
     !!dialog &&
     dialog.highlighted === target &&
     dialog.options.length === start.options.length &&
-    dialog.body.join("\n") === start.body.join("\n") &&
+    sameBody(dialog) &&
     JSON.stringify(dialog.steps ?? null) === JSON.stringify(start.steps ?? null);
+  /**
+   * The same words over the choices. A dialog taller than the screen hides a row more above for
+   * each row its field wraps to: then the end of what was asked, no fewer rows than it hid more.
+   */
+  const sameBody = (dialog: PromptDialog) => {
+    if (dialog.body.join("\n") === start.body.join("\n")) return true;
+    if (start.hiddenAbove === undefined || dialog.hiddenAbove === undefined) return false;
+    const lost = start.body.length - dialog.body.length;
+    return (
+      lost > 0 &&
+      lost <= dialog.hiddenAbove - start.hiddenAbove &&
+      dialog.body.join("\n") === start.body.slice(lost).join("\n")
+    );
+  };
   const settled = async (ok: (screen: PromptScreen) => boolean, why: string) => {
     const deadline = Date.now() + settleMs;
     for (;;) {
