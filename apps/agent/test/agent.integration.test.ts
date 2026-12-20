@@ -957,12 +957,12 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
     });
     // A choice the menu doesn't have.
     expect(await answer("no-such", "7")).toMatchObject({ ok: false, error: "prompt-changed" });
-    // The agent's own state says it stopped waiting.
-    waiting = false;
-    expect(await answer("not-waiting", "1")).toMatchObject({ ok: false, error: "prompt-changed" });
-    waiting = true;
     expect(backend.sentText).toEqual([]);
+    // The backend's waiting flag may miss a dialog (Herdr calls a multi-select "done"); the
+    // dialog on screen decides.
+    waiting = false;
     expect(await answer("yes", "1")).toMatchObject({ ok: true });
+    waiting = true;
     expect(backend.sentText).toEqual([{ id: "S4", text: "1" }]);
     // A second tap, or a second phone, can't answer the same dialog again at once.
     expect(await answer("again", "2")).toMatchObject({ ok: false, error: "prompt-changed" });

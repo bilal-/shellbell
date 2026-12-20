@@ -37,6 +37,8 @@ const SAFE_ERROR_NAMES = new Set([
   "ConfigEditError",
   "NativeControllerError",
   "ControlV2ClientError",
+  "TerminalInputError",
+  "PromptAnswerError",
 ]);
 
 /** Error messages, custom names and coercion can all contain terminal content or credentials. */

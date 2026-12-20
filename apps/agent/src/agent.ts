@@ -1109,7 +1109,8 @@ export class Agent {
                 : err instanceof TerminalInputError
                   ? err.code
                   : "failed";
-      this.log.warn("inner message failed", {
+      // `error` is one of a fixed set of codes, so it can go in the message the log keeps.
+      this.log.warn(`inner message failed: ${error}`, {
         type: msg.type,
         error,
         err: safeErrorName(err),
@@ -1259,8 +1260,9 @@ export class Agent {
       clearTimeout(timer);
     }
     if (checked.result !== "ok") throw new TerminalInputError(checked.result);
-    // The agent's own fresh state says it no longer waits.
-    if (checked.waiting === false) throw new TerminalInputError("prompt-changed");
+    // The backend's own waiting flag doesn't decide: Herdr reports some of Claude Code's
+    // dialogs (a multi-select question) as done. The whole dialog, read fresh below and matched
+    // word for word, is the proof the agent waits.
     // Read last, so nothing older than this screen decides.
     const screen = await this.screenWithin(sessionId, ANSWER_SCREEN_MS);
     if (screen === null) throw new TerminalInputError("unchecked");
