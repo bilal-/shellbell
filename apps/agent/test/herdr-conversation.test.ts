@@ -268,6 +268,53 @@ describe("Herdr conversation identity lifetime", () => {
       expect(changes()).toBe(before);
     });
 
+    it("keeps the proven conversation across a resync while Herdr names a subagent", async () => {
+      agyPane();
+      pane.agent_session = reports(children[0]!);
+      expect((await proof())?.value).toBe(main);
+      const stored = () => Reflect.get(backend, "panes").get("term_a").conversation?.value;
+      const settled = () => events.filter((e) => e.type === "conversation-settled").length;
+      const before = settled();
+      pane.agent_session = reports(children[1]!);
+      server.pushEvent("pane_moved", { pane_id: pane.pane_id });
+      await waitFor(() => settled() > before);
+      expect(stored()).toBe(main);
+      expect((await proof())?.value).toBe(main);
+    });
+
+    it("proves a report that comes in while an earlier proof is under way", async () => {
+      agyPane();
+      pane.agent_session = reports(children[0]!);
+      expect((await proof())?.value).toBe(main);
+      const before = changes();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const presence = join(server.dir, "agy", "presence");
+      let reads = 0;
+      processProof = async (file) => {
+        if (file !== "lsof") return "";
+        // The first proof reads the locks before `/new`, then waits.
+        const now = held;
+        if (++reads === 1) await gate;
+        return now.map((id) => `p4100\nn${presence}/${id}.lock\n`).join("");
+      };
+      pane.agent_session = reports(children[1]!);
+      pane.revision++;
+      server.pushEvent("pane_updated", { pane: structuredClone(pane) });
+      await waitFor(() => reads === 1);
+      const fresh = "0e000000-0000-4000-8000-000000000005";
+      held = [fresh];
+      pane.agent_session = reports(fresh);
+      pane.revision++;
+      server.pushEvent("pane_updated", { pane: structuredClone(pane) });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      release();
+      await waitFor(() => changes() > before);
+      expect((await proof())?.value).toBe(fresh);
+    });
+
     it("rebinds when the pane's agent starts a new top-level conversation", async () => {
       agyPane();
       pane.agent_session = reports(children[0]!);

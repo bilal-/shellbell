@@ -594,6 +594,7 @@ export class AgentConversationStream {
       this.stopped(result.reason);
       return;
     }
+    const reproved = !!this.reproving;
     if (this.reproving) {
       // A fresh reader counts its own discontinuities, and must be proved to read the same
       // conversation before anything it reads is delivered.
@@ -710,6 +711,12 @@ export class AgentConversationStream {
     }
     this.snapshot = this.projectionClipped ? { ...snapshot, history: "truncated" } : snapshot;
     this.snapshotCurrent = true;
+    // Older pages start from an anchor only the reader that gave it accepts: the fresh reader
+    // anchors the phone's oldest row again, or the phone asks for no older page from it.
+    if (reproved && this.cursor) {
+      const anchor = this.follower?.anchor?.(snapshot.revision, this.cursor.local) ?? null;
+      this.cursor = anchor ? { ...this.cursor, anchor } : null;
+    }
     this.caughtUp = result.caughtUp;
     if (!this.generation) this.generation = this.id();
     const reference = this.follower?.reference;

@@ -388,6 +388,62 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("keeps rows and older pages when the same conversation is proved again", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    Object.defineProperty(f.follower, "reference", {
+      get: () => ({ agent: "claude", kind: "id", value: "private-session", owner: "native" }),
+    });
+    // A reader accepts only the anchors it gave itself; each reopened reader is a new one.
+    let reader = 0;
+    vi.mocked(f.follower.close).mockImplementation(() => {
+      reader++;
+    });
+    f.follower.anchor = (_revision, entry) =>
+      entry === "private-row-0"
+        ? {
+            agent: "claude",
+            start: 0,
+            end: 100,
+            recordHash: `reader-${reader}`,
+            entryHash: "proof",
+            entryId: entry,
+            nodeId: "native-0",
+          }
+        : null;
+    f.follower.older = async (from) =>
+      from.recordHash === `reader-${reader}`
+        ? {
+            status: "page",
+            entries: [{ entry: row(-1), anchor: null }],
+            history: "complete",
+            more: false,
+          }
+        : { status: "unavailable" };
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const shown = f.frames.length;
+    f.source.reprove();
+    await f.step();
+    await f.step();
+    expect(f.follow).toHaveBeenCalledTimes(2);
+    expect(
+      f.frames.slice(shown).filter((m) => m.type !== "conversation.status" || m.state !== "ready"),
+    ).toEqual([]);
+    f.receive({
+      type: "conversation.history.get",
+      subscriptionId: id("sub"),
+      generation: f.batches()[0]!.generation,
+      requestId: id("older"),
+      cursor: f.batches()[0]!.olderCursor!,
+    });
+    await f.step();
+    await f.step();
+    expect(f.batches().at(-1)).toMatchObject({ operation: "prepend" });
+    f.source.close();
+  });
+
   it("keeps reading a long older page without waiting between reads", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };

@@ -57,7 +57,9 @@ export class AntigravityParents {
       ...new Set([...likely.map((value) => value.toLowerCase()), ...(await this.recent())]),
     ].filter((candidate) => candidate !== child && ID.test(candidate));
     const needle = Buffer.from(child, "utf8");
-    for (const candidate of candidates) {
+    for (const [index, candidate] of candidates.entries()) {
+      // Each search is synchronous: let the service's other work run between databases.
+      if (index) await new Promise<void>((resolve) => setImmediate(resolve));
       const path = join(this.dir, `${candidate}.db`);
       try {
         const stat = await lstat(path);

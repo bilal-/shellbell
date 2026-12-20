@@ -532,6 +532,7 @@ export class HerdrBackend implements TerminalBackend {
     )
       return null;
     const owner = pane.conversationOwner;
+    const reported = pane.reported;
     const revision = pane.conversationRevision;
     const epoch = this.conversationEpoch;
     try {
@@ -601,7 +602,9 @@ export class HerdrBackend implements TerminalBackend {
       )
         return null;
       this.setConversationReference(current, identity, result.pane.revision);
-      if (agy) current.agyProven = true;
+      // A report that came in meanwhile is proved by the next proof, not this one.
+      if (agy && sameTranscriptReference(current.reported ?? null, reported ?? null))
+        current.agyProven = true;
       // Even an unchanged proof is newer than any snapshot already in flight.
       // Native session identity changes need not advance the pane revision.
       current.conversationSeq = ++this.eventSeq;
@@ -696,7 +699,7 @@ export class HerdrBackend implements TerminalBackend {
   private readonly antigravityHeld = new Map<string, { process: string; session: string }>();
   private antigravityParents: AntigravityParents | null = null;
   /** Panes whose Antigravity conversation is being proved again, after Herdr named another. */
-  private readonly antigravityReproving = new Set<string>();
+  private readonly antigravityReproving = new Map<string, { again: boolean }>();
 
   /**
    * Herdr named another Antigravity conversation for this pane. That is no proof by itself: it
@@ -704,8 +707,15 @@ export class HerdrBackend implements TerminalBackend {
    * proven one changes it.
    */
   private reproveAntigravity(sessionId: string): void {
-    if (this.antigravityReproving.has(sessionId) || this.closed) return;
-    this.antigravityReproving.add(sessionId);
+    if (this.closed) return;
+    const running = this.antigravityReproving.get(sessionId);
+    if (running) {
+      // A proof under way may have read the locks before this report: prove once more after it.
+      running.again = true;
+      return;
+    }
+    const state = { again: false };
+    this.antigravityReproving.set(sessionId, state);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     setTimeout(() => {
@@ -714,6 +724,7 @@ export class HerdrBackend implements TerminalBackend {
         .finally(() => {
           clearTimeout(timer);
           this.antigravityReproving.delete(sessionId);
+          if (state.again && this.panes.has(sessionId)) this.reproveAntigravity(sessionId);
         });
     }, ANTIGRAVITY_REPROVE_MS);
   }
@@ -1651,7 +1662,11 @@ export class HerdrBackend implements TerminalBackend {
           info.revision >= priorConversation.conversationRevision);
       const reported = fresh ? herdrPaneReference(info) : priorConversation.reported;
       const conversation = fresh
-        ? this.reportedConversation(priorConversation, reported ?? null)
+        ? // Across a resynchronisation too, Herdr naming a subagent is no proof of a change.
+          this.reportedConversation(
+            priorConversation ?? (was?.paneId === info.pane_id ? was : undefined),
+            reported ?? null,
+          )
         : priorConversation.conversation;
       const agyProven =
         !!priorConversation?.agyProven &&
