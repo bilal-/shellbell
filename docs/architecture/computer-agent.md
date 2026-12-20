@@ -235,7 +235,10 @@ read, delivery and input proves ownership again. Each conversation (the agent's
 native session id or transcript path) gets a random `id` that is never derived from
 native IDs. The native owner is not part of it: a renewed native watch, such as every
 Herdr pane's after any tab opens or closes, starts a new ownership generation for
-readers but keeps the chat's `id`, so the phone keeps its rows while they reload. An
+readers but keeps the chat's `id`, so the phone keeps its rows while they reload. A
+Chat stream whose proof is missing, however long, keeps the phone's rows, older pages
+included, and proves the source again at a backed-off rate; only a proof naming another
+conversation, consent turned off or an unsupported format clears them. An
 agent that names its session but has no transcript yet, such as a new Claude Code
 before its first message, is `none` with `not-started` and an `id` for that
 session. Input from Chat names that id in `expect.chat` and gets the
@@ -382,7 +385,13 @@ read into a row. Herdr proves the binding
 (`agent_session` from its `antigravity_cli` integration), but that names the
 conversation whose hook ran last, which can be a background task's own conversation.
 So when the pane's `agy` process holds exactly one other `presence/<id>.lock`, that
-conversation, the one on screen, is followed instead. Because the database changes
+conversation, the one on screen, is followed instead. A report alone, often a subagent's,
+never moves Chat: with no lock for a moment, or several, the conversation last proven
+stands, and the lock a proof found is remembered only once that proof stands. With no
+lock at all, a subagent's conversation leads to its top-level parent through the
+`invoke_subagent` step that names it. A report no parent claims yet keeps the bound
+conversation, proved again every 2 seconds, and counts as a new top-level conversation
+only after 30 seconds; a parent chain over four links deep, or a loop, binds nothing new. Because the database changes
 in place, the follower hands these sessions to `AntigravityReader`, which opens the file
 read-only through Node's built-in SQLite (Node 22.13 or later; older runtimes keep the
 Terminal view). It proves the binding before opening the file and once after every
@@ -730,7 +739,12 @@ snapshots and probes stay fenced by the existing epochs. After the clear for a
 changed source, interim Checking or Unavailable statuses are held for up to five
 seconds, and a batch goes before the ready status that follows it, so the next
 conversation frame after the clear is the new generation's first page. The phone
-can keep the old rows dimmed and swap them for that page in one render. An unsupported transcript
+can keep the old rows dimmed and swap them for that page in one render. After a
+changed-source clear or its own recovery (a revision gap or malformed frame), the phone
+keeps the rows it showed: when the new first page carries on from them and the
+generation's ready status names the same chat, the rows above it stay on screen and
+older pages are asked for at once until each kept row has loaded again under the new
+generation; a row that differs, another chat or a failed page drops them. An unsupported transcript
 format waits for a source change or manual refresh. A reader that cannot progress
 for five seconds reports Checking; it keeps its physical admission until outstanding
 work and descriptor cleanup actually finish.
