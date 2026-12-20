@@ -147,8 +147,16 @@ export function alignRecentRows(
 export const TEXT_READ_RETRIES = 8;
 /** Rows compared to tell whether a transcript gained rows since its size was remembered. */
 const HEAD_ROWS = 16;
-/** First step above a remembered size once the transcript has grown; doubled on each success. */
+/** First step above a working size while growing; doubled on each success. */
 const GROWTH_STEP = 64;
+/**
+ * The first text read of a transcript with no remembered size. Herdr 0.9.5 seems to give a
+ * transcript read under a second to render: live, reads of up to ~340 rows of a Claude Code
+ * transcript came back in 0.45-0.8 s, while any larger read (whether 400 rows of a 418-row
+ * transcript or 1000) took ~0.9 s and usually came back as the screen alone. Asking for 1000
+ * first nearly always wasted a read, so the search grows from here instead.
+ */
+export const FIRST_TEXT_LINES = 256;
 
 /**
  * The largest text read Herdr last answered in full for one transcript, and its first rows. The
@@ -158,6 +166,61 @@ const GROWTH_STEP = 64;
 export interface TranscriptHint {
   readonly lines: number;
   readonly head: string;
+  /** The smallest read known to come back as the screen alone, above `lines`. */
+  readonly fails: number;
+  /** The search reached its end: no larger read can bring more rows. */
+  readonly exact: boolean;
+  /** The most rows that search could ask for; a larger request makes `exact` moot. */
+  readonly cap: number;
+}
+
+/** A time limit on the search; reads that would end past `deadline` are not started. */
+export interface ReadBudget {
+  readonly now: () => number;
+  readonly deadline: number;
+  /** The reader stopped caring (its stream closed); start no more reads. */
+  readonly stopped?: () => boolean;
+}
+
+/** Bounded per-terminal transcript hints, and one transcript read at a time per terminal. */
+export class TranscriptReads {
+  private readonly hints = new Map<string, TranscriptHint>();
+  private readonly queues = new Map<string, Promise<unknown>>();
+  constructor(private readonly limit = 64) {}
+
+  get(key: string): TranscriptHint | undefined {
+    return this.hints.get(key);
+  }
+  set(key: string, hint: TranscriptHint): void {
+    this.hints.delete(key);
+    this.hints.set(key, hint);
+    for (const old of this.hints.keys()) {
+      if (this.hints.size <= this.limit) break;
+      this.hints.delete(old);
+    }
+  }
+  delete(key: string): void {
+    this.hints.delete(key);
+  }
+  /**
+   * Herdr 0.9.5 renders a transcript for one text read at a time: a second read of the same
+   * pane while one is running comes back at once as the screen alone, which the size search
+   * would take for "past the top". Live, three concurrent 300-line reads gave 300, 48 and 48
+   * rows. So reads of one terminal's transcript queue behind each other.
+   */
+  exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.queues.get(key) ?? Promise.resolve();
+    const next = previous.then(run, run);
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.queues.set(key, settled);
+    void settled.then(() => {
+      if (this.queues.get(key) === settled) this.queues.delete(key);
+    });
+    return next;
+  }
 }
 
 /**
@@ -172,20 +235,22 @@ export interface TranscriptHint {
  * mismatch is `null` (the caller retries later), never a guess. A refused or malformed text
  * read leaves the ANSI rows standing alone, as before.
  *
- * A text read that asks for more rows than the transcript holds usually gets only the screen
- * back (`truncated: false`): on that pane, with about 350 transcript rows, `--lines 345` gave
- * 345 rows (`truncated: true`) and `--lines 350` or `1000` gave the 48 screen rows. Seeds ask
- * for 1000, so they lost the whole transcript. A text read that brings nothing above the ANSI
- * rows is therefore retried with fewer lines, halving the range between the largest size known
- * to work and the smallest known to fail, at most `TEXT_READ_RETRIES` times; the largest read
- * that brings rows above the screen wins. From 1000 lines that ends within about 4 rows of the
- * transcript's top, so only its oldest few rows (the agent's banner) can be missed. Each read
- * costs Herdr a transcript render (about 0.5-0.9 s there), hence the bound.
+ * A text read that asks for more rows than the transcript holds, or more than Herdr renders in
+ * time (see `FIRST_TEXT_LINES`), usually gets only the screen back (`truncated: false`). A text
+ * read that brings nothing above the ANSI rows therefore does not end the search: it grows from
+ * `FIRST_TEXT_LINES` by doubling steps until a read fails, then halves the range between the
+ * largest size known to work and the smallest known to fail, at most `TEXT_READ_RETRIES` more
+ * reads; the largest read that brings rows above the screen wins. Text rows are still used only
+ * when their last rows match the ANSI rows.
  *
  * With a `hint` from an earlier read of the same transcript the first text read asks for the
- * remembered size. Unchanged first rows (or a complete read) end the search there; a transcript
- * that grew is searched upward from it, one that shrank downward. The result carries the hint
- * for the next read.
+ * remembered size. Unchanged first rows end the search there when the hint was exact, and
+ * resume it between the remembered bounds when it was not; a transcript that grew is searched
+ * upward from it, one that shrank downward. The result carries the hint for the next read.
+ *
+ * A `budget` bounds the search in time: the phone gives up on a stream whose first screen takes
+ * more than 5 s, so a seed keeps the best rows found in time and leaves the hint inexact for
+ * the next read to finish.
  */
 export async function readRecentRows(
   request: <T>(method: string, params: Record<string, unknown>) => Promise<T>,
@@ -202,6 +267,11 @@ export async function readRecentRows(
     ansi?: unknown;
     /** What an earlier read of this transcript found; see `TranscriptHint`. */
     hint?: TranscriptHint;
+    /** Treat an exact hint as inexact: check its size again (an explicit refresh). */
+    recheck?: boolean;
+    budget?: ReadBudget;
+    /** Most text reads to make; defaults to one plus `TEXT_READ_RETRIES`. */
+    maxReads?: number;
   },
 ): Promise<{ rows: Line[]; textRows: number; hint?: TranscriptHint } | null> {
   const params = { pane_id: read.paneId, source: "recent" };
@@ -260,52 +330,96 @@ export async function readRecentRows(
 
   type Found = Exclude<Awaited<ReturnType<typeof textRead>>, "none" | "alone" | null>;
   const head = (rows: readonly Line[]) => rows.slice(0, HEAD_ROWS).map(plainText).join("\n");
-  const done = (found: Found) => ({
-    rows: found.rows,
-    textRows: found.rows.length - ansi.length,
-    hint: { lines: found.read, head: head(found.rows) },
-  });
   let best: Found | null = null;
   let works = ansi.length;
   let fails = read.lines + 1;
   let reads = 0;
+  let exact = false;
+  const budget = read.budget;
+  // The longest read so far: a read expected to end past the deadline is not started.
+  let cost = 0;
+  const timedRead = async (lines: number) => {
+    const started = budget?.now() ?? 0;
+    const got = await textRead(lines);
+    reads++;
+    if (budget) cost = Math.max(cost, budget.now() - started);
+    return got;
+  };
+  const canRead = () =>
+    reads < (read.maxReads ?? 1 + TEXT_READ_RETRIES) &&
+    !budget?.stopped?.() &&
+    (!budget || reads === 0 || budget.now() + cost <= budget.deadline);
+  const done = (found: Found) => ({
+    rows: found.rows,
+    textRows: found.rows.length - ansi.length,
+    hint: {
+      lines: found.read,
+      head: head(found.rows),
+      fails: Math.min(fails, read.lines + 1),
+      exact: exact || !found.truncated || closeEnough(works, fails),
+      cap: read.lines,
+    },
+  });
+  // From a working size, grow by doubling steps until a read fails; then halve the gap.
+  let step = GROWTH_STEP;
   // A remembered size: one read when the transcript is unchanged.
   const hint = read.hint;
   if (hint && hint.lines > ansi.length && hint.lines < read.lines) {
-    const got = await textRead(hint.lines);
-    reads++;
+    const got = await timedRead(hint.lines);
     if (got === null) return null;
     if (got === "alone") return alone;
     if (got === "none") fails = hint.lines;
     else {
-      if (!got.truncated || head(got.rows) === hint.head) return done(got);
       best = got;
       works = hint.lines;
+      if (!got.truncated) return done(got);
+      if (head(got.rows) === hint.head) {
+        if (hint.exact && !read.recheck && read.lines <= hint.cap) {
+          exact = true;
+          return done(got);
+        }
+        // Unchanged since an unfinished search: carry on between its bounds.
+        if (!read.recheck && !hint.exact) fails = Math.min(fails, Math.max(hint.fails, works + 1));
+        // Checking a size again: a small step first, since it was close to the limit.
+        else step = 2 * Math.max(1, Math.floor(works / 64));
+      }
     }
   }
-  // Grow by doubling steps above a known working size, then halve the gap to the first failure.
-  let step = GROWTH_STEP;
-  while (fails - works > 1 && reads < 1 + TEXT_READ_RETRIES) {
+  while (!closeEnough(works, fails) && canRead()) {
     const lines =
       fails > read.lines
         ? best
           ? Math.min(read.lines, works + step)
-          : read.lines
+          : // A page read (rows known to exist) asks for them all first, as it always has.
+            read.expect !== undefined
+            ? read.lines
+            : Math.min(read.lines, Math.max(FIRST_TEXT_LINES, works + 1))
         : Math.floor((works + fails) / 2);
     if (fails > read.lines && best) step *= 2;
-    const got = await textRead(lines);
-    reads++;
+    const got = await timedRead(lines);
     if (got === null) return null;
     if (got === "alone") return alone;
     if (got === "none") fails = lines;
     else {
       best = got;
-      // Herdr returned everything it has; no larger read can add a row.
-      if (!got.truncated || lines >= read.lines) break;
       works = lines;
+      // Herdr returned everything it has, or all that was asked: no larger read adds a row.
+      if (!got.truncated || lines >= read.lines) {
+        exact = true;
+        break;
+      }
     }
   }
   return best ? done(best) : alone;
+}
+
+/**
+ * Where the search stops. Herdr's limit is a render time, not a row count, so the boundary moves
+ * from read to read (live, the largest full read of one transcript ranged from 318 to 345 rows);
+ * halving it down to one row only spends reads on noise.
+ */
+function closeEnough(works: number, fails: number): boolean {
+  return fails - works <= Math.max(1, Math.floor(works / 64));
 }
 
 function trailingBlank(rows: readonly Line[]): number {
