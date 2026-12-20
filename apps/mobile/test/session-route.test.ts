@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { CONVERSATION_FEATURE } from "@shellbell/protocol";
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "test-renderer";
@@ -813,6 +815,57 @@ describe("lean session header", () => {
       reply = { ok: true };
       await act(async () => m.button("Press Esc")!.props.onPress());
       expect(sent.at(-1)).toMatchObject({ type: "input.answer", answer: { kind: "esc" } });
+    } finally {
+      await m.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("steps the composer aside while the card's own field has the keyboard", async () => {
+    vi.useFakeTimers();
+    const rows = readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+      ),
+      "utf8",
+    )
+      .replace(/\n$/, "")
+      .split("\n");
+    await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+      boundedView: {
+        sessionId: "tmux:a",
+        snapshot: {
+          status: "live",
+          historyStatus: "ready",
+          screen: {
+            cols: 140,
+            rows: rows.length,
+            cursor: { x: 0, y: rows.length - 1 },
+            lines: rows.map((t) => ({ r: t ? [{ t }] : [] })),
+            scrollbackTotal: 0,
+            gen: 1,
+          },
+        },
+      },
+    });
+    const m = await mountSession();
+    const byId = (id: string) => m.root.container.queryAll((n) => n.props.testID === id)[0];
+    const composerHidden = () =>
+      (byId("composer")!.props.style as { display?: string } | undefined)?.display === "none";
+    try {
+      await act(async () => vi.advanceTimersByTime(500));
+      expect(composerHidden()).toBe(false);
+      await act(async () => byId("answer-amend")!.props.onPress());
+      // Opening the field alone doesn't hide it; the keyboard coming up for it does.
+      expect(composerHidden()).toBe(false);
+      await act(async () => byId("answer-field")!.props.onFocus());
+      expect(composerHidden()).toBe(true);
+      expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
+      await act(async () => byId("answer-field")!.props.onBlur());
+      expect(composerHidden()).toBe(false);
     } finally {
       await m.close();
       vi.useRealTimers();

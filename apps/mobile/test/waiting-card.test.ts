@@ -1,14 +1,19 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PromptAnswer, type PromptScreen, promptDialog } from "@shellbell/protocol";
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode, type Ref, useImperativeHandle } from "react";
 import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
+
+const scrollToEnd = vi.hoisted(() => vi.fn());
 
 vi.mock("react-native", () => ({
   View: "View",
   Text: "Text",
-  ScrollView: "ScrollView",
+  ScrollView: ({ ref, ...props }: { ref?: Ref<unknown>; children?: ReactNode }) => {
+    useImperativeHandle(ref, () => ({ scrollToEnd }));
+    return createElement("ScrollView", props, props.children);
+  },
   Pressable: "Pressable",
   TextInput: "TextInput",
 }));
@@ -36,7 +41,11 @@ function captured(name: string) {
   return promptDialog(screen)!;
 }
 
-async function mount(name: string, change = (d: CardDialog) => d) {
+async function mount(
+  name: string,
+  change = (d: CardDialog) => d,
+  extra: { onTyping?: (typing: boolean) => void; maxDialogHeight?: number } = {},
+) {
   const answers: PromptAnswer[] = [];
   const root = createRoot();
   await act(async () =>
@@ -49,6 +58,7 @@ async function mount(name: string, change = (d: CardDialog) => d) {
         onAnswer: (answer) => void answers.push(answer),
         onEscape: () => {},
         onShowTerminal: () => {},
+        ...extra,
       }),
     ),
   );
@@ -160,5 +170,56 @@ describe("the waiting card's controls for each kind of question", () => {
     } finally {
       await act(async () => card.root.unmount());
     }
+  });
+
+  it("tells the screen while a field of its own has the keyboard, and keeps it in sight", async () => {
+    const typing: boolean[] = [];
+    const onTyping = (now: boolean) => void typing.push(now);
+    const card = await mount("claude-2.1.353-ask.txt", undefined, {
+      onTyping,
+      maxDialogHeight: 200,
+    });
+    try {
+      expect(card.byId("waiting-dialog")!.props.style).toEqual({ maxHeight: 200 });
+      await card.press("answer-4");
+      scrollToEnd.mockClear();
+      await act(async () => card.byId("answer-field")!.props.onFocus());
+      expect(typing.at(-1)).toBe(true);
+      // The field and its Send are the dialog's last rows, scrolled into view.
+      expect(scrollToEnd).toHaveBeenCalled();
+      scrollToEnd.mockClear();
+      await act(async () => card.byId("waiting-dialog")!.props.onLayout());
+      expect(scrollToEnd).toHaveBeenCalled();
+      // Back removes the field without a blur; the screen still gets its composer back.
+      await act(async () => card.byId("answer-field")!.props.onChangeText("x"));
+      const back = card.root.container.queryAll(
+        (n) => n.props.accessibilityLabel === "Back to the choices",
+      )[0]!;
+      await act(async () => back.props.onPress());
+      expect(typing.at(-1)).toBe(false);
+      // Not typing, a layout change doesn't pull the list to its end.
+      scrollToEnd.mockClear();
+      await act(async () => card.byId("waiting-dialog")!.props.onLayout());
+      expect(scrollToEnd).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("counts a multi-select's words field as typing until it blurs or the card goes", async () => {
+    const typing: boolean[] = [];
+    const card = await mount("claude-2.1.353-ask-multi.txt", undefined, {
+      onTyping: (now) => void typing.push(now),
+    });
+    const words = () =>
+      card.root.container.queryAll((n) => n.type === "TextInput" && n.props.onFocus)[0]!;
+    await act(async () => words().props.onFocus());
+    expect(typing.at(-1)).toBe(true);
+    await act(async () => words().props.onBlur());
+    expect(typing.at(-1)).toBe(false);
+    await act(async () => words().props.onFocus());
+    expect(typing.at(-1)).toBe(true);
+    await act(async () => card.root.unmount());
+    expect(typing.at(-1)).toBe(false);
   });
 });
