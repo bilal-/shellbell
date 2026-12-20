@@ -696,7 +696,12 @@ function Step({
       >
         <View style={{ flexDirection: "row" }}>
           <StatusDot running={running} failed={step.failed} />
-          <Text numberOfLines={open ? undefined : 1} style={{ ...(quiet ? muted : text), flex: 1 }}>
+          {/* Cut in the middle: a path's file name and the step's state are at the end. */}
+          <Text
+            numberOfLines={open ? undefined : 1}
+            ellipsizeMode="middle"
+            style={{ ...(quiet ? muted : text), flex: 1 }}
+          >
             <StepTitle title={quiet && running ? ongoing(title) : title} kind={kind} />
             {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
           </Text>
@@ -836,7 +841,7 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
           marker={running ? style.working : style.step}
           color={running ? style.workingColor : row.failed ? amber : green}
         >
-          <Text numberOfLines={1} style={running ? small : text}>
+          <Text numberOfLines={1} ellipsizeMode="middle" style={running ? small : text}>
             {running ? (
               <StepTitle title={ongoing(latest.call!.text)} kind={stepKind(latest.call)} />
             ) : (

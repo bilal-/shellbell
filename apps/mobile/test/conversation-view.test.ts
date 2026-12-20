@@ -359,6 +359,26 @@ it("mutes a question the owner dismissed, unlike a real answer", async () => {
   await act(async () => root.unmount());
 });
 
+it("cuts a long step title in the middle, so the file name at its end still shows", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { conversationRows } = await import("../src/conversation/conversation-rows");
+  const id = (n: number) => String(n).padStart(22, "0");
+  const title = "Write · …/a-very-long-folder-name/another-long-folder/f3.ts · +1";
+  const rows = conversationRows([
+    { id: id(1), kind: "tool-call", text: title, detail: "+x" },
+    { id: id(2), kind: "tool-call", text: "Read · src/f22.ts" },
+  ]);
+  const root = createRoot();
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  // The card's own line, and each step inside it once opened.
+  const card = root.container.queryAll((n) => n.props.accessibilityRole === "button")[0]!;
+  await act(async () => card.props.onPress());
+  const lines = root.container.queryAll((n) => n.type === "Text" && n.props.numberOfLines === 1);
+  expect(lines.length).toBeGreaterThan(1);
+  for (const line of lines) expect(line.props.ellipsizeMode).toBe("middle");
+  await act(async () => root.unmount());
+});
+
 it("shows a lone tool step as a quiet line and keeps the card for two or more", async () => {
   const { Row } = await import("../src/conversation/ConversationRows");
   const { conversationRows } = await import("../src/conversation/conversation-rows");
