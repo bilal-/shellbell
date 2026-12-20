@@ -569,7 +569,7 @@ describe("lean session header", () => {
             conversationView: {
               ...conversationReady,
               snapshot: { ...conversationReady.snapshot, ...snapshot },
-            },
+            } as never,
             sessions: c.sessions,
           }));
         });
