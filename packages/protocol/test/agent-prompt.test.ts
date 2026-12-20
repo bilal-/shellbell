@@ -188,8 +188,8 @@ describe("Codex's list pickers", () => {
       "Keep current model",
       "Keep current model (never show again)",
     ]);
-    expect(prompt.options?.[0]!.description).toBe("Fast and affordable model for easier tasks.");
-    expect(prompt.options?.[1]!.description).toBeUndefined();
+    expect(prompt.options?.[0]?.description).toBe("Fast and affordable model for easier tasks.");
+    expect(prompt.options?.[1]?.description).toBeUndefined();
 
     const dialog = promptDialog(picker)!;
     expect(dialog.body).toEqual([

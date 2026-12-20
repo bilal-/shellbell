@@ -226,6 +226,55 @@ describe("owned Conversation source", () => {
     },
   );
 
+  it("fills the first page past large steps, then sends them whole", async () => {
+    const f = fixture(0);
+    const prompt = (n: number) => `Agent(helper-${n}: ${"brief ".repeat(2600)})`;
+    const entries = [
+      { id: "private-user", kind: "user" as const, text: "Ship wave 649" },
+      { id: "private-reply", kind: "assistant" as const, text: "Running the checks now." },
+      ...[0, 1, 2].map((n) => ({
+        id: `private-step-${n}`,
+        kind: "tool-call" as const,
+        text: prompt(n),
+        detail: "d".repeat(8000),
+      })),
+    ];
+    f.state.snapshot = { ...snapshot(0), entries, history: "complete" };
+    await f.step();
+    await f.step();
+    const reset = f.batches()[0]!;
+    expect(reset.operation).toBe("reset");
+    // The owner's message and the latest reply open with the steps, not after a page load.
+    expect(reset.entries.map((e) => e.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool-call",
+      "tool-call",
+      "tool-call",
+    ]);
+    const short = reset.entries[2]!;
+    expect(short.truncated).toBe(true);
+    expect(short.detail).toBeUndefined();
+    expect(short.text.startsWith("Agent(helper-0: brief")).toBe(true);
+    // Each large step follows whole, in place.
+    const shown = new Map(reset.entries.map((e) => [e.id, e]));
+    f.acknowledge();
+    for (let i = 0; i < 10; i++) {
+      await f.step();
+      const batch = f.batches().at(-1)!;
+      if (batch.operation === "patch" && !shown.has(batch.batchId)) {
+        for (const e of batch.entries) shown.set(e.id, e);
+        f.acknowledge(batch);
+        shown.set(batch.batchId, batch.entries[0]!);
+      }
+    }
+    expect(f.batches().filter((b) => b.operation === "reset")).toHaveLength(1);
+    const rows = reset.entries.map((e) => shown.get(e.id)!);
+    expect(rows.map((e) => e.text)).toEqual(entries.map((e) => e.text));
+    expect(rows[4]!.detail).toBe("d".repeat(8000));
+    f.source.close();
+  });
+
   it("keeps reading a long older page without waiting between reads", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };

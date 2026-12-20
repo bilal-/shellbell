@@ -16,8 +16,38 @@ import type {
   TranscriptPageAnchor,
 } from "./transcript-document.js";
 import type { TranscriptFollower, TranscriptPoll } from "./transcript-follower.js";
+import { transcriptText } from "./transcript-record.js";
 
 type Row = { local: string; id: string; hash: string };
+
+/** Steps and their results, which Chat shows as one line until opened. */
+const WORK_KINDS = new Set<ConversationWireEntry["kind"]>(["tool-call", "tool-result", "group"]);
+/**
+ * A step larger than this goes on the first page as its first line only, so a few large steps
+ * (a sub-agent's whole prompt, a long command) can't fill the page and leave the screen empty
+ * above them. Its full text follows at once as a patch, as for any changed row.
+ */
+const FIRST_PAGE_STEP_BYTES = Math.floor(CONVERSATION_LIMITS.batchBytes / 8);
+const FIRST_PAGE_STEP_TEXT = 512;
+
+/** A large step as it goes on the first page: its text cut short, without its detail. */
+function shortStep(row: Projected): Projected {
+  if (!WORK_KINDS.has(row.entry.kind)) return row;
+  const encoded = encodeCbor(row.entry);
+  const size = encoded.byteLength;
+  encoded.fill(0);
+  if (size <= FIRST_PAGE_STEP_BYTES) return row;
+  const { detail: _detail, ...rest } = row.entry;
+  const entry = Object.freeze({
+    ...rest,
+    text: transcriptText(row.entry.text, FIRST_PAGE_STEP_TEXT).text,
+    truncated: true,
+  });
+  const bytes = encodeCbor(entry);
+  const hash = createHash("sha256").update(bytes).digest("base64url");
+  bytes.fill(0);
+  return { ...row, entry, hash };
+}
 const HISTORY_ANCESTORS = 4096;
 /** While idle, how often the follower's cheap change check runs without an early wake. */
 export const CONVERSATION_IDLE_CHECK_MS = 1000;
@@ -798,7 +828,8 @@ export class AgentConversationStream {
     const rows: Projected[] = [];
     const newestFirst = operation !== "patch";
     for (let i = 0; i < Math.min(source.length, CONVERSATION_LIMITS.entriesPerBatch); i++) {
-      const row = source[newestFirst ? source.length - i - 1 : i]!;
+      const whole = source[newestFirst ? source.length - i - 1 : i]!;
+      const row = operation === "reset" ? shortStep(whole) : whole;
       const next = newestFirst ? [row, ...rows] : [...rows, row];
       const batch = this.message(operation, next, anchor, requestId, "0".repeat(22), after);
       if (encodeCbor(batch).byteLength > CONVERSATION_LIMITS.batchBytes) break;
