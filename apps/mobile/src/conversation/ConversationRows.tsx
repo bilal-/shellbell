@@ -122,6 +122,9 @@ export const OpenQuestionContext = createContext<{
   pick: ((choice: string) => Promise<boolean>) | null;
 }>({ id: null, pick: null });
 
+/** The waiting card is up below the conversation, answering the agent's menu. */
+export const WaitingCardContext = createContext(false);
+
 function openLink(url: string) {
   // Show the address first; nothing an agent writes opens without the owner choosing it.
   Alert.alert("Open link?", url, [
@@ -789,12 +792,45 @@ function Summary({ entry }: { entry: Readonly<ConversationWireEntry> }) {
  * takes a tap, which sends the choice as the next message; others show their choices only, and
  * a question on the agent's menu is answered on the waiting card.
  */
-function Question({ entry }: { entry: Readonly<ConversationWireEntry> }) {
+function Question({ entry, answer }: { entry: Readonly<ConversationWireEntry>; answer?: string }) {
   const { prose, note, lineHeight } = useType();
   const colors = useContext(ChatColorsContext);
   const open = useContext(OpenQuestionContext);
+  const card = useContext(WaitingCardContext);
   const [picked, setPicked] = useState<string | null>(null);
   const tappable = open.id === entry.id && open.pick !== null && picked === null;
+  // The waiting card below shows this question whole, with its controls: here it is one line.
+  if (entry.reply === "menu" && answer === undefined && card)
+    return (
+      <View
+        testID="agent-question"
+        style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 3 }}
+      >
+        <Text numberOfLines={1} style={{ ...note, color: tokens.textMuted }}>
+          <Text
+            style={{ color: colors.agent, fontWeight: "700" }}
+          >{`${colors.agentName} asks `}</Text>
+          {`${entry.text} · answer below`}
+        </Text>
+      </View>
+    );
+  if (answer !== undefined)
+    return (
+      <View
+        testID="agent-question"
+        style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2, gap: lineHeight / 4 }}
+      >
+        <Text style={{ ...note, color: colors.agent, fontWeight: "700" }}>
+          {colors.agentName} asked
+        </Text>
+        <Text selectable style={{ ...prose, color: tokens.textMuted }}>
+          {entry.text}
+        </Text>
+        <Text testID="question-answer" selectable style={{ ...prose, color: colors.you }}>
+          {answer}
+        </Text>
+      </View>
+    );
   return (
     <View
       testID="agent-question"
@@ -933,6 +969,8 @@ function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
  */
 export function sameRow(a: ConversationRow, b: ConversationRow): boolean {
   if (a.kind !== b.kind || a.key !== b.key) return false;
+  if (a.kind === "question" && b.kind === "question")
+    return a.entry === b.entry && a.answer === b.answer;
   if (a.kind !== "work" || b.kind !== "work")
     return "entry" in a && "entry" in b && a.entry === b.entry;
   return (
@@ -952,7 +990,7 @@ export const Row = memo(
         <Work row={row} live={live} />
       );
     if (row.kind === "summary") return <Summary entry={row.entry} />;
-    if (row.kind === "question") return <Question entry={row.entry} />;
+    if (row.kind === "question") return <Question entry={row.entry} answer={row.answer} />;
     if (row.kind === "checklist") return <Checklist entry={row.entry} />;
     return <Notice entry={row.entry} />;
   },

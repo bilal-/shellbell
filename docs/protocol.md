@@ -3103,15 +3103,108 @@ remains an explicit hardening task.
       "minLength": 1,
       "maxLength": 128
     },
-    "choice": {
-      "anyOf": [
+    "answer": {
+      "oneOf": [
         {
-          "type": "string",
-          "pattern": "^[1-9]$"
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "choose"
+            },
+            "digit": {
+              "type": "string",
+              "pattern": "^[1-9]$"
+            }
+          },
+          "required": [
+            "kind",
+            "digit"
+          ],
+          "additionalProperties": false
         },
         {
-          "type": "string",
-          "const": "esc"
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "esc"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "digit": {
+              "type": "string",
+              "pattern": "^[1-9]$"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "kind",
+            "digit",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "amend"
+            },
+            "digit": {
+              "type": "string",
+              "pattern": "^[1-9]$"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "kind",
+            "digit",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "multi"
+            },
+            "digits": {
+              "maxItems": 9,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[1-9]$"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "digits"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -3140,7 +3233,7 @@ remains an explicit hardening task.
     "type",
     "reqId",
     "sessionId",
-    "choice",
+    "answer",
     "expect"
   ],
   "additionalProperties": false

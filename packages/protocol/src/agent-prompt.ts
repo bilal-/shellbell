@@ -25,6 +25,8 @@ export interface MenuOption {
   description?: string;
   /** A single letter, Enter or Esc. Mode-switch hints such as Shift+Tab are not replies. */
   shortcut?: string;
+  /** A checkbox choice of a menu that takes several (`[ ]` or `[✔]`): whether it is ticked. */
+  checked?: boolean;
 }
 
 /**
@@ -84,6 +86,13 @@ export const QUESTION_MAX = 120;
 
 /** Claude Code draws `❯` at the highlighted choice, Codex `›`. A bare `>` is a quote or prompt. */
 const OPTION = /^(?:([❯›▶➤▸])\s*)?([1-9])[.)]\s+(\S.*)$/u;
+/** A choice's checkbox, in a menu that takes several: `[ ] Apple`, `[✔] Apple`. */
+const CHECKBOX = /^\[([ xX✔✓×■●*])\]\s+(\S.*)$/u;
+/**
+ * The row under a checkbox menu that moves on: Claude Code's AskUserQuestion draws "Next" (or
+ * "Submit" on the last question) unnumbered below the choices, and highlights it like a choice.
+ */
+const SUBMIT_ROW = /^(?:([❯›▶➤▸])\s*)?(Next|Submit)(?:\s+→)?$/u;
 /** Box edges and side bars that frame a dialog; stripped before a row is read. */
 const EDGE_START = /^\s*[│┃║▌▐]/u;
 const EDGE_END = /[│┃║▌▐]\s*$/u;
@@ -143,12 +152,17 @@ function clip(text: string, max: number): string {
 
 interface Menu {
   first: number;
-  /** The row of the last choice or its last continuation row. */
+  /** The row of the last choice or its last continuation row, or of the submit row. */
   last: number;
   options: MenuOption[];
   markers: number;
-  /** The index of the choice carrying the highlight marker, when exactly one does. */
+  /**
+   * The index of the choice carrying the highlight marker, when exactly one does; the number of
+   * choices when the submit row carries it.
+   */
   highlighted: number;
+  /** A checkbox menu's own row that moves on, such as "Next", and where it is. */
+  submit?: { label: string; row: number };
 }
 
 /**
@@ -174,17 +188,37 @@ function menus(rows: Row[]): Menu[] {
         menu.last = j;
         // The highlighted row's marker shifts it left of its siblings' numbers.
         column = option[1] ? current.indent + 2 : current.indent;
-        const { label, description } = columns(option[3]!.replace(KEY_HINT, ""));
+        const box = CHECKBOX.exec(option[3]!);
+        const { label, description } = columns((box?.[2] ?? option[3]!).replace(KEY_HINT, ""));
         const hint = REPLY_HINT.exec(option[3]!)?.[1];
         const shortcut = hint?.length === 1 ? hint : hint?.toLowerCase();
         menu.options.push({
           digit: option[2]!,
           label: clip(label, MENU_LABEL_MAX),
+          ...(box && { checked: box[1] !== " " }),
           ...(description && { description: clip(description, QUESTION_MAX) }),
           // Enter confirms the highlighted row, never an unselected option.
           ...(shortcut && (shortcut !== "enter" || option[1]) && { shortcut }),
         });
         continue;
+      }
+      // A checkbox menu ends at its own "Next" row, which is not a choice's description. It sits
+      // indented under the choices; the agent's composer ("❯ Next" typed by the owner) doesn't.
+      const submit =
+        menu.options.some((o) => o.checked !== undefined) &&
+        current.indent > 0 &&
+        current.indent >= rows[i]!.indent
+          ? SUBMIT_ROW.exec(current.text)
+          : null;
+      if (submit) {
+        if (submit[1]) {
+          menu.markers++;
+          menu.highlighted = menu.options.length;
+        }
+        menu.last = j;
+        menu.submit = { label: submit[2]!, row: j };
+        j++;
+        break;
       }
       if (j > i && current.text && !option && current.indent > column) {
         menu.last = j;
@@ -299,19 +333,98 @@ export const DIALOG_MAX = 4000;
  * just "Yes". `null` unless the screen shows exactly one clear menu whose start is in view.
  */
 export interface PromptDialog {
+  /** What kind of question it is, which decides the controls the phone shows. */
+  kind: PromptKind;
   /** The dialog's rows as drawn, from its first row of text to its last choice. */
   rows: string[];
   /** The rows above the choices: what is asked, such as the command or the file. */
   body: string[];
+  /** Every choice in full. */
+  options: DialogOption[];
   /**
-   * Every choice in full: its digit and label as drawn, without a trailing key hint, and the
-   * description a picker draws in a second column, apart.
+   * The index of the highlighted choice; `options.length` when a checkbox menu's own row that
+   * moves on (`submit`) is highlighted.
    */
-  options: { digit: string; label: string; description?: string }[];
-  /** The index of the highlighted choice. */
   highlighted: number;
+  /** A checkbox menu that takes several choices: the label of its row that moves on. */
+  submit?: string;
+  /**
+   * The questions of a tabbed AskUserQuestion, in order, as its tab row shows them, with the
+   * ones already answered. The last is the Submit tab.
+   */
+  steps?: { label: string; done: boolean }[];
+  /** The agent's hint under the choices offers Tab to add words to an answer ("tab to amend"). */
+  amend?: boolean;
   /** The text an answer must match: the rows as drawn, one per line. */
   key: string;
+}
+
+/**
+ * - `permission`: may the agent run a command or change a file (Yes … / No).
+ * - `question`: the agent's own question tool, with descriptions, a "Type something" choice or
+ *   checkboxes.
+ * - `plan`: Claude Code's plan approval.
+ * - `trust`: the agent's folder-trust question.
+ * - `menu`: any other numbered menu.
+ */
+export type PromptKind = "permission" | "question" | "plan" | "trust" | "menu";
+
+/**
+ * How a choice is shown: the main Yes, a broader Yes ("and don't ask again"), a No, a No that
+ * goes on to say what to do instead, a choice that takes the owner's own words, or a plain one.
+ */
+export type OptionRole =
+  | "primary"
+  | "allow-more"
+  | "deny"
+  | "deny-feedback"
+  | "free-text"
+  | "choice";
+
+export interface DialogOption {
+  /** Its digit as drawn. */
+  digit: string;
+  /** Its label as drawn, without a trailing key hint or checkbox; a wrapped label keeps its rows. */
+  label: string;
+  /** The description a picker draws in a second column, or a question draws below the label. */
+  description?: string;
+  /** A checkbox choice: whether it is ticked. */
+  checked?: boolean;
+  role: OptionRole;
+}
+
+/** The choice of an agent's question tool that takes the owner's own words. */
+const FREE_TEXT = /^Type something\b/i;
+const AMEND_HINT = /\btab to amend\b/i;
+/** The hint under a checkbox menu: "space to toggle". */
+const TOGGLE_HINT = /\btoggle\b/i;
+const PLAN_CHOICE = /\bkeep planning\b/i;
+
+function optionRole(label: string, index: number, freeText: boolean): OptionRole {
+  if (freeText) return "free-text";
+  if (/^No,? and tell\b/i.test(label)) return "deny-feedback";
+  if (/^(?:No|Cancel|Deny|Reject|Don't allow)\b/i.test(label)) return "deny";
+  if (/^Yes\b/i.test(label)) return index === 0 ? "primary" : "allow-more";
+  return "choice";
+}
+
+/**
+ * The tab row of Claude Code's AskUserQuestion with several questions, such as
+ * `Ask  Colour ✔   Fruits   Submit` (2.1.353) or `← ☐ Colour  ✔ Submit →`: each question, ticked
+ * once answered, and the Submit tab last.
+ */
+function tabSteps(text: string): { label: string; done: boolean }[] | null {
+  let tokens = text
+    .split(/\s{2,}/)
+    .map((token) => token.trim().replace(/^←\s*/, "").replace(/\s*→$/, ""))
+    .filter(Boolean);
+  if (tokens[0] === "Ask") tokens = tokens.slice(1);
+  if (tokens.length < 2 || tokens.at(-1)!.replace(/^[✔✓☒☐]\s*/u, "") !== "Submit") return null;
+  const steps = tokens.map((token, index) => ({
+    label: token.replace(/[☐☒✔✓]/gu, "").trim(),
+    done: index < tokens.length - 1 && /[☒✔✓]/u.test(token),
+  }));
+  return steps.every((step) => step.label && step.label.length <= 40) ? steps : null;
 }
 
 export function promptDialog(screen: PromptScreen | undefined): PromptDialog | null {
@@ -375,20 +488,80 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
     .slice(top, first)
     .map((r) => r.text)
     .filter(Boolean);
-  const options: PromptDialog["options"] = [];
+  // A menu of checkboxes is answered only with its own Next row and its toggle hint in view.
+  const boxes = menu.options.some((o) => o.checked !== undefined);
+  if (boxes && (!menu.submit || !TOGGLE_HINT.test(all[footer]!.text))) return null;
+  // A tabbed question's tab row heads the body; it shows as steps, not as text.
+  const steps = body.length ? tabSteps(body[0]!) : null;
+  if (steps) body.shift();
+  // The agent's own question tool: the rows under a choice are its description, not its wrap.
+  const asks = boxes || steps !== null || menu.options.some((o) => FREE_TEXT.test(o.label));
+  const options: Omit<DialogOption, "role">[] = [];
+  const submitRow = menu.submit ? from + menu.submit.row : -1;
   for (let i = from + menu.first; i <= from + menu.last; i++) {
+    if (i === submitRow) continue;
     const current = all[i]!.text;
     const option = OPTION.exec(current);
     if (option && option[2] === String(options.length + 1)) {
-      const { label, description } = columns(option[3]!.replace(KEY_HINT, ""));
-      options.push({ digit: option[2]!, label, ...(description && { description }) });
+      const box = CHECKBOX.exec(option[3]!);
+      const { label, description } = columns((box?.[2] ?? option[3]!).replace(KEY_HINT, ""));
+      options.push({
+        digit: option[2]!,
+        label,
+        ...(description && { description }),
+        ...(box && { checked: box[1] !== " " }),
+      });
+    } else if (current && options.length) {
+      const last = options.at(-1)!;
+      if (asks) last.description = last.description ? `${last.description} ${current}` : current;
+      // A wrapped choice continues on deeper rows; it shows whole and as drawn, line by line, as
+      // a wrap can split a word.
+      else last.label += `\n${current}`;
     }
-    // A wrapped choice continues on deeper rows; it shows whole and as drawn, line by line, as
-    // a wrap can split a word.
-    else if (current && options.length) options.at(-1)!.label += `\n${current}`;
   }
   if (options.length !== menu.options.length) return null;
   const key = dialog.join("\n");
   if (key.length > DIALOG_MAX) return null;
-  return { rows: dialog, body, options, highlighted: menu.highlighted, key };
+  const trust = trustQuestion(rows);
+  const kind: PromptKind = trust
+    ? "trust"
+    : asks
+      ? "question"
+      : options.some((o) => PLAN_CHOICE.test(o.label))
+        ? "plan"
+        : options.some((o) => /^Yes\b/i.test(o.label)) &&
+            options.some((o) => /^No\b/i.test(o.label))
+          ? "permission"
+          : "menu";
+  return {
+    kind,
+    rows: dialog,
+    body,
+    options: options.map((option, index) => ({
+      ...option,
+      role: optionRole(option.label, index, asks && FREE_TEXT.test(option.label)),
+    })),
+    highlighted: menu.highlighted,
+    ...(menu.submit && { submit: menu.submit.label }),
+    ...(steps && { steps }),
+    ...(AMEND_HINT.test(all[footer]!.text) && { amend: true }),
+    key,
+  };
+}
+
+/**
+ * The question a dialog asks, apart from where its highlight is and which boxes are ticked: the
+ * same while an answer of several keys is typed into it. A choice that takes the owner's words
+ * may show them, so its label is left out.
+ */
+export function dialogQuestion(dialog: PromptDialog): string {
+  return JSON.stringify([
+    dialog.kind,
+    dialog.body,
+    dialog.submit ?? null,
+    dialog.steps ?? null,
+    dialog.options.map((o) =>
+      o.role === "free-text" ? o.digit : [o.digit, o.label, o.description ?? null],
+    ),
+  ]);
 }

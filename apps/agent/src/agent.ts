@@ -3,11 +3,13 @@ import { realpathSync } from "node:fs";
 import {
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
+  answerFits,
   blockedPrompt,
   bytesForKey,
   CONVERSATION_FEATURE,
   type ConversationMessage,
   type CtrlMessage,
+  dialogQuestion,
   fromBase64Url,
   type Identity,
   type InnerMessage,
@@ -16,6 +18,9 @@ import {
   type NativeDirectFactory,
   NOTIFICATION_FEATURE,
   type PairRevocationV2,
+  type PromptAnswer,
+  PromptAnswerError,
+  type PromptDialog,
   pairRevocationIdV2,
   promptDialog,
   promptEvidence,
@@ -24,6 +29,7 @@ import {
   type SessionInfo,
   type TerminalSetup,
   toBase64Url,
+  typeAnswer,
   verifyPairRevocationV2,
   WEB_FEATURE,
   type WebMessage,
@@ -1025,15 +1031,45 @@ export class Agent {
             fromChat(msg.sessionId, msg.expect),
           );
           return okAck(msg.reqId);
-        case "input.answer":
-          this.log.info("input", { kind: "answer" });
-          await reg.sendText(
+        case "input.answer": {
+          this.log.info("input", { kind: "answer", answer: msg.answer.kind });
+          // The dialog the check has just read, which the keys are worked out from.
+          let start: PromptDialog | null = null;
+          await reg.sendSteps(
             msg.sessionId,
-            msg.choice === "esc" ? bytesForKey("esc") : msg.choice,
+            "text" in msg.answer ? msg.answer.text : "",
+            async (send) => {
+              let typed = false;
+              try {
+                await typeAnswer(start!, msg.answer, {
+                  send: async (keys) => {
+                    // Still the chat the phone answered, before every key.
+                    if (!this.chat.holds(msg.sessionId, msg.expect.chat))
+                      throw new TerminalInputError("conversation-changed");
+                    typed = true;
+                    await send(keys);
+                  },
+                  read: () => this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS),
+                });
+              } catch (err) {
+                this.log.warn("answer stopped", {
+                  why: err instanceof PromptAnswerError ? err.message : safeErrorName(err),
+                  typed,
+                });
+                // Keys already typed: what the agent made of them is unknown.
+                if (typed) throw new TerminalInputError("delivery-unknown");
+                if (err instanceof PromptAnswerError)
+                  throw new TerminalInputError("prompt-changed");
+                throw err;
+              }
+            },
             canInput,
-            () => this.checkAnswer(msg.sessionId, msg.expect, msg.choice),
+            async () => {
+              start = await this.checkAnswer(msg.sessionId, msg.expect, msg.answer);
+            },
           );
           return okAck(msg.reqId);
+        }
         case "input.mouse":
           await reg.clickMouse(msg.sessionId, msg, canInput);
           return okAck(msg.reqId);
@@ -1212,8 +1248,8 @@ export class Agent {
   private async checkAnswer(
     sessionId: string,
     expect: { chat: string; prompt: string },
-    choice: string,
-  ): Promise<void> {
+    answer: PromptAnswer,
+  ): Promise<PromptDialog> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CHAT_INPUT_PROOF_MS);
     let checked: Awaited<ReturnType<ChatStatus["check"]>>;
@@ -1236,20 +1272,23 @@ export class Agent {
     for (const [id, entry] of this.answered)
       if (now - entry.at >= ANSWERED_MS) this.answered.delete(id);
     const recent = this.answered.get(sessionId);
+    // Locked by the question, not the screen: moving the highlight or ticking a box while an
+    // answer is typed doesn't make it a new question to answer again.
+    const question = dialog ? dialogQuestion(dialog) : null;
     if (!dialog || dialog.key !== expect.prompt) {
-      if (recent && recent.key !== dialog?.key) this.answered.delete(sessionId);
+      if (recent && recent.key !== question) this.answered.delete(sessionId);
       throw new TerminalInputError("prompt-changed");
     }
-    if (recent?.key === dialog.key && now - recent.at < ANSWERED_MS)
+    if (recent?.key === question && now - recent.at < ANSWERED_MS)
       throw new TerminalInputError("prompt-changed");
-    if (choice !== "esc" && !dialog.options.some((option) => option.digit === choice))
-      throw new TerminalInputError("prompt-changed");
+    if (!answerFits(dialog, answer)) throw new TerminalInputError("prompt-changed");
     // Nothing awaits between here and typing the answer.
-    this.answered.set(sessionId, { key: dialog.key, at: now });
+    this.answered.set(sessionId, { key: question!, at: now });
     // Forgotten when the window ends: it holds the dialog's words.
     setTimeout(() => {
       if (this.answered.get(sessionId)?.at === now) this.answered.delete(sessionId);
     }, ANSWERED_MS).unref();
+    return dialog;
   }
 
   /** One screen read within `ms`, or null when it fails or takes longer. */

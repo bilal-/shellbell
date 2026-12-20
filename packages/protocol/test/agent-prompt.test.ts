@@ -197,17 +197,20 @@ describe("Codex's list pickers", () => {
       "Switch to gpt-6-luna for lower credit usage?",
     ]);
     // Each choice answers with its own digit, the one Codex numbers it with.
+    expect(dialog.kind).toBe("menu");
     expect(dialog.options).toEqual([
       {
         digit: "1",
         label: "Switch to gpt-6-luna",
         description: "Fast and affordable model for easier tasks.",
+        role: "choice",
       },
-      { digit: "2", label: "Keep current model" },
+      { digit: "2", label: "Keep current model", role: "choice" },
       {
         digit: "3",
         label: "Keep current model (never show again)",
         description: "Hide future rate limit reminders about switching models",
+        role: "choice",
       },
     ]);
     expect(dialog.highlighted).toBe(0);
@@ -243,5 +246,142 @@ describe("Codex's list pickers", () => {
     const sent = screen("codex-0.173-user-numbered-list.txt");
     expect(promptEvidence(blockedPrompt(sent))).toBeNull();
     expect(promptDialog(sent)).toBeNull();
+  });
+});
+
+describe("Claude Code 2.1.353's dialogs, as captured on a device", () => {
+  it("reads the Bash permission as Yes, broader Yeses and No, with Tab to amend", () => {
+    const dialog = promptDialog(screen("claude-2.1.353-bash.txt"))!;
+    expect(dialog.kind).toBe("permission");
+    expect(dialog.body).toEqual([
+      "Bash command",
+      "Create empty file PERM-TEST-1.txt",
+      "touch PERM-TEST-1.txt",
+      "Do you want to proceed?",
+    ]);
+    expect(dialog.options.map((o) => o.role)).toEqual([
+      "primary",
+      "allow-more",
+      "allow-more",
+      "deny",
+    ]);
+    expect(dialog.amend).toBe(true);
+    expect(dialog.submit).toBeUndefined();
+  });
+
+  it("reads Codex's own No that goes on to say what to do", () => {
+    const dialog = promptDialog(screen("codex-0.172.0-exec.txt"))!;
+    expect(dialog.kind).toBe("permission");
+    expect(dialog.options.map((o) => o.role)).toEqual(["primary", "allow-more", "deny-feedback"]);
+    expect(dialog.amend).toBeUndefined();
+  });
+
+  it("reads AskUserQuestion's choices with their descriptions apart, and its tabs as steps", () => {
+    const dialog = promptDialog(screen("claude-2.1.353-ask.txt"))!;
+    expect(dialog.kind).toBe("question");
+    expect(dialog.body).toEqual(["Which colour do you prefer: red, green or blue?"]);
+    expect(dialog.steps).toEqual([
+      { label: "Colour", done: false },
+      { label: "Fruits", done: false },
+      { label: "Submit", done: false },
+    ]);
+    expect(dialog.options.map((o) => [o.label, o.description, o.role])).toEqual([
+      ["Red", "The colour red", "choice"],
+      ["Green", "The colour green", "choice"],
+      ["Blue", "The colour blue", "choice"],
+      ["Type something else", undefined, "free-text"],
+    ]);
+    expect(dialog.submit).toBeUndefined();
+    expect(dialog.highlighted).toBe(0);
+  });
+
+  it("reads a multi-select's boxes, and its Next row as the way on, not a description", () => {
+    const dialog = promptDialog(screen("claude-2.1.353-ask-multi.txt"))!;
+    expect(dialog.kind).toBe("question");
+    expect(dialog.submit).toBe("Next");
+    expect(dialog.steps).toEqual([
+      { label: "Colour", done: true },
+      { label: "Fruits", done: false },
+      { label: "Submit", done: false },
+    ]);
+    expect(dialog.options.map((o) => [o.label, o.description, o.checked, o.role])).toEqual([
+      ["Apple", "Apples", false, "choice"],
+      ["Banana", "Bananas", false, "choice"],
+      ["Cherry", "Cherries", false, "choice"],
+      ["Type something else", undefined, false, "free-text"],
+    ]);
+    // The Next row is part of what must match.
+    expect(dialog.key).toContain("Next");
+    const prompt = blockedPrompt(screen("claude-2.1.353-ask-multi.txt"));
+    expect(promptEvidence(prompt)).toBe("menu");
+    expect(prompt.options?.map((o) => o.label)).toEqual([
+      "Apple",
+      "Banana",
+      "Cherry",
+      "Type something else",
+    ]);
+  });
+
+  it("still reads a multi-select while its Next row is highlighted", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/claude-2.1.353-ask-multi.txt"),
+      "utf8",
+    )
+      .replace("  ❯ 1. [ ] Apple", "    1. [✔] Apple")
+      .replace("       Next", "     ❯ Next");
+    const dialog = promptDialog(textScreen(text))!;
+    expect(dialog.highlighted).toBe(4);
+    expect(dialog.options[0]!.checked).toBe(true);
+    expect(promptEvidence(blockedPrompt(textScreen(text)))).toBe("menu");
+  });
+
+  it("finds no prompt in the owner's own numbered message, with the composer below it", () => {
+    const sent = screen("claude-2.1.353-user-numbered-list.txt");
+    expect(promptEvidence(blockedPrompt(sent))).toBeNull();
+    expect(promptDialog(sent)).toBeNull();
+  });
+
+  it("finds no prompt in a reply's checklist, which has no highlight", () => {
+    const reply = screen("claude-2.1.353-reply-checklist.txt");
+    expect(promptEvidence(blockedPrompt(reply))).toBeNull();
+    expect(promptDialog(reply)).toBeNull();
+  });
+
+  it("doesn't read the owner's own Next, typed under a reply's checklist, as its Next row", () => {
+    const text = [
+      "─".repeat(60),
+      "⏺ Pick some:",
+      "  1. [ ] Apple",
+      "  2. [ ] Banana",
+      "❯ Next",
+      "✻ Working…",
+      "  space to toggle",
+    ].join("\n");
+    expect(promptEvidence(blockedPrompt(textScreen(text)))).toBeNull();
+    expect(promptDialog(textScreen(text))).toBeNull();
+  });
+
+  it("can't answer checkboxes without their Next row or toggle hint in view", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/claude-2.1.353-ask-multi.txt"),
+      "utf8",
+    );
+    // A blank row cuts the Next row off the choices.
+    expect(promptDialog(textScreen(text.replace("       Next", "\n       Next")))).toBeNull();
+    expect(promptDialog(textScreen(text.replace("space to toggle", "enter to select")))).toBeNull();
+  });
+
+  it("doesn't read a Next row under a plain numbered menu", () => {
+    const text = [
+      "─".repeat(60),
+      " Pick one?",
+      " ❯ 1. Red",
+      "   2. Blue",
+      "      Next",
+      " esc to cancel",
+    ].join("\n");
+    const dialog = promptDialog(textScreen(text))!;
+    expect(dialog.submit).toBeUndefined();
+    expect(dialog.options[1]!.label).toBe("Blue\nNext");
   });
 });

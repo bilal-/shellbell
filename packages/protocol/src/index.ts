@@ -20,6 +20,7 @@ export {
 export * from "./notification.js";
 export * from "./notification-crypto.js";
 export * from "./pair-revocation-v2.js";
+export * from "./prompt-answer.js";
 export * from "./qr.js";
 export * from "./screen.js";
 export { directRoutePath } from "./session-v2-direct-attempt.js";

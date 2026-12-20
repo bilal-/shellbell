@@ -28,6 +28,7 @@ import {
   type InnerMessage,
   MAX_PAIRINGS,
   open,
+  type PromptAnswer,
   pairingAd,
   pairingKeyBindingMessage,
   parseCtrl,
@@ -931,13 +932,18 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
     await waitFor(() => chatOf()?.state === "found", 5000);
     const chat = chatOf()!.id!;
     const seen = " Bash command\n   npm test\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
-    const answer = async (reqId: string, choice: string, prompt = seen) => {
+    const answer = async (reqId: string, choice: string | PromptAnswer, prompt = seen) => {
       phone.send(
         phone.phone.seal({
           type: "input.answer",
           reqId,
           sessionId: "iterm2:S4",
-          choice,
+          answer:
+            typeof choice !== "string"
+              ? choice
+              : choice === "esc"
+                ? { kind: "esc" }
+                : { kind: "choose", digit: choice },
           expect: { chat, prompt },
         }),
       );
@@ -976,6 +982,28 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
       error: "unchecked",
     });
     expect(backend.sentText).toHaveLength(2);
+    backend.getScreenGate = null;
+    // A menu that takes several choices: never a digit, and never Next unless each box ticked.
+    const boxes = [
+      "────────────────────────────────────────",
+      "  Which fruits?",
+      "  ❯ 1. [ ] Apple",
+      "    2. [ ] Banana",
+      "       Next",
+      "  space to toggle · esc to cancel",
+    ];
+    backend.setLines("S4", boxes);
+    const boxesSeen = boxes.slice(1, 5).join("\n");
+    expect(await answer("digit", "1", boxesSeen)).toMatchObject({
+      ok: false,
+      error: "prompt-changed",
+    });
+    // This terminal never ticks the box: the answer stops after Space, before any Enter.
+    expect(await answer("multi", { kind: "multi", digits: ["1"] }, boxesSeen)).toMatchObject({
+      ok: false,
+      error: "delivery-unknown",
+    });
+    expect(backend.sentText.slice(2).map((sent) => sent.text)).toEqual([" "]);
   } finally {
     backend.getScreenGate = null;
     phone.ws.close();

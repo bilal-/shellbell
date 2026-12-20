@@ -1,0 +1,15 @@
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 with medium effort · Claude Ultra
+ ▝▝   ▝▝   /tmp/sb-loop
+
+❯ Which fruits should I buy?
+
+⏺ Pick any of these and tell me:
+
+  1. [ ] Apple
+         Apples
+  2. [x] Banana
+         Bananas
+  3. [ ] Type something else
+         Next
+  Do you want to proceed?

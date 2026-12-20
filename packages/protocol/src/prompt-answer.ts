@@ -1,0 +1,265 @@
+import {
+  type DialogOption,
+  type PromptDialog,
+  type PromptScreen,
+  promptDialog,
+} from "./agent-prompt.js";
+
+/**
+ * Answering an agent's dialog from the phone. The phone says what the owner chose; the computer
+ * works out the keys from the dialog it reads itself, types them one step at a time, and reads
+ * the screen again after each step, so it never types on a question it can't see.
+ */
+
+/** The longest words the owner may type as an answer. */
+export const ANSWER_TEXT_MAX = 2000;
+
+/**
+ * - `choose`: one numbered choice, by its digit.
+ * - `esc`: cancel the dialog.
+ * - `text`: the owner's own words, for a choice that takes them ("Type something else").
+ * - `amend`: a No that says what to do instead, where the dialog offers "tab to amend".
+ * - `multi`: exactly these boxes ticked, then the dialog's own Next or Submit.
+ */
+export type PromptAnswer =
+  | { kind: "choose"; digit: string }
+  | { kind: "esc" }
+  | { kind: "text"; digit: string; text: string }
+  | { kind: "amend"; digit: string; text: string }
+  | { kind: "multi"; digits: string[] };
+
+/** An answer stopped: the dialog changed under it, or never matched. */
+export class PromptAnswerError extends Error {
+  constructor(
+    /** Whether some keys were typed before it stopped. */
+    readonly typed: boolean,
+    message: string,
+  ) {
+    super(message);
+    this.name = "PromptAnswerError";
+  }
+}
+
+export const KEY_UP = "\x1b[A";
+export const KEY_DOWN = "\x1b[B";
+const ENTER = "\r";
+const TAB = "\t";
+const SPACE = " ";
+const ESC = "\x1b";
+
+/** The owner's words on one line, without control characters. */
+function cleanAnswer(text: string): string {
+  return (
+    text
+      .replace(/[\r\n\t]+/g, " ")
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are removed
+      .replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+      .trim()
+  );
+}
+
+/** The owner's words as one bracketed paste, so no word is read as a key. */
+export function pastedAnswer(text: string): string {
+  return `\x1b[200~${cleanAnswer(text)}\x1b[201~`;
+}
+
+function boxes(dialog: PromptDialog): boolean {
+  return dialog.submit !== undefined || dialog.options.some((o) => o.checked !== undefined);
+}
+
+function option(dialog: PromptDialog, digit: string): DialogOption | undefined {
+  return dialog.options.find((o) => o.digit === digit);
+}
+
+/** Whether `answer` can be typed on `dialog` at all; checked before anything is typed. */
+export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean {
+  switch (answer.kind) {
+    case "esc":
+      return true;
+    case "choose": {
+      // A digit on a checkbox menu ticks a box rather than answering.
+      const chosen = option(dialog, answer.digit);
+      return !!chosen && chosen.role !== "free-text" && !boxes(dialog);
+    }
+    case "text":
+      return (
+        option(dialog, answer.digit)?.role === "free-text" &&
+        !boxes(dialog) &&
+        !!cleanAnswer(answer.text)
+      );
+    case "amend": {
+      const chosen = option(dialog, answer.digit)?.role;
+      return (
+        dialog.amend === true && chosen === "deny" && !boxes(dialog) && !!cleanAnswer(answer.text)
+      );
+    }
+    case "multi":
+      return (
+        dialog.submit !== undefined &&
+        new Set(answer.digits).size === answer.digits.length &&
+        answer.digits.every((digit) => {
+          const chosen = option(dialog, digit);
+          return !!chosen && chosen.checked !== undefined && chosen.role !== "free-text";
+        })
+      );
+  }
+}
+
+/**
+ * The same question as `start`: the same words above the same choices, wherever the highlight
+ * is and whichever boxes are ticked. A choice that takes the owner's words may show them.
+ */
+function sameQuestion(start: PromptDialog, now: PromptDialog): boolean {
+  return (
+    start.kind === now.kind &&
+    start.body.join("\n") === now.body.join("\n") &&
+    start.submit === now.submit &&
+    JSON.stringify(start.steps ?? null) === JSON.stringify(now.steps ?? null) &&
+    start.options.length === now.options.length &&
+    start.options.every(
+      (o, i) =>
+        o.role === "free-text" ||
+        (o.label === now.options[i]!.label && o.description === now.options[i]!.description),
+    )
+  );
+}
+
+function screenText(screen: PromptScreen): string {
+  return screen.lines
+    .map((line) => line.r.map((run) => run.t).join(""))
+    .join("")
+    .replace(/\s+/g, "");
+}
+
+function count(haystack: string, needle: string): number {
+  let n = 0;
+  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) n++;
+  return n;
+}
+
+export interface AnswerIo {
+  /** Types keys into the session. */
+  send(keys: string): Promise<void>;
+  /** A fresh read of the session's screen, or null when it can't be read. */
+  read(): Promise<PromptScreen | null>;
+}
+
+/**
+ * Types `answer` on `start`, the dialog the computer has just checked is the one the phone
+ * answered. A single choice or Esc is one key. Anything longer moves the highlight one row at a
+ * time and reads the screen after each key; ticked boxes are checked against the owner's choice
+ * before Next, and Enter is typed only as the last key, so a menu that takes several choices is
+ * never sent on unless the owner pressed Next or Submit.
+ */
+export async function typeAnswer(
+  start: PromptDialog,
+  answer: PromptAnswer,
+  io: AnswerIo,
+  timing: { settleMs?: number; pollMs?: number } = {},
+): Promise<void> {
+  if (!answerFits(start, answer)) throw new PromptAnswerError(false, "answer-does-not-fit");
+  if (answer.kind === "esc") return io.send(ESC);
+  if (answer.kind === "choose") return io.send(answer.digit);
+  const settleMs = timing.settleMs ?? 1500;
+  const pollMs = timing.pollMs ?? 40;
+  let typed = false;
+  const send = async (keys: string) => {
+    typed = true;
+    await io.send(keys);
+  };
+  const fail = (why: string) => new PromptAnswerError(typed, why);
+  /** Reads until the screen shows a dialog `ok` accepts, or fails. */
+  const until = async (
+    ok: (dialog: PromptDialog, screen: PromptScreen) => boolean,
+    why: string,
+  ): Promise<PromptDialog> => {
+    const deadline = Date.now() + settleMs;
+    for (;;) {
+      const screen = await io.read();
+      const dialog = screen ? promptDialog(screen) : null;
+      if (screen && dialog && ok(dialog, screen)) return dialog;
+      if (Date.now() >= deadline) throw fail(why);
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  };
+  const index = (digit: string) => start.options.findIndex((o) => o.digit === digit);
+  /** Moves the highlight to row `target` (the choices, then the submit row), one key at a time. */
+  const moveTo = async (target: number): Promise<PromptDialog> => {
+    let dialog = await until((d) => sameQuestion(start, d), "prompt-changed");
+    for (let moves = 0; dialog.highlighted !== target; moves++) {
+      if (moves > start.options.length + 1) throw fail("highlight-stuck");
+      const from = dialog.highlighted;
+      await send(from < target ? KEY_DOWN : KEY_UP);
+      dialog = await until(
+        (d) => sameQuestion(start, d) && d.highlighted !== from,
+        "highlight-stuck",
+      );
+    }
+    return dialog;
+  };
+
+  if (answer.kind === "multi") {
+    const wanted = (i: number, now: DialogOption) =>
+      now.role === "free-text" ? !!start.options[i]!.checked : answer.digits.includes(now.digit);
+    let dialog = await until((d) => sameQuestion(start, d), "prompt-changed");
+    for (let i = 0; i < start.options.length; i++) {
+      const want = wanted(i, start.options[i]!);
+      if (!!dialog.options[i]!.checked === want) continue;
+      await moveTo(i);
+      await send(SPACE);
+      dialog = await until(
+        (d) => sameQuestion(start, d) && d.highlighted === i && !!d.options[i]!.checked === want,
+        "toggle-failed",
+      );
+    }
+    dialog = await moveTo(start.options.length);
+    // The last look before moving on: every box as the owner chose, and nothing else.
+    if (dialog.options.some((o, i) => !!o.checked !== wanted(i, o))) throw fail("toggle-failed");
+    await send(ENTER);
+    return;
+  }
+
+  const target = index(answer.digit);
+  const words = cleanAnswer(answer.text).replace(/\s+/g, "");
+  if (!words) throw fail("answer-does-not-fit");
+  const before = await io.read();
+  const seen = before ? count(screenText(before), words) : 0;
+  /**
+   * Still the same question, its highlight on the chosen row. Words typed there can change how
+   * that row reads, so only the question and the other rows' count must hold.
+   */
+  const placed = (dialog: PromptDialog | null) =>
+    !!dialog &&
+    dialog.highlighted === target &&
+    dialog.options.length === start.options.length &&
+    dialog.body.join("\n") === start.body.join("\n") &&
+    JSON.stringify(dialog.steps ?? null) === JSON.stringify(start.steps ?? null);
+  const settled = async (ok: (screen: PromptScreen) => boolean, why: string) => {
+    const deadline = Date.now() + settleMs;
+    for (;;) {
+      const screen = await io.read();
+      if (screen && ok(screen)) return;
+      if (Date.now() >= deadline) throw fail(why);
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  };
+  const highlighted = await moveTo(target);
+  if (answer.kind === "amend") {
+    // Tab opens the agent's own field for words on the highlighted No; the screen must change,
+    // and still show the same permission with No highlighted, before any word is typed.
+    const was = (await io.read()) ?? null;
+    const before = was ? screenText(was) : "";
+    await send(TAB);
+    await settled(
+      (screen) => screenText(screen) !== before && placed(promptDialog(screen)),
+      "amend-not-open",
+    );
+  } else if (!placed(highlighted)) throw fail("prompt-changed");
+  await send(pastedAnswer(answer.text));
+  // Enter only once all the words show, on the same question, still on the chosen row.
+  await settled(
+    (screen) => count(screenText(screen), words) > seen && placed(promptDialog(screen)),
+    "text-not-shown",
+  );
+  await send(ENTER);
+}

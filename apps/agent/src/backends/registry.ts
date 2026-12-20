@@ -864,6 +864,41 @@ export class BackendRegistry implements TerminalOperations {
       beforeInput,
     );
   }
+  /**
+   * Several keys typed as one input, such as an answer that moves a menu's highlight and reads
+   * the screen between keys: nothing else is typed into the session until `operation` ends.
+   */
+  async sendSteps(
+    id: string,
+    /** What the steps will type, about: it counts against the input queue's budget. */
+    typed: string,
+    operation: (send: (text: string) => Promise<void>) => Promise<void>,
+    canExecute?: () => boolean,
+    beforeInput?: InputCheck,
+  ): Promise<void> {
+    const { backend, native } = this.target(id);
+    const membership = this.historyMembership.get(backend.name);
+    return this.enqueueInput(
+      id,
+      backend,
+      typed,
+      () =>
+        operation(async (text) => {
+          // Each step waits on the screen, so the session, its backend and the phone's right to
+          // type are checked again before every key, not only before the first.
+          if (canExecute?.() === false) throw new TerminalInputError("cancelled");
+          if (
+            this.members.get(backend.name) !== backend ||
+            backend.isConnected === false ||
+            this.historyMembership.get(backend.name) !== membership
+          )
+            throw new SessionGone(id);
+          await backend.sendText(native, text);
+        }),
+      canExecute,
+      beforeInput,
+    );
+  }
   async clickMouse(
     id: string,
     click: TerminalMouseClick,

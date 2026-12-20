@@ -6,6 +6,7 @@ import { EventKindSchema } from "./ctrl.js";
 import { Bytes } from "./envelope.js";
 import { NamedKeySchema } from "./keys.js";
 import { NotificationFeaturesSchema, NotificationGenerationSchema } from "./notification.js";
+import { ANSWER_TEXT_MAX } from "./prompt-answer.js";
 import { SidSchema } from "./session-id.js";
 import { MAX_TERMINAL_MESSAGE_BYTES } from "./session-v2-route-wire.js";
 import { STREAM_LIMITS, StreamMessageSchema } from "./stream-wire.js";
@@ -203,6 +204,17 @@ export type TerminalMouseClick = z.infer<typeof TerminalMouseClickSchema>;
 
 export const SessionStateSchema = z.enum(["unknown", "editing", "running", "finished", "blocked"]);
 export type SessionState = z.infer<typeof SessionStateSchema>;
+
+const MenuDigitSchema = z.string().regex(/^[1-9]$/);
+const AnswerTextSchema = z.string().min(1).max(ANSWER_TEXT_MAX);
+/** What the owner chose on an agent's dialog; see `PromptAnswer`. */
+export const PromptAnswerSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("choose"), digit: MenuDigitSchema }),
+  z.object({ kind: z.literal("esc") }),
+  z.object({ kind: z.literal("text"), digit: MenuDigitSchema, text: AnswerTextSchema }),
+  z.object({ kind: z.literal("amend"), digit: MenuDigitSchema, text: AnswerTextSchema }),
+  z.object({ kind: z.literal("multi"), digits: z.array(MenuDigitSchema).max(9) }),
+]);
 
 const reqId = z.string().min(1).max(64);
 
@@ -528,15 +540,16 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("input.key"), reqId, sessionId: SidSchema, key: NamedKeySchema }),
   /**
-   * An answer to the agent's menu from Chat. The computer types it only if, at that moment, the
+   * An answer to the agent's dialog from Chat. The computer types it only if, at that moment, the
    * screen shows the same whole dialog (`expect.prompt`, as `promptDialog` reads it) and the
-   * session still holds the chat. The choice is a menu digit, or Esc to cancel the menu.
+   * session still holds the chat. What the owner chose, not keys: the computer works out the keys
+   * from the dialog it reads (see `typeAnswer`).
    */
   z.object({
     type: z.literal("input.answer"),
     reqId,
     sessionId: SidSchema,
-    choice: z.union([z.string().regex(/^[1-9]$/), z.literal("esc")]),
+    answer: PromptAnswerSchema,
     expect: z.object({ chat: ChatIdSchema, prompt: z.string().min(1).max(DIALOG_MAX) }),
   }),
   z.object({
