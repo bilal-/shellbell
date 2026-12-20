@@ -76,7 +76,19 @@ export type BackendEvent =
    * `EventEngine` turns it into `blocked` and `prompt` rings. Herdr has no command
    * lifecycle, so this replaces `command-start`/`command-end` rather than supplementing them.
    */
-  | { type: "agent-state"; sessionId: string; state: AgentState; agent?: string; at: number };
+  | {
+      type: "agent-state";
+      sessionId: string;
+      state: AgentState;
+      agent?: string;
+      /**
+       * Set only by the dialog watch: this `blocked` is another question than the last one, asked
+       * in a new turn the terminal never reported as work, so it rings even without `working`
+       * between.
+       */
+      renew?: true;
+      at: number;
+    };
 
 export class BackendUnavailable extends Error {
   constructor(

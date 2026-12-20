@@ -27,6 +27,11 @@ function textScreen(text: string): PromptScreen {
 
 const MULTI = fixture("claude-2.1.353-ask-multi.txt");
 const MULTI_FREE_TEXT = fixture("claude-2.1.353-ask-multi-freetext-highlighted.txt");
+/** Another question, as asked in a later turn. */
+const MULTI_B = MULTI.replace(
+  "Which of these fruits do you like: apple, banana, cherry?",
+  "Which of these vegetables do you like: carrot, leek, pea?",
+);
 const COMPOSER = [
   "",
   "✻ Cogitated for 2s · done 10:23 AM",
@@ -201,5 +206,248 @@ describe("screens that must not show an agent as waiting", () => {
       await vi.advanceTimersByTimeAsync(600);
       expect(h.engine.stateOf(SESSION)).toBe("finished");
       expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    });
+});
+
+describe("a question asked in a turn the terminal reports as done throughout", () => {
+  // The S22 device run: Claude Code 2.1.353 on Herdr 0.9.5. Herdr never reported the second turn
+  // as working, and its question appeared long after the 10 s window.
+  it("rings question A, then question B after Esc and a new prompt, once each", async () => {
+    expect(MULTI_B).not.toBe(MULTI);
+    const h = harness(MULTI);
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+
+    // Esc: the dialog goes and Claude Code writes the declined answer. Herdr: still done.
+    h.show(COMPOSER);
+    h.redraw();
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, null);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+
+    // About 6 s later a new prompt; Claude works for a while with Herdr still saying done.
+    await vi.advanceTimersByTimeAsync(6_000);
+    h.watch.onTranscriptActivity(SESSION);
+    await vi.advanceTimersByTimeAsync(15_000);
+    const before = h.reads();
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    // Past the window: screen changes alone are not read.
+    expect(h.reads()).toBe(before);
+
+    // Its AskUserQuestion call lands in the transcript, then the dialog is drawn.
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_B");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.watch.waiting(SESSION)).toBe(true);
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked"]);
+
+    // Its redraws ring nothing more.
+    for (const screen of [MULTI_B, MULTI_B.replace("❯ 1.", "  1.")]) {
+      h.show(screen);
+      h.redraw();
+      await vi.advanceTimersByTimeAsync(600);
+    }
+    expect(h.rings).toHaveLength(2);
+  });
+
+  it("rings a dialog in a new turn after a question the terminal reported blocked itself", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("blocked");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    // The same dialog still up after a blocked -> done flap is not another question.
+    h.show(MULTI);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    h.show(COMPOSER);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(2);
+  });
+
+  it("finds a question drawn before its transcript call was read", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.show(MULTI);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+  });
+
+  it("does not ring the same question again after a glitch or a tab change without a new turn", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    for (const screen of [COMPOSER, MULTI, COMPOSER, MULTI_B]) {
+      h.show(screen);
+      h.redraw();
+      await vi.advanceTimersByTimeAsync(600);
+    }
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+  });
+
+  it("rings question B drawn straight over question A, once it is a new call", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_A");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_B");
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.rings).toHaveLength(2);
+  });
+
+  it("keeps one call's tabs one question, even with transcript growth while a tab reads as none", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(600);
+    h.show(COMPOSER);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    // A background task writes to the transcript meanwhile.
+    h.watch.onTranscriptActivity(SESSION);
+    await vi.advanceTimersByTimeAsync(600);
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.rings).toHaveLength(1);
+  });
+
+  it("reads once on transcript growth, for a dialog drawn while nothing was read", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.show(MULTI);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    h.watch.onTranscriptActivity(SESSION);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+  });
+
+  it("stops reading for a question call left open, after the arming limit", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    const reads = h.reads();
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.reads()).toBe(reads);
+  });
+
+  it("rings a new question again after the agent works, as before", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.state("working");
+    h.show(MULTI_B);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked"]);
+  });
+
+  it("reads only on screen changes while a question is open, and stops once it is answered", async () => {
+    const h = harness(COMPOSER);
+    h.state("working");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(30_000);
+    const start = h.reads();
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.reads()).toBe(start + 1);
+    // A quiet screen is not read at all, however long the question stays open.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads()).toBe(start + 1);
+    // A burst of redraws is at most one read per half second.
+    for (let i = 0; i < 20; i++) {
+      h.redraw();
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(h.reads() - start - 1).toBeLessThanOrEqual(3);
+    const answered = h.reads();
+    h.watch.onTranscriptQuestion(SESSION, null);
+    await vi.advanceTimersByTimeAsync(600);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.reads()).toBe(answered);
+    expect(h.rings).toEqual([]);
+  });
+
+  it("does not arm while the agent works or is reported blocked", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    h.watch.onTranscriptActivity(SESSION);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.reads()).toBe(0);
+  });
+});
+
+describe("an open question in the transcript with no dialog on screen", () => {
+  const cases: [string, string | null][] = [
+    ["the composer, as when the owner types an answer instead", COMPOSER],
+    ["a numbered checklist in a reply", fixture("claude-2.1.353-reply-checklist.txt")],
+    ["the owner's own numbered message", fixture("claude-2.1.353-user-numbered-list.txt")],
+    ["an unreadable screen", null],
+  ];
+  for (const [name, screen] of cases)
+    it(name, async () => {
+      const h = harness(screen);
+      h.state("working");
+      h.state("done");
+      await vi.advanceTimersByTimeAsync(30_000);
+      h.watch.onTranscriptActivity(SESSION);
+      h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+      for (let i = 0; i < 5; i++) {
+        h.redraw();
+        await vi.advanceTimersByTimeAsync(600);
+      }
+      expect(h.reads()).toBeGreaterThan(1);
+      expect(h.engine.stateOf(SESSION)).toBe("finished");
+      expect(h.watch.waiting(SESSION)).toBe(false);
+      expect(h.rings).toEqual([]);
     });
 });

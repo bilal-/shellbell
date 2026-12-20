@@ -54,6 +54,7 @@ import {
   savePairings,
 } from "./config.js";
 import { configRevision } from "./config-values.js";
+import { QuestionWatch } from "./conversation/question-watch.js";
 import { DialogWatch } from "./dialog-watch.js";
 import { EventEngine } from "./events.js";
 import { hostPlatform } from "./host-platform.js";
@@ -155,6 +156,8 @@ export class Agent {
   readonly events: EventEngine;
   /** Shows an agent as waiting when its screen shows a dialog its terminal reports as done. */
   private readonly dialogs: DialogWatch;
+  /** Tells the dialog watch when an agent's transcript says a question may be on screen. */
+  private readonly questions: QuestionWatch;
   readonly notifier: Notifier;
   private readonly notificationState: NotificationState;
   private notificationRelayCapable = false;
@@ -224,6 +227,7 @@ export class Agent {
     if (!enabled || changed) {
       this.conversations.consentChanged();
       this.chat.wake();
+      this.questions.onEnabledChanged();
       this.broadcast(this.helloMessage());
       if (changed) this.scheduleChat();
     }
@@ -321,6 +325,14 @@ export class Agent {
           this.events.onBackendEvent(e);
           this.scheduleSessions();
         }),
+    });
+    this.questions = new QuestionWatch({
+      enabled: () => this.agentConversationsEnabled,
+      reference: (id, signal) => o.registry.conversationReference(id, signal),
+      locator: this.conversations.sharedLocator,
+      activity: (id) => this.safe("question-watch", () => this.dialogs.onTranscriptActivity(id)),
+      question: (id, open) =>
+        this.safe("question-watch", () => this.dialogs.onTranscriptQuestion(id, open)),
     });
     this.notificationState = new NotificationState(o.paths);
     // Counters are only usable with a pairing's key; rows for removed phones only hold capacity.
@@ -472,6 +484,7 @@ export class Agent {
     this.pairRequests.clear();
     this.relay.stop();
     this.dialogs.stop();
+    this.questions.stop();
   }
 
   /**
@@ -1152,6 +1165,7 @@ export class Agent {
     // first; everything else goes straight there.
     if (e.type === "agent-state") {
       this.dialogs.onAgentState(e);
+      this.questions.onAgentState(e);
       return;
     }
     this.events.onBackendEvent(e);
@@ -1168,6 +1182,7 @@ export class Agent {
         return;
       case "conversation-changed":
         this.chat.recheck(e.sessionId);
+        this.questions.onConversationChanged(e.sessionId);
         return;
       case "conversation-settled":
         this.chat.settled();
@@ -1182,6 +1197,7 @@ export class Agent {
         this.notifier.forget(e.sessionId);
         this.events.forget(e.sessionId);
         this.dialogs.forget(e.sessionId);
+        this.questions.forget(e.sessionId);
         this.scheduleSessions();
         return;
       case "title-changed":

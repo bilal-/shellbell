@@ -11,6 +11,8 @@ export interface DialogWatchOptions {
   now?: () => number;
   /** How long after an agent stops that its screen changes are read. */
   watchMs?: number;
+  /** How long an open question call in the transcript keeps screen changes read. */
+  armMs?: number;
   /** The least time between two reads of one session's screen. */
   gapMs?: number;
 }
@@ -24,6 +26,22 @@ interface Watched {
   dialog: string | null;
   /** Until when screen changes are read after the agent stopped. */
   watchUntil: number;
+  /**
+   * Until when screen changes are read because the transcript shows a question call still
+   * waiting; 0 when none. Bounded, as a killed agent may never write the answer.
+   */
+  armedUntil: number;
+  /** The id of the question call the transcript shows open, or null. */
+  call: string | null;
+  /** The open call when `asked` was shown, so a new call is a new question even on one screen. */
+  askedCall: string | null;
+  /**
+   * The question last shown as waiting, kept after it goes until the agent works again; `""` for
+   * one the terminal reported blocked itself.
+   */
+  asked: string | null;
+  /** The transcript grew while no dialog was shown since `asked` was shown: a new turn. */
+  turned: boolean;
   reading: boolean;
   again: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -31,6 +49,7 @@ interface Watched {
 }
 
 const WATCH_MS = 10_000;
+const ARM_MS = 15 * 60_000;
 const GAP_MS = 500;
 
 /**
@@ -41,19 +60,23 @@ const GAP_MS = 500;
  * Reads are cheap and bounded: none while an agent works or is reported blocked; one when it
  * reports idle or done (that report waits for the read, so a question rings as a question, not as
  * a finished turn); then, on screen changes only, at most one read per `gapMs` for `watchMs`
- * after it stopped, or for as long as a dialog it found is still shown. A quiet idle pane is
- * never read again.
+ * after it stopped or after its transcript last grew, while its transcript shows a question still
+ * waiting for an answer, or for as long as a dialog it found is still shown. A quiet idle pane is
+ * never read again. Herdr can stay `done` through a whole new turn, so the transcript is what
+ * says a question may be coming; only a dialog on screen makes the agent waiting.
  */
 export class DialogWatch {
   private readonly sessions = new Map<string, Watched>();
   private readonly now: () => number;
   private readonly watchMs: number;
+  private readonly armMs: number;
   private readonly gapMs: number;
   private stopped = false;
 
   constructor(private readonly o: DialogWatchOptions) {
     this.now = o.now ?? (() => Date.now());
     this.watchMs = o.watchMs ?? WATCH_MS;
+    this.armMs = o.armMs ?? ARM_MS;
     this.gapMs = o.gapMs ?? GAP_MS;
   }
 
@@ -72,6 +95,12 @@ export class DialogWatch {
     if (event.state !== "idle" && event.state !== "done") {
       s.dialog = null;
       s.watchUntil = 0;
+      s.armedUntil = 0;
+      s.call = null;
+      s.askedCall = null;
+      // A question the terminal itself reports rang too: a later dialog in a new turn is another.
+      s.asked = event.state === "blocked" ? "" : null;
+      s.turned = false;
       this.o.deliver(event);
       return;
     }
@@ -85,7 +114,7 @@ export class DialogWatch {
       // An unread screen proves nothing: what was last read stands (a dialog found before one
       // idle report stays through the next), else the terminal's own report.
       s.dialog = question === undefined ? shown : question;
-      this.o.deliver(s.dialog === null ? event : { ...event, state: "blocked" });
+      this.o.deliver(s.dialog === null ? event : this.blocked(s, event));
       if (s.again) this.schedule(event.sessionId, s);
     });
   }
@@ -93,12 +122,37 @@ export class DialogWatch {
   onScreenChanged(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
-    if (s.dialog === null && this.now() >= s.watchUntil) return;
-    if (s.reading) {
-      s.again = true;
-      return;
-    }
-    this.schedule(sessionId, s);
+    const now = this.now();
+    if (s.dialog === null && now >= s.armedUntil && now >= s.watchUntil) return;
+    this.read(sessionId, s);
+  }
+
+  /**
+   * The agent's transcript grew while its terminal reports it stopped, such as a new prompt
+   * Herdr never reported as work: its screen changes are read again for the next `watchMs`.
+   */
+  onTranscriptActivity(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
+    // A dialog drawn before the growth was seen redraws no more: read once now too.
+    s.watchUntil = Math.max(s.watchUntil, this.now() + this.watchMs);
+    if (s.dialog === null && s.asked !== null) s.turned = true;
+    this.read(sessionId, s);
+  }
+
+  /**
+   * Whether the agent's transcript shows a question tool call still waiting for its answer. While
+   * it does, screen changes are read whenever the terminal reports the agent stopped; arming
+   * reads once now too, as the dialog may have been drawn before the transcript was read.
+   */
+  onTranscriptQuestion(sessionId: string, call: string | null): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s) return;
+    s.call = call;
+    s.armedUntil = call === null ? 0 : this.now() + this.armMs;
+    // The call behind a dialog already shown, read only now: that dialog's own.
+    if (call !== null && s.dialog !== null && s.askedCall === null) s.askedCall = call;
+    if (call !== null && (s.backend === "idle" || s.backend === "done")) this.read(sessionId, s);
   }
 
   forget(sessionId: string): void {
@@ -113,6 +167,34 @@ export class DialogWatch {
     this.sessions.clear();
   }
 
+  /**
+   * `event` as waiting on the dialog now shown. A different question than the last one, asked
+   * after the transcript showed a new turn, is marked to ring again: Herdr may never have
+   * reported that turn as work. Moving between a dialog's tabs adds nothing to the transcript.
+   */
+  private blocked(s: Watched, event: AgentStateEvent): AgentStateEvent {
+    // While the transcript names the open question call, only a new call is a new question: tabs
+    // and glitches of one AskUserQuestion stay one. Otherwise any transcript growth with no
+    // dialog shown in between marks a new turn.
+    const renew =
+      s.asked !== null &&
+      s.asked !== s.dialog &&
+      (s.call !== null && s.askedCall !== null ? s.call !== s.askedCall : s.turned);
+    s.asked = s.dialog;
+    s.askedCall = s.call;
+    s.turned = false;
+    return { ...event, state: "blocked", ...(renew && { renew: true as const }) };
+  }
+
+  /** One read soon: after the one in flight, or at the next free gap. */
+  private read(sessionId: string, s: Watched): void {
+    if (s.reading) {
+      s.again = true;
+      return;
+    }
+    this.schedule(sessionId, s);
+  }
+
   private get(sessionId: string): Watched {
     let s = this.sessions.get(sessionId);
     if (!s) {
@@ -121,6 +203,11 @@ export class DialogWatch {
         seq: 0,
         dialog: null,
         watchUntil: 0,
+        armedUntil: 0,
+        call: null,
+        askedCall: null,
+        asked: null,
+        turned: false,
         reading: false,
         again: false,
         timer: null,
@@ -167,8 +254,12 @@ export class DialogWatch {
           ...(s.agent !== undefined && { agent: s.agent }),
           at: this.now(),
         });
-        if (was === null && question !== null) this.o.deliver(event("blocked"));
-        else if (was !== null && question === null) this.o.deliver(event(state));
+        if (was === null && question !== null) this.o.deliver(this.blocked(s, event(state)));
+        else if (was !== null && question !== null && question !== was) {
+          // One dialog replaced by another between two reads: a new question rings.
+          const next = this.blocked(s, event(state));
+          if (next.renew) this.o.deliver(next);
+        } else if (was !== null && question === null) this.o.deliver(event(state));
       }
       if (s.again) this.schedule(sessionId, s);
     });

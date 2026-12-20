@@ -161,7 +161,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
         // analogue of `command-end` (with a duration, but never an exit code).
         const x = this.get(e.sessionId);
         const prev = x.agentState;
-        if (prev === e.state) return;
+        // A new question can replace one still shown: still blocked, but it rings.
+        if (prev === e.state && !e.renew) return;
         x.agentState = e.state;
         if (e.state === "working") {
           x.blockedNotified = false;
@@ -180,7 +181,9 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
           // `prev === null` means we have never seen this session before: agent start, or a herdr
           // reconnect (which removes and re-adds every pane, dropping this state). Adopt the
           // state, but never ring for history.
-          if (prev !== null && !x.blockedNotified)
+          // Herdr can report a whole new turn as `done`, never `working`; the dialog watch marks
+          // a new question asked in such a turn.
+          if (prev !== null && (!x.blockedNotified || e.renew))
             this.emit("ring", { sessionId: e.sessionId, kind: "blocked", reason: "agent-blocked" });
           x.blockedNotified = true;
           return;
