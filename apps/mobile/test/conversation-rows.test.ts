@@ -328,7 +328,9 @@ it("reads inline code, italics and links inside bold text", async () => {
     { kind: "text", text: ", still" },
   ]);
   expect(
-    markdownInline("- [f1.ts](file:///tmp/p/f1.ts): one, [b.ts](src/b.ts#L3) and [x](javascript:void)"),
+    markdownInline(
+      "- [f1.ts](file:///tmp/p/f1.ts): one, [b.ts](src/b.ts#L3) and [x](javascript:void)",
+    ),
   ).toEqual([
     { kind: "text", text: "- " },
     { kind: "code", text: "f1.ts" },
