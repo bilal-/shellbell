@@ -28,6 +28,9 @@ function fixture() {
     },
   };
   let recent = ["old0", "old1", "new2", "new3", "view0", "view1"];
+  // Herdr 0.9.5's ANSI recent read can stop at the screen; a text read of the range does not.
+  let ansiRows: number | undefined;
+  let textTail: string[] = [];
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   let hold = false;
   let release: (() => void) | undefined;
@@ -61,9 +64,13 @@ function fixture() {
         read: {
           pane_id: "p1",
           source: "recent",
-          format: "ansi",
+          format: params.format,
           truncated: false,
-          text: recent.slice(-Number(params.lines)).join("\n"),
+          text:
+            (params.format === "text"
+              ? [...recent.slice(-Number(params.lines)), ...textTail]
+              : recent.slice(-Number(params.lines)).slice(-(ansiRows ?? Number(params.lines)))
+            ).join("\n") + (params.format === "text" ? "\n" : ""),
         },
       } as T;
     },
@@ -102,6 +109,10 @@ function fixture() {
     recent(value: string[]) {
       recent = value;
     },
+    ansiStopsAt(rows: number | undefined, tail: string[] = []) {
+      ansiRows = rows;
+      textTail = tail;
+    },
     hold() {
       hold = true;
     },
@@ -124,6 +135,37 @@ describe("raw Herdr history capture", () => {
       lines: lines("old0", "old1"),
     });
     expect(f.calls.map((call) => call.method)).toEqual(["pane.get", "pane.read", "pane.get"]);
+  });
+
+  it("pages older rows from a text read when the ANSI read stops at the screen", async () => {
+    const f = fixture();
+    // The text read keeps the screen's blank tail, which the ANSI rows leave off.
+    f.ansiStopsAt(2, ["", ""]);
+    expect(await f.history.read(f.request)).toEqual({
+      status: "page",
+      from: 0,
+      to: 2,
+      oldestAvailable: 0,
+      lines: lines("old0", "old1"),
+    });
+    expect(
+      f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format),
+    ).toEqual(["ansi", "text"]);
+  });
+
+  it("refuses a text page that does not end in the captured screen", async () => {
+    const f = fixture();
+    // One row more than the screen: each older text row would land one line off.
+    f.ansiStopsAt(2, ["below"]);
+    expect(await f.history.read(f.request)).toEqual({ status: "unavailable", reason: "changed" });
+  });
+
+  it("never reads text when the ANSI page is complete", async () => {
+    const f = fixture();
+    await f.history.read(f.request);
+    expect(
+      f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format),
+    ).toEqual(["ansi"]);
   });
 
   it("rejects copied capabilities and mismatched coordinates before reading", async () => {

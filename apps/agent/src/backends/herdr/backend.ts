@@ -54,10 +54,11 @@ import {
 import { herdrPaneReference } from "./conversation.js";
 import { herdrScreen } from "./convert.js";
 import {
-  alignRecentHistory,
+  alignRecentRows,
   exactPhysicalRows,
   type HerdrHistoryFacts,
   parseHistoryFacts,
+  readRecentRows,
 } from "./history.js";
 import { herdrAttachShown, readHerdrHostApps } from "./host-apps.js";
 import { herdrKeyForBytes } from "./keys.js";
@@ -855,13 +856,15 @@ export class HerdrBackend implements TerminalBackend {
       if (!Number.isSafeInteger(want) || want < 1 || want > MAX_READ_LINES) {
         return { status: "unavailable", reason: "fetch-window" };
       }
-      let result: unknown;
+      let read: Awaited<ReturnType<typeof readRecentRows>>;
       try {
-        result = await this.client.request("pane.read", {
-          pane_id: epoch.paneId,
-          source: "recent",
-          format: "ansi",
+        read = await readRecentRows((method, params) => this.client.request(method, params), {
+          paneId: epoch.paneId,
+          cols: epoch.cols,
+          viewportRows: facts.viewportRows,
           lines: want,
+          anchorRows: evidence.visible.length,
+          expect: facts.history + evidence.visible.length,
         });
       } catch (err) {
         return (
@@ -873,14 +876,14 @@ export class HerdrBackend implements TerminalBackend {
       }
       const readStop = stopped();
       if (readStop) return readStop;
-      const aligned = alignRecentHistory(result, {
-        paneId: epoch.paneId,
-        cols: epoch.cols,
-        viewportRows: facts.viewportRows,
-        historyRows: facts.history,
-        requestedRows: want,
-        visible: evidence.visible,
-      });
+      const aligned =
+        read &&
+        alignRecentRows(read.rows, {
+          viewportRows: facts.viewportRows,
+          historyRows: facts.history,
+          requestedRows: want,
+          visible: evidence.visible,
+        });
       if (!aligned) return { status: "unavailable", reason: "changed" };
       const availableFrom = oldest + aligned.from;
       const from = Math.max(desiredFrom, availableFrom);
@@ -1011,14 +1014,23 @@ export class HerdrBackend implements TerminalBackend {
       minRows: 0,
     });
     if (!tail) throw unavailable();
-    const aligned = alignRecentHistory(res, {
+    const read = await readRecentRows((method, params) => this.call(sessionId, method, params), {
       paneId: pane.paneId,
       cols,
       viewportRows: rows,
-      historyRows: scrollMax,
-      requestedRows: want,
-      visible: tail,
+      lines: want,
+      anchorRows: tail.length,
+      expect: scrollMax + tail.length,
+      ansi: res,
     });
+    const aligned =
+      read &&
+      alignRecentRows(read.rows, {
+        viewportRows: rows,
+        historyRows: scrollMax,
+        requestedRows: want,
+        visible: tail,
+      });
     if (!aligned || (before > 0 && aligned.from >= before)) throw unavailable();
     if (
       this.closed ||

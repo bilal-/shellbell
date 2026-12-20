@@ -614,6 +614,21 @@ reads also require matching visible-tail evidence; inconsistent short buffers
 and cursors outside the native fetch window remain unavailable. Legacy paging
 retains its existing relative coordinates; new phones use capture-bound streams.
 
+Herdr 0.9.5 can stop an ANSI `recent` read at the screen. Probed on an idle Claude Code pane
+(alternate screen, `max_offset_from_bottom` 0, 48 rows), `pane.read` with `format: "ansi"`
+returned the 48 screen rows whatever `lines` asked for, while `format: "text"` returned the
+requested rows ending in the same 48; `recent_unwrapped` behaved the same. An idle agent's seed
+then carried no transcript, so the phone's history shrank to the screen whenever the agent
+finished. Completeness is therefore decided per read, never from the Herdr version: when the
+ANSI read returns fewer rows than asked (and than Herdr's facts say exist, where they can say),
+the adapter makes a text read of the same range and takes only the rows above the ANSI ones from
+it. The text read is used only when its last rows equal every ANSI row's text, after dropping at
+most the screen's trimmed blank tail; a mismatch makes the frame unsettled (or a page read
+unavailable), so no row is ever shown on the wrong line. Screen rows stay ANSI; older rows from
+the text read have no colour. A refused text read leaves the ANSI rows as before, and a complete
+ANSI read never triggers a text read. The same rule serves seeds, polls and both history paging
+paths, inside their existing before/after facts checks.
+
 Recent history reads are bounded to 1,000 native rows, with visible content
 consuming part of that window. Herdr clamps `pane.read` and exposes no history cursor or
 offset on this method, so requesting more rows cannot recover older output.
