@@ -175,6 +175,8 @@ describe("Claude record decoding", () => {
       kind: "tool-call",
       text: "Read · example.ts",
       collapsed: true,
+      link: "tool-1",
+      at: 1792576800000,
     });
     expect(call.node?.calls).toEqual([{ id: "tool-1", entry: "0:0" }]);
     const result = claude(
@@ -210,6 +212,8 @@ describe("Claude record decoding", () => {
       kind: "tool-call",
       text: "Bash · git status",
       collapsed: true,
+      link: "tool-2",
+      at: 1792576800000,
     });
     expect(call({ command: "cd app\npnpm test" })).toMatchObject({
       text: "Bash · cd app…",
@@ -1179,6 +1183,8 @@ describe("Claude Code terminal parity", () => {
       detail: "✔ Write tests\n◐ Building it\n□ Ship",
       collapsed: true,
       style: "checklist",
+      at: expect.any(Number),
+      link: expect.any(String),
     });
     expect(use("TodoWrite", { todos: [{ status: "unknown" }] })).toMatchObject({
       text: "TodoWrite",
@@ -1353,6 +1359,8 @@ describe("Claude Code terminal parity", () => {
       detail: "",
       collapsed: true,
       style: "checklist",
+      at: expect.any(Number),
+      link: expect.any(String),
     });
     // Newer Claude Code keeps the plan in a file; the approval carries it.
     expect(result({ plan: "# From file" }, "Approved").entries[0]).toMatchObject({
@@ -1785,5 +1793,143 @@ describe("paths in step titles", () => {
       parsed_cmd: [{ type: "list_files", cmd: "ls", path: "/Users/someone/My Project/src" }],
     });
     expect(spaced.entries[0]?.text).toBe("List · src");
+  });
+});
+
+describe("background work and pairing", () => {
+  const notice = (body: string) =>
+    claude("user", `<task-notification>\n${body}\n</task-notification>`).entries[0];
+  const bashResult = (toolUseResult: Record<string, unknown>, content: string) =>
+    claude("user", [{ type: "tool_result", tool_use_id: "toolu_bg", content }], { toolUseResult })
+      .entries[0];
+
+  it("marks a Claude shell sent to the background as started, keyed by its task", () => {
+    // Shape from a throwaway Claude Code 2.1 session: `run_in_background: true`.
+    const call = claude("assistant", [
+      {
+        type: "tool_use",
+        id: "toolu_bg",
+        name: "Bash",
+        input: { command: "sleep 8; echo bg-done", run_in_background: true },
+      },
+    ]).entries[0];
+    expect(call).toMatchObject({ kind: "tool-call", link: "toolu_bg", at: 1792576800000 });
+    const result = bashResult(
+      { stdout: "", stderr: "", interrupted: false, backgroundTaskId: "bv51aa3e3" },
+      "Command running in background with ID: bv51aa3e3.",
+    );
+    expect(result).toMatchObject({
+      kind: "tool-result",
+      text: "Running in the background",
+      link: "toolu_bg",
+      job: "bv51aa3e3",
+      jobState: "started",
+    });
+  });
+
+  it("marks an async subagent as started and its notice as how it ended", () => {
+    const launched = bashResult(
+      { isAsync: true, status: "async_launched", agentId: "ad600c1d6a15a2df1" },
+      "Async agent launched successfully.",
+    );
+    expect(launched).toMatchObject({ job: "ad600c1d6a15a2df1", jobState: "started" });
+    expect(
+      notice(
+        '<task-id>ad600c1d6a15a2df1</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n<status>completed</status>\n<summary>Agent "Echo" completed</summary>',
+      ),
+    ).toMatchObject({
+      kind: "status",
+      text: 'Agent "Echo" completed',
+      job: "ad600c1d6a15a2df1",
+      jobState: "finished",
+    });
+  });
+
+  it("reads failed and killed notices, and a notice without a task or status stays a notice", () => {
+    expect(
+      notice(
+        "<task-id>b1</task-id>\n<status>failed</status>\n<summary>Background command failed</summary>",
+      ),
+    ).toMatchObject({ job: "b1", jobState: "failed", failed: true });
+    expect(
+      notice("<task-id>b2</task-id>\n<status>killed</status>\n<summary>Stopped</summary>"),
+    ).toMatchObject({ job: "b2", jobState: "stopped" });
+    const plain = notice("<summary>Something finished</summary>");
+    expect(plain).toMatchObject({ kind: "status", text: "Something finished" });
+    expect(plain?.job).toBeUndefined();
+    // A status this version doesn't know says nothing about the job.
+    expect(notice("<task-id>b3</task-id>\n<status>running</status>")?.job).toBeUndefined();
+  });
+
+  it("reads a notice taken into a running turn the same way", () => {
+    const record = decode("claude", {
+      ...main,
+      type: "attachment",
+      attachment: {
+        type: "queued_command",
+        commandMode: "task-notification",
+        prompt:
+          '<task-notification>\n<task-id>bv51aa3e3</task-id>\n<status>completed</status>\n<summary>Background command "Sleep" completed (exit code 0)</summary>\n</task-notification>',
+      },
+    });
+    expect(record.entries[0]).toMatchObject({ job: "bv51aa3e3", jobState: "finished" });
+  });
+
+  it("marks a stopped background task from TaskStop's result, never from an error", () => {
+    const stop = (is_error: boolean) =>
+      claude(
+        "user",
+        [{ type: "tool_result", tool_use_id: "toolu_stop", is_error, content: "Stopped" }],
+        {
+          toolUseResult: {
+            message: "Successfully stopped task: bcu77fsl5 (sleep 120)",
+            task_id: "bcu77fsl5",
+            task_type: "local_bash",
+          },
+        },
+      ).entries[0];
+    expect(stop(false)).toMatchObject({
+      job: "bcu77fsl5",
+      jobState: "stopped",
+      link: "toolu_stop",
+    });
+    expect(stop(true)?.job).toBeUndefined();
+  });
+
+  it("never puts a malformed ID on a row", () => {
+    const result = bashResult({ backgroundTaskId: "../../etc passwd" }, "x");
+    expect(result?.job).toBeUndefined();
+    expect(result?.text).toBe("Running in the background");
+  });
+
+  it("pairs Codex calls and outputs by call ID, and titles a background terminal wait", () => {
+    const call = codex(
+      {
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "call_1",
+        input: 'text(await tools.write_stdin({session_id: 7, chars: ""}))',
+      },
+      { timestamp: "2026-10-21T10:00:05.000Z" },
+    ).entries[0];
+    expect(call).toMatchObject({
+      kind: "tool-call",
+      text: "Terminal · wait for background terminal 7",
+      link: "call_1",
+      at: Date.parse("2026-10-21T10:00:05.000Z"),
+    });
+    const typed = codex({
+      type: "custom_tool_call",
+      name: "exec",
+      call_id: "call_2",
+      input: 'text(await tools.write_stdin({session_id: 7, chars: "y\\n"}))',
+    }).entries[0];
+    expect(typed?.text).toBe("Terminal · input to background terminal 7");
+    const output = codex({
+      type: "custom_tool_call_output",
+      call_id: "call_1",
+      output: "Script completed\nWall time 1.0 seconds\nOutput:\n{}",
+    }).entries[0];
+    expect(output).toMatchObject({ kind: "tool-result", link: "call_1" });
   });
 });

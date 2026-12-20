@@ -20,6 +20,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActivityBar } from "../../../../src/conversation/ActivityBar";
 import { turnHaptic } from "../../../../src/conversation/activity";
+import { readBackgroundCount } from "../../../../src/conversation/agentStatus";
 import {
   ChatChecking,
   ChatNotice,
@@ -1070,6 +1071,12 @@ function SessionScreen() {
                     onLoadOlder={loadOlderConversation}
                     accent={accent}
                     working={session?.state === "running"}
+                    idle={session?.state === "finished" || session?.state === "editing"}
+                    screenBackground={
+                      screenRows && !privateScreen
+                        ? readBackgroundCount(agentKind, screenRows)
+                        : null
+                    }
                     agent={agentKind}
                     liveTail={liveTail}
                     onPickAnswer={composerHold === null ? pickAnswer : undefined}

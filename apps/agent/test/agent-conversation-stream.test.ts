@@ -924,6 +924,39 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("pairs calls, results and background jobs by keys that never carry the agent's IDs", async () => {
+    const f = fixture(0);
+    f.state.snapshot = {
+      ...snapshot(3),
+      entries: [
+        { id: "p-0", kind: "tool-call", text: "Bash · sleep 8", link: "toolu_secret", at: 5 },
+        {
+          id: "p-1",
+          kind: "tool-result",
+          text: "Running in the background",
+          link: "toolu_secret",
+          job: "task_secret",
+          jobState: "started",
+        },
+        { id: "p-2", kind: "status", text: "Done", job: "task_secret", jobState: "finished" },
+      ],
+    };
+    await f.step();
+    await f.step();
+    const [call, result, notice] = f.batches().at(-1)!.entries;
+    expect(JSON.stringify(f.frames)).not.toMatch(/secret/);
+    expect(call).toMatchObject({ at: 5, link: expect.stringMatching(/^[\w-]{16}$/) });
+    expect(result?.link).toBe(call?.link);
+    expect(result).toMatchObject({
+      jobState: "started",
+      job: expect.stringMatching(/^[\w-]{16}$/),
+    });
+    expect(notice?.job).toBe(result?.job);
+    // A call's key and its job's key differ even if the agent used one ID for both.
+    expect(result?.job).not.toBe(result?.link);
+    f.source.close();
+  });
+
   it("keeps the view when parallel tool calls move the newest record beside the chain", async () => {
     const f = fixture(3);
     await f.step();
