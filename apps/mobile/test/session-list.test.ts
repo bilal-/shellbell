@@ -588,6 +588,30 @@ it("holds the Agents order still while it is on screen, and re-sorts on focus or
   }
 });
 
+it("keeps the list to a centred reading width on a wide screen", async () => {
+  const { tokens } = await import("../src/theme/tokens");
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore.getState().patch("computer", () => ({
+    status: "online",
+    sessions: [session("tmux:a", { title: "zsh" })] as never,
+  }));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    const column = root.container.queryAll((n) => n.props.testID === "session-column")[0]!;
+    expect(column.props.style).toMatchObject({
+      flex: 1,
+      width: "100%",
+      maxWidth: tokens.readingWidth,
+      alignSelf: "center",
+    });
+    // The rows and the list live inside it.
+    expect(column.queryAll((n) => n.type === "FlashList")).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("explains an empty Agents list, or that it can't see every session", async () => {
   ui.sessionViews = { computer: "agents" };
   const root = createRoot();

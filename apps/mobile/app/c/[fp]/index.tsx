@@ -59,6 +59,13 @@ const ERROR_COPY: Record<string, { text: string; action?: string }> = {
 const FAB_SIZE = 56;
 const FAB_BOTTOM = 32;
 const FAB_CLEARANCE = 16;
+/** On a tablet the list keeps to a reading width, centred, so a row's pill stays near its name. */
+const COLUMN = {
+  flex: 1,
+  width: "100%",
+  maxWidth: tokens.readingWidth,
+  alignSelf: "center",
+} as const;
 /**
  * FlashList otherwise keeps its top row in place when rows arrive above it, such as a group
  * header for a second session, so a list at the top opens part-way down. Steady rows already
@@ -276,18 +283,20 @@ function ComputerSessions() {
       }}
     >
       <TransportStatus fp={fp ?? ""} />
-      {showSwitch ? (
-        <ViewSwitch view={view} waiting={waiting} hasApps={hasApps} onChange={setView} />
-      ) : null}
-      {view !== "apps" ? <TerminalSetupNotice setup={conn?.hello?.terminalSetup} /> : null}
-      {view !== "apps" && showSwitch && options.length ? (
-        <SessionFilterRow
-          options={options}
-          filter={filter}
-          onChange={(next) => setFilter(next as SessionType | null)}
-        />
-      ) : null}
-      {content}
+      <View testID="session-column" style={COLUMN}>
+        {showSwitch ? (
+          <ViewSwitch view={view} waiting={waiting} hasApps={hasApps} onChange={setView} />
+        ) : null}
+        {view !== "apps" ? <TerminalSetupNotice setup={conn?.hello?.terminalSetup} /> : null}
+        {view !== "apps" && showSwitch && options.length ? (
+          <SessionFilterRow
+            options={options}
+            filter={filter}
+            onChange={(next) => setFilter(next as SessionType | null)}
+          />
+        ) : null}
+        {content}
+      </View>
       <SessionDetailsSheet
         session={details}
         catalog={catalogHello}
