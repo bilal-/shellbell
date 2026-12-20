@@ -694,7 +694,11 @@ export function lineDiff(
     }
     while (i < x.length) middle.push(`-${x[i++]}`);
     while (j < y.length) middle.push(`+${y[j++]}`);
-  } else middle.push(...x.map((line) => `-${line}`), ...y.map((line) => `+${line}`));
+  } else {
+    // One at a time: an edit can have more lines than a call's arguments may.
+    for (const line of x) middle.push(`-${line}`);
+    for (const line of y) middle.push(`+${line}`);
+  }
   let added = 0;
   let removed = 0;
   for (const line of middle)
@@ -739,7 +743,7 @@ function editCall(
       if (!edit || !readable(edit.old_string) || !readable(edit.new_string)) return null;
       const diff = lineDiff(edit.old_string, edit.new_string);
       if (index > 0) lines.push("@@");
-      lines.push(...diff.lines);
+      for (const line of diff.lines) lines.push(line);
       added += diff.added;
       removed += diff.removed;
     }
