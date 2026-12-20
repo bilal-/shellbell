@@ -1,4 +1,13 @@
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
@@ -142,6 +151,25 @@ export class CodexThreads {
   }
 
   /**
+   * The folder a Codex session started in, from the first record of its file, or null while that
+   * can't be read. `session` is its ID, or the path of its file. A session's folder never changes.
+   */
+  folder(session: { kind: "id" | "path"; value: string }): string | null {
+    if (session.kind === "id") {
+      const id = session.value.toLowerCase();
+      return UUID.test(id) ? (this.meta(id)?.cwd ?? null) : null;
+    }
+    try {
+      const stat = lstatSync(session.value);
+      if (!stat.isFile() || (process.getuid && stat.uid !== process.getuid())) return null;
+      const line = firstLine(session.value);
+      return line ? (parseMeta(line)?.cwd ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Every named session, or null when the index can't be read whole: a session left out could
    * share a name with one kept. Checked on every call, since a new name may arrive at any time;
    * the file is read again only when it changed.
@@ -224,24 +252,33 @@ export class CodexThreads {
       const name = names.find((n) => n.startsWith("rollout-") && n.endsWith(`-${id}.jsonl`));
       if (!name) continue;
       const line = firstLine(join(dir, name));
-      if (!line) return null;
-      const meta = JSON.parse(line) as {
-        type?: unknown;
-        payload?: {
-          id?: unknown;
-          cwd?: unknown;
-          thread_source?: unknown;
-          forked_from_id?: unknown;
-        };
-      };
-      const cwd = meta.payload?.cwd;
-      if (meta.type !== "session_meta" || meta.payload?.id !== id) return null;
-      if (typeof cwd !== "string" || !isAbsolute(cwd)) return null;
-      const parent = meta.payload?.forked_from_id;
-      const side = meta.payload?.thread_source === SIDE_CHAT && typeof parent === "string";
-      return side ? { cwd, sideOf: parent.toLowerCase() } : { cwd };
+      return line ? parseMeta(line, id) : null;
     }
     return null;
+  }
+}
+
+/** A session file's first record: its folder and kind, or null when it isn't one (or not `id`'s). */
+function parseMeta(line: string, id?: string): SessionMeta | null {
+  const meta = JSON.parse(line) as {
+    type?: unknown;
+    payload?: { id?: unknown; cwd?: unknown; thread_source?: unknown; forked_from_id?: unknown };
+  };
+  const cwd = meta.payload?.cwd;
+  if (meta.type !== "session_meta" || (id !== undefined && meta.payload?.id !== id)) return null;
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return null;
+  const parent = meta.payload?.forked_from_id;
+  const side = meta.payload?.thread_source === SIDE_CHAT && typeof parent === "string";
+  return side ? { cwd, sideOf: parent.toLowerCase() } : { cwd };
+}
+
+/** Two folders are one: the same path, or the same folder once links are resolved. */
+export function sameFolder(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
   }
 }
 

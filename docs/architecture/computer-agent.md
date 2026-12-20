@@ -431,7 +431,13 @@ project. The name must match exactly one named session in `session_index.jsonl`,
 that session's first record must put it in a folder with that project name and, when
 the pane reports a folder, in the pane's folder. Anything less certain, such as a
 session not named yet, a custom title or two sessions with one name, keeps the
-Terminal view. Gemini runs settings hooks
+Terminal view. That shared process keeps the environment of the window that started
+it, so in Herdr its hooks can name another window's session for this pane, even one in
+another folder. For a Herdr pane running Codex, a session its title names wins over
+Herdr's report and the hook's record; either of those is taken only when the session
+started in the pane's folder, or its file isn't written yet or the pane reports no
+folder. Rollouts the shared process holds open bind nothing: it holds every window's.
+Gemini runs settings hooks
 only in trusted folders, so an untrusted folder keeps the Terminal view. The
 Mac app offers it when Shellbell first starts and lists it under Settings →
 General → Coding agents; headless and Linux installs ask at the first `shellbell

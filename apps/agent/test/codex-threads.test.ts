@@ -278,6 +278,90 @@ describe("binding a Codex window to the session its title names", () => {
     ).toBeNull();
   });
 
+  describe("a session Herdr names for a Codex pane", () => {
+    // Codex's shared background process runs every window's sessions; its hooks carry the
+    // environment of the window that started it, so Herdr can name another window's session.
+    const SCRATCH = "01a18a68-9ce5-7bbb-9ce8-f7b4c927f5d7";
+    const LIVE = "01a18a68-9ce5-7ccc-9ce8-f7b4c927f5d8";
+    const reports = (value: string, kind: "id" | "path" = "id") => ({
+      source: "herdr:codex",
+      agent: "codex",
+      kind,
+      value,
+    });
+    function pane(agent_session: unknown, title = "codex") {
+      return {
+        agent: "codex",
+        pane_id: "w1:p2",
+        terminal_title: title,
+        cwd: "/work/shellbell",
+        foreground_cwd: "/work/shellbell",
+        agent_session,
+      };
+    }
+    const records = (f: ReturnType<typeof codexHome>) =>
+      new AgentSessions(join(f.home, "no-records"));
+
+    it("never shows a session that started in another folder", () => {
+      const f = codexHome();
+      f.session(SCRATCH, "/work/scratch");
+      // The shared process holds many sessions open, some in this pane's folder: none is taken
+      // for the pane on that alone.
+      f.session(LIVE, "/work/shellbell");
+      f.session(OTHER, "/work/shellbell");
+      expect(herdrPaneReference(pane(reports(SCRATCH)), records(f), f.threads)).toBeNull();
+      const path = join(
+        f.home,
+        "sessions",
+        ...(() => {
+          const day = new Date(STARTED);
+          const pad = (n: number) => String(n).padStart(2, "0");
+          return [String(day.getFullYear()), pad(day.getMonth() + 1), pad(day.getDate())];
+        })(),
+        `rollout-2026-10-29T21-24-34-${SCRATCH}.jsonl`,
+      );
+      expect(herdrPaneReference(pane(reports(path, "path")), records(f), f.threads)).toBeNull();
+      // A hook record from the shared process is held to the same rule.
+      const recorded = {
+        find: (markers: { herdr?: string }) =>
+          markers.herdr === "w1:p2" ? { session: SCRATCH } : null,
+      } as unknown as AgentSessions;
+      expect(herdrPaneReference(pane(null), recorded, f.threads)).toBeNull();
+    });
+
+    it("keeps a session in the pane's folder, or one whose folder can't be told yet", () => {
+      const f = codexHome();
+      f.session(LIVE, "/work/shellbell");
+      expect(herdrPaneReference(pane(reports(LIVE)), records(f), f.threads)).toEqual({
+        agent: "codex",
+        kind: "id",
+        value: LIVE,
+      });
+      // A new session's file isn't written before its first message.
+      expect(herdrPaneReference(pane(reports(SCRATCH)), records(f), f.threads)?.value).toBe(
+        SCRATCH,
+      );
+      // A pane that reports no folder can't tell either.
+      f.session(OTHER, "/work/scratch");
+      const { cwd: _cwd, foreground_cwd: _fg, ...bare } = pane(reports(OTHER));
+      expect(herdrPaneReference(bare, records(f), f.threads)?.value).toBe(OTHER);
+    });
+
+    it("follows the session the window's title names over Herdr's report", () => {
+      const f = codexHome();
+      f.session(LIVE, "/work/shellbell");
+      f.session(LOGIN, "/work/shellbell");
+      f.name(LOGIN, "Fix the login");
+      expect(
+        herdrPaneReference(
+          pane(reports(LIVE), "⠋ Fix the login | shellbell"),
+          records(f),
+          f.threads,
+        )?.value,
+      ).toBe(LOGIN);
+    });
+  });
+
   it("binds a tmux or iTerm2 pane whose foreground Codex has no hook record", async () => {
     const f = codexHome();
     f.session(LOGIN, "/work/shellbell");
