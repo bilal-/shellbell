@@ -32,6 +32,12 @@ export const TRANSCRIPT_WINDOW_BYTES = 256 * 1024;
 export { TRANSCRIPT_REACH_BYTES } from "./transcript-history.js";
 export const TRANSCRIPT_FOLLOW_MS = 10_000;
 /**
+ * How long the agent's own state must stay idle, with nothing new in the transcript, before a
+ * prompt Claude Code dropped on Esc is hidden. A terminal's state can lag a moment behind the
+ * transcript, so one idle reading alone never hides a prompt just sent.
+ */
+export const AGENT_IDLE_SETTLE_MS = 2000;
+/**
  * How far behind a follower may fall before it skips to the newest window. Reading through
  * a large burst, such as one big tool output, keeps the conversation continuous on the phone.
  */
@@ -93,6 +99,14 @@ interface Admission {
   end(): void;
   release(): void;
 }
+export interface TranscriptFollowOptions extends TranscriptFileOptions {
+  /**
+   * The agent's own state from its terminal, such as Herdr's: true idle, false working or
+   * waiting, undefined unknown. Unknown never hides anything.
+   */
+  agentIdle?: () => boolean | undefined;
+  now?: () => number;
+}
 export interface TranscriptFollowersOptions {
   /** Each agent version a followed transcript names, such as for a maintainer log. */
   onVersion?: (agent: TranscriptAgent, version: string) => void;
@@ -113,7 +127,7 @@ export class TranscriptFollowers {
     return this.working !== null;
   }
 
-  create(options: TranscriptFileOptions): TranscriptFollower | null {
+  create(options: TranscriptFollowOptions): TranscriptFollower | null {
     if (this.closed || this.sources.size >= MAX_PAIRINGS) return null;
     const token = {};
     this.sources.set(token, null);
@@ -184,6 +198,10 @@ class Follower implements TranscriptFollower {
   private watcher: FSWatcher | null = null;
   private antigravityReference: Readonly<ConversationReference> | undefined;
   private changeListener: (() => void) | null = null;
+  private readonly agentIdleSource: (() => boolean | undefined) | undefined;
+  private readonly now: () => number;
+  /** When the agent was first seen idle with nothing appended since, or null. */
+  private idleSince: number | null = null;
   private finishStopped!: (result: Stopped) => void;
   private readonly stopped = new Promise<Stopped>((resolve) => {
     this.finishStopped = resolve;
@@ -194,7 +212,7 @@ class Follower implements TranscriptFollower {
   });
 
   constructor(
-    options: TranscriptFileOptions,
+    options: TranscriptFollowOptions,
     private readonly onVersion: TranscriptFollowersOptions["onVersion"],
     private readonly admission: Admission,
   ) {
@@ -206,6 +224,8 @@ class Follower implements TranscriptFollower {
       for (let i = 0; i < count; i++) owned.push(roots[i]!);
       return owned;
     };
+    this.agentIdleSource = options.agentIdle?.bind(options);
+    this.now = options.now?.bind(options) ?? (() => performance.now());
     this.options = {
       enabled: options.enabled.bind(options),
       identity: options.identity.bind(options),
@@ -351,7 +371,8 @@ class Follower implements TranscriptFollower {
       this.header ||
       this.currentRevision === null ||
       this.target !== null ||
-      this.decoder.offset !== file.size
+      this.decoder.offset !== file.size ||
+      this.settledIdle() !== this.document?.agentIsIdle
     )
       return false;
     return (await file.unchanged()) && this.available() && this.file === file;
@@ -492,13 +513,17 @@ class Follower implements TranscriptFollower {
           framed.lines.map((line) => decodeTranscriptRecord(file.identity.agent, line)),
         );
       }
-      if (framed.lines.length) this.currentRevision = null;
+      if (framed.lines.length) {
+        this.currentRevision = null;
+        this.idleSince = null;
+      }
       if (this.header && this.decoder!.offset > TRANSCRIPT_LINE_BYTES + 1)
         return this.stop("unsupported");
     }
     if (!this.available()) return this.stopResult();
     if (!this.header && this.lagged()) return this.catchingUp();
     if (this.header || this.raw || this.decoder!.offset !== this.target) return this.catchingUp();
+    this.document!.agentIdle(this.settledIdle());
     const snapshot = this.document!.snapshot();
     if (snapshot.state === "unsupported") return this.stop("unsupported");
     if ((snapshot.state === "unbound" || this.unpageable(snapshot)) && this.widen())
@@ -519,6 +544,27 @@ class Follower implements TranscriptFollower {
     if (result.status === "stopped") return this.stop(result.reason);
     this.currentRevision = result.snapshot.revision;
     return { status: "snapshot", snapshot: result.snapshot, discontinuity: 0, caughtUp: true };
+  }
+
+  /**
+   * Whether the agent has stayed idle, by its own state, since nothing new was read for at least
+   * `AGENT_IDLE_SETTLE_MS`. Only Claude Code drops prompts without a record.
+   */
+  private settledIdle(): boolean {
+    if (this.file?.identity.agent !== "claude" || !this.agentIdleSource) return false;
+    let idle: boolean | undefined;
+    try {
+      idle = this.agentIdleSource();
+    } catch {
+      idle = undefined;
+    }
+    if (idle !== true) {
+      this.idleSince = null;
+      return false;
+    }
+    const now = this.now();
+    this.idleSince ??= now;
+    return now - this.idleSince >= AGENT_IDLE_SETTLE_MS;
   }
 
   private lagged(): boolean {

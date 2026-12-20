@@ -12,6 +12,7 @@ import {
   type TranscriptIdentity,
 } from "../src/conversation/transcript-file.js";
 import {
+  AGENT_IDLE_SETTLE_MS,
   TRANSCRIPT_FOLLOW_MS,
   TRANSCRIPT_REACH_BYTES,
   TRANSCRIPT_WINDOW_BYTES,
@@ -1245,5 +1246,105 @@ describe("consent, cancellation and bounded resource admission", () => {
     expect(await follower.confirm(NaN)).toEqual({ status: "changed" });
     f.identity.mockRejectedValue(new Error("PRIVATE transcript location"));
     expect(await follower.poll()).toEqual({ status: "stopped", reason: "unbound" });
+  });
+});
+
+describe("a prompt Claude Code dropped on Esc", () => {
+  const typed = (uuid: string, parentUuid: string, text: string) => ({
+    ...message(uuid, parentUuid, text),
+    promptSource: "typed",
+  });
+  const reply = (uuid: string, parentUuid: string, text: string) => ({
+    type: "assistant",
+    uuid,
+    parentUuid,
+    sessionId: session,
+    message: { role: "assistant", id: `r-${uuid}`, content: [{ type: "text", text }] },
+  });
+  const request = { type: "api-request", sessionId: session, id: "req" };
+  async function cancelled(state: () => boolean | undefined) {
+    const f = await fixture(
+      encode(
+        message("root", null, "Question"),
+        reply("a0", "root", "Answer"),
+        typed("A", "a0", "Fix it"),
+        request,
+      ),
+    );
+    let now = 1000;
+    const follower = f.pool.create({ ...f.options, agentIdle: state, now: () => now })!;
+    followers.push(follower);
+    const texts = async () => {
+      const result = await snapshot(follower);
+      return result.snapshot.entries
+        .filter((entry) => !entry.id.startsWith("history:"))
+        .map((entry) => entry.text);
+    };
+    return {
+      f,
+      follower,
+      texts,
+      advance(ms: number) {
+        now += ms;
+      },
+    };
+  }
+
+  it("hides it once the agent stays idle, with no file change, and shows it again on a reply", async () => {
+    let state: boolean | undefined = false;
+    const c = await cancelled(() => state);
+    // Working: the prompt shows.
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    c.advance(AGENT_IDLE_SETTLE_MS * 2);
+    expect(await c.follower.idle!()).toBe(true);
+    // Esc: idle, and Claude Code writes nothing. One idle reading is not enough.
+    state = true;
+    expect(await c.follower.idle!()).toBe(true);
+    c.advance(AGENT_IDLE_SETTLE_MS - 1);
+    expect(await c.follower.idle!()).toBe(true);
+    c.advance(1);
+    // The settled state is due: the stream polls and the next projection hides it.
+    expect(await c.follower.idle!()).toBe(false);
+    const size = (await fs.stat(c.f.path)).size;
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    expect((await fs.stat(c.f.path)).size).toBe(size);
+    expect(await c.follower.idle!()).toBe(true);
+    // Working again, such as the prompt sent again from the terminal: it shows at once.
+    state = false;
+    expect(await c.follower.idle!()).toBe(false);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    // A reply after all while the state still reads idle: shown, with its reply.
+    state = true;
+    c.advance(AGENT_IDLE_SETTLE_MS);
+    await c.follower.idle!();
+    c.advance(AGENT_IDLE_SETTLE_MS);
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    await appendFile(c.f.path, encode(reply("a1", "A", "Fixing")));
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it", "Fixing"]);
+  });
+
+  it("never hides it while the agent's state is unknown", async () => {
+    const c = await cancelled(() => undefined);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    for (let i = 0; i < 5; i++) {
+      c.advance(AGENT_IDLE_SETTLE_MS);
+      expect(await c.follower.idle!()).toBe(true);
+    }
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+  });
+
+  it("never hides a prompt just sent on an idle reading from before it", async () => {
+    const c = await cancelled(() => true);
+    // Idle since before the prompt was read: the reading starts again from that read.
+    c.advance(AGENT_IDLE_SETTLE_MS);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    c.advance(AGENT_IDLE_SETTLE_MS);
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    // A new prompt and request: a stale idle state never hides it until it settles again.
+    await appendFile(c.f.path, encode(typed("B", "a0", "Try again"), request));
+    expect(await c.texts()).toEqual(["Question", "Answer", "Try again"]);
+    c.advance(AGENT_IDLE_SETTLE_MS - 1);
+    expect(await c.follower.idle!()).toBe(true);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Try again"]);
   });
 });

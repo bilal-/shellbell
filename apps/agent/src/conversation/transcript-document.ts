@@ -268,16 +268,22 @@ export class TranscriptDocument {
     this.revision++;
   }
   /**
-   * Whether the agent is idle now, from a fresh read of its state. Claude Code writes nothing
-   * when Esc cancels a prompt before any reply; it puts the text back in its input instead. So
-   * a typed prompt with no reply, after which a request was sent, is hidden once the agent is
-   * idle, as the terminal shows it. A reply to it after all shows it again.
+   * Whether the agent is idle now, from a fresh read of its state taken after the records
+   * already appended. Claude Code writes nothing when Esc cancels a prompt before any reply; it
+   * puts the text back in its input instead. So a typed prompt with no reply, after which a
+   * request was sent, is hidden once the agent is idle, as the terminal shows it. A reply to it
+   * after all shows it again. A newer request forgets the idle state until it is told again, so
+   * a state read before that request never hides its prompt.
    */
   agentIdle(idle: boolean): void {
     if (idle === this.idle) return;
     this.idle = idle;
     this.latest = null;
     this.revision++;
+  }
+  /** The idle state last told and still standing; see `agentIdle`. */
+  get agentIsIdle(): boolean {
+    return this.idle;
   }
   append(records: readonly TranscriptRecord[]): void {
     if (this.closed || records.length > TRANSCRIPT_BATCH_LINES)
@@ -307,7 +313,10 @@ export class TranscriptDocument {
         const at = this.records.findIndex(({ record }) => record.message === value.rewind);
         this.drop(at < 0 ? 0 : at);
       }
-      if (value.request) this.requested = value.start;
+      if (value.request) {
+        this.requested = value.start;
+        this.idle = false;
+      }
       if (value.queue) {
         this.queue.push(value.queue);
         if (this.queue.length > QUEUE_OPERATIONS) this.queue.shift();
