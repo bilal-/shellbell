@@ -378,12 +378,45 @@ it("cuts a long step title in the middle, so the file name at its end still show
   ]);
   const root = createRoot();
   await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
-  // The card's own line, and each step inside it once opened.
+  // Each step inside the card, once opened.
   const card = root.container.queryAll((n) => n.props.accessibilityRole === "button")[0]!;
   await act(async () => card.props.onPress());
   const lines = root.container.queryAll((n) => n.type === "Text" && n.props.numberOfLines === 1);
-  expect(lines.length).toBeGreaterThan(1);
+  expect(lines.length).toBe(2);
   for (const line of lines) expect(line.props.ellipsizeMode).toBe("middle");
+  await act(async () => root.unmount());
+});
+
+it("wraps a done card's summary instead of cutting the counts out of its middle", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { conversationRows } = await import("../src/conversation/conversation-rows");
+  const id = (n: number) => String(n).padStart(22, "0");
+  const rows = conversationRows([
+    { id: id(1), kind: "tool-call", text: "Read · src/a.ts" },
+    { id: id(2), kind: "tool-result", text: "Read 3 lines" },
+    { id: id(3), kind: "tool-call", text: "Edit · src/a.ts (+1 −1)", detail: "-a\n+b" },
+    { id: id(4), kind: "tool-result", text: "Edited" },
+    { id: id(5), kind: "tool-call", text: "Bash · npm test" },
+    { id: id(6), kind: "tool-result", text: "Tool error", failed: true },
+  ]);
+  const root = createRoot();
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  const card = root.container.queryAll((n) => n.props.accessibilityRole === "button")[0]!;
+  const flat = (node: unknown): string =>
+    typeof node === "string"
+      ? node
+      : Array.isArray(node)
+        ? node.map(flat).join("")
+        : node && typeof node === "object" && "children" in node
+          ? flat((node as { children: unknown }).children)
+          : "";
+  const summary = card
+    .queryAll((n) => n.type === "Text")
+    .find((n) => flat(n.children).startsWith("Read 1 file"))!;
+  expect(summary.props.numberOfLines).toBeUndefined();
+  expect(summary.props.ellipsizeMode).toBeUndefined();
+  const shown = flat(summary.children).replaceAll("\u00a0", " ");
+  expect(shown).toMatch(/^Read 1 file, edited 1 file, ran 1 command · 1 failed \[\+\]$/);
   await act(async () => root.unmount());
 });
 
