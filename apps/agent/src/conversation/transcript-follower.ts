@@ -32,15 +32,15 @@ export const TRANSCRIPT_WINDOW_BYTES = 256 * 1024;
 export { TRANSCRIPT_REACH_BYTES } from "./transcript-history.js";
 export const TRANSCRIPT_FOLLOW_MS = 10_000;
 /**
- * How long the agent's own state must stay idle, after it turned idle since its newest model
- * request was read, before a prompt Claude Code dropped on Esc is hidden.
+ * How long the agent's own state must stay idle, having turned idle after its newest model
+ * request was sent, before a prompt Claude Code dropped on Esc is hidden.
  */
 export const AGENT_IDLE_SETTLE_MS = 2000;
 /** The agent's own state, as its terminal last reported it, such as Herdr's. */
 export interface AgentActivity {
   /** Idle, or else working or waiting for an answer. */
   readonly idle: boolean;
-  /** When it last turned idle or busy, by the follower's `now`. */
+  /** When it last turned idle or busy, in milliseconds since the epoch. */
   readonly since: number;
 }
 /**
@@ -108,6 +108,7 @@ interface Admission {
 export interface TranscriptFollowOptions extends TranscriptFileOptions {
   /** The agent's own state from its terminal; undefined when unknown, which hides nothing. */
   agentState?: () => AgentActivity | undefined;
+  /** The wall clock, in milliseconds since the epoch, as transcript timestamps are. */
   now?: () => number;
 }
 export interface TranscriptFollowersOptions {
@@ -203,9 +204,6 @@ class Follower implements TranscriptFollower {
   private changeListener: (() => void) | null = null;
   private readonly agentState: (() => AgentActivity | undefined) | undefined;
   private readonly now: () => number;
-  /** When the newest model request in the document was read, or null before any. */
-  private requestRead: number | null = null;
-  private lastRequest = -1;
   private finishStopped!: (result: Stopped) => void;
   private readonly stopped = new Promise<Stopped>((resolve) => {
     this.finishStopped = resolve;
@@ -229,7 +227,7 @@ class Follower implements TranscriptFollower {
       return owned;
     };
     this.agentState = options.agentState?.bind(options);
-    this.now = options.now?.bind(options) ?? (() => performance.now());
+    this.now = options.now?.bind(options) ?? Date.now;
     this.options = {
       enabled: options.enabled.bind(options),
       identity: options.identity.bind(options),
@@ -517,14 +515,7 @@ class Follower implements TranscriptFollower {
           framed.lines.map((line) => decodeTranscriptRecord(file.identity.agent, line)),
         );
       }
-      if (framed.lines.length) {
-        this.currentRevision = null;
-        const requested = this.document!.requestedAt;
-        if (requested !== this.lastRequest) {
-          this.lastRequest = requested;
-          this.requestRead = this.now();
-        }
-      }
+      if (framed.lines.length) this.currentRevision = null;
       if (this.header && this.decoder!.offset > TRANSCRIPT_LINE_BYTES + 1)
         return this.stop("unsupported");
     }
@@ -555,13 +546,14 @@ class Follower implements TranscriptFollower {
   }
 
   /**
-   * Whether the agent turned idle after its newest model request was read, by its own state, and
-   * has stayed idle for `AGENT_IDLE_SETTLE_MS`. An idle state from before that request, such as
-   * the last turn's, is no evidence about it. Only Claude Code drops prompts without a record.
+   * Whether the agent turned idle after its newest model request was sent, by the request's own
+   * timestamp and the agent's own state, and has stayed idle for `AGENT_IDLE_SETTLE_MS`. An idle
+   * state from before that request, such as the last turn's, is no evidence about it, and a
+   * request with no timestamp is never judged. Only Claude Code drops prompts without a record.
    */
   private settledIdle(): boolean {
-    if (this.file?.identity.agent !== "claude" || !this.agentState || this.requestRead === null)
-      return false;
+    const sent = this.document?.requestedAt;
+    if (this.file?.identity.agent !== "claude" || !this.agentState || sent == null) return false;
     let state: AgentActivity | undefined;
     try {
       state = this.agentState();
@@ -570,7 +562,8 @@ class Follower implements TranscriptFollower {
     }
     return (
       !!state?.idle &&
-      state.since > this.requestRead &&
+      Number.isFinite(state.since) &&
+      state.since > sent &&
       this.now() - state.since >= AGENT_IDLE_SETTLE_MS
     );
   }

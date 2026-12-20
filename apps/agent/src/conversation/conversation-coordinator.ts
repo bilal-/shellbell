@@ -91,10 +91,11 @@ export class ConversationCoordinator {
           return;
         }
         // Idle and done are both idle, working and blocked both busy; only a change between
-        // the two moves `since`.
+        // the two moves `since`, the wall-clock time the terminal reported it.
         const idle = event.state === "idle" || event.state === "done";
+        const since = Number.isFinite(event.at) ? event.at : Date.now();
         if (this.agentStates.get(event.sessionId)?.idle !== idle)
-          this.agentStates.set(event.sessionId, Object.freeze({ idle, since: this.now() }));
+          this.agentStates.set(event.sessionId, Object.freeze({ idle, since }));
         return;
       }
       if (event.type === "session-removed") this.agentStates.delete(event.sessionId);
@@ -180,8 +181,10 @@ export class ConversationCoordinator {
               follower = this.followers.create({
                 enabled,
                 roots: this.roots,
-                agentState: () => this.agentStates.get(sessionId),
-                now: () => this.now(),
+                // A job Claude Code moved to the background runs on while the pane's own state
+                // says idle, so it is never judged by that state.
+                agentState: () =>
+                  follower?.reference?.background ? undefined : this.agentStates.get(sessionId),
                 identity: createTranscriptIdentityProbe({
                   enabled,
                   locator: this.locator,

@@ -140,25 +140,40 @@ describe("shared Conversation coordinator", () => {
       const state = (name: "a" | "b") => f.readers[name === "a" ? 0 : 1]!.options.agentState!();
       // Nothing reported, as from tmux or iTerm2: unknown, which never hides anything.
       expect(state("a")).toBeUndefined();
-      const at = Date.now();
-      f.event({ type: "agent-state", sessionId: "herdr:a", state: "working", at });
-      expect(state("a")).toEqual({ idle: false, since: at });
-      await vi.advanceTimersByTimeAsync(100);
-      f.event({ type: "agent-state", sessionId: "herdr:a", state: "idle", at });
-      expect(state("a")).toEqual({ idle: true, since: at + 100 });
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "working", at: 5000 });
+      expect(state("a")).toEqual({ idle: false, since: 5000 });
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "idle", at: 5100 });
+      expect(state("a")).toEqual({ idle: true, since: 5100 });
       // Done is idle too, and no new turn: the time it turned idle stays.
-      await vi.advanceTimersByTimeAsync(100);
-      f.event({ type: "agent-state", sessionId: "herdr:a", state: "done", at });
-      expect(state("a")).toEqual({ idle: true, since: at + 100 });
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "done", at: 5200 });
+      expect(state("a")).toEqual({ idle: true, since: 5100 });
       expect(state("b")).toBeUndefined();
-      f.event({ type: "agent-state", sessionId: "herdr:b", state: "done", at });
+      f.event({ type: "agent-state", sessionId: "herdr:b", state: "done", at: 5000 });
       expect(state("b")?.idle).toBe(true);
-      f.event({ type: "agent-state", sessionId: "herdr:a", state: "blocked", at });
-      expect(state("a")).toEqual({ idle: false, since: at + 200 });
-      f.event({ type: "agent-state", sessionId: "herdr:a", state: "unknown", at });
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "blocked", at: 5300 });
+      expect(state("a")).toEqual({ idle: false, since: 5300 });
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "unknown", at: 5400 });
       expect(state("a")).toBeUndefined();
       f.event({ type: "session-removed", sessionId: "herdr:b" });
       expect(state("b")).toBeUndefined();
+    } finally {
+      f.coordinator.close();
+    }
+  });
+
+  it("gives no agent state to a reader of a job Claude Code moved to the background", async () => {
+    const f = fixture();
+    const a = f.route("a");
+    try {
+      a.subscribe();
+      await vi.advanceTimersByTimeAsync(600);
+      const reader = f.readers[0]!;
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "idle", at: 5000 });
+      expect(reader.options.agentState!()).toEqual({ idle: true, since: 5000 });
+      Object.defineProperty(reader.follower, "reference", {
+        value: { agent: "claude", kind: "id", value: "job", owner: "o", background: true },
+      });
+      expect(reader.options.agentState!()).toBeUndefined();
     } finally {
       f.coordinator.close();
     }

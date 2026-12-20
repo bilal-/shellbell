@@ -212,6 +212,8 @@ export class TranscriptDocument {
   private precedingEnd = new Map<string, number>();
   /** Where Claude Code last sent its model a request in this read window, or -1. */
   private requested = -1;
+  /** When that request was sent, by its own timestamp, or null. */
+  private requestTime: number | null = null;
   /** The agent was last seen idle, not working; see `agentIdle`. */
   private idle = false;
   /** Folded-away links, to the ancestor their chain joins, so a later record naming one still links. */
@@ -260,6 +262,7 @@ export class TranscriptDocument {
     this.evicted = false;
     this.queue = [];
     this.requested = -1;
+    this.requestTime = null;
     this.previous = null;
     this.latest = null;
     this.entryFingerprints = new WeakMap();
@@ -281,9 +284,9 @@ export class TranscriptDocument {
     this.latest = null;
     this.revision++;
   }
-  /** Where the newest model request read in this window starts, or -1. */
-  get requestedAt(): number {
-    return this.requested;
+  /** When the newest model request in this window was sent, by its own timestamp, or null. */
+  get requestedAt(): number | null {
+    return this.requestTime;
   }
   /** The idle state last told and still standing; see `agentIdle`. */
   get agentIsIdle(): boolean {
@@ -319,6 +322,7 @@ export class TranscriptDocument {
       }
       if (value.request) {
         this.requested = value.start;
+        this.requestTime = value.request.at;
         this.idle = false;
       }
       if (value.queue) {
@@ -713,8 +717,7 @@ export class TranscriptDocument {
     const hidden: NodeRecord[] = [];
     if (before) {
       dropped.add(leaf!);
-      const tip = this.trailingNotice(leaf!, main);
-      for (let cursor: NodeRecord | undefined = tip; cursor && cursor !== before; ) {
+      for (let cursor: NodeRecord | undefined = leaf!; cursor && cursor !== before; ) {
         if (hidden.includes(cursor)) break;
         hidden.push(cursor);
         dropped.add(cursor);
@@ -865,9 +868,9 @@ export class TranscriptDocument {
   }
 
   /**
-   * When the newest message is a typed prompt Claude Code dropped (nothing answered it, a
-   * request was sent after it, and the agent is idle), the message before it, which then ends
-   * the conversation. Null otherwise, or when no earlier message is retained.
+   * When the newest message is a typed prompt Claude Code dropped (nothing answered it, nothing
+   * shows after it, a request was sent after it, and the agent is idle), the row before it,
+   * which then ends the conversation. Null otherwise, or when no earlier row is retained.
    */
   private cancelled(leaf: NodeRecord, main: ReadonlyMap<string, NodeRecord>): NodeRecord | null {
     if (
@@ -875,12 +878,16 @@ export class TranscriptDocument {
       leaf.node.role !== "user" ||
       !leaf.node.typed ||
       leaf.node.results.length ||
-      this.requested < leaf.start
+      this.requested < leaf.start ||
+      // A notice after it, such as an error or a command's output, shows in the terminal too.
+      this.trailingNotice(leaf, main) !== leaf
     )
       return null;
     const seen = new Set([leaf.node.id]);
     for (let cursor = this.parentRecord(leaf.node, main); cursor; ) {
-      if (cursor.node.mainMessage) return cursor;
+      // The nearest row shown before it, a message or a notice such as how long the last turn
+      // took, then ends the conversation; nothing shown is hidden with the prompt.
+      if (cursor.node.mainMessage || shownNotice(cursor)) return cursor;
       if (seen.has(cursor.node.id)) return null;
       seen.add(cursor.node.id);
       cursor = this.parentRecord(cursor.node, main);

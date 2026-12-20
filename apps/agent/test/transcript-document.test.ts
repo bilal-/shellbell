@@ -1589,6 +1589,40 @@ describe("Claude Code prompts dropped by Esc, in edge cases", () => {
     expect(f.document.anchor(answer.id)).not.toBeNull();
   });
 
+  it("keeps a prompt that a shown notice follows, such as an error", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      reply("a0", "root", "Answer"),
+      typed("A", "a0", "Draft"),
+      request,
+      {
+        type: "system",
+        subtype: "informational",
+        content: "Usage limit reached",
+        level: "error",
+        uuid: "err",
+        parentUuid: "A",
+        sessionId: session,
+      },
+    );
+    const before = rows(f.document);
+    f.document.agentIdle(true);
+    expect(rows(f.document)).toEqual(before);
+    expect(rows(f.document)).toContain("Draft");
+  });
+
+  it("reads when each model request was sent from its own timestamp", () => {
+    const f = source();
+    f.append(message("root", null, "Question"), {
+      ...request,
+      timestamp: "2026-12-20T14:48:55.698Z",
+    });
+    expect(f.document.requestedAt).toBe(Date.parse("2026-12-20T14:48:55.698Z"));
+    f.append({ ...request, id: "req2", timestamp: "yesterday" });
+    expect(f.document.requestedAt).toBeNull();
+  });
+
   it("never lets a queued command without a row pick the branch", () => {
     const f = source();
     f.append(message("root", null, "Question"), reply("a0", "root", "Answer"), {

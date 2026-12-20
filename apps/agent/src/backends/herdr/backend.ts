@@ -596,6 +596,7 @@ export class HerdrBackend implements TerminalBackend {
             ...reference,
             owner: `${epoch}:${current.conversationOwner}${background.status === "resolved" ? `:${background.owner}` : ""}`,
             ...(state !== "unknown" && { waiting: state === "blocked" }),
+            ...(background.status === "resolved" && { background: true as const }),
           })
         : null;
     } catch (error) {
