@@ -243,6 +243,47 @@ describe("older transcript pages", () => {
     expect(document.anchor(records[4]!.entries[0]!.id)).not.toBeNull();
   });
 
+  it("starts a page at a reply whose shown thinking comes before its text", () => {
+    const values = [
+      reply("c1", "r0", "t1"),
+      result("r1", "c1", "t1"),
+      {
+        type: "assistant",
+        uuid: "k2",
+        parentUuid: "r1",
+        sessionId: session,
+        message: {
+          role: "assistant",
+          id: "response-x2",
+          content: [{ type: "thinking", thinking: "Weigh the options" }],
+        },
+      },
+      {
+        type: "assistant",
+        uuid: "x2",
+        parentUuid: "k2",
+        sessionId: session,
+        message: {
+          role: "assistant",
+          id: "response-x2",
+          content: [{ type: "text", text: "Next" }],
+        },
+      },
+    ];
+    const records = decode(values, 1000);
+    const document = new TranscriptDocument("claude", session);
+    document.beginWindow(1000);
+    document.append(records);
+    expect(
+      document
+        .snapshot()
+        .entries.map((entry) => entry.text)
+        .slice(-2),
+    ).toEqual(["Thinking", "Next"]);
+    // The reply's first shown row, its thinking, is where an older page can stop.
+    expect(document.anchor(records[2]!.entries[0]!.id)).not.toBeNull();
+  });
+
   it("starts a page at a reply whose thinking and hidden context come before its first row", () => {
     const values = [
       reply("c1", "r0", "t1"),

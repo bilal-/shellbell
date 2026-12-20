@@ -47,8 +47,21 @@ export type ConversationQueued = z.infer<typeof ConversationQueuedSchema>;
 /** At most this many choices per question, each at most this many bytes. */
 export const QUESTION_OPTIONS = 9;
 export const QUESTION_OPTION_BYTES = 512;
-
-/** Presentation only. IDs are random per generation, never transcript IDs, paths or byte offsets. */
+/**
+ * Presentation only. IDs are random per generation, never transcript IDs, paths or byte offsets.
+ *
+ * Agent-neutral row shapes, for every agent's reader:
+ * - An edit is a `tool-call` whose `detail` is a unified diff (lines starting ` `, `+`, `-`,
+ *   hunks `@@ -a,b +c,d @@`), titled `Tool · path · +n −m` when the reader counts its lines. A
+ *   `tool-result` whose `detail` is a diff of the same change replaces the call's diff when
+ *   shown, for the agent's own line numbers and context.
+ * - A `tool-result`'s `text` is `Tool result`, `Tool error`, or one line saying how the step
+ *   ended, such as `Done (12 tool uses · 45.1k tokens · 1m 3s)`, shown under the step.
+ * - A checklist (a plan's steps, a todo list) is a `tool-call` with `style: "checklist"`, its
+ *   `detail` one step per line led by ✔, ◐ or □; the newest one replaces earlier ones.
+ * - A `plan` is the agent's proposed plan as Markdown in `text`, shown as a card.
+ * - `failed` marks a step that failed or a notice that reports an error (API error, hook).
+ */
 export const ConversationEntrySchema = z.strictObject({
   id: StreamIdSchema,
   kind: z.enum([
@@ -61,6 +74,8 @@ export const ConversationEntrySchema = z.strictObject({
     "unsupported",
     // The agent asks the owner something, with choices it offers.
     "question",
+    // The agent's proposed plan, as Markdown.
+    "plan",
   ]),
   text: text(CONVERSATION_LIMITS.textBytes),
   detail: text(CONVERSATION_LIMITS.detailBytes).optional(),

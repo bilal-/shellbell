@@ -265,7 +265,9 @@ checks native/file identity again before delivery, and sends presentation record
 through the end-to-end encrypted direct connection. The relay carries none of
 those records. Displayed user/reply text and bounded tool previews can themselves
 contain private information; native branch links, paths and offsets used for
-binding stay on the computer. Reasoning and internal harness context are omitted.
+binding stay on the computer. Internal harness context is omitted. Claude Code's
+thinking is shown only as Claude Code's own transcript view shows it: a collapsed
+"Thinking" row whose text, when the transcript kept any, opens on tap.
 Messages seen queued for the agent while it is busy are shown beside the conversation,
 at most eight and the first 500 characters of each. The session list says whether each
 agent session's chat can be shown, with a random per-conversation ID that names no

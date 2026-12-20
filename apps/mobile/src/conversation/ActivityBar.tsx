@@ -97,7 +97,7 @@ export function ActivityBar({
   });
   if (!bar || bar.kind === "waiting") return null;
   const color = agentHarness(agentKind)?.color ?? tokens.textMuted;
-  const words = [bar.label, bar.elapsed, bar.detail].filter(Boolean).join(" · ");
+  const words = [bar.label, bar.elapsed, bar.detail, bar.problem].filter(Boolean).join(" · ");
   return (
     <View
       testID="activity-bar"
@@ -116,22 +116,36 @@ export function ActivityBar({
       }}
     >
       <BreathingDot color={color} size={12} />
-      <Text numberOfLines={1} style={{ flexShrink: 1, color: tokens.text, fontSize: 13 }}>
-        {bar.label}
-      </Text>
-      {bar.elapsed || bar.detail ? (
-        <Text
-          numberOfLines={1}
-          style={{
-            flexShrink: 1,
-            color: tokens.textMuted,
-            fontSize: 13,
-            fontVariant: ["tabular-nums"],
-          }}
-        >
-          {[bar.elapsed, bar.detail].filter(Boolean).join(" · ")}
-        </Text>
-      ) : null}
+      <View style={{ flexShrink: 1 }}>
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: tokens.text, fontSize: 13 }}>
+            {bar.label}
+          </Text>
+          {bar.elapsed || bar.detail ? (
+            <Text
+              numberOfLines={1}
+              style={{
+                flexShrink: 1,
+                color: tokens.textMuted,
+                fontSize: 13,
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {[bar.elapsed, bar.detail].filter(Boolean).join(" · ")}
+            </Text>
+          ) : null}
+        </View>
+        {/* An API error the agent is retrying, as its own screen shows under the spinner. */}
+        {bar.problem ? (
+          <Text
+            testID="activity-problem"
+            numberOfLines={2}
+            style={{ color: tokens.accents.amber, fontSize: 13 }}
+          >
+            {bar.problem}
+          </Text>
+        ) : null}
+      </View>
     </View>
   );
 }

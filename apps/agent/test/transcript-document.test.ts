@@ -560,7 +560,7 @@ describe("Claude active conversation projection", () => {
     expect(partial.snapshot()).toMatchObject({ state: "ready", history: "unloaded" });
   });
 
-  it("does not expose internal reasoning on the active chain", () => {
+  it("shows reasoning on the active chain only as a collapsed Thinking step", () => {
     const { append, texts } = source();
     append(
       message("root", null, "Question"),
@@ -572,7 +572,7 @@ describe("Claude active conversation projection", () => {
       ),
       message("answer", "thinking", "Answer", "assistant"),
     );
-    expect(texts()).toEqual(["Question", "Answer"]);
+    expect(texts()).toEqual(["Question", "Thinking", "Answer"]);
   });
 });
 

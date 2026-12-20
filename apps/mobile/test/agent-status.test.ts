@@ -54,6 +54,39 @@ describe("Claude Code's status line", () => {
   });
 });
 
+describe("Claude Code's API retry line", () => {
+  const retry = "  ⎿  API Error (Overloaded) · Retrying in 7 seconds… (attempt 3/10)";
+  it("reads it under the spinner as a problem, shown with the status", () => {
+    expect(
+      readAgentStatus("claude", [
+        "✻ Cogitating… (12s · esc to interrupt)",
+        retry,
+        "",
+        "╭────╮",
+        "│ >  │",
+        "╰────╯",
+      ]),
+    ).toEqual({
+      label: "Cogitating…",
+      seconds: 12,
+      detail: null,
+      problem: "API Error (Overloaded) · Retrying in 7 seconds… (attempt 3/10)",
+    });
+  });
+  it("still says so when the spinner line can't be read", () => {
+    expect(readAgentStatus("claude", [retry])).toEqual({
+      label: "Retrying…",
+      seconds: null,
+      detail: null,
+      problem: "API Error (Overloaded) · Retrying in 7 seconds… (attempt 3/10)",
+    });
+  });
+  it("leaves lines that only mention an API error alone", () => {
+    for (const line of ["⏺ The API Error · Retrying section of the docs", "API Error: 529"])
+      expect(readAgentStatus("claude", [line]), line).toBeNull();
+  });
+});
+
 describe("Codex's status line", () => {
   it("reads its working line, old and new", () => {
     expect(readAgentStatus("codex", ["• Working (8s • esc to interrupt)", "", "› "])).toEqual({

@@ -395,6 +395,75 @@ describe("step kinds and diffs", () => {
   });
 });
 
+describe("terminal parity rows", () => {
+  const todo = (done: number, total: number) =>
+    entry("tool-call", `Todos · ${done} of ${total} done`, {
+      style: "checklist",
+      detail: Array.from({ length: total }, (_, i) => `${i < done ? "✔" : "□"} Item ${i}`).join(
+        "\n",
+      ),
+    });
+
+  it("shows the newest checklist once, after the work that set it, keeping its step paired", () => {
+    const first = todo(0, 2);
+    const rows = conversationRows([
+      first,
+      result(),
+      entry("assistant", "Working on it"),
+      call("Bash · ls"),
+      todo(1, 2),
+      result(),
+      result(),
+      entry("assistant", "Done"),
+    ]);
+    // The list's own step leaves the work row, and only the newest list shows.
+    expect(rows.map((row) => row.kind)).toEqual(["assistant", "work", "checklist", "assistant"]);
+    const checklist = rows[2]!;
+    expect(checklist.kind === "checklist" && checklist.entry.text).toBe("Todos · 1 of 2 done");
+    // Its result paired with it, so the Bash step still has its own and nothing shows as running.
+    const work = rows[1]!;
+    expect(work.kind === "work" && work.steps.every((step) => step.result)).toBe(true);
+    expect(first.style).toBe("checklist");
+  });
+
+  it("shows no card once the agent clears its list", () => {
+    const rows = conversationRows([
+      todo(1, 2),
+      result(),
+      entry("tool-call", "Todos · cleared", { style: "checklist", detail: "" }),
+      result(),
+    ]);
+    expect(rows).toEqual([]);
+  });
+
+  it("shows a plan as its own row and errors as failed notices or steps", () => {
+    const rows = conversationRows([
+      entry("plan", "# Plan"),
+      entry("status", "API Error: 529", { failed: true }),
+      call("Bash · x"),
+      entry("tool-result", "Tool error", { failed: true }),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["plan", "notice", "work"]);
+    expect(rows[2]).toMatchObject({ failed: 1 });
+  });
+
+  it("names thinking steps", () => {
+    const rows = conversationRows([entry("group", "Thinking"), call("Bash · ls"), result()]);
+    expect(rows[0]).toMatchObject({ kind: "work", title: "Thought, ran 1 command" });
+  });
+
+  it("counts a diff's added and removed lines", async () => {
+    const { diffCounts } = await import("../src/conversation/conversation-rows");
+    expect(diffCounts("Edit · a.ts · +2 −1")).toEqual({
+      title: "Edit · a.ts",
+      added: 2,
+      removed: 1,
+    });
+    expect(diffCounts("Write · a.ts · +12")).toEqual({ title: "Write · a.ts", added: 12 });
+    expect(diffCounts("Bash · echo +1")).toBeNull();
+  });
+});
+
 describe("Codex script steps", () => {
   const step = (text: string, extra: Partial<ConversationWireEntry> = {}) =>
     entry("group", text, { collapsed: true, ...extra });

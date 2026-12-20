@@ -688,6 +688,207 @@ it("lets the owner tap a choice of Codex's open question, once caught up, and re
   await act(async () => root.unmount());
 });
 
+describe("terminal parity rows", () => {
+  const id = (n: number) => String(n).padStart(22, "0");
+  const words = (root: ReturnType<typeof createRoot>) =>
+    root.container
+      .queryAll((n) => n.type === "Text")
+      .map((n) => n.children.filter((c) => typeof c === "string").join(""));
+  async function shown(entries: import("@shellbell/protocol").ConversationWireEntry[], index = 0) {
+    const { Row } = await import("../src/conversation/ConversationRows");
+    const { conversationRows } = await import("../src/conversation/conversation-rows");
+    const rows = conversationRows(entries);
+    const root = createRoot();
+    await act(async () => root.render(createElement(Row, { row: rows[index]!, live: false })));
+    return root;
+  }
+
+  it("shows an edit's counts in its title and the agent's own patch over the call's diff", async () => {
+    const root = await shown([
+      { id: id(1), kind: "tool-call", text: "Edit · a.ts · +1 −1", detail: "-a\n+b" },
+      { id: id(2), kind: "tool-result", text: "Tool result", detail: "@@ -3,1 +3,1 @@\n-a\n+b" },
+    ]);
+    const counts = root.container.queryAll(
+      (n) => n.type === "Text" && n.children.join("") === "+1",
+    );
+    expect(counts).toHaveLength(1);
+    expect(words(root)).toContain("−1");
+    const step = root.container.queryAll(
+      (n) => n.props.accessibilityLabel === "Edit · a.ts · +1 −1",
+    )[0]!;
+    await act(async () => step.props.onPress());
+    const diffs = root.container.queryAll((n) => n.props.testID === "step-diff");
+    expect(diffs).toHaveLength(1);
+    expect(diffs[0]!.queryAll((n) => n.type === "Text").map((n) => n.children.join(""))).toEqual([
+      "@@ -3,1 +3,1 @@",
+      "-a",
+      "+b",
+    ]);
+    await act(async () => root.unmount());
+  });
+
+  it("never shows another call's patch, and counts a write from the agent's own patch", async () => {
+    // Parallel edits answered out of order: b's patch arrives first and pairs with a's call.
+    const root = await shown([
+      { id: id(1), kind: "tool-call", text: "Edit · a.ts · +1 −1", detail: "-a1\n+a2" },
+      { id: id(2), kind: "tool-call", text: "Edit · b.ts · +1 −1", detail: "-b1\n+b2" },
+      { id: id(3), kind: "tool-result", text: "Tool result", detail: "@@ -1,1 +1,1 @@\n-b1\n+b2" },
+    ]);
+    const header = root.container.queryAll(
+      (n) => n.props.accessibilityState?.expanded === false,
+    )[0]!;
+    await act(async () => header.props.onPress());
+    const a = root.container.queryAll(
+      (n) => n.props.accessibilityLabel === "Edit · a.ts · +1 −1",
+    )[0]!;
+    await act(async () => a.props.onPress());
+    const lines = root.container
+      .queryAll((n) => n.props.testID === "step-diff")
+      .flatMap((diff) => diff.queryAll((n) => n.type === "Text").map((n) => n.children.join("")));
+    expect(lines).toEqual(["-a1", "+a2"]);
+    await act(async () => root.unmount());
+    const write = await shown([
+      { id: id(1), kind: "tool-call", text: "Write · c.ts · +3", detail: "+x\n+y2\n+z" },
+      {
+        id: id(2),
+        kind: "tool-result",
+        text: "Tool result",
+        detail: "@@ -1,3 +1,3 @@\n x\n-y\n+y2\n z",
+      },
+    ]);
+    expect(
+      write.container.queryAll((n) => n.props.accessibilityLabel === "Write · c.ts · +1 −1"),
+    ).toHaveLength(1);
+    await act(async () => write.unmount());
+  });
+
+  it("bounds a long diff with a show-all control", async () => {
+    const detail = Array.from({ length: 120 }, (_, i) => `+line ${i}`).join("\n");
+    const root = await shown([
+      { id: id(1), kind: "tool-call", text: "Write · a.ts · +120", detail },
+    ]);
+    const step = root.container.queryAll(
+      (n) => n.props.accessibilityLabel === "Write · a.ts · +120",
+    )[0]!;
+    await act(async () => step.props.onPress());
+    const diff = () => root.container.queryAll((n) => n.props.testID === "step-diff")[0]!;
+    expect(diff().queryAll((n) => n.type === "Text")).toHaveLength(80);
+    const more = words(root).find((text) => text.includes("[show all]"));
+    expect(more).toBe("… +40 lines [show all]");
+    const button = root.container.queryAll(
+      (n) => n.type === "Pressable" && n.props.accessibilityLabel === "Show all 120 lines",
+    )[0]!;
+    await act(async () => button.props.onPress());
+    expect(diff().queryAll((n) => n.type === "Text")).toHaveLength(120);
+    await act(async () => root.unmount());
+  });
+
+  it("shows a plan as a readable card", async () => {
+    const root = await shown([
+      { id: id(1), kind: "plan", text: "# Ship it\n\n1. Test\n2. Release" },
+    ]);
+    const card = root.container.queryAll((n) => n.props.testID === "plan-card");
+    expect(card).toHaveLength(1);
+    expect(words(root)).toEqual(expect.arrayContaining(["Plan", "Ship it", "Test", "Release"]));
+    await act(async () => root.unmount());
+  });
+
+  it("shows a Claude todo list as the shared checklist with marks a screen reader reads", async () => {
+    const root = await shown([
+      {
+        id: id(1),
+        kind: "tool-call",
+        text: "Todos · 1 of 3 done",
+        detail: "✔ Write tests\n◐ Building it\n□ Ship",
+        style: "checklist",
+      },
+      { id: id(2), kind: "tool-result", text: "Tool result" },
+    ]);
+    expect(root.container.queryAll((n) => n.props.testID === "plan-checklist")).toHaveLength(1);
+    const labels = root.container
+      .queryAll((n) => typeof n.props.accessibilityLabel === "string")
+      .map((n) => n.props.accessibilityLabel);
+    expect(labels).toEqual(
+      expect.arrayContaining(["Done: Write tests", "In progress: Building it", "To do: Ship"]),
+    );
+    expect(words(root)).toEqual(expect.arrayContaining(["✔", "◐", "□", "Todos · 1 of 3 done"]));
+    await act(async () => root.unmount());
+  });
+
+  it("styles errors as errors and opens a notice's whole output", async () => {
+    const root = await shown([{ id: id(1), kind: "status", text: "API Error: 529", failed: true }]);
+    const error = root.container.queryAll((n) => n.props.testID === "error-notice");
+    expect(error).toHaveLength(1);
+    expect(
+      root.container.queryAll((n) => n.props.accessibilityLabel === "Error: API Error: 529"),
+    ).toHaveLength(1);
+    await act(async () => root.unmount());
+    const output = await shown([
+      {
+        id: id(1),
+        kind: "status",
+        text: "Context",
+        detail: "Context\nrow 2\nrow 3",
+        collapsed: true,
+      },
+    ]);
+    expect(words(output)).not.toContain("Context\nrow 2\nrow 3");
+    const notice = output.container.queryAll(
+      (n) => n.props.accessibilityState?.expanded === false,
+    )[0]!;
+    await act(async () => notice.props.onPress());
+    expect(words(output)).toContain("Context\nrow 2\nrow 3");
+    await act(async () => output.unmount());
+  });
+
+  it("shows how a subagent finished under its step", async () => {
+    const root = await shown([
+      { id: id(1), kind: "tool-call", text: "Agent · Explore: Find it", detail: "Look" },
+      {
+        id: id(2),
+        kind: "tool-result",
+        text: "Done (12 tool uses · 45.1k tokens · 1m 3s)",
+        detail: "Found it",
+      },
+    ]);
+    expect(words(root)).toContain("Done (12 tool uses · 45.1k tokens · 1m 3s)");
+    await act(async () => root.unmount());
+  });
+});
+
+it("keeps the running step live when the newest checklist sits below its work", async () => {
+  const id = (n: number) => String(n).padStart(22, "0");
+  const root = createRoot();
+  await act(async () =>
+    root.render(
+      createElement(ConversationView, {
+        snapshot: snapshot({
+          entries: [
+            {
+              id: id(1),
+              kind: "tool-call",
+              text: "Todos · 0 of 1 done",
+              detail: "◐ Test",
+              style: "checklist",
+            },
+            { id: id(2), kind: "tool-result", text: "Tool result" },
+            { id: id(3), kind: "tool-call", text: "Bash · npm test" },
+          ],
+        }),
+        onLoadOlder: vi.fn(),
+        working: true,
+      }),
+    ),
+  );
+  expect(root.container.queryAll((n) => n.props.testID === "plan-checklist")).toHaveLength(1);
+  // The work card above the checklist still reads as running its newest step.
+  const shown = root.container
+    .queryAll((n) => n.type === "Text")
+    .map((n) => n.children.filter((c) => typeof c === "string").join(""));
+  expect(shown).toContain(" · npm test…");
+  await act(async () => root.unmount());
+});
+
 it("shows the newest plan as a checklist, an error notice, and a failed step's diff", async () => {
   const { Row } = await import("../src/conversation/ConversationRows");
   const { conversationRows } = await import("../src/conversation/conversation-rows");

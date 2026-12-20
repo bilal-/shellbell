@@ -20,8 +20,17 @@ import { transcriptText } from "./transcript-record.js";
 
 type Row = { local: string; id: string; hash: string };
 
-/** Steps and their results, which Chat shows as one line until opened. */
-const WORK_KINDS = new Set<ConversationWireEntry["kind"]>(["tool-call", "tool-result", "group"]);
+/**
+ * Steps and their results, which Chat shows as one line until opened, and the other rows that
+ * can be large: plans and notices with details, such as a slash command's whole output.
+ */
+const WORK_KINDS = new Set<ConversationWireEntry["kind"]>([
+  "tool-call",
+  "tool-result",
+  "group",
+  "plan",
+  "status",
+]);
 /**
  * A step larger than this goes on the first page as its first line only, so a few large steps
  * (a sub-agent's whole prompt, a long command) can't fill the page and leave the screen empty

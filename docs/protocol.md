@@ -4567,7 +4567,8 @@ remains an explicit hardening task.
               "status",
               "group",
               "unsupported",
-              "question"
+              "question",
+              "plan"
             ]
           },
           "text": {

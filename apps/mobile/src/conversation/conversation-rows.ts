@@ -23,7 +23,9 @@ export type ConversationRow =
       readonly answer?: string;
     }
   | { readonly kind: "summary"; readonly key: string; readonly entry: Entry }
-  /** The agent's plan, as a checklist; only the newest one shows. */
+  /** The agent's proposed plan, as a Markdown card. */
+  | { readonly kind: "plan"; readonly key: string; readonly entry: Entry }
+  /** The agent's plan or todo list, as a checklist; only the newest one shows. */
   | { readonly kind: "checklist"; readonly key: string; readonly entry: Entry }
   | {
       readonly kind: "work";
@@ -69,7 +71,7 @@ const VERBS: readonly [RegExp, string, string][] = [
   [/^(task|agent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
   [/^background task\b/, "ran 1 background task", "ran # background tasks"],
   [
-    /^(todowrite|update plan|updated plan|taskcreate|taskupdate)$/,
+    /^(todowrite|todos|update plan|updated plan|taskcreate|taskupdate)$/,
     "updated the plan",
     "updated the plan",
   ],
@@ -77,6 +79,7 @@ const VERBS: readonly [RegExp, string, string][] = [
   [/^view image$/, "viewed 1 image", "viewed # images"],
   [/^agent message$/, "1 agent message", "# agent messages"],
   [/^agent finished$/, "1 agent finished", "# agents finished"],
+  [/^thinking$/, "thought", "thought"],
 ];
 
 /** The kinds of tool step Chat colours: running commands, reading, editing, searching, the web. */
@@ -101,6 +104,56 @@ export function isDiff(text: string | undefined, kind: StepKind): boolean {
   const changed = lines.some((line) => /^[+-](?![+-]{2} )/.test(line));
   if (!changed) return false;
   return kind === "edit" || lines.some((line) => /^(?:@@ |--- |\+\+\+ )/.test(line));
+}
+
+/**
+ * An edit's `+n −m` at the end of its title, as the computer writes it, split off so it can be
+ * coloured; null when the title has none.
+ */
+export function diffCounts(
+  title: string,
+): { title: string; added: number; removed?: number } | null {
+  const match = / · \+(\d+)(?: −(\d+))?$/.exec(title);
+  if (!match) return null;
+  return {
+    title: title.slice(0, match.index),
+    added: Number(match[1]),
+    ...(match[2] !== undefined && { removed: Number(match[2]) }),
+  };
+}
+
+/** How many lines a diff adds and removes, leaving its `---`/`+++` headers out. */
+export function diffLineCounts(text: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of text.split("\n"))
+    if (line.startsWith("+") && !line.startsWith("+++ ")) added++;
+    else if (line.startsWith("-") && !line.startsWith("--- ")) removed++;
+  return { added, removed };
+}
+
+/**
+ * Whether a result's diff shows the same change as its call's: every line it adds or removes is
+ * one the call adds or removes. Results carry no call ID, so parallel edits answered out of order
+ * would otherwise show one file's patch under another's call.
+ */
+export function sameChange(call: string, result: string): boolean {
+  const changed = (text: string) =>
+    text.split("\n").filter((line) => /^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line));
+  const ours = changed(call);
+  const set = new Set(ours);
+  // A whole-file write only adds lines; the file's old lines it replaced can't be checked.
+  const writes = !ours.some((line) => line.startsWith("-"));
+  const theirs = changed(result);
+  return (
+    theirs.length > 0 && theirs.every((line) => set.has(line) || (writes && line.startsWith("-")))
+  );
+}
+
+/** A result's own line, such as how a subagent ended; null for the plain result and error. */
+export function stepOutcome(entry: Entry | null): string | null {
+  if (entry?.kind !== "tool-result") return null;
+  return entry.text === "Tool result" || entry.text === "Tool error" ? null : entry.text;
 }
 
 /** A tool call still waiting for its result; one-line work steps never get one. */
@@ -268,16 +321,20 @@ export function conversationRows(
       entry.kind === "question"
         ? { kind: "question", key: entry.id, entry }
         : {
-            kind: entry.kind === "user" || entry.kind === "assistant" ? entry.kind : "notice",
+            kind:
+              entry.kind === "user" || entry.kind === "assistant" || entry.kind === "plan"
+                ? entry.kind
+                : "notice",
             key: entry.id,
             entry,
           },
     );
   }
   flush();
-  // A newer plan replaces the earlier ones.
+  // A newer plan replaces the earlier ones; one the agent cleared shows no card.
   const plan = rows.findLastIndex((row) => row.kind === "checklist");
-  return rows.filter((row, index) => row.kind !== "checklist" || index === plan);
+  const cleared = plan >= 0 && "entry" in rows[plan]! && !rows[plan]!.entry.detail?.trim();
+  return rows.filter((row, index) => row.kind !== "checklist" || (index === plan && !cleared));
 }
 
 /**

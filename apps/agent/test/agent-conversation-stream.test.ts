@@ -275,6 +275,44 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("shortens a large plan or notice on the first page, then sends it whole", async () => {
+    const f = fixture(0);
+    const entries = [
+      { id: "private-user", kind: "user" as const, text: "Plan it" },
+      { id: "private-plan", kind: "plan" as const, text: `# Plan\n${"step ".repeat(2800)}` },
+      {
+        id: "private-note",
+        kind: "status" as const,
+        text: "Context usage",
+        detail: "row ".repeat(2000),
+        collapsed: true,
+      },
+    ];
+    f.state.snapshot = { ...snapshot(0), entries, history: "complete" };
+    await f.step();
+    await f.step();
+    const reset = f.batches()[0]!;
+    expect(reset.entries.map((e) => e.kind)).toEqual(["user", "plan", "status"]);
+    expect(reset.entries[1]).toMatchObject({ truncated: true });
+    expect(reset.entries[1]!.text.length).toBeLessThanOrEqual(512);
+    expect(reset.entries[2]!.detail).toBeUndefined();
+    const shown = new Map(reset.entries.map((e) => [e.id, e]));
+    f.acknowledge();
+    for (let i = 0; i < 10; i++) {
+      await f.step();
+      const batch = f.batches().at(-1)!;
+      if (batch.operation === "patch" && !shown.has(batch.batchId)) {
+        for (const e of batch.entries) shown.set(e.id, e);
+        f.acknowledge(batch);
+        shown.set(batch.batchId, batch.entries[0]!);
+      }
+    }
+    const rows = reset.entries.map((e) => shown.get(e.id)!);
+    expect(rows.map((e) => e.text)).toEqual(entries.map((e) => e.text));
+    expect(rows[2]!.detail).toBe(entries[2]!.detail);
+    f.source.close();
+  });
+
   it("keeps reading a long older page without waiting between reads", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };

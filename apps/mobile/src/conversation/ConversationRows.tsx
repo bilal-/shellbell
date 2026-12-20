@@ -9,9 +9,13 @@ import { LocalLinkContext } from "../web/link-context";
 import {
   type ConversationRow,
   type ConversationStep,
+  diffCounts,
+  diffLineCounts,
   isDiff,
   type StepKind,
+  sameChange,
   stepKind,
+  stepOutcome,
   stepWaiting,
 } from "./conversation-rows";
 import { type MarkdownInline, markdownBlocks } from "./markdown";
@@ -527,32 +531,50 @@ function Output({ text: output, shortened }: { text: string; shortened: boolean 
   );
 }
 
-/** An edit's diff, with added and removed lines on green and red; the `+` and `-` stay. */
-function Diff({ text: diff }: { text: string }) {
-  const { muted, mono } = useType();
-  const lines = diff.split("\n").slice(0, OUTPUT_LINES * 2);
+/**
+ * An edit's diff, with added and removed lines on green and red; the `+` and `-` stay. A long
+ * diff shows its first lines and a control for the rest.
+ */
+function Diff({ text: diff, shortened = false }: { text: string; shortened?: boolean }) {
+  const { muted, mono, small } = useType();
+  const all = diff.split("\n");
+  const [open, setOpen] = useState(all.length <= OUTPUT_LINES * 2);
+  const lines = open ? all : all.slice(0, OUTPUT_LINES * 2);
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-      <View testID="step-diff">
-        {lines.map((line, index) => {
-          const added = line.startsWith("+") && !line.startsWith("+++ ");
-          const removed = line.startsWith("-") && !line.startsWith("--- ");
-          return (
-            <Text
-              // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
-              key={`${index}`}
-              selectable
-              style={{
-                ...(added || removed ? { ...mono, color: tokens.text } : muted),
-                backgroundColor: added ? `${green}29` : removed ? `${red}29` : undefined,
-              }}
-            >
-              {line || " "}
-            </Text>
-          );
-        })}
-      </View>
-    </ScrollView>
+    <View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View testID="step-diff">
+          {lines.map((line, index) => {
+            const added = line.startsWith("+") && !line.startsWith("+++ ");
+            const removed = line.startsWith("-") && !line.startsWith("--- ");
+            return (
+              <Text
+                // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
+                key={`${index}`}
+                selectable
+                style={{
+                  ...(added || removed ? { ...mono, color: tokens.text } : muted),
+                  backgroundColor: added ? `${green}29` : removed ? `${red}29` : undefined,
+                }}
+              >
+                {line || " "}
+              </Text>
+            );
+          })}
+        </View>
+      </ScrollView>
+      {open ? null : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Show all ${all.length} lines`}
+          onPress={() => setOpen(true)}
+          style={{ minHeight: 44, justifyContent: "center" }}
+        >
+          <Text style={small}>… +{all.length - lines.length} lines [show all]</Text>
+        </Pressable>
+      )}
+      {shortened ? <Text style={small}>(shortened on your computer)</Text> : null}
+    </View>
   );
 }
 
@@ -580,14 +602,35 @@ function StatusDot({ running, failed }: { running: boolean; failed: boolean }) {
   );
 }
 
-/** `Bash · npm test` with the tool name in its kind's colour. */
-function StepTitle({ title, kind }: { title: string; kind: StepKind }) {
+/** `Bash · npm test` with the tool name in its kind's colour, and an edit's `+n −m` in green and red. */
+function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
+  const counts = diffCounts(whole);
+  const title = counts?.title ?? whole;
   const split = title.indexOf(" · ");
-  if (split < 0) return title;
+  const tail = counts ? (
+    <>
+      {" · "}
+      <Text style={{ color: green }}>{`+${counts.added}`}</Text>
+      {counts.removed === undefined ? null : (
+        <>
+          {" "}
+          <Text style={{ color: red }}>{`−${counts.removed}`}</Text>
+        </>
+      )}
+    </>
+  ) : null;
+  if (split < 0)
+    return (
+      <>
+        {title}
+        {tail}
+      </>
+    );
   return (
     <>
       <Text style={{ color: STEP_COLORS[kind] }}>{title.slice(0, split)}</Text>
       {title.slice(split)}
+      {tail}
     </>
   );
 }
@@ -604,11 +647,23 @@ function Step({
 }) {
   const { text, muted, gutter, lineHeight } = useType();
   const [open, setOpen] = useState(false);
-  const title = step.call?.text ?? step.result?.text ?? "";
   const details = step.call?.detail;
   const output = step.result?.detail;
   const more = !!(details || output);
   const kind = stepKind(step.call);
+  const outcome = step.call ? stepOutcome(step.result) : null;
+  const detailsDiff = !!details && isDiff(details, kind);
+  const resultDiff = !!output && isDiff(output, kind);
+  // The agent's own patch, with its line numbers, stands in for the call's diff when it shows
+  // this call's change and arrived whole. A patch for another call, from parallel edits
+  // answered out of order, isn't shown here at all.
+  const patch =
+    resultDiff &&
+    (!detailsDiff ||
+      (sameChange(details!, output!) && (!step.result?.truncated || !!step.call?.truncated)));
+  const foreign = resultDiff && detailsDiff && !patch && !sameChange(details!, output!);
+  const outputDiff = patch;
+  const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
   return (
     <View>
       <Pressable
@@ -627,22 +682,47 @@ function Step({
           </Text>
         </View>
       </Pressable>
+      {outcome ? (
+        <View style={{ paddingLeft: gutter }}>
+          <Line marker="⎿" color={tokens.textFaint}>
+            <Text style={muted}>{outcome}</Text>
+          </Line>
+        </View>
+      ) : null}
       {open ? (
         <Expand>
           <View style={{ paddingLeft: gutter }}>
-            {details ? (
-              isDiff(details, kind) ? (
-                <Diff text={details} />
+            {details && !(detailsDiff && outputDiff) ? (
+              detailsDiff ? (
+                <Diff text={details} shortened={!!step.call?.truncated} />
               ) : (
                 <Output text={details} shortened={!!step.call?.truncated} />
               )
             ) : null}
-            {output ? <Output text={output} shortened={!!step.result?.truncated} /> : null}
+            {output && !foreign ? (
+              outputDiff ? (
+                <Diff text={output} shortened={!!step.result?.truncated} />
+              ) : (
+                <Output text={output} shortened={!!step.result?.truncated} />
+              )
+            ) : null}
           </View>
         </Expand>
       ) : null}
     </View>
   );
+}
+
+/**
+ * A step's title: its call's, or its result's when it has no call. With the agent's own patch,
+ * an edit's `+n −m` is counted from that patch, which knows what a whole-file write replaced.
+ */
+function stepTitle(step: ConversationStep, patch: string | null): string {
+  const title = step.call?.text ?? step.result?.text ?? "";
+  const counts = patch ? diffCounts(title) : null;
+  if (!counts || !patch) return title;
+  const { added, removed } = diffLineCounts(patch);
+  return `${counts.title} · +${added}${removed || counts.removed !== undefined ? ` −${removed}` : ""}`;
 }
 
 /** Under the running step: the terminal's last changed lines, dimmed, until the result lands. */
@@ -892,23 +972,89 @@ function Question({ entry, answer }: { entry: Readonly<ConversationWireEntry>; a
   );
 }
 
+/**
+ * A notice between messages. An error reads as one, in amber with a marker, never as a reply;
+ * a notice with more to say, such as a slash command's whole output, opens in place.
+ */
 function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { note, lineHeight } = useType();
+  const [open, setOpen] = useState(false);
+  const label = entry.failed ? `Error: ${entry.text}` : entry.text;
+  const line = (
+    <Text
+      testID={entry.failed ? "error-notice" : undefined}
+      selectable={entry.failed}
+      style={entry.failed ? { ...note, color: amber } : note}
+    >
+      {entry.failed ? `■ ${entry.text}` : entry.text}
+      {entry.detail ? (
+        <Text style={{ color: tokens.textFaint }}> {open ? "[−]" : "[+]"}</Text>
+      ) : null}
+    </Text>
+  );
   return (
     <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2 }}>
-      <Text
-        testID={entry.failed ? "error-notice" : undefined}
-        selectable={entry.failed}
-        style={entry.failed ? { ...note, color: amber } : note}
+      {entry.detail ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={{ expanded: open }}
+          onPress={() => setOpen((value) => !value)}
+          style={{ minHeight: STEP_TARGET, justifyContent: "center" }}
+        >
+          {line}
+        </Pressable>
+      ) : (
+        <View accessible accessibilityLabel={label}>
+          {line}
+        </View>
+      )}
+      {open && entry.detail ? (
+        <Expand>
+          <Output text={entry.detail} shortened={!!entry.truncated} />
+        </Expand>
+      ) : null}
+    </View>
+  );
+}
+
+/** The agent's proposed plan, as a card that reads like a reply. */
+function Plan({ entry }: { entry: Readonly<ConversationWireEntry> }) {
+  const { note, lineHeight } = useType();
+  const colors = useContext(ChatColorsContext);
+  return (
+    <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2 }}>
+      <View
+        testID="plan-card"
+        style={{
+          borderRadius: tokens.radius.sm,
+          borderWidth: 1,
+          borderColor: colors.agent,
+          backgroundColor: tokens.surface,
+          padding: 10,
+          gap: lineHeight / 3,
+        }}
       >
-        {entry.failed ? `■ ${entry.text}` : entry.text}
-      </Text>
+        <Text
+          accessibilityRole="header"
+          style={{ ...note, color: colors.agent, fontWeight: "700" }}
+        >
+          Plan
+        </Text>
+        <Markdown text={entry.text} />
+        <Shortened entry={entry} />
+      </View>
     </View>
   );
 }
 
 /** Each plan step's mark, as the terminal draws it: done, under way, or still to do. */
 const CHECK_MARKS: Readonly<Record<string, string>> = { "✔": green, "◐": amber, "□": "" };
+const CHECK_WORDS: Readonly<Record<string, string>> = {
+  "✔": "Done",
+  "◐": "In progress",
+  "□": "To do",
+};
 
 /** The agent's plan: its note, then each step with its mark. Only the newest plan shows. */
 function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
@@ -933,10 +1079,13 @@ function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
       {lines.map((line, index) => {
         const mark = Object.hasOwn(CHECK_MARKS, line[0]!) ? line[0]! : null;
         const done = mark === "✔";
+        const words = mark ? line.slice(1).trim() : line;
         return (
           <View
             // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
             key={`${index}`}
+            accessible
+            accessibilityLabel={mark ? `${CHECK_WORDS[mark]}: ${words}` : words}
             style={{ flexDirection: "row" }}
           >
             {mark ? (
@@ -954,11 +1103,12 @@ function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
                 ...(done && { color: tokens.textMuted, textDecorationLine: "line-through" }),
               }}
             >
-              {mark ? line.slice(1).trim() : line}
+              {words}
             </Text>
           </View>
         );
       })}
+      <Shortened entry={entry} />
     </View>
   );
 }
@@ -991,6 +1141,7 @@ export const Row = memo(
       );
     if (row.kind === "summary") return <Summary entry={row.entry} />;
     if (row.kind === "question") return <Question entry={row.entry} answer={row.answer} />;
+    if (row.kind === "plan") return <Plan entry={row.entry} />;
     if (row.kind === "checklist") return <Checklist entry={row.entry} />;
     return <Notice entry={row.entry} />;
   },

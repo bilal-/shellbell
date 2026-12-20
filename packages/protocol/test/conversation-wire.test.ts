@@ -179,6 +179,19 @@ describe("conversation direct wire", () => {
     ).toBe(false);
   });
 
+  it("carries an agent's proposed plan as its own row", () => {
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, kind: "plan", text: "# Plan" }).success,
+    ).toBe(true);
+    expect(
+      ConversationEntrySchema.safeParse({
+        ...entry,
+        kind: "plan",
+        text: "x".repeat(CONVERSATION_LIMITS.textBytes + 1),
+      }).success,
+    ).toBe(false);
+  });
+
   it("bounds entry count separately from encoded size", () => {
     const entries = Array.from({ length: CONVERSATION_LIMITS.entriesPerBatch + 1 }, (_, index) => ({
       ...entry,

@@ -429,7 +429,8 @@ General → Coding agents; headless and Linux installs ask at the first `shellbe
 install`, `start` or `run` in a terminal, and `shellbell agents
 setup` adds it later. All three use `agent-setup.ts`. A skipped agent is recorded
 in `agent-setup.json` and not offered again. They
-whitelist presentation fields, omit reasoning and internal context, represent
+whitelist presentation fields, omit internal context and reasoning (except Claude
+Code's thinking, shown collapsed as its own transcript view shows it), represent
 unknown content with a fixed placeholder, and bound text, tool previews and
 serialized entries. A line over 128 KiB is never buffered whole. It is streamed
 and kept only down to the fields its adapter reads, with long text replaced by a
