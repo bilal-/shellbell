@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { HerdrError } from "../src/backends/herdr/client.js";
-import { plainText, readRecentRows, TEXT_READ_RETRIES } from "../src/backends/herdr/history.js";
+import {
+  FIRST_TEXT_LINES,
+  plainText,
+  readRecentRows,
+  TEXT_READ_RETRIES,
+  TranscriptReads,
+} from "../src/backends/herdr/history.js";
 
 /** One recent read in each format, as Herdr 0.9.5 answers them for an idle agent transcript. */
 function herdr(
@@ -96,9 +102,9 @@ describe("readRecentRows", () => {
     const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
     const h = herdr(["one", "two"], transcript(older, ["one", "two"]));
     const got = await readRecentRows(h.request, { ...read, lines: 1000 });
-    expect(h.lines[0]).toBe(1000);
+    // It grows from a moderate first read rather than asking for 1000 rows first.
+    expect(h.lines[0]).toBe(FIRST_TEXT_LINES);
     expect(h.lines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
-    expect(h.lines.slice(1).every((lines) => lines < 1000)).toBe(true);
     const rows = got!.rows.map(plainText);
     expect(rows.slice(-2)).toEqual(["one", "two"]);
     expect(rows.slice(0, -2)).toEqual(older.slice(older.length - got!.textRows));
@@ -120,7 +126,7 @@ describe("readRecentRows", () => {
     const got = await readRecentRows(h.request, { ...read, lines: 1000 });
     expect(got).toEqual({ rows: got!.rows, textRows: 0 });
     expect(got!.rows.map(plainText)).toEqual(["one", "two"]);
-    expect(h.lines.length).toBe(1 + TEXT_READ_RETRIES);
+    expect(h.lines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
   });
 
   it("refuses a smaller read that no longer ends in the screen's rows", async () => {
@@ -132,22 +138,107 @@ describe("readRecentRows", () => {
     expect(await readRecentRows(h.request, { ...read, lines: 1000 })).toBeNull();
   });
 
-  it("starts at a remembered size and reads once while the transcript is unchanged", async () => {
+  it("starts at a remembered size: finishes an unfinished search, then reads once", async () => {
     const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
-    const first = herdr(["one", "two"], transcript(older, ["one", "two"]));
-    const found = await readRecentRows(first.request, { ...read, lines: 1000 });
-    const hint = found!.hint!;
-    expect(hint.lines).toBe(found!.rows.length);
+    const all = older.length + 2;
+    // A search a seed's budget cut short at 250 rows, below an untried top.
+    const unfinished = {
+      lines: 250,
+      head: older.slice(52, 68).join("\n"),
+      fails: 1001,
+      exact: false,
+      cap: 1000,
+    };
     const again = herdr(["one", "two"], transcript(older, ["one", "two"]));
-    const got = await readRecentRows(again.request, { ...read, lines: 1000, hint });
-    expect(again.lines).toEqual([hint.lines]);
-    expect(got?.rows.map(plainText)).toEqual(found!.rows.map(plainText));
-    expect(got?.hint).toEqual(hint);
+    const finished = await readRecentRows(again.request, {
+      ...read,
+      lines: 1000,
+      hint: unfinished,
+    });
+    expect(again.lines[0]).toBe(250);
+    expect(again.lines.slice(1).every((n) => n > 250)).toBe(true);
+    expect(finished!.rows.map(plainText)).toEqual([...older, "one", "two"]);
+    expect(finished!.hint).toMatchObject({ lines: all, exact: true, cap: 1000 });
+    const third = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(third.request, {
+      ...read,
+      lines: 1000,
+      hint: finished!.hint!,
+    });
+    expect(third.lines).toEqual([all]);
+    expect(got?.rows.map(plainText)).toEqual(finished!.rows.map(plainText));
+    // An explicit refresh checks an exact size again: one a contended read left too small.
+    const small = {
+      lines: 250,
+      head: older.slice(52, 68).join("\n"),
+      fails: 251,
+      exact: true,
+      cap: 1000,
+    };
+    const trusted = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    await readRecentRows(trusted.request, { ...read, lines: 1000, hint: small });
+    expect(trusted.lines).toEqual([250]);
+    const refresh = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const rechecked = await readRecentRows(refresh.request, {
+      ...read,
+      lines: 1000,
+      hint: small,
+      recheck: true,
+    });
+    expect(rechecked!.textRows).toBeGreaterThan(250);
+    expect(refresh.lines.length).toBeGreaterThan(1);
+  });
+
+  it("stops starting reads at the budget's deadline and leaves the hint inexact", async () => {
+    const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
+    let clock = 0;
+    const h = herdr(["one", "two"], (lines) => {
+      clock += 900;
+      return transcript(older, ["one", "two"])(lines);
+    });
+    const got = await readRecentRows(h.request, {
+      ...read,
+      lines: 1000,
+      budget: { now: () => clock, deadline: 3_000 },
+    });
+    // 256 works, 320 fails, 288 works; a fourth read would end at 3600 ms.
+    expect(h.lines).toEqual([256, 320, 288]);
+    expect(got!.textRows).toBe(286);
+    expect(got!.hint).toMatchObject({ lines: 288, fails: 320, exact: false, cap: 1000 });
+    const stopped = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    await readRecentRows(stopped.request, {
+      ...read,
+      lines: 1000,
+      budget: { now: () => 0, deadline: 10_000, stopped: () => true },
+    });
+    expect(stopped.lines).toEqual([]);
+  });
+
+  it("queues reads of one terminal behind each other", async () => {
+    const reads = new TranscriptReads();
+    const order: string[] = [];
+    const slow = (name: string, ms: number) => async () => {
+      order.push(`${name} start`);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      order.push(`${name} end`);
+      return name;
+    };
+    const results = await Promise.all([
+      reads.exclusive("t1", slow("a", 20)),
+      reads.exclusive("t1", slow("b", 1)),
+      reads.exclusive("t2", slow("c", 1)),
+    ]);
+    expect(results).toEqual(["a", "b", "c"]);
+    expect(order.indexOf("b start")).toBeGreaterThan(order.indexOf("a end"));
+    expect(order.indexOf("c start")).toBeLessThan(order.indexOf("a end"));
+    const failing = reads.exclusive("t1", () => Promise.reject(new Error("x")));
+    await expect(failing).rejects.toThrow("x");
+    await expect(reads.exclusive("t1", async () => "after")).resolves.toBe("after");
   });
 
   it("grows from a remembered size after new rows, and searches down after a shrink", async () => {
     const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
-    const hint = { lines: 250, head: "stale" };
+    const hint = { lines: 250, head: "stale", fails: 251, exact: true, cap: 1000 };
     const grown = herdr(["one", "two"], transcript(older, ["one", "two"]));
     const got = await readRecentRows(grown.request, { ...read, lines: 1000, hint });
     // 302 rows: 250 works, 250 + 64 passes the top, then the gap is halved.
@@ -158,5 +249,27 @@ describe("readRecentRows", () => {
     expect(shrunk.lines[0]).toBe(250);
     expect(shrunk.lines.slice(1).every((lines) => lines < 250)).toBe(true);
     expect(less!.textRows).toBeGreaterThan(100 - 4);
+  });
+
+  it("trusts an exact size only up to the request it was found for, and pages ask for all rows", async () => {
+    const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
+    // Found with a 200-row request: exact for that request only.
+    const capped = {
+      lines: 200,
+      head: older.slice(102, 118).join("\n"),
+      fails: 201,
+      exact: true,
+      cap: 200,
+    };
+    const same = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    await readRecentRows(same.request, { ...read, lines: 200, hint: capped });
+    expect(same.lines).toEqual([200]);
+    const larger = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(larger.request, { ...read, lines: 1000, hint: capped });
+    expect(got!.textRows).toBeGreaterThan(200);
+    // A history page knows how many rows exist and asks for all of them at once.
+    const page = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    await readRecentRows(page.request, { ...read, lines: 150, expect: 302 });
+    expect(page.lines).toEqual([150]);
   });
 });

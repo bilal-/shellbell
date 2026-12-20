@@ -1,8 +1,12 @@
 import xterm from "@xterm/headless";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HerdrError } from "../src/backends/herdr/client.js";
-import { TEXT_READ_RETRIES, type TranscriptHint } from "../src/backends/herdr/history.js";
-import { HerdrVtSource } from "../src/backends/herdr/vt-source.js";
+import {
+  FIRST_TEXT_LINES,
+  TEXT_READ_RETRIES,
+  TranscriptReads,
+} from "../src/backends/herdr/history.js";
+import { HerdrVtSource, SEED_READ_BUDGET_MS } from "../src/backends/herdr/vt-source.js";
 import type { AgentState, VtSeed, VtSourceEnd } from "../src/backends/types.js";
 import { createLogger } from "../src/log.js";
 
@@ -29,6 +33,12 @@ class FakePane {
   ansiRecentScreenOnly = false;
   /** Herdr 0.9.5: a text recent read asking for more rows than exist returns only the screen. */
   textRecentScreenOnlyPastEnd = false;
+  /** Overlapping text reads get only the screen back, as in Herdr 0.9.5. */
+  textContention = false;
+  private textInFlight = 0;
+  /** A fake clock, advanced by `textReadMs` for each text read. */
+  clock = 0;
+  textReadMs = 0;
   /** Rows of each text recent read asked for, in order. */
   textLines: number[] = [];
   /** Rewrites a text read's rows, to break its alignment with the screen. */
@@ -83,12 +93,22 @@ class FakePane {
     const all = [...above, ...visible];
     const lines = params.lines as number;
     const text = source === "recent" && params.format === "text";
-    if (text) this.textLines.push(lines);
+    let contended = false;
+    if (text) {
+      this.textLines.push(lines);
+      // Herdr 0.9.5 renders one transcript read at a time; one that overlaps gets the screen.
+      contended = this.textContention && this.textInFlight > 0;
+      this.textInFlight++;
+      this.clock += this.textReadMs;
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      this.textInFlight--;
+    }
     let rows =
       source === "visible" ||
       source === "detection" ||
       (source === "recent" && params.format === "ansi" && this.ansiRecentScreenOnly) ||
-      (text && this.textRecentScreenOnlyPastEnd && lines > all.length)
+      (text && this.textRecentScreenOnlyPastEnd && lines > all.length) ||
+      contended
         ? visible
         : all.slice(-lines);
     const truncated = source === "recent" && rows.length < all.length && rows.length === lines;
@@ -107,8 +127,9 @@ class FakePane {
     } as T;
   }
 
-  source(transcripts?: Map<string, TranscriptHint>) {
+  source(transcripts?: TranscriptReads) {
     return new HerdrVtSource({
+      now: () => this.clock,
       ...(transcripts ? { transcripts } : {}),
       request: (method, params) => this.request(method, params),
       pane: () =>
@@ -468,7 +489,7 @@ describe("HerdrVtSource", () => {
     expect(missed).toBeGreaterThanOrEqual(0);
     expect(missed).toBeLessThan(4);
     expect(lines).toEqual([...pane.transcript.slice(missed), "T1 done", ">"]);
-    expect(pane.textLines[0]).toBe(1000);
+    expect(pane.textLines[0]).toBe(FIRST_TEXT_LINES);
     expect(pane.textLines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
   });
 
@@ -480,19 +501,31 @@ describe("HerdrVtSource", () => {
     pane.textRecentScreenOnlyPastEnd = true;
     pane.transcript = Array.from({ length: 310 }, (_, i) => `T1-LINE ${i + 1}`);
     pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
-    const transcripts = new Map<string, TranscriptHint>();
+    const transcripts = new TranscriptReads();
     source = pane.source(transcripts);
     const first = new Phone(source);
     await source.start(2000);
     const seeded = await first.lines();
     expect(pane.textLines.length).toBeGreaterThan(2);
+    // The seed's search stopped a few rows short; the open stream finishes it in the background.
+    await until(() => transcripts.get("t1")?.exact === true);
     source.close();
-    // A second open of the same idle pane: one text read at the remembered size.
+    const full = [...pane.transcript, "T1 done", ">"];
+    expect(seeded).toEqual(full.slice(-seeded.length));
+    // The next open reads the whole transcript at once.
     pane.textLines = [];
     source = pane.source(transcripts);
     const second = new Phone(source);
     await source.start(2000);
-    expect(await second.lines()).toEqual(seeded);
+    expect(await second.lines()).toEqual(full);
+    expect(pane.textLines).toEqual([transcripts.get("t1")!.lines]);
+    source.close();
+    // Then a third open of the unchanged pane is one text read.
+    pane.textLines = [];
+    source = pane.source(transcripts);
+    const again = new Phone(source);
+    await source.start(2000);
+    expect(await again.lines()).toEqual(full);
     expect(pane.textLines).toEqual([transcripts.get("t1")!.lines]);
     // A new turn adds rows: the search grows from the remembered size and finds every row.
     source.close();
@@ -503,8 +536,75 @@ describe("HerdrVtSource", () => {
     await source.start(2000);
     const lines = await third.lines();
     expect(lines.slice(-102)).toEqual([...pane.transcript.slice(-100), "T1 done", ">"]);
-    expect(lines.length).toBeGreaterThanOrEqual(seeded.length + 100);
+    expect(lines.length).toBeGreaterThanOrEqual(full.length + 90);
     expect(pane.textLines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
+  });
+
+  it("keeps a slow idle seed inside the phone's first-screen deadline and finishes later", async () => {
+    // Live (Herdr 0.9.5, ~350-row transcript) each text read took 0.5-0.9 s, so a full size
+    // search took 8 s and the phone gave up on the stream after 5 s without a first screen.
+    const pane = new FakePane(20, 48);
+    pane.agent = true;
+    pane.agentStatus = "done";
+    pane.ansiRecentScreenOnly = true;
+    pane.textRecentScreenOnlyPastEnd = true;
+    pane.textReadMs = 900;
+    pane.transcript = Array.from({ length: 300 }, (_, i) => `T1-LINE ${i + 1}`);
+    pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+    const transcripts = new TranscriptReads();
+    source = pane.source(transcripts);
+    const first = new Phone(source);
+    await source.start(2000);
+    expect(pane.clock).toBeLessThanOrEqual(SEED_READ_BUDGET_MS + 900);
+    const partial = await first.lines();
+    expect(partial.length).toBeGreaterThan(200);
+    // The open stream finishes the search in the background, then the next open (or a
+    // refresh) reads the whole transcript once, well inside the deadline.
+    await until(() => transcripts.get("t1")?.exact === true);
+    source.close();
+    pane.clock = 0;
+    pane.textLines = [];
+    source = pane.source(transcripts);
+    const second = new Phone(source);
+    await source.start(2000);
+    // Within a few rows of the top (the search stops once the bounds are that close).
+    const full = [...pane.transcript, "T1 done", ">"];
+    const lines = await second.lines();
+    expect(lines).toEqual(full.slice(-lines.length));
+    expect(lines.length).toBeGreaterThanOrEqual(full.length - 4);
+    expect(pane.clock).toBe(900);
+  });
+
+  it("queues overlapping transcript reads so a reconnect does not remember a short size", async () => {
+    // Live: the phone reconnected while the stalled stream's search still ran; Herdr answered
+    // the overlapping reads with the screen, the search settled on a few rows above it, and
+    // every later open and refresh kept that size (the phone showed T1-LINE 113 onward).
+    const pane = new FakePane(20, 48);
+    pane.agent = true;
+    pane.agentStatus = "done";
+    pane.ansiRecentScreenOnly = true;
+    pane.textRecentScreenOnlyPastEnd = true;
+    pane.textContention = true;
+    pane.transcript = Array.from({ length: 300 }, (_, i) => `T1-LINE ${i + 1}`);
+    pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+    const transcripts = new TranscriptReads();
+    const a = pane.source(transcripts);
+    const b = pane.source(transcripts);
+    const phoneA = new Phone(a);
+    const phoneB = new Phone(b);
+    try {
+      await Promise.all([a.start(2000), b.start(2000)]);
+      const full = [...pane.transcript, "T1 done", ">"];
+      for (const phone of [phoneA, phoneB]) {
+        const lines = await phone.lines();
+        expect(lines).toEqual(full.slice(-lines.length));
+        expect(lines.length).toBeGreaterThan(full.length - 4);
+      }
+      expect(transcripts.get("t1")!.lines).toBeGreaterThan(full.length - 4);
+    } finally {
+      a.close();
+      b.close();
+    }
   });
 
   it("never seeds text rows that do not end in the screen's rows", async () => {
