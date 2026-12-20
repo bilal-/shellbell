@@ -85,12 +85,94 @@ const READERS: Readonly<Record<string, (line: string) => AgentStatus | null>> = 
   codex: readCodex,
 };
 
+/**
+ * Antigravity: `⣻  Delegating...` with a braille spinner, the line just above its input box (a
+ * `└` line of detail may sit between). It has no timer; the bar uses the session's.
+ */
+const AGY = /^[\u2801-\u28ff]\s+(\S[^\n]{0,46}?)(?:\.\.\.|…)$/u;
+const RULE = /^─{12,}$/;
+/** Rows from the bottom its line can sit: the box, the tray of running agents, its footer. */
+const AGY_ROWS = 30;
+
+function readAgy(rows: readonly string[]): AgentStatus | null {
+  for (let i = rows.length - 1, seen = 0; i >= 0 && seen < AGY_ROWS; i--, seen++) {
+    const match = AGY.exec(rows[i]!.trim());
+    if (!match) continue;
+    // Only the line right above the box: the next rule within two rows, else it's prose.
+    const below = rows.slice(i + 1, i + 4).map((row) => row.trim());
+    const rule = below.findIndex((row) => RULE.test(row));
+    if (rule < 0 || below.slice(0, rule).some((row) => row && !row.startsWith("└"))) continue;
+    return { label: `${match[1]!.trimEnd()}…`, seconds: null, detail: null };
+  }
+  return null;
+}
+
+/** What the agent's own footer says about the session: model, context used and branch. */
+export interface AgentFooter {
+  readonly model: string;
+  /** Such as `74% (375k/1M)`. */
+  readonly context: string | null;
+  readonly branch: string | null;
+}
+
+const FOOTER_ROWS = 3;
+const CONTEXT = /(?:^|\s)(\d{1,3})%\s+(\d{1,4}(?:\.\d)?[kM]?\/\d{1,4}(?:\.\d)?[kM]?)$/;
+const BRANCH = /⎇\s+([^\s│]{1,60})/;
+
+/**
+ * Antigravity's footer, its last line: `◐ Model · mode │ ━━── 74% 375k/1M │ dir ⎇ main *3 │ …`.
+ * Only the model, the context and the branch are kept; the account and the rest are left out.
+ */
+function readAgyFooter(rows: readonly string[]): AgentFooter | null {
+  for (let i = rows.length - 1, seen = 0; i >= 0 && seen < FOOTER_ROWS; i--) {
+    const line = rows[i]!.trim();
+    if (!line) continue;
+    seen++;
+    const parts = line.split("│").map((part) => part.trim());
+    if (parts.length < 3) continue;
+    const model = /^[◐◑◒◓○●◌]\s+(\S.{0,47})$/u.exec(parts[0]!)?.[1]?.trim();
+    const context = parts.map((part) => CONTEXT.exec(part)).find(Boolean);
+    // The context gauge is what makes it the footer and not a table row.
+    if (!model || !context) continue;
+    const branch = parts.map((part) => BRANCH.exec(part)?.[1]).find(Boolean) ?? null;
+    return { model, context: `${context[1]}% (${context[2]})`, branch };
+  }
+  return null;
+}
+
+const FOOTERS: Readonly<Record<string, (rows: readonly string[]) => AgentFooter | null>> = {
+  agy: readAgyFooter,
+};
+
+/** The agent's footer at the bottom of the screen, or `null` when none reads as one. */
+export function readAgentFooter(
+  kind: string | undefined,
+  rows: readonly string[],
+): AgentFooter | null {
+  const key = kind?.trim().toLowerCase() ?? "";
+  const read = Object.hasOwn(FOOTERS, key) ? FOOTERS[key] : undefined;
+  return read ? read(rows) : null;
+}
+
+/** A footer as one short line: `Gemini 3 Pro · 74% context (375k/1M) · ⎇ main`. */
+export function footerLine(footer: AgentFooter | null): string | null {
+  if (!footer) return null;
+  return [
+    footer.model,
+    footer.context && `${footer.context.replace(" (", " context (")}`,
+    footer.branch && `⎇ ${footer.branch}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /** The agent's status line near the bottom of the screen, or `null` when none reads as one. */
 export function readAgentStatus(
   kind: string | undefined,
   rows: readonly string[],
 ): AgentStatus | null {
   const key = kind?.trim().toLowerCase() ?? "";
+  if (key === "agy") return readAgy(rows);
   const read = Object.hasOwn(READERS, key) ? READERS[key] : undefined;
   if (!read) return null;
   const problemLine = Object.hasOwn(PROBLEMS, key) ? PROBLEMS[key] : undefined;
