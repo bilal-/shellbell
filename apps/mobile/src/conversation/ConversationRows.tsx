@@ -632,50 +632,6 @@ function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
   );
 }
 
-const CHECK_MARKS = {
-  done: { mark: "☒", label: "Done" },
-  active: { mark: "◼", label: "In progress" },
-  pending: { mark: "☐", label: "To do" },
-} as const;
-/** A checklist's items with the agent's own marks: ☒ done, ◼ in progress, ☐ to do. */
-function ChecklistItems({ items }: { items: NonNullable<ConversationWireEntry["items"]> }) {
-  const { text, muted } = useType();
-  const colors = useContext(ChatColorsContext);
-  return items.map((item, index) => {
-    const { mark, label } = CHECK_MARKS[item.state];
-    return (
-      <View
-        // biome-ignore lint/suspicious/noArrayIndexKey: items are positional
-        key={`${index}`}
-        accessible
-        accessibilityLabel={`${label}: ${item.text}`}
-        style={{ flexDirection: "row" }}
-      >
-        <Line
-          marker={mark}
-          color={
-            item.state === "done"
-              ? green
-              : item.state === "active"
-                ? colors.agent
-                : tokens.textMuted
-          }
-        >
-          <Text
-            style={{
-              ...(item.state === "pending" ? text : muted),
-              ...(item.state === "active" && { color: tokens.text, fontFamily: FONT.bold }),
-              ...(item.state === "done" && { textDecorationLine: "line-through" as const }),
-            }}
-          >
-            {item.text}
-          </Text>
-        </Line>
-      </View>
-    );
-  });
-}
-
 function Step({
   step,
   running,
@@ -690,8 +646,7 @@ function Step({
   const [open, setOpen] = useState(false);
   const details = step.call?.detail;
   const output = step.result?.detail;
-  const items = step.call?.items;
-  const more = !!(details || output || items?.length);
+  const more = !!(details || output);
   const kind = stepKind(step.call);
   const outcome = step.call ? stepOutcome(step.result) : null;
   const detailsDiff = !!details && isDiff(details, kind);
@@ -734,7 +689,6 @@ function Step({
       {open ? (
         <Expand>
           <View style={{ paddingLeft: gutter }}>
-            {items?.length ? <ChecklistItems items={items} /> : null}
             {details && !(detailsDiff && outputDiff) ? (
               detailsDiff ? (
                 <Diff text={details} shortened={!!step.call?.truncated} />
@@ -983,27 +937,27 @@ function Question({ entry }: { entry: Readonly<ConversationWireEntry> }) {
 }
 
 /**
- * A notice between messages. An error reads as one, in red with a marker, never as a reply; a
- * notice with more to say, such as a slash command's whole output, opens in place.
+ * A notice between messages. An error reads as one, in amber with a marker, never as a reply;
+ * a notice with more to say, such as a slash command's whole output, opens in place.
  */
 function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { note, lineHeight } = useType();
   const [open, setOpen] = useState(false);
-  const label = entry.error ? `Error: ${entry.text}` : entry.text;
+  const label = entry.failed ? `Error: ${entry.text}` : entry.text;
   const line = (
-    <Text style={entry.error ? { ...note, color: red } : note}>
-      {entry.error ? "⚠ " : null}
-      {entry.text}
+    <Text
+      testID={entry.failed ? "error-notice" : undefined}
+      selectable={entry.failed}
+      style={entry.failed ? { ...note, color: amber } : note}
+    >
+      {entry.failed ? `■ ${entry.text}` : entry.text}
       {entry.detail ? (
         <Text style={{ color: tokens.textFaint }}> {open ? "[−]" : "[+]"}</Text>
       ) : null}
     </Text>
   );
   return (
-    <View
-      testID={entry.error ? "notice-error" : undefined}
-      style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2 }}
-    >
+    <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2 }}>
       {entry.detail ? (
         <Pressable
           accessibilityRole="button"
@@ -1058,49 +1012,68 @@ function Plan({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   );
 }
 
-/** The newest checklist: its items and how many are done, open until every item is. */
+/** Each plan step's mark, as the terminal draws it: done, under way, or still to do. */
+const CHECK_MARKS: Readonly<Record<string, string>> = { "✔": green, "◐": amber, "□": "" };
+const CHECK_WORDS: Readonly<Record<string, string>> = {
+  "✔": "Done",
+  "◐": "In progress",
+  "□": "To do",
+};
+
+/** The agent's plan: its note, then each step with its mark. Only the newest plan shows. */
 function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
-  const { text, lineHeight } = useType();
-  const items = entry.items ?? [];
-  const done = items.filter((item) => item.state === "done").length;
-  const [open, setOpen] = useState(done < items.length);
-  const title = `Tasks · ${done} of ${items.length} done`;
+  const { text, note, lineHeight, gutter } = useType();
+  const colors = useContext(ChatColorsContext);
+  const lines = (entry.detail ?? "").split("\n").filter((line) => line.trim());
   return (
-    <Resizes
-      testID="checklist"
+    <View
+      testID="plan-checklist"
       style={{
         marginHorizontal: 12,
         marginVertical: lineHeight / 4,
         paddingHorizontal: 8,
+        paddingVertical: lineHeight / 2,
         borderRadius: tokens.radius.sm,
         borderWidth: 1,
         borderColor: tokens.border,
         backgroundColor: tokens.surface,
       }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={title}
-        onPress={() => setOpen((value) => !value)}
-        style={{
-          minHeight: WORK_TARGET,
-          paddingVertical: lineHeight / 2,
-          justifyContent: "center",
-        }}
-      >
-        <Text style={text}>
-          {title}
-          <Text style={{ color: tokens.textFaint }}> {open ? "[−]" : "[+]"}</Text>
-        </Text>
-      </Pressable>
-      {open ? (
-        <View style={{ paddingBottom: lineHeight / 2 }}>
-          <ChecklistItems items={items} />
-          <Shortened entry={entry} />
-        </View>
-      ) : null}
-    </Resizes>
+      <Text style={{ ...note, color: colors.agent, fontWeight: "700" }}>{entry.text}</Text>
+      {lines.map((line, index) => {
+        const mark = Object.hasOwn(CHECK_MARKS, line[0]!) ? line[0]! : null;
+        const done = mark === "✔";
+        const words = mark ? line.slice(1).trim() : line;
+        return (
+          <View
+            // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
+            key={`${index}`}
+            accessible
+            accessibilityLabel={mark ? `${CHECK_WORDS[mark]}: ${words}` : words}
+            style={{ flexDirection: "row" }}
+          >
+            {mark ? (
+              <Text
+                style={{ ...text, width: gutter, color: CHECK_MARKS[mark] || tokens.textFaint }}
+              >
+                {mark}
+              </Text>
+            ) : null}
+            <Text
+              selectable
+              style={{
+                ...(mark ? text : note),
+                flex: 1,
+                ...(done && { color: tokens.textMuted, textDecorationLine: "line-through" }),
+              }}
+            >
+              {words}
+            </Text>
+          </View>
+        );
+      })}
+      <Shortened entry={entry} />
+    </View>
   );
 }
 

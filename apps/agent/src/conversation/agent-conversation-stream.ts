@@ -39,14 +39,14 @@ const WORK_KINDS = new Set<ConversationWireEntry["kind"]>([
 const FIRST_PAGE_STEP_BYTES = Math.floor(CONVERSATION_LIMITS.batchBytes / 8);
 const FIRST_PAGE_STEP_TEXT = 512;
 
-/** A large step as it goes on the first page: its text cut short, without detail or checklist. */
+/** A large step as it goes on the first page: its text cut short, without its detail. */
 function shortStep(row: Projected): Projected {
   if (!WORK_KINDS.has(row.entry.kind)) return row;
   const encoded = encodeCbor(row.entry);
   const size = encoded.byteLength;
   encoded.fill(0);
   if (size <= FIRST_PAGE_STEP_BYTES) return row;
-  const { detail: _detail, items: _items, ...rest } = row.entry;
+  const { detail: _detail, ...rest } = row.entry;
   const entry = Object.freeze({
     ...rest,
     text: transcriptText(row.entry.text, FIRST_PAGE_STEP_TEXT).text,

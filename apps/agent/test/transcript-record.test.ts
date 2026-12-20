@@ -695,7 +695,6 @@ describe("Codex record decoding", () => {
       collapsed: true,
     });
     const records = [
-      codex({ type: "agent_message", author: "PRIVATE", content: "PRIVATE" }),
       decode("codex", {
         type: "event_msg",
         payload: { type: "sub_agent_activity", agent_id: "PRIVATE" },
@@ -1176,13 +1175,10 @@ describe("Claude Code terminal parity", () => {
     expect(todo).toEqual({
       id: "0:0",
       kind: "tool-call",
-      text: "TodoWrite · 1 of 3 done",
+      text: "Todos · 1 of 3 done",
+      detail: "✔ Write tests\n◐ Building it\n□ Ship",
       collapsed: true,
-      items: [
-        { text: "Write tests", state: "done" },
-        { text: "Building it", state: "active" },
-        { text: "Ship", state: "pending" },
-      ],
+      style: "checklist",
     });
     expect(use("TodoWrite", { todos: [{ status: "unknown" }] })).toMatchObject({
       text: "TodoWrite",
@@ -1214,7 +1210,7 @@ describe("Claude Code terminal parity", () => {
       error: "server_error",
     });
     expect(api.entries).toEqual([
-      { id: "0:0", kind: "status", text: "API Error: 529 Overloaded", error: true },
+      { id: "0:0", kind: "status", text: "API Error: 529 Overloaded", failed: true },
     ]);
     expect(api.node?.mainMessage).toBe(true);
     const system = (extra: Record<string, unknown>) =>
@@ -1225,14 +1221,14 @@ describe("Claude Code terminal parity", () => {
         kind: "status",
         text: "Stop hook error",
         detail: "lint failed: 2 errors",
-        error: true,
+        failed: true,
       }),
     ]);
     expect(
       system({ hookErrors: [], preventedContinuation: true, stopReason: "Tests must pass" })
         .entries,
     ).toEqual([
-      expect.objectContaining({ text: "Stop hook stopped Claude: Tests must pass", error: true }),
+      expect.objectContaining({ text: "Stop hook stopped Claude: Tests must pass", failed: true }),
     ]);
     const attachment = (fields: Record<string, unknown>) =>
       decode("claude", { ...main, type: "attachment", attachment: fields });
@@ -1247,14 +1243,17 @@ describe("Claude Code terminal parity", () => {
         kind: "status",
         text: "PostToolUse:Edit hook error",
         detail: "formatter crashed",
-        error: true,
+        failed: true,
       }),
     ]);
     expect(attachment({ type: "hook_success", hookName: "Stop", stdout: "ok" }).entries).toEqual(
       [],
     );
     // A failed tool's result stays a failed step, and says so on the wire.
-    expect(result("x", "boom", true).entries[0]).toMatchObject({ text: "Tool error", error: true });
+    expect(result("x", "boom", true).entries[0]).toMatchObject({
+      text: "Tool error",
+      failed: true,
+    });
   });
 
   it("keeps a slash or shell command's whole output one tap away", () => {
@@ -1275,7 +1274,7 @@ describe("Claude Code terminal parity", () => {
       expect.objectContaining({ text: "one", detail: "one\ntwo\nwarn" }),
     ]);
     expect(shown("<bash-stdout></bash-stdout><bash-stderr>fatal: no repo</bash-stderr>")).toEqual([
-      expect.objectContaining({ text: "fatal: no repo", error: true }),
+      expect.objectContaining({ text: "fatal: no repo", failed: true }),
     ]);
     expect(shown("<local-command-stdout>Set model to opus</local-command-stdout>")[0]).toEqual({
       id: "0:0",
@@ -1350,9 +1349,10 @@ describe("Claude Code terminal parity", () => {
     expect(use("TodoWrite", { todos: [] })).toEqual({
       id: "0:0",
       kind: "tool-call",
-      text: "TodoWrite · cleared",
+      text: "Todos · cleared",
+      detail: "",
       collapsed: true,
-      items: [],
+      style: "checklist",
     });
     // Newer Claude Code keeps the plan in a file; the approval carries it.
     expect(result({ plan: "# From file" }, "Approved").entries[0]).toMatchObject({
@@ -1398,5 +1398,331 @@ describe("Claude Code terminal parity", () => {
       text: "SendMessage · to: worker, message: hi",
       detail: "to: worker\nmessage: hi\nlist: [2 items]",
     });
+  });
+});
+
+describe("Codex 0.17x script steps", () => {
+  const item = (value: Record<string, unknown>) =>
+    decode("codex", { type: "event_msg", payload: { type: "item_completed", item: value } });
+  const command = (cmd: string, extra: Record<string, unknown> = {}) =>
+    item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", cmd],
+      parsed_cmd: [{ type: "unknown", cmd }],
+      status: "completed",
+      exit_code: 0,
+      aggregated_output: "ok\n",
+      ...extra,
+    });
+
+  it("titles a running script from the first tool it calls, not its JavaScript", () => {
+    const script = (input: string) =>
+      codex({ type: "custom_tool_call", name: "exec", call_id: "call_1", input });
+    const shell = script("text(await tools.exec_command({cmd:`pnpm test --run`}))\n");
+    expect(shell.entries[0]).toMatchObject({ kind: "tool-call", text: "Shell · pnpm test --run" });
+    expect(shell.script).toEqual({ call: "call_1", output: false });
+    expect(script('await tools.exec_command({"cmd": "ls -la"})').entries[0]?.text).toBe(
+      "Shell · ls -la",
+    );
+    expect(
+      script("await tools.apply_patch(`*** Begin Patch\n*** Update File: src/a.ts\n@@`)").entries[0]
+        ?.text,
+    ).toBe("Edit · src/a.ts");
+    expect(script("await tools.mcp__github__search_issues({q:1})").entries[0]?.text).toBe(
+      "github.search_issues",
+    );
+    expect(script("const x = 1 + 1; text(x)").entries[0]?.text).toBe(
+      "exec · const x = 1 + 1; text(x)",
+    );
+  });
+
+  it("marks a script's output, and a failed script as an error", () => {
+    const output = (text: string) =>
+      codex({
+        type: "custom_tool_call_output",
+        call_id: "call_1",
+        output: [{ type: "input_text", text }],
+      });
+    const done = output("Script completed\nWall time 0.1 seconds\nOutput:\n");
+    expect(done.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool result" });
+    expect(done.script).toEqual({ call: "call_1", output: true });
+    const failed = output("Script failed\nTypeError: x is not a function");
+    expect(failed.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool error" });
+    expect(failed.script).toEqual({ call: "call_1", output: true, failed: true });
+    // A plain tool's output is not a script's, and a script that yielded goes on.
+    expect(output("hello").script).toBeUndefined();
+    expect(output("Script running with cell ID 3").script).toBeUndefined();
+  });
+
+  it("shows a command it ran with its output, and marks a failed one", () => {
+    const ran = command("pnpm test");
+    expect(ran.step).toBe(true);
+    expect(ran.entries).toEqual([
+      expect.objectContaining({ kind: "group", text: "Shell · pnpm test", detail: "ok" }),
+    ]);
+    expect(ran.entries[0]?.failed).toBeUndefined();
+    const failed = command("pnpm lint", { exit_code: 2, aggregated_output: "1 error\n" });
+    expect(failed.entries[0]).toMatchObject({ text: "Shell · pnpm lint", failed: true });
+    expect(failed.entries[0]?.detail).toBe("1 error\n\nExit code 2");
+    expect(command("x", { status: "failed", exit_code: null }).entries[0]?.failed).toBe(true);
+    // A long command is in full above its output.
+    const long = command("echo one\necho two");
+    expect(long.entries[0]).toMatchObject({ text: "Shell · echo one…" });
+    expect(long.entries[0]?.detail).toBe("$ echo one\necho two\n\nok");
+  });
+
+  it("names reads, searches and listings as the terminal's Explored lines do", () => {
+    const parsed = (list: Record<string, unknown>[]) =>
+      item({
+        type: "CommandExecution",
+        command: ["/bin/zsh", "-lc", "cat"],
+        parsed_cmd: list,
+        status: "completed",
+        exit_code: 0,
+        aggregated_output: "",
+      }).entries[0]?.text;
+    expect(
+      parsed([
+        { type: "read", cmd: "cat a", name: "a.ts", path: "src/a.ts" },
+        { type: "read", cmd: "cat b", name: "b.ts", path: "src/b.ts" },
+      ]),
+    ).toBe("Read · a.ts, b.ts");
+    expect(parsed([{ type: "search", cmd: "rg", query: "foo", path: "src" }])).toBe(
+      "Search · foo in src",
+    );
+    expect(parsed([{ type: "list_files", cmd: "ls", path: "src" }])).toBe("List · src");
+    // Anything not read-only reads as the command itself.
+    expect(
+      parsed([
+        { type: "read", cmd: "cat a", name: "a.ts", path: "a.ts" },
+        { type: "unknown", cmd: "rm b" },
+      ]),
+    ).toBe("Shell · cat");
+  });
+
+  it("shows each edited file with its diff and counts", () => {
+    const diff = "@@ -1,2 +1,2 @@\n-old\n+new\n same\n";
+    const record = item({
+      type: "FileChange",
+      status: "completed",
+      changes: {
+        "src/a.ts": { type: "update", unified_diff: diff, move_path: null },
+        "src/new.ts": { type: "add", content: "one\ntwo\n" },
+        "src/gone.ts": { type: "delete", content: "bye\n" },
+      },
+    });
+    expect(record.step).toBe(true);
+    expect(record.entries.map((entry) => [entry.kind, entry.text, entry.detail])).toEqual([
+      ["group", "Edit · src/a.ts (+1 −1)", diff],
+      ["group", "Add · src/new.ts (+2)", "+one\n+two"],
+      ["group", "Delete · src/gone.ts (−1)", "-bye"],
+    ]);
+    const failed = item({
+      type: "FileChange",
+      status: "failed",
+      stderr: "patch did not apply",
+      changes: { "a.ts": { type: "update", unified_diff: diff } },
+    });
+    expect(failed.entries[0]).toMatchObject({ failed: true });
+    expect(failed.entries[0]?.detail).toContain("patch did not apply");
+  });
+
+  it("shows MCP calls, web searches and viewed images", () => {
+    const mcp = item({
+      type: "McpToolCall",
+      server: "github",
+      tool: "search_issues",
+      arguments: { query: "crash" },
+      status: "completed",
+      result: { content: [{ type: "text", text: "3 issues" }], isError: false },
+    });
+    expect(mcp.entries[0]).toMatchObject({
+      kind: "group",
+      text: "github.search_issues · crash",
+      detail: "3 issues",
+    });
+    const mcpFailed = item({
+      type: "McpToolCall",
+      server: "github",
+      tool: "x",
+      status: "failed",
+      error: { message: "denied" },
+    });
+    expect(mcpFailed.entries[0]).toMatchObject({ failed: true, detail: "denied" });
+    const web = item({
+      type: "Extension",
+      kind: "web.search",
+      query: "codex release notes",
+      results: [{ title: "Changelog", domain: "example.com", url: "https://example.com" }],
+    });
+    expect(web.entries[0]).toMatchObject({
+      text: "Web search · codex release notes",
+      detail: "Changelog — example.com",
+    });
+    expect(item({ type: "Extension", kind: "clock.sleep" }).entries).toEqual([]);
+    expect(item({ type: "ImageView", path: "/tmp/shot.png" }).entries[0]).toMatchObject({
+      kind: "group",
+      text: "View image · /tmp/shot.png",
+    });
+  });
+
+  it("shows what agents did without counting every message as a subagent", () => {
+    expect(
+      decode("codex", { type: "inter_agent_communication_metadata", payload: { trigger: 1 } })
+        .entries,
+    ).toEqual([]);
+    const finished = item({ type: "SubAgentActivity", kind: "completed", agent_path: "/root/a" });
+    expect(finished.entries[0]).toMatchObject({ kind: "group", text: "Agent finished · /root/a" });
+    for (const kind of ["started", "interacted"])
+      expect(item({ type: "SubAgentActivity", kind, agent_path: "/root/a" }).entries).toEqual([]);
+    expect(item({ type: "CollabAgentToolCall", tool: "wait" }).entries).toEqual([]);
+    const spawn = codex({
+      type: "function_call",
+      name: "spawn_agent",
+      arguments: JSON.stringify({ task_name: "review", message: "Review the diff" }),
+    });
+    expect(spawn.entries[0]).toMatchObject({
+      kind: "tool-call",
+      text: "Agent · review",
+      detail: "Review the diff",
+    });
+    const send = codex({
+      type: "function_call",
+      name: "send_message",
+      arguments: JSON.stringify({ target: "/root/review", message: "Also lint" }),
+    });
+    expect(send.entries[0]).toMatchObject({
+      text: "Message agent · /root/review",
+      detail: "Also lint",
+    });
+    const message = codex({
+      type: "agent_message",
+      author: "/root/review",
+      recipient: "/root",
+      content: [{ type: "input_text", text: "Looks good" }],
+    });
+    expect(message.entries[0]).toMatchObject({
+      kind: "group",
+      text: "Agent message · /root/review → /root",
+      detail: "Looks good",
+    });
+  });
+
+  it("shows a turn's error instead of how long it took", () => {
+    const end = decode("codex", {
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        duration_ms: 433,
+        error: {
+          message: "You've hit your usage limit. Try again at 10:32 AM.",
+          codex_error_info: "usage_limit_exceeded",
+        },
+      },
+    });
+    expect(end.entries).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "You've hit your usage limit. Try again at 10:32 AM.",
+        failed: true,
+      }),
+    ]);
+    // Other errors can hold request details; only the fact shows.
+    const unnamed = decode("codex", {
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        duration_ms: 433,
+        error: { message: "PRIVATE request body", codex_error_info: "other" },
+      },
+    });
+    expect(JSON.stringify(unnamed)).not.toContain("PRIVATE");
+    expect(unnamed.entries).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "The turn ended with an error",
+        failed: true,
+      }),
+    ]);
+  });
+
+  it("shows a plan as a checklist", () => {
+    const plan = codex({
+      type: "function_call",
+      name: "update_plan",
+      arguments: JSON.stringify({
+        explanation: "Two steps left",
+        plan: [
+          { step: "Read the code", status: "completed" },
+          { step: "Fix it", status: "in_progress" },
+          { step: "Test it", status: "pending" },
+        ],
+      }),
+    });
+    expect(plan.entries).toEqual([
+      expect.objectContaining({
+        kind: "tool-call",
+        text: "Updated Plan",
+        detail: "Two steps left\n\n✔ Read the code\n◐ Fix it\n□ Test it",
+        style: "checklist",
+      }),
+    ]);
+  });
+
+  it("marks a code review's start and finish", () => {
+    expect(
+      item({ type: "EnteredReviewMode", user_facing_hint: "current changes" }).entries[0],
+    ).toMatchObject({ kind: "status", text: "Code review started: current changes" });
+    expect(item({ type: "ExitedReviewMode", review_output: null }).entries[0]).toMatchObject({
+      kind: "status",
+      text: "Code review finished",
+    });
+  });
+
+  it("reads odd or oversized records without mistaking them", () => {
+    const hostile = { toString: 0, valueOf: 0 };
+    const odd = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "x"],
+      parsed_cmd: [{ type: hostile }, { type: "constructor" }],
+      status: "completed",
+    });
+    expect(odd.entries[0]?.text).toBe("Shell · x");
+    const many = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "cat a; rm b"],
+      parsed_cmd: [
+        ...Array.from({ length: 64 }, () => ({ type: "read", name: "a" })),
+        { type: "unknown", cmd: "rm b" },
+      ],
+      status: "completed",
+    });
+    expect(many.entries[0]?.text).toBe("Shell · cat a; rm b");
+    const plan = codex({
+      type: "function_call",
+      name: "update_plan",
+      arguments: JSON.stringify({ plan: [{ step: "a", status: "constructor" }] }),
+    });
+    expect(plan.entries[0]?.detail).toBe("□ a");
+    expect(
+      codex({ type: "custom_tool_call", name: "exec", input: "await tools.constructor(1)" })
+        .entries[0]?.text,
+    ).toBe("constructor");
+    // A long failed command keeps its output and exit code.
+    const long = command(`echo ${"x".repeat(9000)}`, { exit_code: 1, aggregated_output: "boom" });
+    expect(long.entries[0]?.detail).toMatch(/boom\n\nExit code 1$/);
+    const mcp = item({
+      type: "McpToolCall",
+      server: "s",
+      tool: "t",
+      status: "completed",
+      result: { content: [{ type: "text", text: "y".repeat(2000) }] },
+    });
+    expect(mcp.entries[0]).toMatchObject({ truncated: true });
+  });
+
+  it("ignores items that repeat records shown elsewhere", () => {
+    for (const type of ["UserMessage", "AgentMessage", "Reasoning", "ContextCompaction"])
+      expect(item({ type, content: [{ type: "text", text: "DUPLICATE" }] }).entries).toEqual([]);
   });
 });

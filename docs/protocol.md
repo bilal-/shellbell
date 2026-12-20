@@ -4508,35 +4508,15 @@ remains an explicit hardening task.
               "menu"
             ]
           },
-          "items": {
-            "maxItems": 50,
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "text": {
-                  "type": "string",
-                  "maxLength": 256
-                },
-                "state": {
-                  "type": "string",
-                  "enum": [
-                    "pending",
-                    "active",
-                    "done"
-                  ]
-                }
-              },
-              "required": [
-                "text",
-                "state"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "error": {
+          "failed": {
             "type": "boolean",
             "const": true
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "checklist"
+            ]
           }
         },
         "required": [

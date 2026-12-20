@@ -90,6 +90,37 @@ function listedMessages(record: TranscriptRecord): TranscriptRecord[] {
   // The first keeps the reset, so the list replaces what came before it.
   return first ? [Object.freeze({ ...first, resets: true }), ...rest] : [record];
 }
+/**
+ * Codex 0.17x scripts whose steps show in their place, as the terminal shows only those. A
+ * script that ran steps is hidden once it ends: its call and output both, so neither is left to
+ * pair with another call on the phone. A running script stays, so the phone shows what is
+ * running; hiding it only once it ends means the steps after it already follow it on the phone.
+ * A failed script stays with its error. When scripts overlap, a step can't be told apart as one
+ * script's, so overlapping scripts stay too. A page of older history, which never grows, hides a
+ * script followed by its steps even if it ends past the page.
+ */
+function finishedScripts(records: readonly Stored[], page: boolean): Set<TranscriptRecord> {
+  const hidden = new Set<TranscriptRecord>();
+  for (let i = 0; i < records.length; i++) {
+    const call = records[i]!.record;
+    if (!call.script || call.script.output) continue;
+    let ran = false;
+    let end: TranscriptRecord | null = null;
+    let alone = true;
+    for (let j = i + 1; j < records.length && alone; j++) {
+      const record = records[j]!.record;
+      if (record.step) ran = true;
+      else if (record.script?.call === call.script.call && record.script.output) {
+        end = record;
+        break;
+      } else if (record.script) alone = false;
+    }
+    if (!alone || !ran || end?.script?.failed || (!end && !page)) continue;
+    hidden.add(call);
+    if (end) hidden.add(end);
+  }
+  return hidden;
+}
 type NodeRecord = TranscriptRecord & { node: NonNullable<TranscriptRecord["node"]> };
 type Part = { record: NodeRecord; entry: ConversationEntry; call: string };
 
@@ -655,11 +686,12 @@ export class TranscriptDocument {
           [],
           history,
         );
+      const replaced = finishedScripts(this.records, !!anchor);
       return this.finish(
         "ready",
         this.records.flatMap(({ record }) =>
           // The cut-off line a window starts inside is a gap only until older pages load.
-          this.windowGap(record, history) ? [] : record.entries,
+          this.windowGap(record, history) || replaced.has(record) ? [] : record.entries,
         ),
         history,
         this.agent === "gemini" ? { kind: "rows" } : { kind: "codex" },

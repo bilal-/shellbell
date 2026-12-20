@@ -281,15 +281,6 @@ describe("owned Conversation source", () => {
       { id: "private-user", kind: "user" as const, text: "Plan it" },
       { id: "private-plan", kind: "plan" as const, text: `# Plan\n${"step ".repeat(2800)}` },
       {
-        id: "private-list",
-        kind: "tool-call" as const,
-        text: "TodoWrite · 0 of 30 done",
-        items: Array.from({ length: 30 }, (_, n) => ({
-          text: `${n} ${"task ".repeat(40)}`,
-          state: "pending" as const,
-        })),
-      },
-      {
         id: "private-note",
         kind: "status" as const,
         text: "Context usage",
@@ -301,11 +292,10 @@ describe("owned Conversation source", () => {
     await f.step();
     await f.step();
     const reset = f.batches()[0]!;
-    expect(reset.entries.map((e) => e.kind)).toEqual(["user", "plan", "tool-call", "status"]);
+    expect(reset.entries.map((e) => e.kind)).toEqual(["user", "plan", "status"]);
     expect(reset.entries[1]).toMatchObject({ truncated: true });
     expect(reset.entries[1]!.text.length).toBeLessThanOrEqual(512);
-    expect(reset.entries[2]!.items).toBeUndefined();
-    expect(reset.entries[3]!.detail).toBeUndefined();
+    expect(reset.entries[2]!.detail).toBeUndefined();
     const shown = new Map(reset.entries.map((e) => [e.id, e]));
     f.acknowledge();
     for (let i = 0; i < 10; i++) {
@@ -319,8 +309,7 @@ describe("owned Conversation source", () => {
     }
     const rows = reset.entries.map((e) => shown.get(e.id)!);
     expect(rows.map((e) => e.text)).toEqual(entries.map((e) => e.text));
-    expect(rows[2]!.items).toEqual(entries[2]!.items);
-    expect(rows[3]!.detail).toBe(entries[3]!.detail);
+    expect(rows[2]!.detail).toBe(entries[2]!.detail);
     f.source.close();
   });
 
@@ -940,6 +929,48 @@ describe("owned Conversation source", () => {
     expect(f.frames.some((m) => m.type === "conversation.clear")).toBe(false);
     expect(f.batches().at(-1)).toMatchObject({ operation: "patch" });
     f.source.close();
+  });
+
+  it("drops a finished Codex script from the phone while its steps and newer rows stay", async () => {
+    const f = fixture(1);
+    const entry = (name: string, kind: "tool-call" | "group" | "assistant") => ({
+      id: `private-${name}`,
+      kind,
+      text: name,
+    });
+    const codex = (revision: number, ...entries: ReturnType<typeof entry>[]) => ({
+      ...snapshot(0, revision),
+      entries: [row(0), ...entries],
+      branch: { kind: "codex" as const },
+    });
+    f.state.snapshot = codex(1, entry("script", "tool-call"), entry("ran", "group"));
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    // The script ended, and a reply came in the same read.
+    f.state.snapshot = codex(2, entry("ran", "group"), entry("reply", "assistant"));
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const texts = new Map<string, string>();
+    let shown: string[] = [];
+    for (const batch of f.batches()) {
+      for (const item of batch.entries) texts.set(item.id, item.text);
+      const ids = batch.entries.map((item) => item.id);
+      shown =
+        batch.operation === "reset"
+          ? ids
+          : [
+              ...shown.slice(0, batch.anchor === null ? 0 : shown.indexOf(batch.anchor!) + 1),
+              ...ids,
+              ...(batch.after ? shown.slice(shown.indexOf(batch.after)) : []),
+            ];
+    }
+    expect(f.frames.some((m) => m.type === "conversation.clear")).toBe(false);
+    expect(shown.map((item) => texts.get(item))).toEqual(["Reply 0", "ran", "reply"]);
   });
 
   it("describes a reordered loaded range as changed rather than skipped", async () => {

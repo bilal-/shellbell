@@ -793,37 +793,31 @@ describe("terminal parity rows", () => {
     await act(async () => root.unmount());
   });
 
-  it("shows the newest checklist with done, in-progress and pending marks", async () => {
-    const root = await shown(
-      [
-        {
-          id: id(1),
-          kind: "tool-call",
-          text: "TodoWrite · 1 of 3 done",
-          items: [
-            { text: "Write tests", state: "done" },
-            { text: "Building it", state: "active" },
-            { text: "Ship", state: "pending" },
-          ],
-        },
-        { id: id(2), kind: "tool-result", text: "Tool result" },
-      ],
-      1,
-    );
-    expect(root.container.queryAll((n) => n.props.testID === "checklist")).toHaveLength(1);
+  it("shows a Claude todo list as the shared checklist with marks a screen reader reads", async () => {
+    const root = await shown([
+      {
+        id: id(1),
+        kind: "tool-call",
+        text: "Todos · 1 of 3 done",
+        detail: "✔ Write tests\n◐ Building it\n□ Ship",
+        style: "checklist",
+      },
+      { id: id(2), kind: "tool-result", text: "Tool result" },
+    ]);
+    expect(root.container.queryAll((n) => n.props.testID === "plan-checklist")).toHaveLength(1);
     const labels = root.container
       .queryAll((n) => typeof n.props.accessibilityLabel === "string")
       .map((n) => n.props.accessibilityLabel);
     expect(labels).toEqual(
       expect.arrayContaining(["Done: Write tests", "In progress: Building it", "To do: Ship"]),
     );
-    expect(words(root)).toEqual(expect.arrayContaining(["☒", "◼", "☐", "Tasks · 1 of 3 done"]));
+    expect(words(root)).toEqual(expect.arrayContaining(["✔", "◐", "□", "Todos · 1 of 3 done"]));
     await act(async () => root.unmount());
   });
 
   it("styles errors as errors and opens a notice's whole output", async () => {
-    const root = await shown([{ id: id(1), kind: "status", text: "API Error: 529", error: true }]);
-    const error = root.container.queryAll((n) => n.props.testID === "notice-error");
+    const root = await shown([{ id: id(1), kind: "status", text: "API Error: 529", failed: true }]);
+    const error = root.container.queryAll((n) => n.props.testID === "error-notice");
     expect(error).toHaveLength(1);
     expect(
       root.container.queryAll((n) => n.props.accessibilityLabel === "Error: API Error: 529"),
@@ -873,8 +867,9 @@ it("keeps the running step live when the newest checklist sits below its work", 
             {
               id: id(1),
               kind: "tool-call",
-              text: "TodoWrite · 0 of 1 done",
-              items: [{ text: "Test", state: "active" }],
+              text: "Todos · 0 of 1 done",
+              detail: "◐ Test",
+              style: "checklist",
             },
             { id: id(2), kind: "tool-result", text: "Tool result" },
             { id: id(3), kind: "tool-call", text: "Bash · npm test" },
@@ -885,11 +880,56 @@ it("keeps the running step live when the newest checklist sits below its work", 
       }),
     ),
   );
-  expect(root.container.queryAll((n) => n.props.testID === "checklist")).toHaveLength(1);
+  expect(root.container.queryAll((n) => n.props.testID === "plan-checklist")).toHaveLength(1);
   // The work card above the checklist still reads as running its newest step.
   const shown = root.container
     .queryAll((n) => n.type === "Text")
     .map((n) => n.children.filter((c) => typeof c === "string").join(""));
   expect(shown).toContain(" · npm test…");
+  await act(async () => root.unmount());
+});
+
+it("shows the newest plan as a checklist, an error notice, and a failed step's diff", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { conversationRows } = await import("../src/conversation/conversation-rows");
+  const id = (n: number) => String(n).padStart(22, "0");
+  const rows = conversationRows([
+    { id: id(1), kind: "tool-call", text: "Updated Plan", detail: "□ Old", style: "checklist" },
+    { id: id(2), kind: "tool-result", text: "Tool result" },
+    {
+      id: id(3),
+      kind: "tool-call",
+      text: "Updated Plan",
+      detail: "Almost done\n\n✔ Read\n◐ Fix",
+      style: "checklist",
+    },
+    { id: id(4), kind: "tool-result", text: "Tool result" },
+    {
+      id: id(5),
+      kind: "group",
+      text: "Edit · a.ts (+1 −1)",
+      detail: "@@ -1 +1 @@\n-old\n+new",
+      failed: true,
+    },
+    { id: id(6), kind: "status", text: "You've hit your usage limit.", failed: true },
+  ]);
+  expect(rows.map((row) => row.kind)).toEqual(["work", "checklist", "notice"]);
+  const root = createRoot();
+  const texts = () =>
+    root.container
+      .queryAll((n) => n.type === "Text")
+      .map((n) => n.children.filter((c) => typeof c === "string").join(""));
+  await act(async () => root.render(createElement(Row, { row: rows[1]!, live: false })));
+  expect(root.container.queryAll((n) => n.props.testID === "plan-checklist")).toHaveLength(1);
+  expect(texts()).toEqual(["Updated Plan", "Almost done", "✔", "Read", "◐", "Fix"]);
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  const step = root.container.queryAll(
+    (n) => n.props.accessibilityLabel === "Edit · a.ts (+1 −1), failed",
+  )[0]!;
+  await act(async () => step.props.onPress());
+  expect(root.container.queryAll((n) => n.props.testID === "step-diff")).toHaveLength(1);
+  await act(async () => root.render(createElement(Row, { row: rows[2]!, live: false })));
+  expect(root.container.queryAll((n) => n.props.testID === "error-notice")).toHaveLength(1);
+  expect(texts()).toEqual(["■ You've hit your usage limit."]);
   await act(async () => root.unmount());
 });

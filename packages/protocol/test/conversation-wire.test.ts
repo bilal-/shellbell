@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHECKLIST_ITEM_BYTES,
-  CHECKLIST_ITEM_OVERHEAD,
-  CHECKLIST_ITEMS,
   CONVERSATION_LIMITS,
   ConversationBatchSchema,
   ConversationEntrySchema,
@@ -45,6 +42,14 @@ const prepend = {
 } as const;
 
 describe("conversation direct wire", () => {
+  it("marks a failed step or error and a checklist, and nothing else", () => {
+    const parse = (extra: Record<string, unknown>) =>
+      ConversationEntrySchema.safeParse({ ...entry, kind: "group", ...extra }).success;
+    expect(parse({ failed: true })).toBe(true);
+    expect(parse({ style: "checklist" })).toBe(true);
+    expect(parse({ failed: false })).toBe(false);
+    expect(parse({ style: "table" })).toBe(false);
+  });
   it("allows bounded live ranges and rejects range anchors outside a patch", () => {
     expect(
       ConversationBatchSchema.safeParse({ ...patch, anchor: null, after: id("A") }).success,
@@ -174,56 +179,17 @@ describe("conversation direct wire", () => {
     ).toBe(false);
   });
 
-  it("carries agent-neutral plans, checklists and error rows within bounds", () => {
-    const item = { text: "Write the tests", state: "active" } as const;
+  it("carries an agent's proposed plan as its own row", () => {
     expect(
       ConversationEntrySchema.safeParse({ ...entry, kind: "plan", text: "# Plan" }).success,
     ).toBe(true);
     expect(
-      ConversationEntrySchema.safeParse({ ...entry, kind: "tool-call", items: [item] }).success,
-    ).toBe(true);
-    expect(
-      ConversationEntrySchema.safeParse({ ...entry, kind: "status", error: true }).success,
-    ).toBe(true);
-    expect(ConversationEntrySchema.safeParse({ ...entry, error: false }).success).toBe(false);
-    // An empty list says the agent cleared it.
-    expect(ConversationEntrySchema.safeParse({ ...entry, items: [] }).success).toBe(true);
-    expect(
-      ConversationEntrySchema.safeParse({ ...entry, items: [item], detail: "args" }).success,
-    ).toBe(false);
-    expect(
-      ConversationEntrySchema.safeParse({ ...entry, items: [{ ...item, state: "blocked" }] })
-        .success,
-    ).toBe(false);
-    expect(
       ConversationEntrySchema.safeParse({
         ...entry,
-        items: [{ ...item, text: "x".repeat(CHECKLIST_ITEM_BYTES + 1) }],
+        kind: "plan",
+        text: "x".repeat(CONVERSATION_LIMITS.textBytes + 1),
       }).success,
     ).toBe(false);
-    expect(
-      ConversationEntrySchema.safeParse({
-        ...entry,
-        items: Array.from({ length: CHECKLIST_ITEMS + 1 }, () => item),
-      }).success,
-    ).toBe(false);
-    // Items count their framing too, against one detail's budget in all.
-    const full = { ...item, text: "x".repeat(CHECKLIST_ITEM_BYTES) };
-    const fits = Math.floor(
-      CONVERSATION_LIMITS.detailBytes / (CHECKLIST_ITEM_BYTES + CHECKLIST_ITEM_OVERHEAD),
-    );
-    const items = (count: number) => Array.from({ length: count }, () => full);
-    expect(ConversationEntrySchema.safeParse({ ...entry, items: items(fits) }).success).toBe(true);
-    expect(ConversationEntrySchema.safeParse({ ...entry, items: items(fits + 1) }).success).toBe(
-      false,
-    );
-    // The largest entry with a checklist still fits a batch by itself.
-    const largest = {
-      ...entry,
-      text: "x".repeat(CONVERSATION_LIMITS.textBytes),
-      items: items(fits),
-    };
-    expect(ConversationBatchSchema.safeParse({ ...reset, entries: [largest] }).success).toBe(true);
   });
 
   it("bounds entry count separately from encoded size", () => {

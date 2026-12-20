@@ -397,11 +397,11 @@ describe("step kinds and diffs", () => {
 
 describe("terminal parity rows", () => {
   const todo = (done: number, total: number) =>
-    entry("tool-call", `TodoWrite · ${done} of ${total} done`, {
-      items: Array.from({ length: total }, (_, i) => ({
-        text: `Item ${i}`,
-        state: i < done ? ("done" as const) : ("pending" as const),
-      })),
+    entry("tool-call", `Todos · ${done} of ${total} done`, {
+      style: "checklist",
+      detail: Array.from({ length: total }, (_, i) => `${i < done ? "✔" : "□"} Item ${i}`).join(
+        "\n",
+      ),
     });
 
   it("shows the newest checklist once, after the work that set it, keeping its step paired", () => {
@@ -416,37 +416,32 @@ describe("terminal parity rows", () => {
       result(),
       entry("assistant", "Done"),
     ]);
-    expect(rows.map((row) => row.kind)).toEqual([
-      "work",
-      "assistant",
-      "work",
-      "checklist",
-      "assistant",
-    ]);
-    const checklist = rows[3]!;
-    expect(checklist.kind === "checklist" && checklist.entry.text).toBe("TodoWrite · 1 of 2 done");
-    // The list's own step still has its result, so nothing shows as running.
-    const work = rows[2]!;
+    // The list's own step leaves the work row, and only the newest list shows.
+    expect(rows.map((row) => row.kind)).toEqual(["assistant", "work", "checklist", "assistant"]);
+    const checklist = rows[2]!;
+    expect(checklist.kind === "checklist" && checklist.entry.text).toBe("Todos · 1 of 2 done");
+    // Its result paired with it, so the Bash step still has its own and nothing shows as running.
+    const work = rows[1]!;
     expect(work.kind === "work" && work.steps.every((step) => step.result)).toBe(true);
-    expect(rows[0]!.kind === "work" && rows[0]!.steps[0]!.call).toBe(first);
+    expect(first.style).toBe("checklist");
   });
 
   it("shows no card once the agent clears its list", () => {
     const rows = conversationRows([
       todo(1, 2),
       result(),
-      entry("tool-call", "TodoWrite · cleared", { items: [] }),
+      entry("tool-call", "Todos · cleared", { style: "checklist", detail: "" }),
       result(),
     ]);
-    expect(rows.map((row) => row.kind)).toEqual(["work"]);
+    expect(rows).toEqual([]);
   });
 
   it("shows a plan as its own row and errors as failed notices or steps", () => {
     const rows = conversationRows([
       entry("plan", "# Plan"),
-      entry("status", "API Error: 529", { error: true }),
+      entry("status", "API Error: 529", { failed: true }),
       call("Bash · x"),
-      entry("tool-result", "Tool error", { error: true }),
+      entry("tool-result", "Tool error", { failed: true }),
     ]);
     expect(rows.map((row) => row.kind)).toEqual(["plan", "notice", "work"]);
     expect(rows[2]).toMatchObject({ failed: 1 });
@@ -466,5 +461,73 @@ describe("terminal parity rows", () => {
     });
     expect(diffCounts("Write · a.ts · +12")).toEqual({ title: "Write · a.ts", added: 12 });
     expect(diffCounts("Bash · echo +1")).toBeNull();
+  });
+});
+
+describe("Codex script steps", () => {
+  const step = (text: string, extra: Partial<ConversationWireEntry> = {}) =>
+    entry("group", text, { collapsed: true, ...extra });
+
+  it("names and counts one-line steps by their tool, and marks failed ones", () => {
+    const rows = conversationRows([
+      step("Read · a.ts, b.ts"),
+      step("Search · foo in src"),
+      step("List · src"),
+      step("Shell · pnpm test", { failed: true, detail: "1 failed\n\nExit code 1" }),
+      step("Edit · src/a.ts (+1 −1)", { detail: "-old\n+new" }),
+      step("Add · src/b.ts (+2)"),
+      step("Web search · codex"),
+      step("View image · /tmp/a.png"),
+      step("Agent message · /root/a → /root"),
+      step("Agent finished · /root/a"),
+    ]);
+    const work = rows[0];
+    if (work?.kind !== "work") throw new Error("no work row");
+    expect(work.title).toBe(
+      "Read 1 file, searched 2 times, ran 1 command, edited 2 files, looked up 1 page, viewed 1 image, 1 agent message, 1 agent finished",
+    );
+    expect(work.failed).toBe(1);
+    expect(work.steps[3]).toMatchObject({ failed: true });
+  });
+
+  it("names a spawned or messaged agent as a subagent step, not every message", () => {
+    const rows = conversationRows([
+      call("Agent · review"),
+      result(),
+      call("Message agent · /root/review"),
+      result(),
+    ]);
+    expect(rows[0]).toMatchObject({ title: "Ran 1 subagent, messaged 1 agent" });
+  });
+
+  it("shows only the newest plan, after the work around it, its result paired with it", () => {
+    const plan = (detail: string) =>
+      entry("tool-call", "Updated Plan", { detail, style: "checklist" });
+    const rows = conversationRows([
+      plan("◐ Read\n□ Fix"),
+      result(),
+      entry("assistant", "Reading"),
+      call("Bash · make"),
+      plan("✔ Read\n◐ Fix"),
+      entry("tool-result", "Tool result", { detail: "make output" }),
+      entry("tool-result", "Tool result", { detail: "Plan updated" }),
+      // A plan its tool rejected stays a failed step and never replaces the last one.
+      plan("✔ Read\n? Bad"),
+      result(true),
+      entry("assistant", "Done"),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["assistant", "work", "checklist", "assistant"]);
+    expect(rows[2]).toMatchObject({ entry: { detail: "✔ Read\n◐ Fix" } });
+    if (rows[1]?.kind !== "work") throw new Error("no work row");
+    expect(rows[1].steps.map((item) => [item.call?.text, item.result?.detail])).toEqual([
+      ["Bash · make", "make output"],
+      ["Updated Plan", "output"],
+    ]);
+    expect(rows[1].failed).toBe(1);
+  });
+
+  it("marks an error notice", () => {
+    const rows = conversationRows([entry("status", "Usage limit reached", { failed: true })]);
+    expect(rows[0]).toMatchObject({ kind: "notice", entry: { failed: true } });
   });
 });

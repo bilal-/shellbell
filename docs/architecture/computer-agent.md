@@ -461,7 +461,17 @@ order, which harness context such as AGENTS.md does not. Legacy forks include th
 history. Legacy user-message events supply displayed user text because
 user-role model-context records also carry internal harness instructions. Those
 context records and inherited or delivered harness messages are omitted. Codex
-inter-agent activity has a collapsed placeholder without interpreting its payload;
+0.17x runs its tools inside one `exec` script whose input is JavaScript. Its
+`item_completed` records say what each tool did: commands with their exit code and
+output tail, read/search/list commands named as the terminal's Explored lines, file
+edits with their diffs, MCP calls, web searches, viewed images, agents finishing
+and code reviews. Those become one-line steps, a failed one marked `failed`. A
+running script stays as a waiting call so the phone shows what runs; once it ends
+having run steps, its call and output are hidden and only the steps remain. A
+failed script, and scripts that overlap so their steps can't be told apart, stay
+whole. A turn that ends in a usage limit or overload shows Codex's message instead
+of how long it took; other turn errors show only that the turn failed. `update_plan` is a `checklist` step. Agent
+messages show who wrote to whom; turn bookkeeping between agents shows nothing;
 unrecognized subagent formats remain unsupported. Summaries remain grouped. Recognized legacy
 rollback events invalidate the projection because their instruction-boundary
 semantics cannot safely be reconstructed by counting displayed user messages.
