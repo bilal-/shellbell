@@ -267,7 +267,7 @@ export function ScreenView({
   const replacement = stream?.output?.replacement;
   const replacementNotice = replacement
     ? {
-        "herdr-idle": "Agent history reloaded from Herdr; earlier phone rows replaced",
+        "herdr-idle": "Agent history reloaded; some earlier rows may be missing",
         "history-refresh": "History refreshed from the terminal; earlier phone rows replaced",
         snapshots: "Live terminal switched to snapshots; earlier phone rows replaced",
         "checkpoint-lost": "Terminal history restarted; earlier phone rows unavailable",
@@ -310,6 +310,18 @@ export function ScreenView({
     historyStatus === "limited" ||
     canRefresh;
   const loadingOlder = historyStatus === "loading";
+  // One short line: a replacement or memory notice takes the place of the generic reason
+  // beside Refresh history rather than stacking a second row above it.
+  const notice = [replacementNotice, limitNotice].filter(Boolean).join(" · ") || null;
+  const refreshReason =
+    historyStatus === "truncated"
+      ? rawPresented
+        ? "Phone history limit reached"
+        : "Older lines were trimmed to save memory"
+      : newerHistory && !historyReadOnly
+        ? "Newer lines are available"
+        : (notice ?? "The terminal changed, so older lines stopped loading");
+  const noticeInBar = Boolean(notice) && !hideToolbar && canRefresh && refreshReason === notice;
   const action = (label: string, onPress: () => void) => (
     <Pressable
       accessibilityRole="button"
@@ -366,7 +378,7 @@ export function ScreenView({
           if (Number.isFinite(next) && next > 0) setPaneWidth(next);
         }}
       >
-        {replacementNotice || limitNotice ? (
+        {notice && !noticeInBar ? (
           <Text
             accessibilityLiveRegion="polite"
             style={{
@@ -376,7 +388,7 @@ export function ScreenView({
               paddingVertical: 4,
             }}
           >
-            {[replacementNotice, limitNotice].filter(Boolean).join(" · ")}
+            {notice}
           </Text>
         ) : null}
         {overlayOutputStatus ? null : outputNotice}
@@ -415,14 +427,11 @@ export function ScreenView({
               </Text>
             ) : null}
             {canRefresh ? (
-              <Text style={{ color: tokens.textMuted, fontSize: 13, paddingHorizontal: 8 }}>
-                {historyStatus === "truncated"
-                  ? rawPresented
-                    ? "Phone history limit reached"
-                    : "Older lines were trimmed to save memory"
-                  : newerHistory && !historyReadOnly
-                    ? "Newer lines are available"
-                    : "The terminal changed, so older lines stopped loading"}
+              <Text
+                {...(noticeInBar ? { accessibilityLiveRegion: "polite" as const } : {})}
+                style={{ color: tokens.textMuted, fontSize: 13, paddingHorizontal: 8 }}
+              >
+                {refreshReason}
               </Text>
             ) : null}
             {canLoad && historyStatus === "unavailable"

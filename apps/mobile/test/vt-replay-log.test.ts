@@ -25,6 +25,49 @@ const log = (disposition: VtSeed["disposition"] = "initial", seed = bytes("seed"
   new VtReplayLog({ ...meta, disposition }, seed);
 
 describe("native VT replay log", () => {
+  it("waits for a stitched Herdr idle replacement's kept rows and accepts a gap only there", () => {
+    const meta = {
+      kind: "vt-seed",
+      generation: 2,
+      cols: 40,
+      rows: 4,
+      capture: "C".repeat(22),
+      cursor: "guessed",
+      alternate: "unknown",
+    } as const;
+    const proof = { historyBefore: 5, historyRows: 1, historyProof: "a".repeat(64) };
+    const stitched = new VtReplayLog(
+      { ...meta, disposition: "replace", reason: "herdr-idle", ...proof },
+      new Uint8Array([65]),
+    );
+    expect(stitched.stitch).toBe("idle");
+    expect(stitched.nativeSeed).toBe(false);
+    expect(stitched.history).toBeNull();
+    stitched.verifyNativeHistory(true, 1);
+    expect(stitched.olderBefore).toBeNull();
+    expect(stitched.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(true);
+    expect(stitched.commitHistory()).toBe(true);
+    expect(stitched.history?.gap).toBe(true);
+    const refresh = new VtReplayLog(
+      { ...meta, disposition: "replace", reason: "refresh", ...proof },
+      new Uint8Array([65]),
+    );
+    expect(refresh.stitch).toBeNull();
+    expect(refresh.nativeSeed).toBe(true);
+    expect(refresh.history).toEqual({ data: new Uint8Array(), rows: 0, dropped: false });
+    const gap = new VtReplayLog(
+      { ...meta, disposition: "discontinuity", reason: "resize" },
+      new Uint8Array([65]),
+    );
+    expect(gap.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(false);
+    const reconnect = new VtReplayLog(
+      { ...meta, disposition: "discontinuity", reason: "reconnect" },
+      new Uint8Array([65]),
+    );
+    expect(reconnect.stitch).toBe("reconnect");
+    expect(reconnect.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(true);
+  });
+
   it("separates bounded receipt from checkpointed parser progress", () => {
     const source = log();
     expect(source.bytes).toBe(4);
