@@ -337,6 +337,15 @@ export function conversationRows(
       ...(job && { job }),
     };
   };
+  // A result that names its call goes under it, even when the agent's text came between them,
+  // as Claude Code writes between parallel calls: each linked call's result, found up front.
+  const linked = new Map<string, Entry>();
+  const calls = new Set<string>();
+  for (const entry of entries)
+    if (entry.kind === "tool-call" && entry.link) calls.add(entry.link);
+    else if (entry.kind === "tool-result" && entry.link && calls.has(entry.link))
+      if (!linked.has(entry.link)) linked.set(entry.link, entry);
+  const claimed = new Set<string>();
   const rows: ConversationRow[] = [];
   let steps: ConversationStep[] = [];
   /** Calls still waiting for a result, as indexes into `steps`. */
@@ -386,6 +395,8 @@ export function conversationRows(
       } else if (entry.kind === "tool-result" && !steps.length && answersMenu(rows, entry)) {
         // The result of the agent's question tool says what the owner chose: it belongs on the
         // question, not in a work row of its own.
+      } else if (entry.kind === "tool-result" && claimed.has(entry.id)) {
+        // Already shown under its call.
       } else if (entry.kind === "tool-result") {
         // A result that names its call goes under it. One that doesn't is answered in order,
         // as parallel calls are, by a call that names none.
@@ -401,13 +412,21 @@ export function conversationRows(
         if (waiting !== undefined) steps[waiting] = answered(steps[waiting]!, entry);
         else steps.push(answered(alone, entry));
       } else {
-        steps.push({
+        const step: ConversationStep = {
           key: entry.id,
           call: entry,
           result: null,
           failed: entry.kind === "group" && failed(entry),
-        });
-        if (entry.kind === "tool-call") open.push(steps.length - 1);
+        };
+        const answer =
+          entry.kind === "tool-call" && entry.link ? linked.get(entry.link) : undefined;
+        if (answer && !claimed.has(answer.id)) {
+          claimed.add(answer.id);
+          steps.push(answered(step, answer));
+        } else {
+          steps.push(step);
+          if (entry.kind === "tool-call") open.push(steps.length - 1);
+        }
       }
       continue;
     }

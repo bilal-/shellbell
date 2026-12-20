@@ -665,6 +665,24 @@ describe("running, background and missing results", () => {
     expect(state(rows, working)).toEqual(["running", "done"]);
   });
 
+  it("pairs a result with its call across the agent's text between parallel calls", () => {
+    const rows = conversationRows([
+      entry("tool-call", "Agent · a", { link: "linkAAAAAAAA" }),
+      entry("assistant", "Started a; starting b."),
+      entry("tool-call", "Agent · b", { link: "linkBBBBBBBB" }),
+      entry("tool-result", "Done a", { link: "linkAAAAAAAA" }),
+      entry("tool-result", "Done b", { link: "linkBBBBBBBB" }),
+    ]);
+    const first = work(rows, 0);
+    const second = work(rows, 1);
+    expect(first.steps.map((s) => s.result?.text)).toEqual(["Done a"]);
+    expect(second.steps.map((s) => [s.call?.text, s.result?.text])).toEqual([
+      ["Agent · b", "Done b"],
+    ]);
+    expect(state(rows, idle, 0)).toEqual(["done"]);
+    expect(state(rows, idle, 1)).toEqual(["done"]);
+  });
+
   it("never pairs a result with a call that names another, and answers unnamed ones in order", () => {
     const rows = conversationRows([
       entry("tool-call", "Read · a", { link: "linkAAAAAAAA" }),
