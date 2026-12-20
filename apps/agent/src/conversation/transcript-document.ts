@@ -210,6 +210,10 @@ export class TranscriptDocument {
   /** Newest agent version the records name, reported to the owner of the document on change. */
   private version: string | null = null;
   private precedingEnd = new Map<string, number>();
+  /** Where Claude Code last sent its model a request in this read window, or -1. */
+  private requested = -1;
+  /** The agent was last seen idle, not working; see `agentIdle`. */
+  private idle = false;
   /** Folded-away links, to the ancestor their chain joins, so a later record naming one still links. */
   private folded = new Map<string, string | null | undefined>();
   private unplacedMain = -1;
@@ -255,11 +259,24 @@ export class TranscriptDocument {
     this.unplacedMain = -1;
     this.evicted = false;
     this.queue = [];
+    this.requested = -1;
     this.previous = null;
     this.latest = null;
     this.entryFingerprints = new WeakMap();
     this.precedingEnd.clear();
     this.folded.clear();
+    this.revision++;
+  }
+  /**
+   * Whether the agent is idle now, from a fresh read of its state. Claude Code writes nothing
+   * when Esc cancels a prompt before any reply; it puts the text back in its input instead. So
+   * a typed prompt with no reply, after which a request was sent, is hidden once the agent is
+   * idle, as the terminal shows it. A reply to it after all shows it again.
+   */
+  agentIdle(idle: boolean): void {
+    if (idle === this.idle) return;
+    this.idle = idle;
+    this.latest = null;
     this.revision++;
   }
   append(records: readonly TranscriptRecord[]): void {
@@ -290,6 +307,7 @@ export class TranscriptDocument {
         const at = this.records.findIndex(({ record }) => record.message === value.rewind);
         this.drop(at < 0 ? 0 : at);
       }
+      if (value.request) this.requested = value.start;
       if (value.queue) {
         this.queue.push(value.queue);
         if (this.queue.length > QUEUE_OPERATIONS) this.queue.shift();
@@ -484,7 +502,8 @@ export class TranscriptDocument {
     let parent = this.parentRecord(node, main);
     let start = record.start;
     // Claude Code writes a reply's thinking as its own record ahead of the visible blocks, and
-    // can put queued-command attachments and hidden context between turns. None shows a row.
+    // can put context attachments and hidden context between turns. None shows a row. A message
+    // taken into a running turn is an attachment too, but shows as a user row and ends the walk.
     while (
       parent &&
       parent.start < start &&
@@ -671,6 +690,15 @@ export class TranscriptDocument {
       for (const id of path) nearest.set(id, found);
       if (found && (!leaf || found.start > leaf.start)) leaf = found;
     }
+    // Inherited ancestors may have older session IDs. The selected current main leaf must match.
+    if (!anchor && leaf && leaf.node.session !== this.expected)
+      return this.finish("unbound", [], history);
+    const dropped = this.superseded(main);
+    const before = !anchor && leaf ? this.cancelled(leaf, main) : null;
+    if (before) {
+      dropped.add(leaf!);
+      leaf = before;
+    }
     if (anchor) leaf = anchor.nodeId ? (main.get(anchor.nodeId) ?? null) : null;
     // The newest message picks the branch; the notices written after it on that branch, such
     // as how long its turn took, follow it. A notice never picks a branch itself.
@@ -683,8 +711,6 @@ export class TranscriptDocument {
         [],
         history,
       );
-    // Inherited ancestors may have older session IDs. The selected current main leaf must match.
-    if (!anchor && leaf.node.session !== this.expected) return this.finish("unbound", [], history);
     const chain: NodeRecord[] = [];
     const selected = new Set<string>();
     let cursor: NodeRecord | undefined = leaf;
@@ -709,7 +735,7 @@ export class TranscriptDocument {
     const { entries, after } = this.mainEntries(main, chain, selected);
     const emitted = new Set(entries.map((entry) => entry.id));
     for (const record of main.values())
-      if (record.entries.some((entry) => !emitted.has(entry.id)))
+      if (!dropped.has(record) && record.entries.some((entry) => !emitted.has(entry.id)))
         this.unplacedMain = Math.max(this.unplacedMain, record.start);
     const groups = new Map<string, { records: NodeRecord[]; anchor: string }>();
     type SideAnchor = { main: NodeRecord; root: NodeRecord };
@@ -810,6 +836,53 @@ export class TranscriptDocument {
       },
       groupEnds,
     );
+  }
+
+  /**
+   * When the newest message is a typed prompt Claude Code dropped (nothing answered it, a
+   * request was sent after it, and the agent is idle), the message before it, which then ends
+   * the conversation. Null otherwise, or when no earlier message is retained.
+   */
+  private cancelled(leaf: NodeRecord, main: ReadonlyMap<string, NodeRecord>): NodeRecord | null {
+    if (
+      !this.idle ||
+      leaf.node.role !== "user" ||
+      !leaf.node.typed ||
+      leaf.node.results.length ||
+      this.requested < leaf.start
+    )
+      return null;
+    const seen = new Set([leaf.node.id]);
+    for (let cursor = this.parentRecord(leaf.node, main); cursor; ) {
+      if (cursor.node.mainMessage) return cursor;
+      if (seen.has(cursor.node.id)) return null;
+      seen.add(cursor.node.id);
+      cursor = this.parentRecord(cursor.node, main);
+    }
+    return null;
+  }
+
+  /**
+   * Typed prompts sent again: Esc before any reply puts a prompt back in Claude Code's input,
+   * and the owner sends it again, edited or not, at the same place in the conversation. Every
+   * typed prompt with a later one at the same parent and turn position was dropped, so it is
+   * never waiting to be placed, in any window or page.
+   */
+  private superseded(main: ReadonlyMap<string, NodeRecord>): Set<NodeRecord> {
+    const newest = new Map<string, NodeRecord>();
+    const dropped = new Set<NodeRecord>();
+    for (const record of main.values()) {
+      const node = record.node;
+      if (node.role !== "user" || !node.typed || !node.position || !node.parent) continue;
+      const key = `${node.parent}\n${node.position}`;
+      const other = newest.get(key);
+      if (!other) newest.set(key, record);
+      else if (other.start < record.start) {
+        dropped.add(other);
+        newest.set(key, record);
+      } else dropped.add(record);
+    }
+    return dropped;
   }
 
   /** Recover parallel response blocks/results without following an abandoned response branch. */

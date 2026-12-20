@@ -1262,3 +1262,346 @@ describe("Claude's queue of messages typed while it works", () => {
     expect(document.snapshot().queued ?? []).toEqual([]);
   });
 });
+
+describe("Claude Code's turns as the terminal shows them", () => {
+  const queue = (operation: string, content?: unknown, reason?: string) => ({
+    type: "queue-operation",
+    operation,
+    sessionId: session,
+    ...(content !== undefined && { content }),
+    ...(reason && { reason }),
+  });
+  /** A message typed while Claude works, taken into its turn between tool calls. */
+  const absorbed = (
+    uuid: string,
+    parentUuid: string,
+    prompt: unknown,
+    commandMode = "prompt",
+    origin: Record<string, unknown> | undefined = { kind: "human" },
+  ) => ({
+    type: "attachment",
+    uuid,
+    parentUuid,
+    sessionId: session,
+    attachment: {
+      type: "queued_command",
+      prompt,
+      commandMode,
+      ...(origin && { origin }),
+      source_uuid: "33333333-3333-4333-8333-333333333333",
+      delivery_id: "delivery",
+    },
+  });
+  const reply = (uuid: string, parent: string, text: string, response = `response-${uuid}`) =>
+    message(uuid, parent, null, "assistant", {
+      message: { role: "assistant", id: response, content: [{ type: "text", text }] },
+    });
+  const rows = (f: ReturnType<typeof source>) =>
+    f.document
+      .snapshot()
+      .entries.filter((entry) => !entry.id.startsWith("history:"))
+      .map((entry) => `${entry.kind}: ${entry.text}`);
+
+  it("shows a message absorbed mid-turn as the owner's message where Claude took it", () => {
+    const f = source();
+    f.append(message("root", null, "Question"), call("c1", "root", "t1", "r1"));
+    f.append(queue("enqueue", "Also check the tests"));
+    expect(f.document.snapshot().queued).toEqual([{ text: "Also check the tests" }]);
+    f.append(
+      result("res1", "c1", "t1", "ok"),
+      queue("remove", "Also check the tests", "absorbed_mid_turn"),
+      absorbed("q1", "res1", "Also check the tests"),
+      reply("a1", "q1", "Checked"),
+    );
+    const snapshot = f.document.snapshot();
+    expect(snapshot.queued).toEqual([]);
+    expect(rows(f)).toEqual([
+      "user: Question",
+      "tool-call: Run t1 · t1",
+      "tool-result: Tool result",
+      "user: Also check the tests",
+      "assistant: Checked",
+    ]);
+    // The row is there before Claude answers it, so the queued item never just vanishes.
+    const g = source();
+    g.append(
+      message("root", null, "Question"),
+      call("c1", "root", "t1", "r1"),
+      result("res1", "c1", "t1", "ok"),
+      absorbed("q1", "res1", "Also check the tests"),
+    );
+    expect(rows(g).at(-1)).toBe("user: Also check the tests");
+    // Its row is a turn start, so older pages can begin at it.
+    const entry = f.document.snapshot().entries.find((e) => e.text === "Also check the tests")!;
+    expect(f.document.anchor(entry.id)).not.toBeNull();
+  });
+
+  it("shows an absorbed message with an image as its text and a notice", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      absorbed("q1", "root", [
+        { type: "text", text: "Look at this" },
+        { type: "image", source: { type: "base64", data: "AAAA" } },
+      ]),
+    );
+    expect(rows(f)).toEqual([
+      "user: Question",
+      "user: Look at this",
+      "status: Non-text content omitted",
+    ]);
+  });
+
+  it("shows an absorbed background task notice as a status line", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      absorbed(
+        "q1",
+        "root",
+        "<task-notification><task-id>x</task-id><status>completed</status><summary>Build finished</summary></task-notification>",
+        "task-notification",
+        { kind: "task-notification" },
+      ),
+      reply("a1", "q1", "Noted"),
+    );
+    expect(rows(f)).toEqual(["user: Question", "status: Build finished", "assistant: Noted"]);
+  });
+
+  it("never shows another agent's message as the owner's", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      absorbed("q1", "root", "Please review my change", "prompt", { kind: "peer", from: "x" }),
+    );
+    expect(rows(f)).toEqual(["user: Question", "status: Message from another agent"]);
+  });
+
+  it("shows nothing for a queued command it can't read or that is hidden context", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      { ...absorbed("q1", "root", "x"), attachment: { type: "queued_command" } },
+      {
+        ...absorbed("q2", "q1", "reminder"),
+        attachment: { type: "queued_command", prompt: "reminder", isMeta: true },
+      },
+      reply("a1", "q2", "Answer"),
+    );
+    expect(rows(f)).toEqual(["user: Question", "assistant: Answer"]);
+  });
+
+  it.each(["[Request interrupted by user]", "[Request interrupted by user for tool use]"])(
+    "shows %s as Interrupted, not as the owner's message",
+    (text) => {
+      const f = source();
+      f.append(
+        message("root", null, "Question"),
+        message("int", "root", [{ type: "text", text }]),
+        message("next", "int", text.slice(1, -1)),
+      );
+      expect(rows(f)).toEqual([
+        "user: Question",
+        "status: Interrupted",
+        `user: ${text.slice(1, -1)}`,
+      ]);
+    },
+  );
+
+  const typed = (uuid: string, parent: string, text: string) =>
+    message(uuid, parent, text, "user", {
+      promptSource: "typed",
+      turnPosition: { promptIndex: 1, turnIndex: 1 },
+    });
+  it("drops a prompt cancelled before any output once it is sent again", () => {
+    const f = source();
+    const records = [
+      message("root", null, "Question"),
+      reply("a0", "root", "Answer"),
+      typed("A", "a0", "Fix it"),
+      { type: "attachment", uuid: "A-ctx", parentUuid: "A", sessionId: session },
+      { type: "api-request", sessionId: session, id: "req" },
+      typed("B", "a0", "Fix it properly"),
+      reply("b1", "B", "Fixing"),
+    ].map(f.decode);
+    f.document.append(records);
+    expect(rows(f)).toEqual([
+      "user: Question",
+      "assistant: Answer",
+      "user: Fix it properly",
+      "assistant: Fixing",
+    ]);
+    // An older page from the resent prompt never brings the cancelled one back.
+    const b = f.document.snapshot().entries.find((entry) => entry.text === "Fix it properly")!;
+    const anchor = f.document.anchor(b.id)!;
+    expect(anchor).not.toBeNull();
+    const page = new TranscriptDocument("claude", session);
+    page.append(records.filter((record) => record.end <= anchor.end));
+    const older = page.snapshot(anchor);
+    expect(older.state).toBe("ready");
+    expect(older.entries.map((entry) => entry.text)).not.toContain("Fix it");
+    // Nor does a window that starts at the cancelled prompt.
+    const window = new TranscriptDocument("claude", session);
+    window.beginWindow(records[2]!.start);
+    window.append(records.slice(2));
+    expect(window.snapshot().entries.map((entry) => entry.text)).not.toContain("Fix it");
+  });
+
+  it("hides a typed prompt cancelled with nothing after it once the agent is idle", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      reply("a0", "root", "Answer"),
+      typed("A", "a0", "Fix it"),
+      { type: "attachment", uuid: "A-ctx", parentUuid: "A", sessionId: session },
+    );
+    // Still being sent: no request yet, so it shows.
+    f.document.agentIdle(true);
+    expect(rows(f).at(-1)).toBe("user: Fix it");
+    f.append({ type: "api-request", sessionId: session, id: "req" });
+    // Claude may still be working on it.
+    f.document.agentIdle(false);
+    expect(rows(f).at(-1)).toBe("user: Fix it");
+    f.document.agentIdle(true);
+    expect(rows(f)).toEqual(["user: Question", "assistant: Answer"]);
+    // Older pages can still start from the rows before it.
+    const answer = f.document.snapshot().entries.find((entry) => entry.text === "Answer")!;
+    expect(f.document.anchor(answer.id)).not.toBeNull();
+    // An answer to it after all brings it back.
+    f.document.agentIdle(false);
+    f.append(reply("a1", "A-ctx", "Fixing"));
+    f.document.agentIdle(true);
+    expect(rows(f)).toEqual([
+      "user: Question",
+      "assistant: Answer",
+      "user: Fix it",
+      "assistant: Fixing",
+    ]);
+  });
+});
+
+describe("Claude Code 2.1.353 bookkeeping", () => {
+  it.each([
+    { type: "api-request", id: "req", params: { model: "m" }, version: "2.1.353" },
+    { type: "api-request-blob", hash: "h", message: { role: "user", content: "Prompt" } },
+    { type: "api-request-route", credential: "c", provider: "p" },
+    {
+      type: "call-started",
+      input: { command: "ls" },
+      name: "Bash",
+      toolUseId: "t",
+      lastRowUuid: "u",
+      promptUuid: "p",
+    },
+    { type: "data-flow-records", records: [{ text: "x" }], snapshot: {}, v: 1 },
+    { type: "data-flow-incomplete", codes: ["x"], v: 1 },
+    { type: "session-owner", accountUuid: "a", organizationUuid: "o", via: "v" },
+    { type: "tools-used", tools: ["Bash"] },
+    { type: "derived-from", sessions: ["s"], v: 1 },
+    { type: "bridge-session", bridgeSessionId: "b", lastSequenceNum: 1 },
+  ])("shows no row and no unshown step for $type", (record) => {
+    const f = source();
+    f.append(message("root", null, "Question"), { ...record, sessionId: session });
+    f.append(
+      message("a1", "root", null, "assistant", {
+        message: { role: "assistant", id: "r", content: [{ type: "text", text: "Answer" }] },
+      }),
+    );
+    expect(f.document.snapshot().entries.map((entry) => `${entry.kind}: ${entry.text}`)).toEqual([
+      "user: Question",
+      "assistant: Answer",
+    ]);
+  });
+});
+
+describe("Claude Code prompts dropped by Esc, in edge cases", () => {
+  const reply = (uuid: string, parent: string, text: string) =>
+    message(uuid, parent, null, "assistant", {
+      message: { role: "assistant", id: `response-${uuid}`, content: [{ type: "text", text }] },
+    });
+  const typed = (uuid: string, parent: string | null, text: string, extra = {}) =>
+    message(uuid, parent, text, "user", {
+      promptSource: "typed",
+      turnPosition: { promptIndex: 5, turnIndex: 5 },
+      ...extra,
+    });
+  const request = { type: "api-request", sessionId: session, id: "req" };
+  const rows = (document: TranscriptDocument) =>
+    document
+      .snapshot()
+      .entries.filter((entry) => !entry.id.startsWith("history:"))
+      .map((entry) => entry.text);
+
+  it("keeps every earlier row pageable after a cancelled prompt is sent again", () => {
+    const f = source();
+    const values: Record<string, unknown>[] = [message("m0", null, "Row 0")];
+    for (let i = 1; i < 90; i++)
+      values.push(
+        i % 2 ? reply(`m${i}`, `m${i - 1}`, `Row ${i}`) : message(`m${i}`, `m${i - 1}`, `Row ${i}`),
+      );
+    values.push(typed("A", "m89", "Draft"), request, typed("B", "m89", "Final"));
+    const records = values.map(f.decode);
+    for (let i = 0; i < records.length; i += 32) f.document.append(records.slice(i, i + 32));
+    const snapshot = f.document.snapshot();
+    expect(rows(f.document).at(-1)).toBe("Final");
+    expect(rows(f.document)).not.toContain("Draft");
+    // Rows before the dropped draft can still start an older page.
+    const row = snapshot.entries.find((entry) => entry.text === "Row 40")!;
+    expect(f.document.anchor(row.id)).not.toBeNull();
+  });
+
+  it("checks the session of the newest message, not of the one it falls back to", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question", "user", { sessionId: other }),
+      message("a0", "root", null, "assistant", {
+        sessionId: other,
+        message: { role: "assistant", id: "r0", content: [{ type: "text", text: "Answer" }] },
+      }),
+      typed("A", "a0", "Draft"),
+      request,
+    );
+    f.document.agentIdle(true);
+    expect(f.document.snapshot().state).toBe("ready");
+    expect(rows(f.document)).toEqual(["Question", "Answer"]);
+  });
+
+  it("falls back past hidden context to the notices after the message before it", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      reply("a0", "root", "Answer"),
+      { type: "attachment", uuid: "ctx", parentUuid: "a0", sessionId: session },
+      {
+        type: "system",
+        subtype: "turn_duration",
+        durationMs: 2000,
+        uuid: "dur",
+        parentUuid: "ctx",
+        sessionId: session,
+      },
+      typed("A", "dur", "Draft"),
+      request,
+    );
+    f.document.agentIdle(true);
+    expect(rows(f.document)).toEqual(["Question", "Answer", "Worked for 2s"]);
+    const answer = f.document.snapshot().entries.find((entry) => entry.text === "Answer")!;
+    expect(f.document.anchor(answer.id)).not.toBeNull();
+  });
+
+  it("never lets a queued command without a row pick the branch", () => {
+    const f = source();
+    f.append(message("root", null, "Question"), reply("a0", "root", "Answer"), {
+      type: "attachment",
+      uuid: "q",
+      parentUuid: "root",
+      sessionId: session,
+      attachment: {
+        type: "queued_command",
+        prompt: "<system-reminder>context</system-reminder>",
+        commandMode: "prompt",
+      },
+    });
+    expect(rows(f.document)).toEqual(["Question", "Answer"]);
+  });
+});

@@ -37,6 +37,30 @@ describe("conversation rows", () => {
     ]);
   });
 
+  it("shows a message the agent took mid-turn as the owner's, between its work rows", () => {
+    // Claude Code takes a message typed while it works between two tool calls.
+    const rows = conversationRows([
+      entry("user", "Fix the build"),
+      call("Bash · pnpm test"),
+      result(),
+      entry("user", "Also run lint"),
+      call("Bash · pnpm lint"),
+      result(),
+      entry("status", "Message from another agent"),
+      entry("status", "Interrupted"),
+      entry("assistant", "Done."),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "user",
+      "work",
+      "user",
+      "work",
+      "notice",
+      "notice",
+      "assistant",
+    ]);
+  });
+
   it("keeps a work row's key when an older page adds earlier steps to it", () => {
     const earlier = [call("Read · a.ts"), result()];
     const shown = [call("Bash · pnpm test"), result(), entry("assistant", "Done.")];

@@ -41,6 +41,15 @@ const CLAUDE_BOOKKEEPING: ReadonlySet<string> = new Set([
   "api-request",
   "api-request-blob",
   "api-request-shape",
+  // 2.1.33x-2.1.353: request routing, data-flow and tool tracking, account and lineage records.
+  "api-request-route",
+  "session-owner",
+  "call-started",
+  "tools-used",
+  "data-flow-records",
+  "data-flow-incomplete",
+  "derived-from",
+  "bridge-session",
 ]);
 const CODEX_IGNORED_EVENTS: ReadonlySet<string> = new Set([
   "token_count",
@@ -110,6 +119,10 @@ export interface TranscriptNode {
   readonly results: readonly TranscriptToolLink[];
   readonly resultsOnly: boolean;
   readonly timestamp: string | null;
+  /** A prompt the owner typed, as Claude Code marks it; not a task's or another agent's. */
+  readonly typed?: true;
+  /** Where a typed prompt falls in the conversation, as Claude Code numbers its prompts. */
+  readonly position?: string;
 }
 export interface TranscriptToolLink {
   readonly id: string;
@@ -144,6 +157,8 @@ export interface TranscriptRecord {
   readonly rewind?: string;
   /** Gemini replaced its whole message list; earlier records no longer apply. */
   readonly resets?: boolean;
+  /** Claude Code sent a request to its model; nothing shows. */
+  readonly request?: true;
   /** Claude Code's queue of messages typed while it was busy. Never a conversation row. */
   readonly queue?: Readonly<TranscriptQueueOperation>;
 }
@@ -517,6 +532,8 @@ function addResult(
 }
 
 const CLAUDE_WRAPPED = /^\s*<([a-z-]+)>/;
+/** What Claude Code records, as the owner's text, when Esc stops a turn. */
+const CLAUDE_INTERRUPTED = /^\[Request interrupted by user( for tool use)?\]$/;
 
 /**
  * Claude Code records some things done on the owner's behalf as user text in tags: background
@@ -557,8 +574,48 @@ function claudeUserText(entries: Entries, text: string): void {
     case "system-reminder":
       return;
     default:
-      entries.add("user", text);
+      if (CLAUDE_INTERRUPTED.test(text)) entries.add("status", "Interrupted");
+      else entries.add("user", text);
   }
+}
+
+/**
+ * A message Claude Code took into a turn already running, typed while it worked or sent by a
+ * background task or another agent. It records it as an attachment, not a user message, where
+ * the turn took it. The owner's own shows as theirs; a task's as its notice; another agent's as
+ * a line that says so, never as the owner's. False when it holds nothing to show.
+ */
+function claudeQueuedCommand(entries: Entries, value: Record<string, unknown>): boolean {
+  const before = entries.items.length;
+  queuedCommandRows(entries, value);
+  return entries.items.length > before;
+}
+function queuedCommandRows(entries: Entries, value: Record<string, unknown>): boolean {
+  const command = object(value.attachment);
+  if (command?.type !== "queued_command" || command.isMeta === true) return false;
+  const prompt = command.prompt;
+  if (typeof prompt !== "string" && !Array.isArray(prompt)) return false;
+  if (object(command.origin)?.kind === "peer") {
+    entries.add("status", "Message from another agent");
+    return true;
+  }
+  if (command.commandMode === "task-notification") {
+    claudeUserText(entries, typeof prompt === "string" ? prompt : "<task-notification>");
+    return true;
+  }
+  if (command.commandMode !== undefined && command.commandMode !== "prompt") return false;
+  if (typeof prompt === "string") {
+    claudeUserText(entries, prompt);
+    return true;
+  }
+  const items = blocks(prompt, entries) ?? [];
+  for (const item of items) {
+    const block = object(item);
+    if (block?.type === "text" && typeof block.text === "string")
+      claudeUserText(entries, block.text);
+    else entries.add("status", "Non-text content omitted");
+  }
+  return items.length > 0;
 }
 
 /** `36s`, `2m 19s`, `1h 5m`: how Claude Code's screen states how long a turn took. */
@@ -639,7 +696,17 @@ function claude(
   const compact = value.isCompactSummary === true || compactBoundary;
   let resultsOnly = true;
   let messageValid = false;
-  const role = value.type === "user" || value.type === "assistant" ? value.type : "other";
+  // A message taken into a running turn is the owner's turn in the chain, like a user message.
+  const queued =
+    value.type === "attachment" && !side && !meta && claudeQueuedCommand(entries, value);
+  const role =
+    value.type === "user" || value.type === "assistant" ? value.type : queued ? "user" : "other";
+  if (queued) messageValid = true;
+  const turn = object(value.turnPosition);
+  const position =
+    Number.isSafeInteger(turn?.promptIndex) && Number.isSafeInteger(turn?.turnIndex)
+      ? `${turn!.promptIndex}:${turn!.turnIndex}`
+      : null;
   const node = (): Readonly<TranscriptNode> | undefined =>
     id
       ? Object.freeze({
@@ -663,6 +730,8 @@ function claude(
           calls: Object.freeze(calls),
           results: Object.freeze(results),
           resultsOnly: resultsOnly && results.length > 0,
+          ...(role === "user" && value.promptSource === "typed" && { typed: true as const }),
+          ...(role === "user" && position && { position }),
           timestamp:
             typeof value.timestamp === "string" &&
             value.timestamp.endsWith("Z") &&
@@ -671,8 +740,8 @@ function claude(
               : null,
         })
       : undefined;
-  let kind: TranscriptRecord["kind"] = "ignored";
-  if (meta) {
+  let kind: TranscriptRecord["kind"] = queued ? "message" : "ignored";
+  if (meta || queued) {
     // Compaction flags cannot turn internal context or reasoning into visible text.
   } else if (
     role !== "other" &&
@@ -774,7 +843,12 @@ function claude(
   }
   const queue = value.type === "queue-operation" ? claudeQueue(value) : null;
   const evidence = node();
-  return { kind, ...(evidence && { node: evidence }), ...(queue && { queue }) };
+  return {
+    kind,
+    ...(evidence && { node: evidence }),
+    ...(queue && { queue }),
+    ...(value.type === "api-request" && { request: true as const }),
+  };
 }
 
 function codex(
@@ -1161,8 +1235,15 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
       "sourceToolAssistantUUID",
       "version",
       "operation",
+      "promptSource",
     ],
     {
+      turnPosition: outline(["promptIndex", "turnIndex"]),
+      // A message taken into a running turn.
+      attachment: outline(["type", "commandMode", "isMeta"], {
+        prompt: TEXT_BLOCKS,
+        origin: outline(["kind"]),
+      }),
       // A queued message: text, or text and image blocks.
       content: TEXT_BLOCKS,
       message: outline(["role", "channel", "id"], {
@@ -1223,6 +1304,12 @@ export const TRANSCRIPT_VOCABULARY: ReadonlySet<string> = new Set([
   ...CODEX_TURN_ENDS,
   "turn_aborted",
   "error",
+  // Claude Code's typed prompts and messages taken into a running turn.
+  "typed",
+  "queued_command",
+  "prompt",
+  "task-notification",
+  "peer",
 ]);
 /** Agents whose transcripts are JSONL files, read by the decoders above. */
 const JSONL_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "gemini"]);
