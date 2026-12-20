@@ -347,3 +347,304 @@ describe("the answer on the wire", () => {
     expect(pastedAnswer("a\r\nb\x1b[201~c\x03")).toBe("\x1b[200~a b[201~c\x1b[201~");
   });
 });
+
+/**
+ * Claude Code 2.1.353's permission taller than the screen, as captured in a plain pty: the end of
+ * the command, the choices, "↑ 26 more lines", and its hint. Tab on No turns the No row into the
+ * agent's own field ("No, and tell Claude what to do differently", then the words typed) and
+ * drops "tab to amend" from the hint; a digit typed then goes into the field.
+ */
+class FakeTallPermission {
+  highlight = 0;
+  amending: string | null = null;
+  keys: string[] = [];
+  answered: { option: number; text?: string } | null = null;
+  readonly labels = ["Yes", "Yes, and don't ask again for touch commands", "No"];
+  get rows(): string[] {
+    if (this.answered) return ["⏺ Ok", "", RULE, "❯ ", RULE];
+    const rows = Array.from({ length: 20 }, (_, i) => ` │ touch out-${i + 21}.txt`);
+    rows.push("╌".repeat(100), "", " Do you want to proceed?");
+    this.labels.forEach((label, i) => {
+      const shown =
+        i === 2 && this.amending !== null
+          ? this.amending
+            ? `No, ${this.amending}`
+            : "No, and tell Claude what to do differently"
+          : label;
+      rows.push(` ${i === this.highlight ? "❯ " : "  "}${i + 1}. ${shown}`);
+    });
+    rows.push(" ↑ 26 more lines");
+    rows.push(
+      this.amending === null
+        ? " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+        : " ctrl+x r to report unwanted prompt · esc to cancel",
+    );
+    return rows;
+  }
+  dialog = () => promptDialog(textScreen(this.rows))!;
+  io = {
+    send: async (keys: string) => {
+      this.keys.push(keys);
+      if (this.amending !== null) {
+        if (keys.startsWith("\x1b[200~")) this.amending += keys.slice(6, -6);
+        else if (keys === "\r") this.answered = { option: 2, text: this.amending };
+        else if (keys !== "\t") this.amending += keys;
+        return;
+      }
+      if (keys === KEY_DOWN) this.highlight = Math.min(2, this.highlight + 1);
+      else if (keys === KEY_UP) this.highlight = Math.max(0, this.highlight - 1);
+      else if (keys === "\t" && this.highlight === 2) this.amending = "";
+      else if (keys === "\r") this.answered = { option: this.highlight };
+      else if (/^[1-3]$/.test(keys)) this.answered = { option: Number(keys) - 1 };
+    },
+    read: async () => textScreen(this.rows),
+  };
+}
+
+describe("a permission taller than the screen, answered from the phone", () => {
+  it("takes a digit, like one that fits", async () => {
+    const fake = new FakeTallPermission();
+    expect(fake.dialog().hiddenAbove).toBe(26);
+    await typeAnswer(fake.dialog(), { kind: "choose", digit: "1" }, fake.io);
+    expect(fake.keys).toEqual(["1"]);
+    expect(fake.answered).toEqual({ option: 0 });
+  });
+
+  it("says No with the owner's words in the field Tab opens, then Enter", async () => {
+    const fake = new FakeTallPermission();
+    await typeAnswer(
+      fake.dialog(),
+      { kind: "amend", digit: "3", text: "use one touch per file" },
+      fake.io,
+      { pollMs: 1 },
+    );
+    expect(fake.keys).toEqual([
+      KEY_DOWN,
+      KEY_DOWN,
+      "\t",
+      pastedAnswer("use one touch per file"),
+      "\r",
+    ]);
+    expect(fake.answered).toEqual({ option: 2, text: "use one touch per file" });
+  });
+
+  it("takes only Esc while the field is open in the terminal, where a digit would be typed", async () => {
+    const fake = new FakeTallPermission();
+    fake.highlight = 2;
+    fake.amending = "";
+    const dialog = fake.dialog();
+    expect(dialog.editing).toBe(true);
+    expect(answerFits(dialog, { kind: "choose", digit: "1" })).toBe(false);
+    expect(answerFits(dialog, { kind: "amend", digit: "3", text: "x" })).toBe(false);
+    await expect(typeAnswer(dialog, { kind: "choose", digit: "1" }, fake.io)).rejects.toMatchObject(
+      { typed: false, message: "answer-does-not-fit" },
+    );
+    expect(fake.keys).toEqual([]);
+    expect(answerFits(dialog, { kind: "esc" })).toBe(true);
+  });
+});
+
+/** Claude Code 2.1.353's plan approval: its third choice is a field for what to change. */
+class FakePlan {
+  highlight = 0;
+  typed = "";
+  keys: string[] = [];
+  answered: { option: number; text?: string } | null = null;
+  readonly labels = ["Yes, and use auto mode", "Yes, manually approve edits"];
+  get rows(): string[] {
+    if (this.answered) return ["⏺ Ok", "", RULE, "❯ ", RULE];
+    const rows = [
+      "  ╌".padEnd(60, "╌"),
+      "   1. Append total() to data.py.",
+      "   2. Verify it prints 1830.",
+      "  ╌".padEnd(60, "╌"),
+      "",
+      `  ${RULE.slice(0, 96)}`,
+      "   Would you like to proceed?",
+      "",
+    ];
+    [...this.labels, this.typed || "Tell Claude what to change"].forEach((label, i) => {
+      rows.push(`   ${i === this.highlight ? "❯ " : "  "}${i + 1}. ${label}`);
+    });
+    rows.push("        shift+tab to approve with this feedback", "");
+    rows.push("   ctrl+g to edit in VS Code · …plan-file.md · esc to cancel");
+    return rows;
+  }
+  dialog = () => promptDialog(textScreen(this.rows))!;
+  io = {
+    send: async (keys: string) => {
+      this.keys.push(keys);
+      if (keys === KEY_DOWN) this.highlight = Math.min(2, this.highlight + 1);
+      else if (keys === KEY_UP) this.highlight = Math.max(0, this.highlight - 1);
+      else if (keys.startsWith("\x1b[200~") && this.highlight === 2)
+        this.typed += keys.slice(6, -6);
+      else if (keys === "\r")
+        this.answered = { option: this.highlight, ...(this.typed && { text: this.typed }) };
+      else if (/^[1-3]$/.test(keys) && this.highlight !== 2)
+        this.answered = { option: Number(keys) - 1 };
+    },
+    read: async () => textScreen(this.rows),
+  };
+}
+
+describe("a plan approved from the phone", () => {
+  it("approves with the chosen Yes's digit", async () => {
+    const fake = new FakePlan();
+    expect(fake.dialog().kind).toBe("plan");
+    await typeAnswer(fake.dialog(), { kind: "choose", digit: "2" }, fake.io);
+    expect(fake.answered).toEqual({ option: 1 });
+  });
+
+  it("keeps planning with the owner's words: down to the field, the words, Enter", async () => {
+    const fake = new FakePlan();
+    await typeAnswer(
+      fake.dialog(),
+      { kind: "text", digit: "3", text: "also add a test" },
+      fake.io,
+      { pollMs: 1 },
+    );
+    expect(fake.keys).toEqual([KEY_DOWN, KEY_DOWN, pastedAnswer("also add a test"), "\r"]);
+    expect(fake.answered).toEqual({ option: 2, text: "also add a test" });
+  });
+
+  it("takes no digit for the field, which would only type it there", () => {
+    expect(answerFits(new FakePlan().dialog(), { kind: "choose", digit: "3" })).toBe(false);
+  });
+});
+
+/** Claude Code 2.1.353's trust prompt: two choices with no digits, the highlight and Enter. */
+class FakeTrust {
+  highlight = 0;
+  keys: string[] = [];
+  answered: number | null = null;
+  get rows(): string[] {
+    if (this.answered !== null) return ["Claude Code v2.1.353", "", RULE, "❯ ", RULE];
+    return [
+      RULE,
+      " Trust this folder?",
+      "",
+      " /tmp/sb-fixture/project",
+      "",
+      " Files here can run code without asking. Learn more",
+      "",
+      ` ${this.highlight === 0 ? "❯ " : "  "}No, exit`,
+      ` ${this.highlight === 1 ? "❯ " : "  "}Yes, I trust this folder`,
+      "",
+      " enter to confirm · esc to cancel",
+    ];
+  }
+  dialog = () => promptDialog(textScreen(this.rows))!;
+  io = {
+    send: async (keys: string) => {
+      this.keys.push(keys);
+      if (keys === KEY_DOWN) this.highlight = Math.min(1, this.highlight + 1);
+      else if (keys === KEY_UP) this.highlight = Math.max(0, this.highlight - 1);
+      else if (keys === "\r") this.answered = this.highlight;
+    },
+    read: async () => textScreen(this.rows),
+  };
+}
+
+describe("a trust prompt without digits, answered from the phone", () => {
+  it("moves the highlight to Yes, then Enter", async () => {
+    const fake = new FakeTrust();
+    await typeAnswer(fake.dialog(), { kind: "choose", digit: "2" }, fake.io, { pollMs: 1 });
+    expect(fake.keys).toEqual([KEY_DOWN, "\r"]);
+    expect(fake.answered).toBe(1);
+  });
+
+  it("presses only Enter for the highlighted No", async () => {
+    const fake = new FakeTrust();
+    await typeAnswer(fake.dialog(), { kind: "choose", digit: "1" }, fake.io, { pollMs: 1 });
+    expect(fake.keys).toEqual(["\r"]);
+    expect(fake.answered).toBe(0);
+  });
+
+  it("never presses Enter when the highlight doesn't move", async () => {
+    const fake = new FakeTrust();
+    const send = fake.io.send;
+    fake.io.send = async (keys) => (keys === KEY_DOWN ? void fake.keys.push(keys) : send(keys));
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "choose", digit: "2" }, fake.io, {
+        pollMs: 1,
+        settleMs: 20,
+      }),
+    ).rejects.toMatchObject({ typed: true, message: "highlight-stuck" });
+    expect(fake.keys).not.toContain("\r");
+  });
+});
+
+/**
+ * A shell's y/n prompt, as bash's `read` draws it in a plain pty: a line prompt echoes the key
+ * and waits for Enter; a one-key prompt (`read -n1`) echoes it and moves on at once.
+ */
+class FakeYesNo {
+  typed = "";
+  keys: string[] = [];
+  done: string | null = null;
+  constructor(readonly oneKey: boolean) {}
+  get rows(): string[] {
+    const prompt = this.oneKey ? "Delete the backup too? (y/n) " : "Overwrite them? [y/N] ";
+    const rows = ["$ ./replace.sh", "Found 3 files that would be replaced:", "  out-01.txt"];
+    rows.push(`${prompt}${this.typed}`);
+    if (this.done !== null) rows.push(`answer: ${this.done}`, "$ ");
+    return rows;
+  }
+  io = {
+    send: async (keys: string) => {
+      this.keys.push(keys);
+      if (this.done !== null) return;
+      if (keys === "\r") this.done = this.typed;
+      else {
+        this.typed += keys;
+        if (this.oneKey) this.done = this.typed;
+      }
+    },
+    read: async () => {
+      const rows = this.rows;
+      return { ...textScreen(rows), cursor: { x: 0, y: rows.length - 1 } };
+    },
+  };
+  dialog = () => promptDialog(textScreen(this.rows))!;
+}
+
+describe("a y/n prompt answered from the phone", () => {
+  it("types y, then Enter once the line prompt shows it", async () => {
+    const fake = new FakeYesNo(false);
+    expect(fake.dialog().kind).toBe("yes-no");
+    await typeAnswer(fake.dialog(), { kind: "choose", digit: "1" }, fake.io, {
+      pollMs: 1,
+      echoMs: 5,
+    });
+    expect(fake.keys).toEqual(["y", "\r"]);
+    expect(fake.done).toBe("y");
+  });
+
+  it("types n alone on a prompt that takes one key and moves on", async () => {
+    const fake = new FakeYesNo(true);
+    await typeAnswer(fake.dialog(), { kind: "choose", digit: "2" }, fake.io, {
+      pollMs: 1,
+      echoMs: 5,
+    });
+    expect(fake.keys).toEqual(["n"]);
+  });
+
+  it("presses no Enter when the key never shows", async () => {
+    const fake = new FakeYesNo(false);
+    const send = fake.io.send;
+    fake.io.send = async (keys) => (keys === "y" ? void fake.keys.push(keys) : send(keys));
+    await typeAnswer(fake.dialog(), { kind: "choose", digit: "1" }, fake.io, {
+      pollMs: 1,
+      settleMs: 20,
+      echoMs: 5,
+    });
+    expect(fake.keys).toEqual(["y"]);
+  });
+
+  it("takes only Yes, No or Esc", () => {
+    const dialog = new FakeYesNo(false).dialog();
+    expect(answerFits(dialog, { kind: "choose", digit: "3" })).toBe(false);
+    expect(answerFits(dialog, { kind: "text", digit: "1", text: "yes" })).toBe(false);
+    expect(answerFits(dialog, { kind: "esc" })).toBe(true);
+  });
+});

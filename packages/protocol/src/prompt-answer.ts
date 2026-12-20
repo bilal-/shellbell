@@ -47,6 +47,8 @@ const ENTER = "\r";
 const TAB = "\t";
 const SPACE = " ";
 const ESC = "\x1b";
+/** How long a y/n prompt's row must show the typed reply before Enter goes after it. */
+const ECHO_MS = 250;
 
 /** The owner's words on one line, without control characters. */
 function cleanAnswer(text: string): string {
@@ -74,6 +76,10 @@ function option(dialog: PromptDialog, digit: string): DialogOption | undefined {
 
 /** Whether `answer` can be typed on `dialog` at all; checked before anything is typed. */
 export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean {
+  // The agent's own field for words has the keys: a digit or words would be typed into it.
+  if (dialog.editing && answer.kind !== "esc") return false;
+  // A y/n prompt takes Yes or No, nothing else.
+  if (dialog.kind === "yes-no" && answer.kind !== "esc" && answer.kind !== "choose") return false;
   switch (answer.kind) {
     case "esc":
       return true;
@@ -130,6 +136,12 @@ function sameQuestion(start: PromptDialog, now: PromptDialog): boolean {
   );
 }
 
+/** The cursor's row and its text. */
+function cursorRow(screen: PromptScreen): { y: number; text: string } | null {
+  const line = screen.lines[screen.cursor.y];
+  return line ? { y: screen.cursor.y, text: line.r.map((run) => run.t).join("") } : null;
+}
+
 function screenText(screen: PromptScreen): string {
   return screen.lines
     .map((line) => line.r.map((run) => run.t).join(""))
@@ -161,11 +173,11 @@ export async function typeAnswer(
   start: PromptDialog,
   answer: PromptAnswer,
   io: AnswerIo,
-  timing: { settleMs?: number; pollMs?: number } = {},
+  timing: { settleMs?: number; pollMs?: number; echoMs?: number } = {},
 ): Promise<void> {
   if (!answerFits(start, answer)) throw new PromptAnswerError(false, "answer-does-not-fit");
   if (answer.kind === "esc") return io.send(ESC);
-  if (answer.kind === "choose") return io.send(answer.digit);
+  if (answer.kind === "choose" && !start.unnumbered && !start.reply) return io.send(answer.digit);
   const settleMs = timing.settleMs ?? 1500;
   const pollMs = timing.pollMs ?? 40;
   let typed = false;
@@ -203,6 +215,50 @@ export async function typeAnswer(
     }
     return dialog;
   };
+
+  if (answer.kind === "choose" && start.reply) {
+    // A y/n prompt: the reply, then Enter only if the prompt shows it typed on its own row and
+    // waits for the line. A prompt that takes one key has moved on by then, and an Enter would
+    // land on whatever comes next.
+    const before = await io.read();
+    const at = before ? cursorRow(before) : null;
+    const word = answer.digit === "1" ? start.reply.yes : start.reply.no;
+    await send(word);
+    if (at === null) return;
+    const echoed = `${at.text}${word}`.replace(/\s+/g, "");
+    const deadline = Date.now() + settleMs;
+    // A one-key prompt shows the key on its row too, for a moment, before its program moves on:
+    // the row must hold it a while before Enter.
+    let since: number | null = null;
+    for (;;) {
+      const screen = await io.read();
+      const now = screen ? cursorRow(screen) : null;
+      if (now && now.y === at.y && now.text.replace(/\s+/g, "") === echoed) {
+        since ??= Date.now();
+        if (Date.now() - since >= (timing.echoMs ?? ECHO_MS)) {
+          await send(ENTER);
+          return;
+        }
+        if (Date.now() >= deadline) return;
+        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        continue;
+      }
+      since = null;
+      // Moved on (a one-key prompt), or no echo in time: nothing more is typed.
+      const moved =
+        !!now && (now.y !== at.y || now.text.replace(/\s+/g, "") !== at.text.replace(/\s+/g, ""));
+      if (moved || Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
+
+  if (answer.kind === "choose") {
+    // Choices without digits: the highlight moves to the chosen one, then Enter.
+    const dialog = await moveTo(index(answer.digit));
+    if (!sameQuestion(start, dialog)) throw fail("prompt-changed");
+    await send(ENTER);
+    return;
+  }
 
   if (answer.kind === "multi") {
     const free = start.options.findIndex((o) => o.role === "free-text");
