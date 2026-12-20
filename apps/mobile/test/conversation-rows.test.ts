@@ -362,9 +362,9 @@ describe("reply Markdown as agents write it", () => {
     expect(markdownBlocks("- [link] here")[0]).toMatchObject({
       items: [{ inline: [{ text: "[link] here" }] }],
     });
-    expect((markdownBlocks("- plain")[0] as { items: object[] }).items[0]).not.toHaveProperty(
-      "task",
-    );
+    expect(
+      (markdownBlocks("- plain")[0] as unknown as { items: object[] }).items[0],
+    ).not.toHaveProperty("task");
   });
 
   it("reads a long fence-like line in linear time", () => {
