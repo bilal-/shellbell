@@ -705,7 +705,7 @@ describe("bounded newest windows and following work", () => {
         uuid: `queued-${i}`,
         parentUuid: parent,
         sessionId: session,
-        attachment: { type: "queued_command" },
+        attachment: { type: "queued_command", prompt: `Also ${i}`, commandMode: "prompt" },
       });
       parent = `queued-${i}`;
       reply(`after-think-${i}`, [{ type: "thinking", thinking: "" }], `s${i}`);
@@ -729,6 +729,9 @@ describe("bounded newest windows and following work", () => {
     expect(texts.filter((text) => text.startsWith("Saw"))).toEqual(
       Array.from({ length: 8 }, (_, i) => `Saw ${i}`),
     );
+    // Each message taken into the turn shows where Claude took it, before its answer.
+    for (let i = 0; i < 8; i++)
+      expect(texts.indexOf(`Also ${i}`)).toBe(texts.indexOf(`Saw ${i}`) - 1);
   });
 
   it("pages back to the prompt when the newest window holds only tool steps", async () => {

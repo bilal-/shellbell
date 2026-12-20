@@ -484,7 +484,8 @@ export class TranscriptDocument {
     let parent = this.parentRecord(node, main);
     let start = record.start;
     // Claude Code writes a reply's thinking as its own record ahead of the visible blocks, and
-    // can put queued-command attachments and hidden context between turns. None shows a row.
+    // can put context attachments and hidden context between turns. None shows a row. A message
+    // taken into a running turn is an attachment too, but shows as a user row and ends the walk.
     while (
       parent &&
       parent.start < start &&
