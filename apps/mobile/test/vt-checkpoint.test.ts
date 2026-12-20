@@ -1,8 +1,15 @@
+import { nativeHistoryProof, type StreamHistoryPage } from "@shellbell/protocol";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { Terminal } from "@xterm/headless";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkpointVtHistory, restoreVtHistory, writeVt } from "../src/terminal/vt-checkpoint";
+import {
+  checkpointVtHistory,
+  restoreVtHistory,
+  VT_HISTORY_BYTES,
+  writeVt,
+} from "../src/terminal/vt-checkpoint";
+import { VtReplayLog } from "../src/terminal/vt-replay-log";
 
 const encoder = new TextEncoder();
 const terminals: Terminal[] = [];
@@ -338,5 +345,70 @@ describe("VT history checkpoint", () => {
     expect(lines(term)).toEqual(["", "", "", ""]);
     await write(term, "new");
     expect(lines(term)[0]).toBe("new");
+  });
+
+  it("keeps every natively paged row through the next checkpoint of history, seed and tail", async () => {
+    const cols = 400;
+    const rows = 24;
+    const seed = encoder.encode(`${"s".repeat(cols - 2)}\r\n`.repeat(1270));
+    const tail = encoder.encode(`${"t".repeat(cols - 2)}\r\n`.repeat(3200));
+    const log = new VtReplayLog(
+      {
+        kind: "vt-seed",
+        generation: 1,
+        cols,
+        rows,
+        capture: "C".repeat(22),
+        disposition: "initial",
+        reason: "start",
+        cursor: "real",
+        alternate: "real",
+        historyBefore: 1_000_000,
+        historyRows: 1,
+        historyProof: nativeHistoryProof(cols, ["s"])!,
+      },
+      seed,
+    );
+    log.apply(0);
+    log.verifyNativeHistory(true, 1270);
+    for (let at = 0; at < tail.length; at += 512 * 1024)
+      expect(log.append(at, tail.subarray(at, Math.min(tail.length, at + 512 * 1024)))).toBe("ok");
+    const page = (before: number): StreamHistoryPage => ({
+      kind: "history",
+      generation: 1,
+      requestId: "R".repeat(22),
+      before,
+      status: "page",
+      from: before - 150,
+      to: before,
+      nextBefore: before - 150,
+      oldestAvailable: 0,
+      lines: Array.from({ length: 150 }, (_, i) => ({
+        r: [{ t: `p${before - 150 + i}`.padEnd(cols, "x"), fg: 2 }],
+      })),
+    });
+    while (
+      log.prependNativeHistory(
+        page(log.olderBefore!),
+        log.meta.capture,
+        log.history!.rows + 1270 + 3200,
+      ) === "ok"
+    ) {
+      log.beginRender();
+      log.render(log.receivedOffset);
+      expect(log.commitNativeHistory()).toBe(true);
+    }
+    const paged = log.history!;
+    expect(paged.rows).toBeGreaterThan(0);
+    const { term, serializer } = terminal(cols, rows);
+    await restoreVtHistory(term, paged, cols, rows);
+    await write(term, seed);
+    await write(term, tail);
+    const oldest = term.buffer.normal.getLine(0)!.translateToString(true);
+    expect(oldest).toMatch(/^p\d+x/);
+    // A reconnect or resize now checkpoints the whole buffer; the loaded pages must survive it.
+    const history = await checkpointVtHistory(term, serializer, cols, rows, VT_HISTORY_BYTES);
+    expect(history.dropped).toBe(false);
+    expect(term.buffer.normal.getLine(0)!.translateToString(true)).toBe(oldest);
   });
 });

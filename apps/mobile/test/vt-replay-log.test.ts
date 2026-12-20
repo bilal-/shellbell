@@ -1,7 +1,12 @@
-import { STREAM_LIMITS } from "@shellbell/protocol";
+import { nativeHistoryProof, STREAM_LIMITS, type StreamHistoryPage } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
 import { VT_CHECKPOINT_BYTES, VT_HISTORY_BYTES } from "../src/terminal/vt-checkpoint";
-import { VT_REPLAY_SEGMENT_BYTES, VtReplayLog, type VtSeed } from "../src/terminal/vt-replay-log";
+import {
+  VT_NATIVE_TAIL_RESERVE_BYTES,
+  VT_REPLAY_SEGMENT_BYTES,
+  VtReplayLog,
+  type VtSeed,
+} from "../src/terminal/vt-replay-log";
 
 const meta: VtSeed = {
   kind: "vt-seed",
@@ -218,5 +223,64 @@ describe("native VT replay log", () => {
     expect(source.append(0, bytes("late"))).toBe("invalid");
     expect(source.apply(0)).toBe(false);
     expect(source.didReport(0)).toBe(false);
+  });
+
+  it("stops native paging before history, seed and tail outgrow one lossless checkpoint", () => {
+    // A large seed and a long received tail share the xterm buffer with every paged row.
+    const cols = 400;
+    const seed = bytes(`${"s".repeat(cols - 2)}\r\n`.repeat(1270));
+    const source = new VtReplayLog(
+      {
+        ...meta,
+        cols,
+        historyBefore: 1_000_000,
+        historyRows: 1,
+        historyProof: nativeHistoryProof(cols, ["s"])!,
+      },
+      seed,
+    );
+    expect(source.apply(0)).toBe(true);
+    source.verifyNativeHistory(true, 1270);
+    const tail = bytes(`${"t".repeat(cols - 2)}\r\n`.repeat(3200));
+    for (let at = 0; at < tail.length; at += STREAM_LIMITS.screenBytes)
+      expect(
+        source.append(at, tail.subarray(at, Math.min(tail.length, at + STREAM_LIMITS.screenBytes))),
+      ).toBe("ok");
+    const page = (before: number): StreamHistoryPage => ({
+      kind: "history",
+      generation: meta.generation,
+      requestId: "R".repeat(22),
+      before,
+      status: "page",
+      from: before - 150,
+      to: before,
+      nextBefore: before - 150,
+      oldestAvailable: 0,
+      lines: Array.from({ length: 150 }, (_, i) => ({
+        r: [{ t: `p${before - 150 + i}`.padEnd(cols, "x") }],
+      })),
+    });
+    let result: ReturnType<VtReplayLog["prependNativeHistory"]>;
+    for (;;) {
+      result = source.prependNativeHistory(
+        page(source.olderBefore!),
+        meta.capture,
+        (source.history?.rows ?? 0) + 1270 + 3200,
+      );
+      if (result !== "ok") break;
+      source.beginRender();
+      expect(source.render(source.receivedOffset)).toBe(true);
+      expect(source.commitNativeHistory()).toBe(true);
+    }
+    expect(result).toBe("full");
+    // Raw bytes approximate the checkpoint; the arriving-output reserve covers the difference.
+    expect(
+      source.history!.data.byteLength +
+        seed.byteLength +
+        source.receivedOffset +
+        VT_NATIVE_TAIL_RESERVE_BYTES,
+    ).toBeLessThanOrEqual(VT_HISTORY_BYTES);
+    expect(source.history!.rows).toBeGreaterThan(0);
+    expect(source.history!.dropped).toBe(false);
   });
 });

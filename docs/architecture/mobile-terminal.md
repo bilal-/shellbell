@@ -134,8 +134,12 @@ has caught up and passes its row proofs. Incoming output is buffered for that
 rebuild, so the visible output can lag until the swap. Presentation preserves the reading offset
 and unchanged selection, then commits application progress. Receipt acknowledgements
 do not wait for that rebuild. Both old and staged native prefix allocations count
-against the same 4 MiB budget, with 256 KiB reserved for arriving output; loading
-stops before exceeding 10,000 history rows. Restore writes are bounded and report
+against the same 4 MiB budget, with 256 KiB reserved for arriving output. Because the
+next checkpoint (reconnect, resize, overflow or stall) captures paged rows, seed and
+tail together, loading also stops while their raw bytes plus that reserve would exceed
+the 2.5 MiB history budget, or the rows plus the checkpoint divider would exceed 10,000;
+the phone then shows **Phone history limit reached** rather than losing loaded rows at
+that checkpoint. Later output still pushes the oldest rows out first. Restore writes are bounded and report
 parser progress to the foreground watchdog without claiming applied output.
 An unrenderable page leaves the existing visible terminal in place and resumes its
 unread byte tail. If live output erases or evicts the prefix during the rebuild,
