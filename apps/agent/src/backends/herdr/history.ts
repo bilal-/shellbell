@@ -275,6 +275,9 @@ export async function readRecentRows(
   },
 ): Promise<{ rows: Line[]; textRows: number; hint?: TranscriptHint } | null> {
   const params = { pane_id: read.paneId, source: "recent" };
+  // Checked first, so a read queued behind others (see `TranscriptReads.exclusive`) for a
+  // stream that has since closed makes no native read at all.
+  if (read.budget?.stopped?.()) return null;
   const value =
     "ansi" in read
       ? read.ansi
@@ -293,11 +296,21 @@ export async function readRecentRows(
 
   /**
    * Rows above the ANSI ones from a text read of `lines` rows. `"none"`: Herdr gave no rows above
-   * them; `"alone"`: no usable text read at all, so the ANSI rows stand alone.
+   * them; `"short"`: none either, but only because all `lines` rows fell in the screen's blank
+   * tail, so a larger read may bring some; `"unusable"`: not a plain text read of this range (a row with a control character,
+   * say), so no read this large is usable; `"alone"`: this Herdr has no text reads at all, so
+   * the ANSI rows stand alone.
    */
   const textRead = async (
     lines: number,
-  ): Promise<{ rows: Line[]; truncated: boolean; read: number } | "none" | "alone" | null> => {
+  ): Promise<
+    | { rows: Line[]; truncated: boolean; read: number }
+    | "none"
+    | "short"
+    | "unusable"
+    | "alone"
+    | null
+  > => {
     let textValue: unknown;
     try {
       textValue = await request("pane.read", { ...params, lines, format: "text" });
@@ -309,7 +322,8 @@ export async function readRecentRows(
     }
     const text = plainRows(textValue, { paneId: read.paneId, rows: lines, cols: read.cols });
     // Not a plain text read of this range: nothing to add, and nothing wrong with the ANSI rows.
-    if (!text) return "alone";
+    // A smaller read may still stop below the row that made it unusable.
+    if (!text) return "unusable";
     const count = text.rows.length;
     // Ghostty leaves trailing blank rows off; a text read may keep the screen's blank tail. Blank
     // rows are alike, so dropping the extra ones (no more than the screen could have trimmed)
@@ -317,7 +331,9 @@ export async function readRecentRows(
     const extra = trailingBlank(text.rows) - trailingBlank(ansi);
     const drop = Math.max(0, Math.min(extra, read.viewportRows - read.anchorRows));
     if (drop > 0) text.rows.splice(text.rows.length - drop);
-    if (text.rows.length <= ansi.length) return "none";
+    if (text.rows.length <= ansi.length)
+      // Every row asked for, and more above them: this read was too small, not past the top.
+      return text.truncated && count >= lines ? "short" : "none";
     const older = text.rows.length - ansi.length;
     if (ansi.some((row, i) => plainText(row) !== plainText(text.rows[older + i]!))) return null;
     return {
@@ -328,7 +344,10 @@ export async function readRecentRows(
     };
   };
 
-  type Found = Exclude<Awaited<ReturnType<typeof textRead>>, "none" | "alone" | null>;
+  type Found = Exclude<
+    Awaited<ReturnType<typeof textRead>>,
+    "none" | "short" | "unusable" | "alone" | null
+  >;
   const head = (rows: readonly Line[]) => rows.slice(0, HEAD_ROWS).map(plainText).join("\n");
   let best: Found | null = null;
   let works = ansi.length;
@@ -345,6 +364,15 @@ export async function readRecentRows(
     if (budget) cost = Math.max(cost, budget.now() - started);
     return got;
   };
+  /**
+   * The search is over: every requested row was read, or a size known to fail is close to one
+   * known to work. The request's size is a cap, not a failure, so the tolerance never applies
+   * against it: a 128-row screen with one row above it still reads that row. Nor before any
+   * read brought a row: then only adjacent bounds end it.
+   */
+  const settled = () =>
+    works >= read.lines ||
+    (fails <= read.lines && (best ? closeEnough(works, fails) : fails - works <= 1));
   const canRead = () =>
     reads < (read.maxReads ?? 1 + TEXT_READ_RETRIES) &&
     !budget?.stopped?.() &&
@@ -356,7 +384,7 @@ export async function readRecentRows(
       lines: found.read,
       head: head(found.rows),
       fails: Math.min(fails, read.lines + 1),
-      exact: exact || !found.truncated || closeEnough(works, fails),
+      exact: exact || !found.truncated || settled(),
       cap: read.lines,
     },
   });
@@ -364,14 +392,18 @@ export async function readRecentRows(
   let step = GROWTH_STEP;
   // A remembered size: one read when the transcript is unchanged.
   const hint = read.hint;
-  if (hint && hint.lines > ansi.length && hint.lines < read.lines) {
-    const got = await timedRead(hint.lines);
+  // A size equal to the request counts: a read of every requested row is the best one there is.
+  // One larger than the request (found for a taller one) means the whole request should work.
+  const size = hint ? Math.min(hint.lines, read.lines) : 0;
+  if (hint && size > ansi.length && canRead()) {
+    const got = await timedRead(size);
     if (got === null) return null;
     if (got === "alone") return alone;
-    if (got === "none") fails = hint.lines;
+    if (got === "none" || got === "unusable") fails = size;
+    else if (got === "short") works = size;
     else {
       best = got;
-      works = hint.lines;
+      works = size;
       if (!got.truncated) return done(got);
       if (head(got.rows) === hint.head) {
         if (hint.exact && !read.recheck && read.lines <= hint.cap) {
@@ -379,13 +411,16 @@ export async function readRecentRows(
           return done(got);
         }
         // Unchanged since an unfinished search: carry on between its bounds.
-        if (!read.recheck && !hint.exact) fails = Math.min(fails, Math.max(hint.fails, works + 1));
+        // Its upper bound counts only if a read failed there, not if it was an earlier cap.
+        if (!read.recheck && !hint.exact) {
+          if (hint.fails <= hint.cap) fails = Math.min(fails, Math.max(hint.fails, works + 1));
+        }
         // Checking a size again: a small step first, since it was close to the limit.
         else step = 2 * Math.max(1, Math.floor(works / 64));
       }
     }
   }
-  while (!closeEnough(works, fails) && canRead()) {
+  while (!settled() && canRead()) {
     const lines =
       fails > read.lines
         ? best
@@ -398,8 +433,10 @@ export async function readRecentRows(
     if (fails > read.lines && best) step *= 2;
     const got = await timedRead(lines);
     if (got === null) return null;
-    if (got === "alone") return alone;
-    if (got === "none") fails = lines;
+    if (got === "alone") return best ? done(best) : alone;
+    // Rows already validated stand; the search carries on below this size.
+    if (got === "none" || got === "unusable") fails = lines;
+    else if (got === "short") works = lines;
     else {
       best = got;
       works = lines;

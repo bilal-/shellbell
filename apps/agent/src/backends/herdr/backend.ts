@@ -935,14 +935,25 @@ export class HerdrBackend implements TerminalBackend {
       }
       let read: Awaited<ReturnType<typeof readRecentRows>>;
       try {
-        read = await readRecentRows((method, params) => this.client.request(method, params), {
-          paneId: epoch.paneId,
-          cols: epoch.cols,
-          viewportRows: facts.viewportRows,
-          lines: want,
-          anchorRows: evidence.visible.length,
-          expect: facts.history + evidence.visible.length,
-        });
+        // One transcript read at a time per terminal (see `TranscriptReads.exclusive`).
+        read = await this.transcripts.exclusive(epoch.sessionId, () =>
+          readRecentRows((method, params) => this.client.request(method, params), {
+            paneId: epoch.paneId,
+            cols: epoch.cols,
+            viewportRows: facts.viewportRows,
+            lines: want,
+            anchorRows: evidence.visible.length,
+            expect: facts.history + evidence.visible.length,
+            // A page needs every row it asks for: no smaller read can align, so one read only.
+            maxReads: 1,
+            // A page cancelled while it waited for the queue reads nothing.
+            budget: {
+              now: Date.now,
+              deadline: Number.POSITIVE_INFINITY,
+              stopped: () => stopped() !== undefined,
+            },
+          }),
+        );
       } catch (err) {
         return (
           stopped() ?? {
@@ -1091,15 +1102,18 @@ export class HerdrBackend implements TerminalBackend {
       minRows: 0,
     });
     if (!tail) throw unavailable();
-    const read = await readRecentRows((method, params) => this.call(sessionId, method, params), {
-      paneId: pane.paneId,
-      cols,
-      viewportRows: rows,
-      lines: want,
-      anchorRows: tail.length,
-      expect: scrollMax + tail.length,
-      ansi: res,
-    });
+    const read = await this.transcripts.exclusive(pane.terminalId, () =>
+      readRecentRows((method, params) => this.call(sessionId, method, params), {
+        paneId: pane.paneId,
+        cols,
+        viewportRows: rows,
+        lines: want,
+        anchorRows: tail.length,
+        expect: scrollMax + tail.length,
+        ansi: res,
+        maxReads: 1,
+      }),
+    );
     const aligned =
       read &&
       alignRecentRows(read.rows, {

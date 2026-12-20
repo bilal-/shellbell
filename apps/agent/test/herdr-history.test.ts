@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { HerdrBackend } from "../src/backends/herdr/backend.js";
 import { HerdrClient, HerdrError, type HerdrStreamHandlers } from "../src/backends/herdr/client.js";
+import { TranscriptReads } from "../src/backends/herdr/history.js";
 import type { HerdrEvent, HerdrSubscription } from "../src/backends/herdr/types.js";
 import {
   type HistoryCapture,
@@ -153,6 +154,84 @@ it("pages physical history when Ghostty trims the same blank viewport tail from 
     expect(await backend.getHistoryPage!("t1", request(token))).toMatchObject({
       status: "unavailable",
     });
+  } finally {
+    await backend.close();
+  }
+});
+it("reads history pages through the terminal's transcript read queue", async () => {
+  const { native, backend } = await fixture();
+  try {
+    // Herdr 0.9.5: the ANSI read stops at the screen and a text read brings the rows above.
+    native.intercept = (method, params) =>
+      method === "pane.read" && params.source === "recent"
+        ? Promise.resolve(
+            params.format === "text"
+              ? buffer(
+                  "recent",
+                  `${["old", "red", "", "view A", "view B"].slice(-Number(params.lines)).join("\n")}\n`,
+                  "text",
+                )
+              : buffer("recent", "view A\nview B\n"),
+          )
+        : undefined;
+    const token = await capture(backend);
+    const transcripts = (backend as unknown as { transcripts: TranscriptReads }).transcripts;
+    expect(transcripts).toBeInstanceOf(TranscriptReads);
+    const textReads = () =>
+      native.calls.filter((call) => call.method === "pane.read" && call.params.format === "text");
+    for (const read of [
+      () => backend.getHistoryPage!("t1", request(token)),
+      () => backend.getHistory!("t1", 3, 2),
+    ]) {
+      // A seed of the same terminal is reading its transcript.
+      const seed = deferred<void>();
+      const held = transcripts.exclusive("t1", () => seed.promise);
+      native.calls = [];
+      const page = read();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(textReads()).toEqual([]);
+      seed.resolve();
+      await held;
+      await page;
+      expect(textReads()).toHaveLength(1);
+    }
+    // A page cancelled while it waited reads nothing once its turn comes.
+    const seed = deferred<void>();
+    const held = transcripts.exclusive("t1", () => seed.promise);
+    const abort = new AbortController();
+    native.calls = [];
+    const page = backend.getHistoryPage!("t1", request(token, { signal: abort.signal }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    abort.abort();
+    seed.resolve();
+    await held;
+    expect(await page).toEqual({ status: "cancelled" });
+    expect(native.calls.filter((call) => call.params.source === "recent")).toEqual([]);
+  } finally {
+    await backend.close();
+  }
+});
+it("makes one text read for a history page, since no smaller read can align", async () => {
+  const { native, backend } = await fixture();
+  try {
+    // Herdr answers the text read with the screen alone (past its render limit).
+    native.intercept = (method, params) =>
+      method === "pane.read" && params.source === "recent"
+        ? Promise.resolve(buffer("recent", "view A\nview B\n", String(params.format)))
+        : undefined;
+    const token = await capture(backend);
+    const textReads = () =>
+      native.calls.filter((call) => call.method === "pane.read" && call.params.format === "text");
+    native.calls = [];
+    expect(await backend.getHistoryPage!("t1", request(token))).toMatchObject({
+      status: "unavailable",
+    });
+    expect(textReads()).toHaveLength(1);
+    native.calls = [];
+    await expect(backend.getHistory!("t1", 3, 2)).rejects.toMatchObject({
+      name: "BackendUnavailable",
+    });
+    expect(textReads()).toHaveLength(1);
   } finally {
     await backend.close();
   }

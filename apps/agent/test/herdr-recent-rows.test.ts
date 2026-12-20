@@ -251,6 +251,131 @@ describe("readRecentRows", () => {
     expect(less!.textRows).toBeGreaterThan(100 - 4);
   });
 
+  it("reads a remembered size equal to the request first, so the next seed keeps every row", async () => {
+    // A transcript longer than the request: a full search ends at the request's 1,000 rows.
+    const older = Array.from({ length: 1500 }, (_, i) => `row ${i + 1}`);
+    const first = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const found = await readRecentRows(first.request, { ...read, lines: 1000 });
+    expect(found!.rows).toHaveLength(1000);
+    expect(found!.hint).toMatchObject({ lines: 1000, exact: true, cap: 1000 });
+    // The next seed, with the same transcript and a 3 s budget of 0.9 s reads.
+    let clock = 0;
+    const next = herdr(["one", "two"], (lines) => {
+      clock += 900;
+      return transcript(older, ["one", "two"])(lines);
+    });
+    const got = await readRecentRows(next.request, {
+      ...read,
+      lines: 1000,
+      hint: found!.hint!,
+      budget: { now: () => clock, deadline: 3_000 },
+    });
+    expect(next.lines).toEqual([1000]);
+    expect(got!.rows.map(plainText)).toEqual(found!.rows.map(plainText));
+  });
+
+  it("keeps the rows a seed already validated when a larger read is unusable", async () => {
+    // A row far up holds a control character: any text read that reaches it is refused.
+    const older = Array.from({ length: 400 }, (_, i) => (i === 100 ? "bell \x07" : `row ${i + 1}`));
+    const h = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(h.request, { ...read, lines: 1000 });
+    expect(h.lines.slice(0, 2)).toEqual([256, 320]);
+    // The search carries on below the unusable size: every row under the bad one.
+    expect(got!.textRows).toBeGreaterThanOrEqual(254);
+    expect(got!.rows.map(plainText)).toEqual([...older.slice(-got!.textRows), "one", "two"]);
+    expect(got!.textRows).toBeGreaterThan(older.length - 101 - 6);
+    expect(got!.hint!.fails).toBeLessThan(320);
+    // A remembered size that has since become unusable searches below it, not the screen alone.
+    const stale = { lines: 1000, head: "stale", fails: 1001, exact: true, cap: 1000 };
+    const again = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const below = await readRecentRows(again.request, { ...read, lines: 1000, hint: stale });
+    expect(again.lines[0]).toBe(1000);
+    expect(below!.textRows).toBeGreaterThan(older.length - 101 - 6);
+  });
+
+  it("reads the one row above a tall screen with the usual 1,000-row cap", async () => {
+    const screen = Array.from({ length: 128 }, (_, i) => `screen ${i + 1}`);
+    const h = herdr(screen, transcript(["above"], screen));
+    const got = await readRecentRows(h.request, {
+      ...read,
+      viewportRows: 128,
+      lines: 1000,
+      anchorRows: 128,
+    });
+    expect(got!.rows.map(plainText)).toEqual(["above", ...screen]);
+  });
+
+  it("grows past a read that fell inside the screen's blank tail", async () => {
+    // A 48-row screen with two rows of content: a text read keeps the 46 blank rows below them.
+    const older = Array.from({ length: 12 }, (_, i) => `row ${i + 1}`);
+    const screen = ["one", "two", ...Array<string>(46).fill("")];
+    const all = [...older, ...screen];
+    const h = herdr(["one", "two"], (lines) =>
+      lines > all.length
+        ? { rows: screen, truncated: false }
+        : { rows: all.slice(-lines), truncated: lines < all.length },
+    );
+    const got = await readRecentRows(h.request, {
+      ...read,
+      viewportRows: 48,
+      lines: 1000,
+      anchorRows: 2,
+    });
+    expect(got!.rows.map(plainText)).toEqual([...older, "one", "two"]);
+  });
+
+  it("reads the whole request first when the remembered size is larger", async () => {
+    // A size a background refinement found with a taller cap than this seed's.
+    const older = Array.from({ length: 600 }, (_, i) => `row ${i + 1}`);
+    const hint = {
+      lines: 548,
+      head: older.slice(600 - 546, 600 - 530).join("\n"),
+      fails: 549,
+      exact: true,
+      cap: 548,
+    };
+    const h = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(h.request, { ...read, lines: 502, hint });
+    expect(h.lines).toEqual([502]);
+    expect(got!.textRows).toBe(500);
+  });
+
+  it("does not take an earlier request's cap for a failed read", async () => {
+    const older = Array.from({ length: 1500 }, (_, i) => `row ${i + 1}`);
+    // An unfinished search of a 300-row request: nothing failed, 301 was only its cap.
+    const capped = {
+      lines: 298,
+      head: older.slice(1500 - 296, 1500 - 280).join("\n"),
+      fails: 301,
+      exact: false,
+      cap: 300,
+    };
+    const h = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(h.request, { ...read, lines: 1000, hint: capped });
+    expect(got!.rows).toHaveLength(1000);
+  });
+
+  it("reads the rows above a tall screen even when they are within the search's tolerance", async () => {
+    // A 128-row screen with one row above it: the tolerance (2 rows at 128) must not end the
+    // search before any text read.
+    const screen = Array.from({ length: 128 }, (_, i) => `screen ${i + 1}`);
+    const h = herdr(screen, transcript(["above"], screen));
+    const got = await readRecentRows(h.request, {
+      ...read,
+      viewportRows: 128,
+      lines: 129,
+      anchorRows: 128,
+    });
+    expect(h.lines).toEqual([129]);
+    expect(got!.rows.map(plainText)).toEqual(["above", ...screen]);
+    // And a search near the request's cap reads the cap rather than stopping a few rows short.
+    const older = Array.from({ length: 1500 }, (_, i) => `row ${i + 1}`);
+    const near = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const hint = { lines: 990, head: "stale", fails: 1001, exact: false, cap: 1000 };
+    const full = await readRecentRows(near.request, { ...read, lines: 1000, hint });
+    expect(full!.rows).toHaveLength(1000);
+  });
+
   it("trusts an exact size only up to the request it was found for, and pages ask for all rows", async () => {
     const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
     // Found with a 200-row request: exact for that request only.
