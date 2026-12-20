@@ -425,11 +425,11 @@ export function conversationRows(
       if (entry.kind === "group" && entry.text === "Conversation summary") {
         flush();
         rows.push({ kind: "summary", key: entry.id, entry });
+      } else if (entry.kind === "tool-result" && claimed.has(entry.id)) {
+        // Already shown under its call.
       } else if (entry.kind === "tool-result" && !steps.length && answersMenu(rows, entry)) {
         // The result of the agent's question tool says what the owner chose: it belongs on the
         // question, not in a work row of its own.
-      } else if (entry.kind === "tool-result" && claimed.has(entry.id)) {
-        // Already shown under its call.
       } else if (entry.kind === "tool-result") {
         // A result that names its call goes under it. One that doesn't is answered in order,
         // as parallel calls are, by a call that names none.
