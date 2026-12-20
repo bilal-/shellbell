@@ -42,6 +42,44 @@ export interface MobileConversationSnapshot {
   readonly chat?: string | null;
 }
 type Retained = { entry: Readonly<ConversationWireEntry>; bytes: number };
+type Entry = Readonly<ConversationWireEntry>;
+/** Two rows the computer sent, perhaps in different generations, show the same thing. */
+function sameRow(a: Entry, b: Entry): boolean {
+  const { id: _a, ...left } = a;
+  const { id: _b, ...right } = b;
+  const keys = Object.keys(left).sort();
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        JSON.stringify((left as Record<string, unknown>)[key]) ===
+        JSON.stringify((right as Record<string, unknown>)[key]),
+    )
+  );
+}
+/**
+ * How many rows of `held` lie above `page`, a new generation's first page of the same chat: the
+ * page's first rows follow on from them. Null when the page doesn't line up with them. A row the
+ * first page shortens may differ, so the first few page rows are each tried as the match.
+ */
+function above(held: readonly Entry[], page: readonly Entry[]): number | null {
+  let best: { run: number; above: number } | null = null;
+  for (let first = 0; first < Math.min(4, page.length); first++)
+    for (let at = first; at < held.length; at++) {
+      let run = 0;
+      while (
+        at + run < held.length &&
+        first + run < page.length &&
+        sameRow(held[at + run]!, page[first + run]!)
+      )
+        run++;
+      // The overlap runs to the end of the held rows, or at least two rows in.
+      if (!run || (at + run < held.length && run < 2)) continue;
+      if (!best || run > best.run || (run === best.run && at - first > best.above))
+        best = { run, above: at - first };
+    }
+  return best && best.above > 0 ? best.above : null;
+}
 type HistoryRequest = {
   id: string;
   cursor: string;
@@ -81,6 +119,22 @@ export class MobileConversation {
   private entries: readonly Readonly<ConversationWireEntry>[] = Object.freeze([]);
   private queued: readonly Readonly<ConversationQueued>[] = Object.freeze([]);
   private chat: string | null = null;
+  /**
+   * The rows on screen when the computer last replaced the generation for the same source
+   * (recovery or a changed-source clear), and the chat they showed: kept until the next first page
+   * says whether it carries on from them.
+   */
+  private held: { entries: readonly Entry[]; chat: string } | null = null;
+  /**
+   * Rows of `held` above the new generation's first page. Shown above it once the generation's
+   * ready status names the same chat, while older pages load them again, one page at a time.
+   */
+  private older: { entries: readonly Entry[]; chat: string; confirmed: boolean } | null = null;
+  private shown: {
+    entries: readonly Entry[];
+    older: readonly Entry[];
+    view: readonly Entry[];
+  } | null = null;
 
   constructor(options: MobileConversationOptions) {
     this.options = { ...options };
@@ -95,7 +149,7 @@ export class MobileConversation {
   get snapshot(): Readonly<MobileConversationSnapshot> {
     return Object.freeze({
       state: this.state,
-      entries: this.entries,
+      entries: this.view(),
       history: this.history,
       historyStatus: this.historyStatus,
       caughtUp: this.caughtUp,
@@ -161,6 +215,9 @@ export class MobileConversation {
     switch (value.type) {
       case "conversation.clear": {
         if (value.clearId !== this.lastClear) {
+          // A changed source may be the same chat proved again: its rows are kept to reconcile.
+          if (value.reason === "changed") this.hold();
+          else this.held = null;
           this.discard();
           this.barrier = true;
           this.recovering = false;
@@ -208,6 +265,7 @@ export class MobileConversation {
           return false;
         if (value.state === "disabled" || value.state === "unavailable") {
           this.barrier ||= this.generation !== null;
+          this.held = null;
           this.discard();
           this.refreshRetry = null;
           this.recovering = false;
@@ -219,6 +277,7 @@ export class MobileConversation {
         if (value.state === "ready") {
           const named = (value as { chat?: unknown }).chat;
           if (typeof named === "string" && named) this.chat = named;
+          this.confirmOlder();
         } else this.chat = null;
         // Only a ready status carries the queue; one without it reports none, replacing the last.
         this.queued =
@@ -240,6 +299,7 @@ export class MobileConversation {
           this.historyStatus = "limit";
           return true;
         }
+        this.older = null;
         if (value.reason === "changed") {
           this.pendingHistory = null;
           this.cursor = null;
@@ -362,6 +422,7 @@ export class MobileConversation {
   /** An authenticated hello can announce owner opt-out before the clear control arrives. */
   disable(): void {
     if (this.closed) return;
+    this.held = null;
     this.barrier ||= this.generation !== null;
     this.discard();
     this.refreshRetry = null;
@@ -375,6 +436,7 @@ export class MobileConversation {
     if (this.closed) return;
     const notify = this.started;
     this.closed = true;
+    this.held = null;
     this.discard();
     this.refreshRetry = null;
     this.pendingClear = null;
@@ -494,6 +556,30 @@ export class MobileConversation {
     this.retained = combined.slice(first);
     this.retainedBytes = bytes;
     this.entries = Object.freeze(this.retained.map(({ entry }) => entry));
+    if (batch.operation === "reset") {
+      // A new generation's first page: rows kept from before that it carries on from stay above
+      // it, once the generation names the same chat.
+      const held = this.held;
+      this.held = null;
+      const count = held ? above(held.entries, this.entries) : null;
+      this.older =
+        held && count
+          ? { entries: held.entries.slice(0, count), chat: held.chat, confirmed: false }
+          : null;
+    } else if (batch.operation === "prepend" && this.older) {
+      // The page loaded again: those rows are the generation's own now, if they are the same.
+      const kept = this.older.entries;
+      const page = incoming.map(({ entry }) => entry);
+      const overlap = Math.min(kept.length, page.length);
+      const same = page
+        .slice(page.length - overlap)
+        .every((entry, index) => sameRow(entry, kept[kept.length - overlap + index]!));
+      this.older =
+        same && overlap < kept.length
+          ? { ...this.older, entries: kept.slice(0, kept.length - overlap) }
+          : null;
+    }
+    if (first > 0) this.older = null;
     this.generation = batch.generation;
     this.revision = batch.revision;
     this.lastBatch = { id: batch.batchId, hash };
@@ -518,7 +604,44 @@ export class MobileConversation {
       }
     }
     this.acknowledge(batch);
+    if (batch.operation === "prepend") this.restoreOlder();
     return true;
+  }
+
+  /** Keeps the rows on screen to reconcile the next generation with. */
+  private hold(): void {
+    const entries = this.view();
+    const chat = this.older?.chat ?? this.chat;
+    if (entries.length && chat) this.held = { entries, chat };
+  }
+
+  /** The generation's ready status names its chat: kept rows show only above the same one. */
+  private confirmOlder(): void {
+    const older = this.older;
+    if (!older || older.confirmed) return;
+    if (this.chat !== older.chat) {
+      this.older = null;
+      return;
+    }
+    this.older = { ...older, confirmed: true };
+    this.restoreOlder();
+  }
+
+  /** Asks for the next older page while kept rows above the generation's own remain. */
+  private restoreOlder(): void {
+    if (!this.older?.confirmed || this.pendingHistory) return;
+    if (!this.requestOlder() && !this.pendingHistory) this.older = null;
+  }
+
+  /** The rows on screen: kept older rows, once confirmed, above the generation's own. */
+  private view(): readonly Entry[] {
+    const older = this.older?.confirmed ? this.older.entries : null;
+    if (!older?.length) return this.entries;
+    const shown = this.shown;
+    if (shown?.entries === this.entries && shown.older === older) return shown.view;
+    const view = Object.freeze([...older, ...this.entries]);
+    this.shown = { entries: this.entries, older, view };
+    return view;
   }
 
   private acknowledge(batch: ConversationBatch): void {
@@ -542,6 +665,7 @@ export class MobileConversation {
       (this.recovering && !force)
     )
       return;
+    this.hold();
     this.discard();
     this.barrier = true;
     this.recovering = true;
@@ -588,6 +712,8 @@ export class MobileConversation {
     this.historyStatus = "idle";
     this.caughtUp = null;
     this.pendingHistory = null;
+    this.older = null;
+    this.shown = null;
   }
 
   private hasHistoryRoom(): boolean {

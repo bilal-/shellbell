@@ -739,7 +739,12 @@ snapshots and probes stay fenced by the existing epochs. After the clear for a
 changed source, interim Checking or Unavailable statuses are held for up to five
 seconds, and a batch goes before the ready status that follows it, so the next
 conversation frame after the clear is the new generation's first page. The phone
-can keep the old rows dimmed and swap them for that page in one render. An unsupported transcript
+can keep the old rows dimmed and swap them for that page in one render. After a
+changed-source clear or its own recovery (a revision gap or malformed frame), the phone
+keeps the rows it showed: when the new first page carries on from them and the
+generation's ready status names the same chat, the rows above it stay on screen and
+older pages are asked for at once until each kept row has loaded again under the new
+generation; a row that differs, another chat or a failed page drops them. An unsupported transcript
 format waits for a source change or manual refresh. A reader that cannot progress
 for five seconds reports Checking; it keeps its physical admission until outstanding
 work and descriptor cleanup actually finish.
