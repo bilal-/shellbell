@@ -21,8 +21,19 @@ function lineText(line: Line | undefined): string {
 export interface MenuOption {
   digit: string;
   label: string;
+  /** What a choice says about itself in a second column, as Codex's pickers draw it. */
+  description?: string;
   /** A single letter, Enter or Esc. Mode-switch hints such as Shift+Tab are not replies. */
   shortcut?: string;
+}
+
+/**
+ * A choice's label and the description Codex's pickers draw in a second column after it:
+ * a gap of two or more spaces, then a capitalised sentence.
+ */
+function columns(text: string): { label: string; description?: string } {
+  const split = /^(.*?\S)\s{2,}(\p{Lu}.*)$/u.exec(text);
+  return split ? { label: split[1]!, description: split[2]! } : { label: text };
 }
 
 export interface BlockedPrompt {
@@ -99,6 +110,10 @@ interface Row {
 const SOLID_EDGE = /^\s*(?:[─━═]{40,}|[╭┌][─━═]{38,}[╮┐]?)\s*$/u;
 /** The header Codex starts its approval dialogs with, which have no frame. */
 const CODEX_HEADER = /^Would you like to .+\?$/;
+/** The hint under Codex's list pickers, such as "enter select · esc back". */
+const PICKER_HINT = /^(?:press )?enter (?:to )?select\b.*\besc\b/i;
+/** At most this many rows of title and subtitle over a picker's choices. */
+const PICKER_TITLE_ROWS = 4;
 /** A row below a menu that is the agent's own message prompt: the menu is no longer current. */
 const COMPOSER = /^[›❯>](?:\s|$)/u;
 /** Claude Code draws a command between dashed rules inside its dialog. */
@@ -159,12 +174,13 @@ function menus(rows: Row[]): Menu[] {
         menu.last = j;
         // The highlighted row's marker shifts it left of its siblings' numbers.
         column = option[1] ? current.indent + 2 : current.indent;
-        const label = option[3]!.replace(KEY_HINT, "");
+        const { label, description } = columns(option[3]!.replace(KEY_HINT, ""));
         const hint = REPLY_HINT.exec(option[3]!)?.[1];
         const shortcut = hint?.length === 1 ? hint : hint?.toLowerCase();
         menu.options.push({
           digit: option[2]!,
           label: clip(label, MENU_LABEL_MAX),
+          ...(description && { description: clip(description, QUESTION_MAX) }),
           // Enter confirms the highlighted row, never an unselected option.
           ...(shortcut && (shortcut !== "enter" || option[1]) && { shortcut }),
         });
@@ -197,7 +213,14 @@ export function blockedPrompt(screen: PromptScreen | undefined): BlockedPrompt {
   const from = Math.max(0, (cursor >= 0 ? cursor : lastContent) - WINDOW);
   const to = Math.min(all.length - 1, cursor >= 0 ? cursor + WINDOW : lastContent);
   const rows = all.slice(from, to + 1);
-  const marked = menus(rows).filter((menu) => menu.options.length >= 2 && menu.markers > 0);
+  // A message prompt below a menu means the agent has moved on: the "menu" is history, such as
+  // the owner's own numbered message that Codex draws with its `›`.
+  const marked = menus(rows).filter(
+    (menu) =>
+      menu.options.length >= 2 &&
+      menu.markers > 0 &&
+      !rows.slice(menu.last + 1).some((r) => COMPOSER.test(r.text) && !OPTION.test(r.text)),
+  );
   const menu = marked.length === 1 && marked[0]!.markers === 1 ? marked[0]! : null;
   const trust = trustQuestion(rows);
   if (menu)
@@ -280,8 +303,11 @@ export interface PromptDialog {
   rows: string[];
   /** The rows above the choices: what is asked, such as the command or the file. */
   body: string[];
-  /** Every choice in full: its digit and label as drawn, without a trailing key hint. */
-  options: { digit: string; label: string }[];
+  /**
+   * Every choice in full: its digit and label as drawn, without a trailing key hint, and the
+   * description a picker draws in a second column, apart.
+   */
+  options: { digit: string; label: string; description?: string }[];
   /** The index of the highlighted choice. */
   highlighted: number;
   /** The text an answer must match: the rows as drawn, one per line. */
@@ -317,6 +343,19 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
       break;
     }
   }
+  // The menu ends on screen with the agent's own footer below it, such as "Esc to cancel";
+  // a menu at the screen's or the window's edge may go on, and can't be matched whole.
+  const last = from + menu.last;
+  let footer = last + 1;
+  while (footer < all.length && !all[footer]!.text) footer++;
+  if (footer >= all.length || footer > to + 1) return null;
+  // Codex's pickers ("Approaching rate limits") have no frame or fixed header: their title and
+  // subtitle sit right over the choices, under a blank row, with the picker's own hint below.
+  if (top < 0 && PICKER_HINT.test(all[footer]!.text)) {
+    let start = first;
+    while (start > 0 && all[start - 1]!.text) start--;
+    if (start < first && start > 0 && first - start <= PICKER_TITLE_ROWS) top = start;
+  }
   // A dialog that starts above what can be seen can't be matched whole.
   if (top < 0) return null;
   // A solid rule between an odd number of dashed rules sits inside a command, not over a dialog.
@@ -325,12 +364,6 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
     for (let i = top; i < first; i++) if (DASHED.test(raws[i]!)) dashed++;
     if (dashed % 2 === 1) return null;
   }
-  // The menu ends on screen with the agent's own footer below it, such as "Esc to cancel";
-  // a menu at the screen's or the window's edge may go on, and can't be matched whole.
-  const last = from + menu.last;
-  let footer = last + 1;
-  while (footer < all.length && !all[footer]!.text) footer++;
-  if (footer >= all.length || footer > to + 1) return null;
   // A message prompt below the menu: the agent has moved on, and the menu is only history.
   for (let i = last + 1; i < all.length; i++) if (COMPOSER.test(all[i]!.text)) return null;
   // What must match is every row as drawn, indentation and blank rows included: a command's
@@ -346,8 +379,10 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
   for (let i = from + menu.first; i <= from + menu.last; i++) {
     const current = all[i]!.text;
     const option = OPTION.exec(current);
-    if (option && option[2] === String(options.length + 1))
-      options.push({ digit: option[2]!, label: option[3]!.replace(KEY_HINT, "") });
+    if (option && option[2] === String(options.length + 1)) {
+      const { label, description } = columns(option[3]!.replace(KEY_HINT, ""));
+      options.push({ digit: option[2]!, label, ...(description && { description }) });
+    }
     // A wrapped choice continues on deeper rows; it shows whole and as drawn, line by line, as
     // a wrap can split a word.
     else if (current && options.length) options.at(-1)!.label += `\n${current}`;

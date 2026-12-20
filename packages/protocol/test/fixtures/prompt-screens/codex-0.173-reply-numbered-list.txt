@@ -1,0 +1,19 @@
+
+  >_ OpenAI Codex (v0.173.0)
+     ~/project
+
+
+› How should I split the build scripts?
+
+
+• Here is a plan in three steps:
+
+  1. Move the shared flags into one file.
+  2. Keep current scripts as thin wrappers.
+  3. Delete the unused release script.
+
+  Want me to start with step 1?
+
+› Use /skills to list available skills
+
+  gpt-6 high · 74% left · ~/project
