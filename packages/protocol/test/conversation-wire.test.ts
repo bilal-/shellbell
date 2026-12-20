@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHECKLIST_ITEM_BYTES,
+  CHECKLIST_ITEMS,
   CONVERSATION_LIMITS,
   ConversationBatchSchema,
   ConversationEntrySchema,
@@ -168,6 +170,48 @@ describe("conversation direct wire", () => {
     expect(
       ConversationBatchSchema.safeParse({ ...reset, entries: [full, { ...full, id: id("F") }] })
         .success,
+    ).toBe(false);
+  });
+
+  it("carries agent-neutral plans, checklists and error rows within bounds", () => {
+    const item = { text: "Write the tests", state: "active" } as const;
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, kind: "plan", text: "# Plan" }).success,
+    ).toBe(true);
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, kind: "tool-call", items: [item] }).success,
+    ).toBe(true);
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, kind: "status", error: true }).success,
+    ).toBe(true);
+    expect(ConversationEntrySchema.safeParse({ ...entry, error: false }).success).toBe(false);
+    expect(ConversationEntrySchema.safeParse({ ...entry, items: [] }).success).toBe(false);
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, items: [{ ...item, state: "blocked" }] })
+        .success,
+    ).toBe(false);
+    expect(
+      ConversationEntrySchema.safeParse({
+        ...entry,
+        items: [{ ...item, text: "x".repeat(CHECKLIST_ITEM_BYTES + 1) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      ConversationEntrySchema.safeParse({
+        ...entry,
+        items: Array.from({ length: CHECKLIST_ITEMS + 1 }, () => item),
+      }).success,
+    ).toBe(false);
+    // Every item at its own limit still has to fit one detail's budget in all.
+    const full = { ...item, text: "x".repeat(CHECKLIST_ITEM_BYTES) };
+    expect(
+      ConversationEntrySchema.safeParse({
+        ...entry,
+        items: Array.from(
+          { length: CONVERSATION_LIMITS.detailBytes / CHECKLIST_ITEM_BYTES + 1 },
+          () => full,
+        ),
+      }).success,
     ).toBe(false);
   });
 

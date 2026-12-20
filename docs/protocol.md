@@ -4474,7 +4474,8 @@ remains an explicit hardening task.
               "status",
               "group",
               "unsupported",
-              "question"
+              "question",
+              "plan"
             ]
           },
           "text": {
@@ -4506,6 +4507,37 @@ remains an explicit hardening task.
               "message",
               "menu"
             ]
+          },
+          "items": {
+            "minItems": 1,
+            "maxItems": 50,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "active",
+                    "done"
+                  ]
+                }
+              },
+              "required": [
+                "text",
+                "state"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "error": {
+            "type": "boolean",
+            "const": true
           }
         },
         "required": [

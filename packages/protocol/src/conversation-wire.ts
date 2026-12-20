@@ -47,8 +47,33 @@ export type ConversationQueued = z.infer<typeof ConversationQueuedSchema>;
 /** At most this many choices per question, each at most this many bytes. */
 export const QUESTION_OPTIONS = 9;
 export const QUESTION_OPTION_BYTES = 512;
+/** At most this many checklist items, each at most this many bytes, all within `detailBytes`. */
+export const CHECKLIST_ITEMS = 50;
+export const CHECKLIST_ITEM_BYTES = 256;
 
-/** Presentation only. IDs are random per generation, never transcript IDs, paths or byte offsets. */
+/**
+ * One item of a checklist an agent keeps, such as Claude Code's todo list or Codex's plan steps:
+ * `pending` (☐), `active` (in progress, ◼) or `done` (☒).
+ */
+export const ConversationChecklistItemSchema = z.strictObject({
+  text: text(CHECKLIST_ITEM_BYTES),
+  state: z.enum(["pending", "active", "done"]),
+});
+export type ConversationChecklistItem = z.infer<typeof ConversationChecklistItemSchema>;
+
+/**
+ * Presentation only. IDs are random per generation, never transcript IDs, paths or byte offsets.
+ *
+ * Agent-neutral row shapes, for every agent's reader:
+ * - An edit is a `tool-call` titled `Tool · path · +n −m`, its `detail` a unified diff (lines
+ *   starting ` `, `+`, `-`, hunks `@@ -a,b +c,d @@`). A `tool-result` whose `detail` is a diff
+ *   replaces the call's diff when shown, for the agent's own line numbers and context.
+ * - A `tool-result`'s `text` is `Tool result`, `Tool error`, or one line saying how the step
+ *   ended, such as `Done (12 tool uses · 45.1k tokens · 1m 3s)`, shown under the step.
+ * - A checklist is `items` on the `tool-call` that set it; the newest one replaces earlier ones.
+ * - A `plan` is the agent's proposed plan as Markdown in `text`, shown as a card.
+ * - `error` marks a `status` (API error, failed hook) or `tool-result` that reports a failure.
+ */
 export const ConversationEntrySchema = z.strictObject({
   id: StreamIdSchema,
   kind: z.enum([
@@ -61,6 +86,8 @@ export const ConversationEntrySchema = z.strictObject({
     "unsupported",
     // The agent asks the owner something, with choices it offers.
     "question",
+    // The agent's proposed plan, as Markdown.
+    "plan",
   ]),
   text: text(CONVERSATION_LIMITS.textBytes),
   detail: text(CONVERSATION_LIMITS.detailBytes).optional(),
@@ -73,6 +100,19 @@ export const ConversationEntrySchema = z.strictObject({
    * questions that don't wait); `menu`, on the agent's own menu, which the waiting card answers.
    */
   reply: z.enum(["message", "menu"]).optional(),
+  /** A checklist's items, newest state, in the agent's order. */
+  items: z
+    .array(ConversationChecklistItemSchema)
+    .min(1)
+    .max(CHECKLIST_ITEMS)
+    .refine(
+      (items) =>
+        items.reduce((sum, item) => sum + utf8.encode(item.text).byteLength, 0) <=
+        CONVERSATION_LIMITS.detailBytes,
+    )
+    .optional(),
+  /** This row reports a failure, so it reads as an error, never as an ordinary reply. */
+  error: z.literal(true).optional(),
 });
 export type ConversationWireEntry = z.infer<typeof ConversationEntrySchema>;
 
