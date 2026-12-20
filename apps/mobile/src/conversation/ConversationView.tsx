@@ -189,7 +189,14 @@ export const ConversationView = memo(function ConversationView({
                       const arrived = track.at.get(item.key);
                       return (
                         <RiseIn rise={arrived !== undefined && Date.now() - arrived < ARRIVAL_MS}>
-                          <Row row={item} live={working && index === 0} />
+                          <Row
+                            row={item}
+                            // The newest row, or the work just above a checklist that follows it.
+                            live={
+                              working &&
+                              (index === 0 || (index === 1 && rows[0]?.kind === "checklist"))
+                            }
+                          />
                         </RiseIn>
                       );
                     }}

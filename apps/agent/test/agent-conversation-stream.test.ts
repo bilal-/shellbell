@@ -281,6 +281,15 @@ describe("owned Conversation source", () => {
       { id: "private-user", kind: "user" as const, text: "Plan it" },
       { id: "private-plan", kind: "plan" as const, text: `# Plan\n${"step ".repeat(2800)}` },
       {
+        id: "private-list",
+        kind: "tool-call" as const,
+        text: "TodoWrite · 0 of 30 done",
+        items: Array.from({ length: 30 }, (_, n) => ({
+          text: `${n} ${"task ".repeat(40)}`,
+          state: "pending" as const,
+        })),
+      },
+      {
         id: "private-note",
         kind: "status" as const,
         text: "Context usage",
@@ -292,10 +301,11 @@ describe("owned Conversation source", () => {
     await f.step();
     await f.step();
     const reset = f.batches()[0]!;
-    expect(reset.entries.map((e) => e.kind)).toEqual(["user", "plan", "status"]);
+    expect(reset.entries.map((e) => e.kind)).toEqual(["user", "plan", "tool-call", "status"]);
     expect(reset.entries[1]).toMatchObject({ truncated: true });
     expect(reset.entries[1]!.text.length).toBeLessThanOrEqual(512);
-    expect(reset.entries[2]!.detail).toBeUndefined();
+    expect(reset.entries[2]!.items).toBeUndefined();
+    expect(reset.entries[3]!.detail).toBeUndefined();
     const shown = new Map(reset.entries.map((e) => [e.id, e]));
     f.acknowledge();
     for (let i = 0; i < 10; i++) {
@@ -309,7 +319,8 @@ describe("owned Conversation source", () => {
     }
     const rows = reset.entries.map((e) => shown.get(e.id)!);
     expect(rows.map((e) => e.text)).toEqual(entries.map((e) => e.text));
-    expect(rows[2]!.detail).toBe(entries[2]!.detail);
+    expect(rows[2]!.items).toEqual(entries[2]!.items);
+    expect(rows[3]!.detail).toBe(entries[3]!.detail);
     f.source.close();
   });
 

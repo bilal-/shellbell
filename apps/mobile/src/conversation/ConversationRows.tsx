@@ -10,8 +10,10 @@ import {
   type ConversationRow,
   type ConversationStep,
   diffCounts,
+  diffLineCounts,
   isDiff,
   type StepKind,
+  sameChange,
   stepKind,
   stepOutcome,
   stepWaiting,
@@ -686,16 +688,24 @@ function Step({
 }) {
   const { text, muted, gutter, lineHeight } = useType();
   const [open, setOpen] = useState(false);
-  const title = step.call?.text ?? step.result?.text ?? "";
   const details = step.call?.detail;
   const output = step.result?.detail;
   const items = step.call?.items;
   const more = !!(details || output || items?.length);
   const kind = stepKind(step.call);
   const outcome = step.call ? stepOutcome(step.result) : null;
-  // The agent's own patch, with its line numbers, stands in for the call's diff.
-  const outputDiff = !!output && isDiff(output, kind);
   const detailsDiff = !!details && isDiff(details, kind);
+  const resultDiff = !!output && isDiff(output, kind);
+  // The agent's own patch, with its line numbers, stands in for the call's diff when it shows
+  // this call's change and arrived whole. A patch for another call, from parallel edits
+  // answered out of order, isn't shown here at all.
+  const patch =
+    resultDiff &&
+    (!detailsDiff ||
+      (sameChange(details!, output!) && (!step.result?.truncated || !!step.call?.truncated)));
+  const foreign = resultDiff && detailsDiff && !patch && !sameChange(details!, output!);
+  const outputDiff = patch;
+  const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
   return (
     <View>
       <Pressable
@@ -732,7 +742,7 @@ function Step({
                 <Output text={details} shortened={!!step.call?.truncated} />
               )
             ) : null}
-            {output ? (
+            {output && !foreign ? (
               outputDiff ? (
                 <Diff text={output} shortened={!!step.result?.truncated} />
               ) : (
@@ -744,6 +754,18 @@ function Step({
       ) : null}
     </View>
   );
+}
+
+/**
+ * A step's title: its call's, or its result's when it has no call. With the agent's own patch,
+ * an edit's `+n −m` is counted from that patch, which knows what a whole-file write replaced.
+ */
+function stepTitle(step: ConversationStep, patch: string | null): string {
+  const title = step.call?.text ?? step.result?.text ?? "";
+  const counts = patch ? diffCounts(title) : null;
+  if (!counts || !patch) return title;
+  const { added, removed } = diffLineCounts(patch);
+  return `${counts.title} · +${added}${removed || counts.removed !== undefined ? ` −${removed}` : ""}`;
 }
 
 /** Under the running step: the terminal's last changed lines, dimmed, until the result lands. */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CHECKLIST_ITEM_BYTES,
+  CHECKLIST_ITEM_OVERHEAD,
   CHECKLIST_ITEMS,
   CONVERSATION_LIMITS,
   ConversationBatchSchema,
@@ -185,7 +186,11 @@ describe("conversation direct wire", () => {
       ConversationEntrySchema.safeParse({ ...entry, kind: "status", error: true }).success,
     ).toBe(true);
     expect(ConversationEntrySchema.safeParse({ ...entry, error: false }).success).toBe(false);
-    expect(ConversationEntrySchema.safeParse({ ...entry, items: [] }).success).toBe(false);
+    // An empty list says the agent cleared it.
+    expect(ConversationEntrySchema.safeParse({ ...entry, items: [] }).success).toBe(true);
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, items: [item], detail: "args" }).success,
+    ).toBe(false);
     expect(
       ConversationEntrySchema.safeParse({ ...entry, items: [{ ...item, state: "blocked" }] })
         .success,
@@ -202,17 +207,23 @@ describe("conversation direct wire", () => {
         items: Array.from({ length: CHECKLIST_ITEMS + 1 }, () => item),
       }).success,
     ).toBe(false);
-    // Every item at its own limit still has to fit one detail's budget in all.
+    // Items count their framing too, against one detail's budget in all.
     const full = { ...item, text: "x".repeat(CHECKLIST_ITEM_BYTES) };
-    expect(
-      ConversationEntrySchema.safeParse({
-        ...entry,
-        items: Array.from(
-          { length: CONVERSATION_LIMITS.detailBytes / CHECKLIST_ITEM_BYTES + 1 },
-          () => full,
-        ),
-      }).success,
-    ).toBe(false);
+    const fits = Math.floor(
+      CONVERSATION_LIMITS.detailBytes / (CHECKLIST_ITEM_BYTES + CHECKLIST_ITEM_OVERHEAD),
+    );
+    const items = (count: number) => Array.from({ length: count }, () => full);
+    expect(ConversationEntrySchema.safeParse({ ...entry, items: items(fits) }).success).toBe(true);
+    expect(ConversationEntrySchema.safeParse({ ...entry, items: items(fits + 1) }).success).toBe(
+      false,
+    );
+    // The largest entry with a checklist still fits a batch by itself.
+    const largest = {
+      ...entry,
+      text: "x".repeat(CONVERSATION_LIMITS.textBytes),
+      items: items(fits),
+    };
+    expect(ConversationBatchSchema.safeParse({ ...reset, entries: [largest] }).success).toBe(true);
   });
 
   it("bounds entry count separately from encoded size", () => {

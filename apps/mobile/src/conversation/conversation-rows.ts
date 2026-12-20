@@ -107,6 +107,34 @@ export function diffCounts(
   };
 }
 
+/** How many lines a diff adds and removes, leaving its `---`/`+++` headers out. */
+export function diffLineCounts(text: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of text.split("\n"))
+    if (line.startsWith("+") && !line.startsWith("+++ ")) added++;
+    else if (line.startsWith("-") && !line.startsWith("--- ")) removed++;
+  return { added, removed };
+}
+
+/**
+ * Whether a result's diff shows the same change as its call's: every line it adds or removes is
+ * one the call adds or removes. Results carry no call ID, so parallel edits answered out of order
+ * would otherwise show one file's patch under another's call.
+ */
+export function sameChange(call: string, result: string): boolean {
+  const changed = (text: string) =>
+    text.split("\n").filter((line) => /^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line));
+  const ours = changed(call);
+  const set = new Set(ours);
+  // A whole-file write only adds lines; the file's old lines it replaced can't be checked.
+  const writes = !ours.some((line) => line.startsWith("-"));
+  const theirs = changed(result);
+  return (
+    theirs.length > 0 && theirs.every((line) => set.has(line) || (writes && line.startsWith("-")))
+  );
+}
+
 /** A result's own line, such as how a subagent ended; null for the plain result and error. */
 export function stepOutcome(entry: Entry | null): string | null {
   if (entry?.kind !== "tool-result") return null;
@@ -164,7 +192,9 @@ export function conversationRows(
   // Only the newest checklist shows as a card; earlier ones stay in their steps.
   let checklist: Entry | undefined;
   for (let i = entries.length - 1; i >= 0 && !checklist; i--)
-    if (entries[i]!.kind === "tool-call" && entries[i]!.items?.length) checklist = entries[i];
+    if (entries[i]!.kind === "tool-call" && entries[i]!.items) checklist = entries[i];
+  // A cleared list shows no card.
+  if (!checklist?.items?.length) checklist = undefined;
   let steps: ConversationStep[] = [];
   /** Calls still waiting for a result, as indexes into `steps`. */
   let open: number[] = [];

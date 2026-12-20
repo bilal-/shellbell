@@ -727,6 +727,41 @@ describe("terminal parity rows", () => {
     await act(async () => root.unmount());
   });
 
+  it("never shows another call's patch, and counts a write from the agent's own patch", async () => {
+    // Parallel edits answered out of order: b's patch arrives first and pairs with a's call.
+    const root = await shown([
+      { id: id(1), kind: "tool-call", text: "Edit · a.ts · +1 −1", detail: "-a1\n+a2" },
+      { id: id(2), kind: "tool-call", text: "Edit · b.ts · +1 −1", detail: "-b1\n+b2" },
+      { id: id(3), kind: "tool-result", text: "Tool result", detail: "@@ -1,1 +1,1 @@\n-b1\n+b2" },
+    ]);
+    const header = root.container.queryAll(
+      (n) => n.props.accessibilityState?.expanded === false,
+    )[0]!;
+    await act(async () => header.props.onPress());
+    const a = root.container.queryAll(
+      (n) => n.props.accessibilityLabel === "Edit · a.ts · +1 −1",
+    )[0]!;
+    await act(async () => a.props.onPress());
+    const lines = root.container
+      .queryAll((n) => n.props.testID === "step-diff")
+      .flatMap((diff) => diff.queryAll((n) => n.type === "Text").map((n) => n.children.join("")));
+    expect(lines).toEqual(["-a1", "+a2"]);
+    await act(async () => root.unmount());
+    const write = await shown([
+      { id: id(1), kind: "tool-call", text: "Write · c.ts · +3", detail: "+x\n+y2\n+z" },
+      {
+        id: id(2),
+        kind: "tool-result",
+        text: "Tool result",
+        detail: "@@ -1,3 +1,3 @@\n x\n-y\n+y2\n z",
+      },
+    ]);
+    expect(
+      write.container.queryAll((n) => n.props.accessibilityLabel === "Write · c.ts · +1 −1"),
+    ).toHaveLength(1);
+    await act(async () => write.unmount());
+  });
+
   it("bounds a long diff with a show-all control", async () => {
     const detail = Array.from({ length: 120 }, (_, i) => `+line ${i}`).join("\n");
     const root = await shown([
@@ -825,4 +860,36 @@ describe("terminal parity rows", () => {
     expect(words(root)).toContain("Done (12 tool uses · 45.1k tokens · 1m 3s)");
     await act(async () => root.unmount());
   });
+});
+
+it("keeps the running step live when the newest checklist sits below its work", async () => {
+  const id = (n: number) => String(n).padStart(22, "0");
+  const root = createRoot();
+  await act(async () =>
+    root.render(
+      createElement(ConversationView, {
+        snapshot: snapshot({
+          entries: [
+            {
+              id: id(1),
+              kind: "tool-call",
+              text: "TodoWrite · 0 of 1 done",
+              items: [{ text: "Test", state: "active" }],
+            },
+            { id: id(2), kind: "tool-result", text: "Tool result" },
+            { id: id(3), kind: "tool-call", text: "Bash · npm test" },
+          ],
+        }),
+        onLoadOlder: vi.fn(),
+        working: true,
+      }),
+    ),
+  );
+  expect(root.container.queryAll((n) => n.props.testID === "checklist")).toHaveLength(1);
+  // The work card above the checklist still reads as running its newest step.
+  const shown = root.container
+    .queryAll((n) => n.type === "Text")
+    .map((n) => n.children.filter((c) => typeof c === "string").join(""));
+  expect(shown).toContain(" · npm test…");
+  await act(async () => root.unmount());
 });

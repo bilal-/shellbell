@@ -4509,7 +4509,6 @@ remains an explicit hardening task.
             ]
           },
           "items": {
-            "minItems": 1,
             "maxItems": 50,
             "type": "array",
             "items": {

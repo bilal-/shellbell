@@ -431,6 +431,16 @@ describe("terminal parity rows", () => {
     expect(rows[0]!.kind === "work" && rows[0]!.steps[0]!.call).toBe(first);
   });
 
+  it("shows no card once the agent clears its list", () => {
+    const rows = conversationRows([
+      todo(1, 2),
+      result(),
+      entry("tool-call", "TodoWrite · cleared", { items: [] }),
+      result(),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["work"]);
+  });
+
   it("shows a plan as its own row and errors as failed notices or steps", () => {
     const rows = conversationRows([
       entry("plan", "# Plan"),

@@ -1346,6 +1346,44 @@ describe("Claude Code terminal parity", () => {
     expect(JSON.stringify(record.entries)).not.toMatch(/ENCRYPTED|sig/);
   });
 
+  it("covers what review found: cleared lists, approved plans, cut patches and long arguments", () => {
+    expect(use("TodoWrite", { todos: [] })).toEqual({
+      id: "0:0",
+      kind: "tool-call",
+      text: "TodoWrite · cleared",
+      collapsed: true,
+      items: [],
+    });
+    // Newer Claude Code keeps the plan in a file; the approval carries it.
+    expect(result({ plan: "# From file" }, "Approved").entries[0]).toMatchObject({
+      kind: "status",
+      text: "Plan approved",
+      detail: "# From file",
+      collapsed: true,
+    });
+    // A hunk that says it holds more lines than arrived is marked cut.
+    const cut = result({
+      structuredPatch: [
+        { oldStart: 1, oldLines: 100, newStart: 1, newLines: 100, lines: ["-a", "+b"] },
+      ],
+    });
+    expect(cut.entries[0]).toMatchObject({ truncated: true });
+    // Details belong to a record's only result, counted over the whole list.
+    const many = claude(
+      "user",
+      [
+        { type: "tool_result", tool_use_id: "a", content: "one" },
+        ...Array.from({ length: 70 }, () => ({ type: "text", text: "x" })),
+        { type: "tool_result", tool_use_id: "b", content: "two" },
+      ],
+      { toolUseResult: { plan: "# P" } },
+    );
+    expect(many.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool result" });
+    const long = use("mcp__s__t", { owner: "o".repeat(140) });
+    expect(long?.text).toBe(`s - t (MCP) · owner: ${"o".repeat(113)}…`);
+    expect(long?.detail).toBe(`owner: ${"o".repeat(140)}`);
+  });
+
   it("summarises MCP and Skill arguments instead of omitting them", () => {
     expect(
       use("mcp__github__get_issue", { owner: "acme", repo: "app", number: 42, extra: { deep: 1 } }),

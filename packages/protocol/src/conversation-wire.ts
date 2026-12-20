@@ -60,6 +60,15 @@ export const ConversationChecklistItemSchema = z.strictObject({
   state: z.enum(["pending", "active", "done"]),
 });
 export type ConversationChecklistItem = z.infer<typeof ConversationChecklistItemSchema>;
+/** Room an item's framing takes beside its text, counted against the checklist's budget. */
+export const CHECKLIST_ITEM_OVERHEAD = 24;
+/** A checklist's size for its budget: each item's text and its framing. */
+export function checklistBytes(items: readonly { readonly text: string }[]): number {
+  return items.reduce(
+    (sum, item) => sum + utf8.encode(item.text).byteLength + CHECKLIST_ITEM_OVERHEAD,
+    0,
+  );
+}
 
 /**
  * Presentation only. IDs are random per generation, never transcript IDs, paths or byte offsets.
@@ -74,46 +83,48 @@ export type ConversationChecklistItem = z.infer<typeof ConversationChecklistItem
  * - A `plan` is the agent's proposed plan as Markdown in `text`, shown as a card.
  * - `error` marks a `status` (API error, failed hook) or `tool-result` that reports a failure.
  */
-export const ConversationEntrySchema = z.strictObject({
-  id: StreamIdSchema,
-  kind: z.enum([
-    "user",
-    "assistant",
-    "tool-call",
-    "tool-result",
-    "status",
-    "group",
-    "unsupported",
-    // The agent asks the owner something, with choices it offers.
-    "question",
-    // The agent's proposed plan, as Markdown.
-    "plan",
-  ]),
-  text: text(CONVERSATION_LIMITS.textBytes),
-  detail: text(CONVERSATION_LIMITS.detailBytes).optional(),
-  collapsed: z.boolean().optional(),
-  truncated: z.boolean().optional(),
-  /** A question's choices, as the agent words them. */
-  options: z.array(text(QUESTION_OPTION_BYTES)).min(1).max(QUESTION_OPTIONS).optional(),
-  /**
-   * How a question is answered: `message`, by sending the choice as the next message (Codex's
-   * questions that don't wait); `menu`, on the agent's own menu, which the waiting card answers.
-   */
-  reply: z.enum(["message", "menu"]).optional(),
-  /** A checklist's items, newest state, in the agent's order. */
-  items: z
-    .array(ConversationChecklistItemSchema)
-    .min(1)
-    .max(CHECKLIST_ITEMS)
-    .refine(
-      (items) =>
-        items.reduce((sum, item) => sum + utf8.encode(item.text).byteLength, 0) <=
-        CONVERSATION_LIMITS.detailBytes,
-    )
-    .optional(),
-  /** This row reports a failure, so it reads as an error, never as an ordinary reply. */
-  error: z.literal(true).optional(),
-});
+export const ConversationEntrySchema = z
+  .strictObject({
+    id: StreamIdSchema,
+    kind: z.enum([
+      "user",
+      "assistant",
+      "tool-call",
+      "tool-result",
+      "status",
+      "group",
+      "unsupported",
+      // The agent asks the owner something, with choices it offers.
+      "question",
+      // The agent's proposed plan, as Markdown.
+      "plan",
+    ]),
+    text: text(CONVERSATION_LIMITS.textBytes),
+    detail: text(CONVERSATION_LIMITS.detailBytes).optional(),
+    collapsed: z.boolean().optional(),
+    truncated: z.boolean().optional(),
+    /** A question's choices, as the agent words them. */
+    options: z.array(text(QUESTION_OPTION_BYTES)).min(1).max(QUESTION_OPTIONS).optional(),
+    /**
+     * How a question is answered: `message`, by sending the choice as the next message (Codex's
+     * questions that don't wait); `menu`, on the agent's own menu, which the waiting card answers.
+     */
+    reply: z.enum(["message", "menu"]).optional(),
+    /**
+     * A checklist's items, newest state, in the agent's order; empty when the agent cleared its
+     * list. Never beside a `detail`, so text, items and framing always fit one batch.
+     */
+    items: z
+      .array(ConversationChecklistItemSchema)
+      .max(CHECKLIST_ITEMS)
+      .refine((items) => checklistBytes(items) <= CONVERSATION_LIMITS.detailBytes)
+      .optional(),
+    /** This row reports a failure, so it reads as an error, never as an ordinary reply. */
+    error: z.literal(true).optional(),
+  })
+  .refine((entry) => entry.items === undefined || entry.detail === undefined, {
+    message: "a checklist carries no detail",
+  });
 export type ConversationWireEntry = z.infer<typeof ConversationEntrySchema>;
 
 /** One atomic bounded envelope. The sender waits for applied acknowledgement before another batch. */

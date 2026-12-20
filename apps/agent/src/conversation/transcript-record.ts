@@ -4,6 +4,7 @@ import {
   CHECKLIST_ITEMS,
   CONVERSATION_LIMITS,
   type ConversationChecklistItem,
+  checklistBytes,
 } from "@shellbell/protocol";
 import type { TranscriptAgent } from "./transcript-file.js";
 import { transcriptVersion } from "./transcript-formats.js";
@@ -305,7 +306,7 @@ class Entries {
       ...((clipped || main.truncated || body?.truncated) && { truncated: true }),
       ...(extra?.options?.length && { options: [...extra.options] }),
       ...(extra?.reply && { reply: extra.reply }),
-      ...(extra?.items?.length && { items: extra.items.map((item) => Object.freeze({ ...item })) }),
+      ...(extra?.items && { items: extra.items.map((item) => Object.freeze({ ...item })) }),
       ...(extra?.error && { error: true as const }),
     };
     const bytes = Buffer.byteLength(JSON.stringify(entry)) + 1;
@@ -475,7 +476,8 @@ function listedArguments(input: Record<string, unknown>): ArgumentsPreview | nul
   const body = transcriptText(lines.join("\n"), TRANSCRIPT_DETAIL_BYTES);
   const joined = summary.join(", ");
   const head = transcriptText(joined, SUMMARY_BYTES);
-  const complete = summary.length === 1 && lines.length === 1 && lines[0] === summary[0];
+  const complete =
+    !head.truncated && summary.length === 1 && lines.length === 1 && lines[0] === summary[0];
   return {
     text: body.text,
     clipped: body.truncated,
@@ -508,7 +510,9 @@ function claudeCall(
         const done = list.items.filter((item) => item.state === "done").length;
         return entries.add(
           "tool-call",
-          `${toolName(name)} · ${done} of ${list.items.length} done`,
+          list.items.length
+            ? `${toolName(name)} · ${done} of ${list.items.length} done`
+            : `${toolName(name)} · cleared`,
           undefined,
           true,
           list.clipped,
@@ -660,7 +664,6 @@ function checklist(
   if (!Array.isArray(value)) return null;
   const items: ConversationChecklistItem[] = [];
   let clipped = value.length > CHECKLIST_ITEMS;
-  let bytes = 0;
   for (const raw of value.slice(0, CHECKLIST_ITEMS)) {
     const todo = object(raw);
     const state = typeof todo?.status === "string" ? TODO_STATES[todo.status] : undefined;
@@ -672,16 +675,16 @@ function checklist(
       .trim();
     if (!words) continue;
     const kept = transcriptText(words, CHECKLIST_ITEM_BYTES);
-    const size = Buffer.byteLength(kept.text);
     if (kept.truncated) clipped = true;
-    if (bytes + size > CONVERSATION_LIMITS.detailBytes) {
+    const item = { text: kept.text, state };
+    if (checklistBytes([...items, item]) > CONVERSATION_LIMITS.detailBytes) {
       clipped = true;
       break;
     }
-    bytes += size;
-    items.push({ text: kept.text, state });
+    items.push(item);
   }
-  return items.length ? { items, clipped } : null;
+  // An empty list clears it; a list with nothing readable shows like any other call.
+  return items.length || value.length === 0 ? { items, clipped } : null;
 }
 function jsonArgumentsPreview(value: unknown): ArgumentsPreview {
   // Arguments too long to read whole, from a line too large to buffer, can't be parsed.
@@ -788,18 +791,30 @@ function addResult(
   );
 }
 
-/** Claude Code's own patch for an edit, as a unified diff with its line numbers, or null. */
-function patchText(value: unknown): string | null {
+/**
+ * Claude Code's own patch for an edit, as a unified diff with its line numbers, or null. Cut
+ * when any hunk or line didn't arrive, such as from a record too large to read whole.
+ */
+function patchText(value: unknown): { text: string; clipped: boolean } | null {
   if (!Array.isArray(value) || !value.length) return null;
   const lines: string[] = [];
+  let clipped = value.length > MAX_BLOCKS;
   for (const item of value.slice(0, MAX_BLOCKS)) {
     const hunk = object(item);
     const numbers = [hunk?.oldStart, hunk?.oldLines, hunk?.newStart, hunk?.newLines];
     if (!hunk || !numbers.every(Number.isSafeInteger) || !Array.isArray(hunk.lines)) return null;
     lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
-    for (const line of hunk.lines) if (typeof line === "string") lines.push(line);
+    let old = 0;
+    let fresh = 0;
+    for (const line of hunk.lines) {
+      if (typeof line !== "string") continue;
+      lines.push(line);
+      if (!line.startsWith("+")) old++;
+      if (!line.startsWith("-")) fresh++;
+    }
+    if (old < (hunk.oldLines as number) || fresh < (hunk.newLines as number)) clipped = true;
   }
-  return lines.join("\n");
+  return { text: lines.join("\n"), clipped };
 }
 /** `45.1k`: a token count as Claude Code's screen states it. */
 function tokens(count: number): string {
@@ -829,13 +844,17 @@ function claudeResult(
   const content = block.content ?? "";
   if (!failed && outcome) {
     const patch = patchText(outcome.structuredPatch);
-    if (patch) return entries.add("tool-result", "Tool result", patch, true);
+    if (patch) return entries.add("tool-result", "Tool result", patch.text, true, patch.clipped);
     const ended = agentOutcome(outcome);
     if (ended) {
       const result = resultText(content);
       return entries.add("tool-result", ended, result?.text ?? "", true, result?.clipped);
     }
-    if (typeof outcome.plan === "string") return entries.add("status", "Plan approved");
+    // The plan as approved, one tap away: newer Claude Code keeps it in a file, not the call.
+    if (typeof outcome.plan === "string") {
+      const plan = outcome.plan.trim();
+      return entries.add("status", "Plan approved", plan || undefined, !!plan);
+    }
   }
   return addResult(entries, content, failed);
 }
@@ -1151,7 +1170,11 @@ function claude(
         resultsOnly = false;
       } else {
         const content = blocks(message.content, entries);
-        const single = content?.filter((item) => object(item)?.type === "tool_result").length === 1;
+        // Counted over the whole list, and never when the list was cut short.
+        const list = message.content as unknown[];
+        const single =
+          list.length <= MAX_BLOCKS &&
+          list.filter((item) => object(item)?.type === "tool_result").length === 1;
         if (!content) {
           entries.unknown();
           kind = "unsupported";
@@ -1654,10 +1677,13 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
     {
       turnPosition: outline(["promptIndex", "turnIndex"]),
       // A message taken into a running turn.
-      attachment: outline(["type", "commandMode", "isMeta", "hookName", "hookEvent", "stderr"], {
-        prompt: TEXT_BLOCKS,
-        origin: outline(["kind"]),
-      }),
+      attachment: outline(
+        ["type", "commandMode", "isMeta", "hookName", "hookEvent", "stderr", "blockingError"],
+        {
+          prompt: TEXT_BLOCKS,
+          origin: outline(["kind"]),
+        },
+      ),
       // A queued message: text, or text and image blocks.
       content: TEXT_BLOCKS,
       message: outline(["role", "channel", "id"], {
