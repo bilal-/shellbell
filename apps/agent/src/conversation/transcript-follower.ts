@@ -236,8 +236,10 @@ class Follower implements TranscriptFollower {
         const changed = await this.antigravity.changed(this.controller.signal);
         if (!this.available()) return this.stopResult();
         if (changed === null) return this.stop("changed");
-        if (changed) this.currentRevision = null;
-        return changed ? { status: "changed" } : { status: "confirmed", caughtUp: true };
+        // A commit is like lines appended to a transcript: the rows already read stay what the
+        // proven source showed, and the next read patches whatever changed. Calling them stale
+        // would clear the phone whenever a reply's acknowledgement is slow while the agent works.
+        return { status: "confirmed", caughtUp: !changed };
       }
       if (
         !Number.isSafeInteger(revision) ||

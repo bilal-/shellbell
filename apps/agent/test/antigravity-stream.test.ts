@@ -42,7 +42,7 @@ describe("A long Antigravity conversation", () => {
   }
 
   /** The stream with a phone that applies every batch and clear, as the app does. */
-  function phone(options: ReturnType<typeof setup>["options"]) {
+  function phone(options: ReturnType<typeof setup>["options"], ackMs = 0) {
     const followers = new TranscriptFollowers();
     let sequence = 0;
     let now = 1;
@@ -67,7 +67,13 @@ describe("A long Antigravity conversation", () => {
       history: "complete" as string,
       generation: null as string | null,
     };
+    /** Acknowledgements on their way back, such as over a slow network. */
+    const acks: { at: number; message: ConversationMessage; bytes: number }[] = [];
+    const applied = new Map<string, ConversationMessage>();
     const deliver = () => {
+      for (const ack of acks.splice(0))
+        if (ack.at <= now) stream.receive(ack.message, ack.bytes);
+        else acks.push(ack);
       for (let i = 0; i < 20 && stream.offer(); i++);
       while (sent.length) {
         const message = sent.shift()!;
@@ -82,6 +88,12 @@ describe("A long Antigravity conversation", () => {
           );
         } else if (message.type === "conversation.batch") {
           const batch = message as ConversationBatch;
+          // A batch sent again is acknowledged again, never applied twice.
+          const again = applied.get(batch.batchId);
+          if (again) {
+            acks.push({ at: now + ackMs, message: again, bytes: 200 });
+            continue;
+          }
           const incoming = batch.entries.map(({ id, kind, text }) => ({ id, kind, text }));
           if (batch.operation === "reset") state.rows = incoming;
           else if (batch.operation === "prepend") state.rows = [...incoming, ...state.rows];
@@ -99,19 +111,18 @@ describe("A long Antigravity conversation", () => {
           state.generation = batch.generation;
           if (batch.olderCursor !== undefined) state.cursor = batch.olderCursor;
           if (batch.history !== undefined) state.history = batch.history;
-          stream.receive(
-            {
-              type: "conversation.applied",
-              subscriptionId: SUB,
-              generation: batch.generation,
-              batchId: batch.batchId,
-              revision: batch.revision,
-              oldestId: state.rows[0]?.id ?? null,
-              newestId: state.rows.at(-1)?.id ?? null,
-              retainedCount: state.rows.length,
-            },
-            encodeCbor(batch).byteLength,
-          );
+          const ack: ConversationMessage = {
+            type: "conversation.applied",
+            subscriptionId: SUB,
+            generation: batch.generation,
+            batchId: batch.batchId,
+            revision: batch.revision,
+            oldestId: state.rows[0]?.id ?? null,
+            newestId: state.rows.at(-1)?.id ?? null,
+            retainedCount: state.rows.length,
+          };
+          applied.set(batch.batchId, ack);
+          acks.push({ at: now + ackMs, message: ack, bytes: encodeCbor(batch).byteLength });
         } else if (message.type === "conversation.history.end") {
           if (message.reason === "complete") {
             state.history = "complete";
@@ -124,6 +135,7 @@ describe("A long Antigravity conversation", () => {
       for (let i = 0; i < count; i++) {
         now += 1000;
         stream.tick();
+        deliver();
         await stream.work();
         deliver();
       }
@@ -190,6 +202,29 @@ describe("A long Antigravity conversation", () => {
     expect(p.state.history).toBe("complete");
     expect(p.state.rows[0]).toMatchObject({ kind: "user", text: f.users[0] });
     expect(ends.filter((reason) => reason === "unavailable")).toEqual([]);
+    p.close();
+  }, 60_000);
+
+  it("keeps the phone's rows while the agent works and acknowledgements are slow", async () => {
+    const f = setup({ turns: 1, rounds: 60, output: 2_000 });
+    // Each acknowledgement takes longer than the computer waits before checking again.
+    const p = phone(f.options, CONVERSATION_LIMITS.progressMs + 1000);
+    await p.turn(8);
+    expect(p.state.rows.length).toBeGreaterThan(0);
+    let last = "";
+    for (let round = 0; round < 6; round++) {
+      const more = writeLongAntigravity(f.path, {
+        turns: 1,
+        rounds: 2,
+        output: 2_000,
+        from: f.steps + round * 10,
+      });
+      last = more.replies.at(-1)!;
+      await p.turn(4);
+    }
+    await p.turn(20);
+    expect(p.frames.filter((frame) => frame.type === "conversation.clear")).toEqual([]);
+    expect(p.state.rows.some((row) => row.text === last)).toBe(true);
     p.close();
   }, 60_000);
 
