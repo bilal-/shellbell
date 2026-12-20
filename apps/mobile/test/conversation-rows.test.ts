@@ -190,8 +190,13 @@ it("names Antigravity's tools like the others", () => {
     result(),
     call("Grep search · TODO"),
     result(),
+    // A list of steps it couldn't read as a checklist stays a step.
+    call("Update steps"),
+    result(),
   ]);
-  expect(rows[0]).toMatchObject({ title: "Read 1 file, ran 1 command, searched once" });
+  expect(rows[0]).toMatchObject({
+    title: "Read 1 file, ran 1 command, searched once, updated the plan",
+  });
 });
 
 describe("reply Markdown", () => {

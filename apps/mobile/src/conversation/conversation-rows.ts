@@ -71,7 +71,7 @@ const VERBS: readonly [RegExp, string, string][] = [
   [/^(task|agent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
   [/^background task\b/, "ran 1 background task", "ran # background tasks"],
   [
-    /^(todowrite|todos|update plan|updated plan|taskcreate|taskupdate)$/,
+    /^(todowrite|todos|update plan|updated plan|update steps|taskcreate|taskupdate)$/,
     "updated the plan",
     "updated the plan",
   ],
