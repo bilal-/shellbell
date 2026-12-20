@@ -43,6 +43,40 @@ describe("conversation rows", () => {
     ]);
   });
 
+  it("counts a step the owner declined apart from failures, and shows what they said instead", () => {
+    const declined = entry("tool-result", "Declined", { declined: true, detail: "rejected" });
+    const rows = conversationRows([
+      entry("user", "Clean up"),
+      call("Bash · ls"),
+      result(),
+      call("Bash · rm -rf build"),
+      declined,
+      entry("user", "Keep the build folder", { declined: true }),
+      entry("assistant", "OK."),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "work", "user", "assistant"]);
+    const work = rows[1]!;
+    if (work.kind !== "work") throw new Error(work.kind);
+    expect(work.title).toBe("Ran 1 command");
+    expect(work).toMatchObject({ failed: 0, declined: 1 });
+    expect(work.steps[1]).toMatchObject({ failed: false, declined: true });
+    expect(stepState(work.steps[1]!, { working: false, idle: true, settled: true })).toBe(
+      "declined",
+    );
+    expect(rows[2]).toMatchObject({ kind: "user", entry: { declined: true } });
+    // Nothing ran when every step was declined.
+    expect(workTitle([work.steps[1]!])).toBe("Nothing ran");
+    // Must not fire: an error is still failed, never declined.
+    const error = conversationRows([call("Bash · x"), result(true)])[0]!;
+    if (error.kind !== "work") throw new Error(error.kind);
+    expect(error).toMatchObject({ failed: 1, declined: 0 });
+    expect(error.steps[0]?.declined).toBeUndefined();
+    // A Codex one-line step the owner declined.
+    const codex = conversationRows([entry("group", "Shell · rm x", { declined: true })])[0]!;
+    if (codex.kind !== "work") throw new Error(codex.kind);
+    expect(codex).toMatchObject({ failed: 0, declined: 1 });
+  });
+
   it("shows a message the agent took mid-turn as the owner's, between its work rows", () => {
     // Claude Code takes a message typed while it works between two tool calls.
     const rows = conversationRows([

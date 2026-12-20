@@ -1,0 +1,19 @@
+  >_ OpenAI Codex (v0.173.0)
+     ~/projects/example
+
+
+› How do I turn down a command you ask to run?
+
+
+• When I ask to run a command you'll see three choices:
+
+  1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands like it (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel. Pick 3 and type what you'd rather I do.
+
+
+› Ask Codex to do anything
+
+  ? for shortcuts                                                        100% context left

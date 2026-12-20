@@ -453,6 +453,58 @@ it("wraps a done card's summary instead of cutting the counts out of its middle"
   await act(async () => root.unmount());
 });
 
+it("shows a declined step neutrally and the owner's words after it", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { conversationRows } = await import("../src/conversation/conversation-rows");
+  const id = (n: number) => String(n).padStart(22, "0");
+  const rows = conversationRows([
+    { id: id(1), kind: "tool-call", text: "Bash · ls" },
+    { id: id(2), kind: "tool-result", text: "Tool result" },
+    { id: id(3), kind: "tool-call", text: "Bash · rm -rf build" },
+    { id: id(4), kind: "tool-result", text: "Declined", declined: true, detail: "rejected" },
+    { id: id(5), kind: "user", text: "Keep it", declined: true },
+    { id: id(6), kind: "user", text: "Plain message" },
+  ]);
+  const flat = (node: unknown): string =>
+    typeof node === "string"
+      ? node
+      : Array.isArray(node)
+        ? node.map(flat).join("")
+        : node && typeof node === "object" && "children" in node
+          ? flat((node as { children: unknown }).children)
+          : "";
+  const root = createRoot();
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  const card = root.container.queryAll((n) => n.props.accessibilityRole === "button")[0]!;
+  expect(card.props.accessibilityLabel).toBe("Ran 1 command, 1 declined");
+  const summary = card
+    .queryAll((n) => n.type === "Text")
+    .find((n) => flat(n.children).startsWith("Ran 1"))!;
+  expect(flat(summary.children).replaceAll("\u00a0", " ")).toBe("Ran 1 command · 1 declined [+]");
+  expect(flat(summary.children)).not.toContain("failed");
+  await act(async () => card.props.onPress());
+  const step = root.container.queryAll(
+    (n) => n.props.accessibilityLabel === "Bash · rm -rf build, not run, you declined",
+  );
+  expect(step).toHaveLength(1);
+  expect(flat(step[0]!.children)).toContain("(not run · you declined)");
+  // No "Declined" result line under the step: the mark says it.
+  expect(
+    root.container.queryAll((n) => n.type === "Text" && flat(n.children) === "Declined"),
+  ).toHaveLength(0);
+  await act(async () => root.render(createElement(Row, { row: rows[1]!, live: false })));
+  expect(root.container.queryAll((n) => n.props.testID === "declined-feedback")).toHaveLength(1);
+  expect(
+    root.container.queryAll(
+      (n) => n.props.accessibilityLabel === "You, told the agent instead: Keep it",
+    ),
+  ).toHaveLength(1);
+  // Must not fire: the owner's ordinary message has no caption.
+  await act(async () => root.render(createElement(Row, { row: rows[2]!, live: false })));
+  expect(root.container.queryAll((n) => n.props.testID === "declined-feedback")).toHaveLength(0);
+  await act(async () => root.unmount());
+});
+
 it("shows a lone tool step as a quiet line and keeps the card for two or more", async () => {
   const { Row } = await import("../src/conversation/ConversationRows");
   const { conversationRows } = await import("../src/conversation/conversation-rows");
@@ -1346,6 +1398,11 @@ describe("running and background steps", () => {
     );
     expect(lines()).toEqual(["◌ | Subagent · researcher — Audit #1 | 6m 14s"]);
     expect(toggle()).toBeUndefined();
+    // Read as what runs, never with its ticking time, and not announced on every tick.
+    expect(strip()[0]!.props.accessibilityLabel).toBe(
+      "1 running in the background: Subagent · researcher — Audit #1",
+    );
+    expect(strip()[0]!.props.accessibilityLiveRegion).toBeUndefined();
     await act(async () =>
       root.render(
         createElement(ConversationView, {
@@ -1358,6 +1415,10 @@ describe("running and background steps", () => {
     // More than one: a count that opens into the list. The footer counts two more than named.
     expect(flat(strip()[0]!)).toBe("◌ 3 running\u00a0[+]");
     expect(toggle()!.props.accessibilityLabel).toBe("3 running in the background");
+    // The ticking list has no live region; only the count's toggle does, and it is a full target.
+    expect(strip()[0]!.props.accessibilityLiveRegion).toBeUndefined();
+    expect(toggle()!.props.accessibilityLiveRegion).toBe("polite");
+    expect(toggle()!.props.style).toMatchObject({ minHeight: 44 });
     await act(async () => toggle()!.props.onPress());
     expect(lines()).toEqual(["◌ | Subagent · researcher — Audit #1 | 6m 14s"]);
     expect(flat(strip()[0]!)).toContain("2 more running in the background");

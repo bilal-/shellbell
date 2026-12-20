@@ -59,6 +59,8 @@ vi.mock("react-native", async () => {
       },
     },
     Alert: { alert: vi.fn() },
+    // The waiting card puts the keyboard away when it sends an answer.
+    Keyboard: { dismiss: () => void keyboardLayout.dismiss() },
   };
 });
 

@@ -642,6 +642,36 @@ describe("Claude parallel tools", () => {
     expect(document.snapshot().entries.some((entry) => entry.detail === "Recovered")).toBe(true);
   });
 
+  it.each([true, false])(
+    "keeps what the owner typed with a refusal right after the refused step (on chain: %s)",
+    (onChain) => {
+      const { append, document } = source();
+      const refusal = (id: string, parent: string | null) =>
+        message(
+          id,
+          parent,
+          [{ type: "tool_result", tool_use_id: "one", content: "Rejected", is_error: true }],
+          "user",
+          { toolDenialKind: "user-rejected", userFeedback: "Try the other folder" },
+        );
+      append(
+        message("root", null, "Question"),
+        call("a", "root", "one"),
+        onChain
+          ? refusal("refused", "a")
+          : { ...refusal("refused", null), sourceToolAssistantUUID: "a" },
+        message("final", onChain ? "refused" : "a", "Done", "assistant"),
+      );
+      expect(document.snapshot().entries.map((entry) => [entry.kind, entry.text])).toEqual([
+        ["user", "Question"],
+        ["tool-call", "Run one · one"],
+        ["tool-result", "Declined"],
+        ["user", "Try the other folder"],
+        ["assistant", "Done"],
+      ]);
+    },
+  );
+
   it("rejects contradictory source evidence, ambiguous IDs and mixed off-chain user records", () => {
     const { append, document } = source();
     append(

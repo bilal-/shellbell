@@ -1409,6 +1409,65 @@ describe("Claude Code terminal parity", () => {
   });
 });
 
+describe("a tool the owner refused in Claude Code", () => {
+  const REJECTED =
+    "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+  const refused = (extra: Record<string, unknown> = {}, content: unknown = REJECTED) =>
+    claude("user", [{ type: "tool_result", tool_use_id: "call-9", content, is_error: true }], {
+      ...extra,
+    });
+
+  it("shows the step as declined, not as an error", () => {
+    const record = refused({ toolDenialKind: "user-rejected" });
+    expect(record.entries).toHaveLength(1);
+    expect(record.entries[0]).toMatchObject({
+      kind: "tool-result",
+      text: "Declined",
+      declined: true,
+      link: "call-9",
+    });
+    expect(record.entries[0]?.failed).toBeUndefined();
+    expect(record.node?.results).toEqual([{ id: "call-9", entry: record.entries[0]!.id }]);
+  });
+
+  it("knows a refusal by its words when the record has no denial kind", () => {
+    expect(refused().entries[0]).toMatchObject({ declined: true });
+  });
+
+  it("follows the step with what the owner typed instead, as their own words", () => {
+    const record = refused({
+      toolDenialKind: "user-rejected",
+      userFeedback: "  use the staging folder instead \n",
+      feedbackTyped: true,
+    });
+    expect(record.entries.map((entry) => [entry.kind, entry.text, entry.declined])).toEqual([
+      ["tool-result", "Declined", true],
+      ["user", "use the staging folder instead", true],
+    ]);
+  });
+
+  it("must not fire for errors, other denials, or empty feedback", () => {
+    // A plain tool error.
+    const error = refused({}, "Exit code 1\nnpm ERR! missing script");
+    expect(error.entries[0]).toMatchObject({ text: "Tool error", failed: true });
+    expect(error.entries[0]?.declined).toBeUndefined();
+    // A rule or hook that blocked the tool is not the owner saying no, even in the same words.
+    const blocked = refused({ toolDenialKind: "permission-rule", userFeedback: "x" });
+    expect(blocked.entries).toHaveLength(1);
+    expect(blocked.entries[0]).toMatchObject({ text: "Tool error", failed: true });
+    expect(blocked.entries[0]?.declined).toBeUndefined();
+    // The rejection words in a successful result are just output.
+    const ok = claude("user", [{ type: "tool_result", tool_use_id: "call-9", content: REJECTED }]);
+    expect(ok.entries[0]).toMatchObject({ text: "Tool result" });
+    expect(ok.entries[0]?.declined).toBeUndefined();
+    // Feedback that is blank or not text adds no row.
+    for (const userFeedback of ["", "   ", 42, null])
+      expect(refused({ toolDenialKind: "user-rejected", userFeedback }).entries).toHaveLength(1);
+    // Feedback on a result that wasn't a refusal adds no row.
+    expect(refused({ userFeedback: "hi" }, "boom").entries).toHaveLength(1);
+  });
+});
+
 describe("Codex 0.17x script steps", () => {
   const item = (value: Record<string, unknown>) =>
     decode("codex", { type: "event_msg", payload: { type: "item_completed", item: value } });
@@ -1460,6 +1519,32 @@ describe("Codex 0.17x script steps", () => {
     // A plain tool's output is not a script's, and a script that yielded goes on.
     expect(output("hello").script).toBeUndefined();
     expect(output("Script running with cell ID 3").script).toBeUndefined();
+  });
+
+  it("marks a command or edit the owner declined as declined, not failed", () => {
+    const declined = command("rm -rf build", {
+      status: "declined",
+      exit_code: null,
+      aggregated_output: "",
+    });
+    expect(declined.entries[0]).toMatchObject({ text: "Shell · rm -rf build", declined: true });
+    expect(declined.entries[0]?.failed).toBeUndefined();
+    const edit = item({
+      type: "FileChange",
+      status: "declined",
+      changes: { "a.ts": { type: "update", unified_diff: "@@ -1 +1 @@\n-a\n+b\n" } },
+    });
+    expect(edit.entries[0]).toMatchObject({ declined: true });
+    expect(edit.entries[0]?.failed).toBeUndefined();
+    // Must not fire: a failed command, or one that exited non-zero, is still failed.
+    for (const failed of [
+      command("x", { status: "failed", exit_code: null }),
+      command("x", { exit_code: 1 }),
+    ]) {
+      expect(failed.entries[0]?.failed).toBe(true);
+      expect(failed.entries[0]?.declined).toBeUndefined();
+    }
+    expect(command("x").entries[0]?.declined).toBeUndefined();
   });
 
   it("shows a command it ran with its output, and marks a failed one", () => {

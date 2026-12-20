@@ -1043,6 +1043,10 @@ export class TranscriptDocument {
         if (onChain.has(part.record.node.id)) continue;
         selected.add(part.record.node.id);
         add(part.entry);
+        // What the owner typed when refusing the step follows it wherever the result goes.
+        if (part.entry.declined)
+          for (const entry of part.record.entries)
+            if (entry.kind === "user" && entry.declined) add(entry);
         after.set(part.record.node.id, output.length);
       }
     }

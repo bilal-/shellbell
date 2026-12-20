@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type PromptDialog, type PromptScreen, promptDialog } from "../src/agent-prompt.js";
 import { PromptAnswerSchema } from "../src/inner.js";
@@ -328,6 +330,7 @@ describe("the answer on the wire", () => {
       { kind: "esc" },
       { kind: "text", digit: "4", text: "Mango" },
       { kind: "amend", digit: "3", text: "no" },
+      { kind: "instead", digit: "3", text: "use HEAD instead" },
       { kind: "multi", digits: ["1", "3"] },
       { kind: "multi", digits: [] },
       { kind: "multi", digits: ["2"], text: "Mango" },
@@ -646,5 +649,136 @@ describe("a y/n prompt answered from the phone", () => {
     expect(answerFits(dialog, { kind: "choose", digit: "3" })).toBe(false);
     expect(answerFits(dialog, { kind: "text", digit: "1", text: "yes" })).toBe(false);
     expect(answerFits(dialog, { kind: "esc" })).toBe(true);
+  });
+});
+
+/** A Codex screen from the fixtures, with the cursor where Codex puts it: on its last `›` row. */
+function codexScreen(name: string, typed = ""): PromptScreen {
+  const rows = readFileSync(join(import.meta.dirname, "fixtures/prompt-screens", name), "utf8")
+    .replace(/\n$/, "")
+    .split("\n");
+  let y = rows.length - 1;
+  while (y > 0 && !/^\s*›/.test(rows[y]!)) y--;
+  if (typed) rows[y] = `› ${typed}`;
+  return { cursor: { x: 2, y }, lines: rows.map((t) => ({ r: t ? [{ t }] : [] })) };
+}
+
+/**
+ * A stand-in for Codex 0.173's command approval: Esc cancels it, and some reads later its
+ * message prompt is back, where pasted words show and Enter sends them.
+ */
+class FakeCodex {
+  keys: string[] = [];
+  state: "dialog" | "closing" | "prompt" | "sent" = "dialog";
+  closingReads: number;
+  typed = "";
+  sent: string | null = null;
+  constructor(closingReads = 3) {
+    this.closingReads = closingReads;
+  }
+  screen = (): PromptScreen => {
+    if (this.state === "dialog") return codexScreen("codex-0.173-exec-curl.txt");
+    if (this.state === "closing") {
+      // Codex redraws for a moment: the dialog is going, the prompt not back yet.
+      if (--this.closingReads <= 0) this.state = "prompt";
+      return codexScreen("codex-0.173-exec-curl-cancelled.txt", "");
+    }
+    return codexScreen("codex-0.173-exec-curl-cancelled.txt", this.typed);
+  };
+  dialog = () => promptDialog(codexScreen("codex-0.173-exec-curl.txt"))!;
+  io = {
+    send: async (keys: string) => {
+      this.keys.push(keys);
+      if (keys === "\x1b" && this.state === "dialog") this.state = "closing";
+      else if (keys.startsWith("\x1b[200~") && this.state === "prompt")
+        this.typed += keys.slice(6, -6);
+      else if (keys === "\r" && this.state === "prompt") {
+        this.sent = this.typed;
+        this.state = "sent";
+      }
+    },
+    read: async () => {
+      const screen = this.screen();
+      // While closing, the cursor is not yet in the prompt.
+      return this.state === "closing" ? { ...screen, cursor: { x: 0, y: 0 } } : screen;
+    },
+  };
+}
+
+describe("Codex's No, and tell Codex what to do differently", () => {
+  it("reads the curl approval with its No that cancels", () => {
+    const dialog = promptDialog(codexScreen("codex-0.173-exec-curl.txt"))!;
+    expect(dialog.kind).toBe("permission");
+    expect(dialog.options.map((o) => [o.label, o.role])).toEqual([
+      ["Yes, proceed", "primary"],
+      [
+        "Yes, and don't ask again for commands that start with `curl -sI https://example.com`",
+        "allow-more",
+      ],
+      ["No, and tell Codex what to do differently", "deny-feedback"],
+    ]);
+    expect(dialog.amend).toBeUndefined();
+  });
+
+  it("presses Esc, waits for the message prompt, then sends the words as a message", async () => {
+    const fake = new FakeCodex();
+    await typeAnswer(
+      fake.dialog(),
+      { kind: "instead", digit: "3", text: "Use HEAD with\nwget instead" },
+      fake.io,
+      { pollMs: 1, settleMs: 200 },
+    );
+    expect(fake.keys).toEqual(["\x1b", pastedAnswer("Use HEAD with wget instead"), "\r"]);
+    expect(fake.sent).toBe("Use HEAD with wget instead");
+  });
+
+  it("types no words when the message prompt never comes back", async () => {
+    const fake = new FakeCodex(Number.POSITIVE_INFINITY);
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "stop" }, fake.io, {
+        pollMs: 1,
+        settleMs: 20,
+        promptMs: 30,
+      }),
+    ).rejects.toMatchObject({ typed: true, message: "prompt-not-back" });
+    expect(fake.keys).toEqual(["\x1b"]);
+  });
+
+  it("presses nothing when the dialog changed before Esc", async () => {
+    const fake = new FakeCodex();
+    const start = fake.dialog();
+    // Another command's approval came up in its place.
+    const other = codexScreen("codex-0.173-exec-curl.txt");
+    fake.io.read = async () => ({
+      ...other,
+      lines: other.lines.map((line) => ({
+        r: line.r.map((run) => ({ ...run, t: run.t.replace("$ curl", "$ rm -rf build; curl") })),
+      })),
+    });
+    await expect(
+      typeAnswer(start, { kind: "instead", digit: "3", text: "stop" }, fake.io, {
+        pollMs: 1,
+        settleMs: 20,
+      }),
+    ).rejects.toMatchObject({ typed: false, message: "prompt-changed" });
+    expect(fake.keys).toEqual([]);
+  });
+
+  it("fits only a No that goes on to say what to do, without a field of its own", () => {
+    const dialog = promptDialog(codexScreen("codex-0.173-exec-curl.txt"))!;
+    expect(answerFits(dialog, { kind: "instead", digit: "3", text: "x" })).toBe(true);
+    expect(answerFits(dialog, { kind: "instead", digit: "1", text: "x" })).toBe(false);
+    expect(answerFits(dialog, { kind: "instead", digit: "3", text: " \n " })).toBe(false);
+    // Claude Code's No takes the words in its own field: Tab to amend, not this.
+    expect(answerFits({ ...dialog, amend: true }, { kind: "instead", digit: "3", text: "x" })).toBe(
+      false,
+    );
+    // An empty box is a plain Esc.
+    expect(answerFits(dialog, { kind: "esc" })).toBe(true);
+  });
+
+  it("must not read a Codex message that mentions (esc) as a dialog", () => {
+    expect(promptDialog(codexScreen("codex-0.173-reply-esc-mention.txt"))).toBeNull();
+    expect(promptDialog(codexScreen("codex-0.173-exec-curl-cancelled.txt"))).toBeNull();
   });
 });

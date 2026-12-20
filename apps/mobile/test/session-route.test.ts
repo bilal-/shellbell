@@ -791,7 +791,14 @@ describe("lean session header", () => {
       await act(async () => vi.advanceTimersByTime(500));
       expect(m.button("Press Esc")!.props.disabled).toBe(false);
       expect(choice("2")!.props.disabled).toBe(false);
+      keyboardLayout.dismiss.mockClear();
       await act(async () => choice("2")!.props.onPress());
+      // Sent from the card, the keyboard goes, so the next card isn't drawn under the composer.
+      expect(keyboardLayout.dismiss).toHaveBeenCalled();
+      // The card's list is sized to the room left, never past it.
+      const list = card(m.root)!.queryAll((n) => n.props.testID === "waiting-dialog")[0]!;
+      expect(list.props.style.maxHeight).toBeGreaterThanOrEqual(48);
+      expect(list.props.style.maxHeight).toBeLessThanOrEqual(360);
       expect(sent.at(-1)).toMatchObject({
         type: "input.answer",
         sessionId: "tmux:a",

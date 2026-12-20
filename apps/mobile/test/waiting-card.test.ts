@@ -6,6 +6,7 @@ import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
 
 const scrollToEnd = vi.hoisted(() => vi.fn());
+const dismissKeyboard = vi.hoisted(() => vi.fn());
 
 vi.mock("react-native", () => ({
   View: "View",
@@ -16,13 +17,21 @@ vi.mock("react-native", () => ({
   },
   Pressable: "Pressable",
   TextInput: "TextInput",
+  Keyboard: { dismiss: dismissKeyboard },
 }));
 vi.mock("../src/conversation/motion", () => ({ BreathingDot: "BreathingDot" }));
 vi.mock("../src/input/agentPrompt", () => ({
   agentName: (kind: string | undefined) => (kind === "claude" ? "Claude" : null),
 }));
 
-import { type CardDialog, WaitingCard } from "../src/conversation/WaitingCard";
+import {
+  type CardDialog,
+  DIALOG_MAX_HEIGHT,
+  DIALOG_MIN_HEIGHT,
+  dialogMaxHeight,
+  moreBelow,
+  WaitingCard,
+} from "../src/conversation/WaitingCard";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -154,19 +163,52 @@ describe("the waiting card's controls for each kind of question", () => {
       const field = card.byId("answer-field")!;
       expect(field.props.placeholder).toBe("What should Claude do instead?");
       await act(async () => field.props.onChangeText("Use touch -c"));
+      dismissKeyboard.mockClear();
       await card.press("answer-send");
       expect(card.answers).toEqual([{ kind: "amend", digit: "4", text: "Use touch -c" }]);
+      // Sent, the keyboard goes: the next question's card opens with room to show.
+      expect(dismissKeyboard).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => card.root.unmount());
     }
   });
 
-  it("has no amend where the agent doesn't offer it", async () => {
-    const card = await mount("codex-0.172.0-exec.txt");
+  it("asks what Codex should do instead on its No, and sends the words after the No", async () => {
+    const card = await mount("codex-0.173-exec-curl.txt");
     try {
+      // Codex's No has no Tab to amend: its own choice opens the card's field.
       expect(card.byId("answer-amend")).toBeUndefined();
       await card.press("answer-3");
-      expect(card.answers).toEqual([{ kind: "choose", digit: "3" }]);
+      expect(card.answers).toEqual([]);
+      const field = card.byId("answer-field")!;
+      expect(field.props.placeholder).toMatch(/^What should \w+ do instead\?$/);
+      await act(async () => field.props.onChangeText("  Use wget --spider instead "));
+      dismissKeyboard.mockClear();
+      await card.press("answer-send");
+      expect(card.answers).toEqual([
+        { kind: "instead", digit: "3", text: "Use wget --spider instead" },
+      ]);
+      expect(dismissKeyboard).toHaveBeenCalled();
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("sends a plain Esc when Codex's No is sent with nothing typed", async () => {
+    const card = await mount("codex-0.172.0-exec.txt");
+    try {
+      await card.press("answer-3");
+      expect(card.byId("answer-send")!.props.disabled).toBe(false);
+      await act(async () => card.byId("answer-field")!.props.onChangeText("   "));
+      await card.press("answer-send");
+      expect(card.answers).toEqual([{ kind: "esc" }]);
+      // Back to the choices, the Yeses still answer at once.
+      const back = card.root.container.queryAll(
+        (n) => n.props.accessibilityLabel === "Back to the choices",
+      )[0]!;
+      await act(async () => back.props.onPress());
+      await card.press("answer-1");
+      expect(card.answers.at(-1)).toEqual({ kind: "choose", digit: "1" });
     } finally {
       await act(async () => card.root.unmount());
     }
@@ -326,6 +368,55 @@ describe("the waiting card on phones and tablets", () => {
             .filter((v): v is number => typeof v === "number"),
         );
       expect(Math.max(0, ...widths)).toBeLessThanOrEqual(64);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+});
+
+describe("the waiting card's height and what doesn't fit", () => {
+  it("fits the room the keyboard and composer leave, down to one choice", () => {
+    expect(dialogMaxHeight(null)).toBeUndefined();
+    expect(dialogMaxHeight(1000)).toBe(DIALOG_MAX_HEIGHT);
+    expect(dialogMaxHeight(150)).toBe(150);
+    // Landscape with the keyboard up: never the old 120 floor over what is there.
+    expect(dialogMaxHeight(60)).toBe(60);
+    expect(dialogMaxHeight(-40)).toBe(DIALOG_MIN_HEIGHT);
+    expect(DIALOG_MIN_HEIGHT).toBeLessThan(120);
+  });
+
+  it("says more choices are below until the list is scrolled to its end", async () => {
+    expect(moreBelow(0, 100, 300)).toBe(true);
+    expect(moreBelow(200, 100, 300)).toBe(false);
+    expect(moreBelow(197, 100, 300)).toBe(false);
+    const card = await mount("claude-2.1.353-bash.txt", undefined, { maxDialogHeight: 100 });
+    try {
+      const list = () => card.byId("waiting-dialog")!;
+      // Everything fits: no hint, no fade.
+      await act(async () => list().props.onLayout({ nativeEvent: { layout: { height: 100 } } }));
+      await act(async () => list().props.onContentSizeChange(300, 90));
+      expect(card.byId("waiting-more")).toBeUndefined();
+      expect(card.byId("waiting-fade")).toBeUndefined();
+      // Taller than the card: a fade over the last rows and a hint that scrolls to them.
+      await act(async () => list().props.onContentSizeChange(300, 320));
+      expect(card.byId("waiting-fade")).toBeDefined();
+      expect(card.texts()).toContain("More options ↓");
+      scrollToEnd.mockClear();
+      await card.press("waiting-more");
+      expect(scrollToEnd).toHaveBeenCalled();
+      // Scrolled to the end, both go.
+      const at = (y: number) => ({
+        nativeEvent: {
+          contentOffset: { y },
+          layoutMeasurement: { height: 100 },
+          contentSize: { height: 320 },
+        },
+      });
+      await act(async () => list().props.onScroll(at(220)));
+      expect(card.byId("waiting-more")).toBeUndefined();
+      expect(card.byId("waiting-fade")).toBeUndefined();
+      await act(async () => list().props.onScroll(at(40)));
+      expect(card.byId("waiting-more")).toBeDefined();
     } finally {
       await act(async () => card.root.unmount());
     }

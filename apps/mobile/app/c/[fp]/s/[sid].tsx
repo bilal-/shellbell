@@ -69,7 +69,7 @@ import {
   sendingReceipt,
   settleReceipt,
 } from "../../../../src/conversation/receipt";
-import { WaitingCard } from "../../../../src/conversation/WaitingCard";
+import { dialogMaxHeight, WaitingCard } from "../../../../src/conversation/WaitingCard";
 import { agentWaiting } from "../../../../src/conversation/waiting";
 import { agentName, blockedPrompt } from "../../../../src/input/agentPrompt";
 import {
@@ -120,6 +120,8 @@ import { transportPaused } from "../../../../src/util/transport-state";
 const ANSWERING_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "agy"]);
 /** The waiting card's title, Esc row and padding, around its dialog. */
 const CARD_CHROME_HEIGHT = 130;
+/** Kept over the waiting card for the activity bar and a sliver of the chat. */
+const ABOVE_CARD_HEIGHT = 48;
 /** How long a dialog shows before its choices take a tap. */
 const ANSWER_ARM_MS = 400;
 /** One read-only copy per kept snapshot, so the memoised conversation isn't redrawn per frame. */
@@ -175,6 +177,8 @@ function SessionScreen() {
   const [availableHeight, setAvailableHeight] = useState<number | null>(null);
   // The waiting card's own field has the keyboard: the composer steps aside for it.
   const [cardTyping, setCardTyping] = useState(false);
+  // The composer's height while it shows, taken from what the waiting card may use.
+  const [composerHeight, setComposerHeight] = useState(0);
   useKeepAwake();
   const { fp, sid } = useLocalSearchParams<{ fp: string; sid: string }>();
   const router = useRouter();
@@ -1151,12 +1155,16 @@ function SessionScreen() {
                   onEscape={sendEscape}
                   onShowTerminal={() => choose("terminal")}
                   onTyping={setCardTyping}
-                  // Above the keyboard, the field and its Send stay in sight with the rest.
-                  maxDialogHeight={
-                    cardTyping && availableHeight
-                      ? Math.max(120, Math.min(360, availableHeight - CARD_CHROME_HEIGHT))
-                      : undefined
-                  }
+                  // Measured against what the keyboard and composer leave, keyboard up or not, so
+                  // its choices never draw under the composer and Esc stays in reach.
+                  maxDialogHeight={dialogMaxHeight(
+                    availableHeight === null
+                      ? null
+                      : availableHeight -
+                          CARD_CHROME_HEIGHT -
+                          ABOVE_CARD_HEIGHT -
+                          (cardTyping ? 0 : composerHeight),
+                  )}
                 />
               ) : null}
             </Fade>
@@ -1171,6 +1179,11 @@ function SessionScreen() {
           <View
             testID="composer"
             style={cardTyping && waiting !== null ? { display: "none" } : undefined}
+            onLayout={({ nativeEvent: { layout } }) => {
+              // Hidden for the card's field, it measures 0; its last height stays for after.
+              if (Number.isFinite(layout.height) && layout.height > 0)
+                setComposerHeight(layout.height);
+            }}
           >
             <InputBar
               onSubmitLine={submitTerminalLine}
