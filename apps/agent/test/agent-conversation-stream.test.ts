@@ -893,6 +893,48 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("drops a finished Codex script from the phone while its steps and newer rows stay", async () => {
+    const f = fixture(1);
+    const entry = (name: string, kind: "tool-call" | "group" | "assistant") => ({
+      id: `private-${name}`,
+      kind,
+      text: name,
+    });
+    const codex = (revision: number, ...entries: ReturnType<typeof entry>[]) => ({
+      ...snapshot(0, revision),
+      entries: [row(0), ...entries],
+      branch: { kind: "codex" as const },
+    });
+    f.state.snapshot = codex(1, entry("script", "tool-call"), entry("ran", "group"));
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    // The script ended, and a reply came in the same read.
+    f.state.snapshot = codex(2, entry("ran", "group"), entry("reply", "assistant"));
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const texts = new Map<string, string>();
+    let shown: string[] = [];
+    for (const batch of f.batches()) {
+      for (const item of batch.entries) texts.set(item.id, item.text);
+      const ids = batch.entries.map((item) => item.id);
+      shown =
+        batch.operation === "reset"
+          ? ids
+          : [
+              ...shown.slice(0, batch.anchor === null ? 0 : shown.indexOf(batch.anchor!) + 1),
+              ...ids,
+              ...(batch.after ? shown.slice(shown.indexOf(batch.after)) : []),
+            ];
+    }
+    expect(f.frames.some((m) => m.type === "conversation.clear")).toBe(false);
+    expect(shown.map((item) => texts.get(item))).toEqual(["Reply 0", "ran", "reply"]);
+  });
+
   it("describes a reordered loaded range as changed rather than skipped", async () => {
     const f = fixture(100);
     await f.step();

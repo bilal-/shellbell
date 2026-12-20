@@ -90,6 +90,33 @@ function listedMessages(record: TranscriptRecord): TranscriptRecord[] {
   // The first keeps the reset, so the list replaces what came before it.
   return first ? [Object.freeze({ ...first, resets: true }), ...rest] : [record];
 }
+/**
+ * Codex 0.17x scripts whose steps show in their place: once a script has ended, its call and
+ * output are hidden when it ran steps, as the terminal shows only those. A failed script keeps
+ * its error. A script still running stays, so the phone shows what is running; it is hidden
+ * only once it ends, when the steps after it already follow it on the phone.
+ */
+function finishedScripts(records: readonly Stored[]): Set<TranscriptRecord> {
+  const hidden = new Set<TranscriptRecord>();
+  for (let i = 0; i < records.length; i++) {
+    const output = records[i]!.record;
+    if (!output.script?.output) continue;
+    let ran = false;
+    let call = -1;
+    for (let j = i - 1; j >= 0; j--) {
+      const record = records[j]!.record;
+      if (record.script && !record.script.output && record.script.call === output.script.call) {
+        call = j;
+        break;
+      }
+      if (record.step) ran = true;
+    }
+    if (!ran) continue;
+    if (call >= 0) hidden.add(records[call]!.record);
+    if (!output.script.failed) hidden.add(output);
+  }
+  return hidden;
+}
 type NodeRecord = TranscriptRecord & { node: NonNullable<TranscriptRecord["node"]> };
 type Part = { record: NodeRecord; entry: ConversationEntry; call: string };
 
@@ -655,11 +682,12 @@ export class TranscriptDocument {
           [],
           history,
         );
+      const replaced = finishedScripts(this.records);
       return this.finish(
         "ready",
         this.records.flatMap(({ record }) =>
           // The cut-off line a window starts inside is a gap only until older pages load.
-          this.windowGap(record, history) ? [] : record.entries,
+          this.windowGap(record, history) || replaced.has(record) ? [] : record.entries,
         ),
         history,
         this.agent === "gemini" ? { kind: "rows" } : { kind: "codex" },
