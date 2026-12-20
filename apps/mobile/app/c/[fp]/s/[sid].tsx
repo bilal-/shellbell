@@ -113,6 +113,8 @@ import { transportPaused } from "../../../../src/util/transport-state";
  * and the computer re-reads its screen before and while typing either way.
  */
 const ANSWERING_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "agy"]);
+/** The waiting card's title, Esc row and padding, around its dialog. */
+const CARD_CHROME_HEIGHT = 130;
 /** How long a dialog shows before its choices take a tap. */
 const ANSWER_ARM_MS = 400;
 /** One read-only copy per kept snapshot, so the memoised conversation isn't redrawn per frame. */
@@ -166,6 +168,8 @@ function SessionScreen() {
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
   const [availableHeight, setAvailableHeight] = useState<number | null>(null);
+  // The waiting card's own field has the keyboard: the composer steps aside for it.
+  const [cardTyping, setCardTyping] = useState(false);
   useKeepAwake();
   const { fp, sid } = useLocalSearchParams<{ fp: string; sid: string }>();
   const router = useRouter();
@@ -1124,6 +1128,13 @@ function SessionScreen() {
                   onAnswer={answer}
                   onEscape={sendEscape}
                   onShowTerminal={() => choose("terminal")}
+                  onTyping={setCardTyping}
+                  // Above the keyboard, the field and its Send stay in sight with the rest.
+                  maxDialogHeight={
+                    cardTyping && availableHeight
+                      ? Math.max(120, Math.min(360, availableHeight - CARD_CHROME_HEIGHT))
+                      : undefined
+                  }
                 />
               ) : null}
             </Fade>
@@ -1134,43 +1145,51 @@ function SessionScreen() {
           ) : null}
         </View>
         {ended ? null : (
-          <InputBar
-            onSubmitLine={submitTerminalLine}
-            onTerminalInput={terminalSupported ? (data) => sendTerminalInput(data) : undefined}
-            // A raw stream's xterm knows best, but only for terminals whose computer tracks it;
-            // Herdr's stream is redrawn without the alternate screen, so it stays unknown.
-            alternateScreen={
-              facts.alternateReal
-                ? raw
-                  ? vtStatus?.alternate
-                  : session?.alternateScreen
-                : undefined
-            }
-            liveKeysAllowed={facts.alternateReal}
-            agent={session?.agent}
-            sessionState={session?.state}
-            receipts={showConversation}
-            chatInput={showConversation}
-            hideKeys={showConversation && waiting !== null}
-            onSecretChange={setSecretActive}
-            onSecretSent={() => {
-              secretHold.current = { step: runningStepNow.current, at: Date.now() };
-            }}
-            holdReason={composerHold}
-            secretPrompt={facts.secret}
-            terminalControls={
-              terminalSupported && !readingMode && !showConversation ? terminalControls : undefined
-            }
-            hardwareKeyboard={hardwareKeyboard}
-            availableHeight={availableHeight}
-            fp={fp ?? ""}
-            sessionId={sessionId}
-            accent={accent}
-            showChips={
-              facts.cursorReal &&
-              wantsReply(session?.state ?? "unknown", conn?.events[sessionId]?.at(-1)?.kind)
-            }
-          />
+          // Hidden, not removed, while the card's field types, so a composer draft stays.
+          <View
+            testID="composer"
+            style={cardTyping && waiting !== null ? { display: "none" } : undefined}
+          >
+            <InputBar
+              onSubmitLine={submitTerminalLine}
+              onTerminalInput={terminalSupported ? (data) => sendTerminalInput(data) : undefined}
+              // A raw stream's xterm knows best, but only for terminals whose computer tracks it;
+              // Herdr's stream is redrawn without the alternate screen, so it stays unknown.
+              alternateScreen={
+                facts.alternateReal
+                  ? raw
+                    ? vtStatus?.alternate
+                    : session?.alternateScreen
+                  : undefined
+              }
+              liveKeysAllowed={facts.alternateReal}
+              agent={session?.agent}
+              sessionState={session?.state}
+              receipts={showConversation}
+              chatInput={showConversation}
+              hideKeys={showConversation && waiting !== null}
+              onSecretChange={setSecretActive}
+              onSecretSent={() => {
+                secretHold.current = { step: runningStepNow.current, at: Date.now() };
+              }}
+              holdReason={composerHold}
+              secretPrompt={facts.secret}
+              terminalControls={
+                terminalSupported && !readingMode && !showConversation
+                  ? terminalControls
+                  : undefined
+              }
+              hardwareKeyboard={hardwareKeyboard}
+              availableHeight={availableHeight}
+              fp={fp ?? ""}
+              sessionId={sessionId}
+              accent={accent}
+              showChips={
+                facts.cursorReal &&
+                wantsReply(session?.state ?? "unknown", conn?.events[sessionId]?.at(-1)?.kind)
+              }
+            />
+          </View>
         )}
       </View>
     </KeyboardAvoidingView>

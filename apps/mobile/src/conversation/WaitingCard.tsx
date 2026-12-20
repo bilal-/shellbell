@@ -1,5 +1,5 @@
 import type { DialogOption, PromptAnswer, PromptDialog } from "@shellbell/protocol";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { agentName } from "../input/agentPrompt";
 import { FONT, tokens } from "../theme/tokens";
@@ -46,6 +46,8 @@ export function WaitingCard({
   onAnswer,
   onEscape,
   onShowTerminal,
+  onTyping,
+  maxDialogHeight = DIALOG_MAX_HEIGHT,
 }: {
   agent: string | undefined;
   question: string | null;
@@ -56,6 +58,10 @@ export function WaitingCard({
   onAnswer?: (answer: PromptAnswer) => void;
   onEscape: () => void;
   onShowTerminal: () => void;
+  /** A field of the card has the keyboard, so the screen can make room for it. */
+  onTyping?: (typing: boolean) => void;
+  /** At most this tall, the dialog and its choices, such as while the keyboard is up. */
+  maxDialogHeight?: number;
 }) {
   // On a dialog Chat answers, Esc waits like the choices: a tap meant for the card before
   // can't cancel a new one.
@@ -80,6 +86,27 @@ export function WaitingCard({
   const deny = dialog?.options.find((o) => o.role === "deny");
   // Checkboxes, answered only with the dialog's own Next or Submit.
   const multi = dialog?.options.some((o) => o.checked !== undefined) ?? false;
+  // Which of the card's fields has the keyboard. A field that goes, with Send or Back or a new
+  // question, can leave without a blur, so only one still shown counts.
+  const [focused, setFocused] = useState<"field" | "words" | null>(null);
+  const wordsShown =
+    multi && !field && (dialog?.options.some((o) => o.role === "free-text" && !o.checked) ?? false);
+  const typing =
+    dialog !== null &&
+    ((focused === "field" && field !== null) || (focused === "words" && wordsShown));
+  const scroller = useRef<ScrollView>(null);
+  // Keeps the field and the Send or Submit under it in sight above the keyboard; they are last.
+  const reveal = () => {
+    if (typing) scroller.current?.scrollToEnd({ animated: false });
+  };
+  useEffect(() => {
+    onTyping?.(typing);
+    if (typing) scroller.current?.scrollToEnd({ animated: false });
+  }, [typing, onTyping]);
+  // Gone with its field focused, the card must not leave the screen thinking it types.
+  const typingCallback = useRef(onTyping);
+  typingCallback.current = onTyping;
+  useEffect(() => () => typingCallback.current?.(false), []);
 
   const button = (
     label: string,
@@ -184,6 +211,8 @@ export function WaitingCard({
           editable={answerable}
           value={words}
           onChangeText={(text) => setExtra({ id, text })}
+          onFocus={() => setFocused("words")}
+          onBlur={() => setFocused((now) => (now === "words" ? null : now))}
           placeholder={`${option.label}…`}
           placeholderTextColor={tokens.textFaint}
           multiline
@@ -289,8 +318,11 @@ export function WaitingCard({
       {dialog ? (
         // The dialog and its choices scroll together, so Esc and Show terminal stay in reach.
         <ScrollView
+          ref={scroller}
           testID="waiting-dialog"
-          style={{ maxHeight: DIALOG_MAX_HEIGHT }}
+          style={{ maxHeight: maxDialogHeight }}
+          onLayout={reveal}
+          onContentSizeChange={reveal}
           nestedScrollEnabled
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ gap: 8 }}
@@ -314,6 +346,8 @@ export function WaitingCard({
                 autoFocus
                 value={draft}
                 onChangeText={setDraft}
+                onFocus={() => setFocused("field")}
+                onBlur={() => setFocused((now) => (now === "field" ? null : now))}
                 placeholder={
                   field.kind === "amend"
                     ? `What should ${name ?? "the agent"} do instead?`
