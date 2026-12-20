@@ -558,7 +558,7 @@ export class HerdrBackend implements TerminalBackend {
       const run = this.opts.processBinding?.run ?? runProcessCommand;
       const background =
         nativeReference?.agent === "agy"
-          ? await this.antigravityForeground(nativeReference, processes, signal, run)
+          ? await this.antigravityForeground(pane.paneId, nativeReference, processes, signal, run)
           : await resolveClaudeBackgroundIn(
               this.opts.processBinding?.claudeDirs ?? claudeConfigDirs(),
               nativeReference,
@@ -628,6 +628,7 @@ export class HerdrBackend implements TerminalBackend {
    * leaves Herdr's report as it is.
    */
   private async antigravityForeground(
+    paneId: string,
     reference: AgentTranscriptReference,
     foreground: () => Promise<readonly { pid: number; name?: string }[]>,
     signal: AbortSignal,
@@ -652,13 +653,26 @@ export class HerdrBackend implements TerminalBackend {
         (this.opts.platform as NodeJS.Platform | undefined) ?? process.platform,
       );
       const value = reference.value.toLowerCase();
-      if (held.size !== 1 || held.has(value)) return { status: "unchanged" };
-      const session = [...held][0]!;
+      const holder = pids.join(",");
+      const last = this.antigravityHeld.get(paneId);
+      // Between turns the same process may hold no lock for a moment: it still shows the
+      // conversation it last held, not whichever one a background task's hook named.
+      const session =
+        held.size === 1
+          ? [...held][0]!
+          : held.size === 0 && last?.process === holder
+            ? last.session
+            : null;
+      if (held.size === 1) this.antigravityHeld.set(paneId, { process: holder, session: session! });
+      if (session === null || session === value) return { status: "unchanged" };
       return { status: "resolved", session, owner: `agy-presence:${session}` };
     } catch {
       return { status: "unavailable" };
     }
   }
+
+  /** The conversation each pane's `agy` process last held a presence lock for. */
+  private readonly antigravityHeld = new Map<string, { process: string; session: string }>();
 
   private setConversationReference(
     pane: Pane,
@@ -1674,6 +1688,8 @@ export class HerdrBackend implements TerminalBackend {
     }
     this.panes = next;
     this.byPaneId = byPaneId;
+    for (const paneId of this.antigravityHeld.keys())
+      if (!byPaneId.has(paneId)) this.antigravityHeld.delete(paneId);
     this.workspaces = workspaces;
     this.focusedWorkspace = snap.focused_workspace_id ?? null;
     this.sortOrder();

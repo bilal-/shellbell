@@ -193,8 +193,16 @@ describe("Herdr conversation identity lifetime", () => {
     // Two locks can't say which conversation is on screen: Herdr's report stands.
     held = [interactive, background];
     expect((await proof())?.value).toBe(background);
-    // No lock, such as an older Antigravity: Herdr's report stands.
+    // The same process between turns, holding no lock for a moment: the one it last held.
+    held = [interactive];
+    expect((await proof())?.value).toBe(interactive);
     held = [];
+    expect((await proof())?.value).toBe(interactive);
+    // Another process that holds none, such as an older Antigravity: Herdr's report stands.
+    server.reply("pane.process_info", () => ({
+      type: "pane_process_info",
+      process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid: 4200, name: "agy" }] },
+    }));
     expect((await proof())?.value).toBe(background);
   });
 
