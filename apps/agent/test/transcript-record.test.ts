@@ -1726,3 +1726,64 @@ describe("Codex 0.17x script steps", () => {
       expect(item({ type, content: [{ type: "text", text: "DUPLICATE" }] }).entries).toEqual([]);
   });
 });
+
+describe("paths in step titles", () => {
+  const cwd = "/private/tmp/claude-501/sb-loop";
+  const use = (name: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    claude("assistant", [{ type: "tool_use", id: "toolu_1", name, input }], extra).entries[0]!;
+
+  it("titles a Claude step with the path relative to the session's folder, full path in details", () => {
+    const write = use("Write", { file_path: `${cwd}/src/f3.ts`, content: "x\n" }, { cwd });
+    expect(write.text).toBe("Write · src/f3.ts · +1");
+    expect(write.detail).toContain("+x");
+    const read = use("Read", { file_path: `${cwd}/f3.ts` }, { cwd });
+    expect(read.text).toBe("Read · f3.ts");
+    expect(read.detail).toBe(`file_path: ${cwd}/f3.ts`);
+    // The folder itself is `.`; a sibling folder that only shares a prefix isn't inside it.
+    expect(use("Glob", { path: cwd }, { cwd }).text).toBe("Glob · .");
+    expect(use("Read", { file_path: `${cwd}-other/a/b.ts` }, { cwd }).text).toBe("Read · …/a/b.ts");
+  });
+
+  it("shortens a path outside the folder from the left, keeping its file name", () => {
+    const read = use("Read", { file_path: "/Users/someone/code/project/src/deep/file.ts" });
+    expect(read.text).toBe("Read · …/deep/file.ts");
+    expect(read.detail).toBe("file_path: /Users/someone/code/project/src/deep/file.ts");
+    // Short and relative paths are already readable.
+    expect(use("Read", { file_path: "/etc/hosts" }).text).toBe("Read · /etc/hosts");
+    expect(use("Read", { file_path: "src/a.ts" }).text).toBe("Read · src/a.ts");
+  });
+
+  it("titles Codex edits and commands the same way", () => {
+    const item = (value: Record<string, unknown>) =>
+      decode("codex", { type: "event_msg", payload: { type: "item_completed", item: value } });
+    const diff = "@@ -1 +1,2 @@\n+// parity\n same\n";
+    const edit = item({
+      type: "FileChange",
+      status: "completed",
+      changes: { [`${cwd}/f5.ts`]: { type: "update", unified_diff: diff } },
+    });
+    expect(edit.entries[0]?.text).toBe("Edit · …/sb-loop/f5.ts (+1)");
+    const read = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "cat x"],
+      cwd: `file://${cwd}`,
+      status: "completed",
+      exit_code: 0,
+      aggregated_output: "",
+      parsed_cmd: [{ type: "list_files", cmd: "ls", path: `${cwd}/src` }],
+    });
+    expect(read.entries[0]?.text).toBe("List · src");
+    // The title shortened the path, so details keep the command with it whole.
+    expect(read.entries[0]?.detail).toContain("$ cat x");
+    const spaced = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "ls"],
+      cwd: "file:///Users/someone/My%20Project",
+      status: "completed",
+      exit_code: 0,
+      aggregated_output: "",
+      parsed_cmd: [{ type: "list_files", cmd: "ls", path: "/Users/someone/My Project/src" }],
+    });
+    expect(spaced.entries[0]?.text).toBe("List · src");
+  });
+});

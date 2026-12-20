@@ -285,6 +285,100 @@ it("puts a code block's copy button in its top-right corner, not on a row of its
   await act(async () => root.unmount());
 });
 
+it("draws task boxes as a check or an empty box in the marker column", async () => {
+  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const { tokens } = await import("../src/theme/tokens");
+  const root = createRoot();
+  await act(async () =>
+    root.render(createElement(Markdown, { text: "- [x] 1. Add comment\n- [ ] 2. Run it" })),
+  );
+  const texts = root.container.queryAll((n) => n.type === "Text");
+  const shown = texts.map((n) => n.children.filter((c) => typeof c === "string").join(""));
+  expect(shown).not.toContain("[x]");
+  expect(shown.join("|")).not.toMatch(/\[[ x]?\]/);
+  const done = texts.find((n) => n.children.join("") === "✓")!;
+  const open = texts.find((n) => n.children.join("") === "☐")!;
+  expect(done.props.style.color).toBe(tokens.terminal16[2]);
+  expect(open.props.style.color).toBe(tokens.textMuted);
+  // The boxes sit in the same column a bullet would.
+  expect(done.props.style.width).toBe(open.props.style.width);
+  await act(async () => root.unmount());
+});
+
+it("gives a reply that starts with a list one marker on its first line, not two", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const reply = (text: string) =>
+    ({
+      kind: "assistant",
+      key: "r",
+      entry: { id: "1".padStart(22, "0"), kind: "assistant", text },
+    }) as never;
+  const root = createRoot();
+  const markers = () =>
+    root.container
+      .queryAll((n) => n.type === "Text")
+      .map((n) => n.children.filter((c) => typeof c === "string").join(""))
+      .filter((t) => ["●", "⏺", "•", "✓", "☐"].includes(t));
+  await act(async () => root.render(createElement(Row, { row: reply("- a\n- b"), live: false })));
+  expect(markers()).toEqual(["•", "•"]);
+  await act(async () =>
+    root.render(createElement(Row, { row: reply("- [x] a\n- [ ] b"), live: false })),
+  );
+  expect(markers()).toEqual(["✓", "☐"]);
+  // Prose first keeps the reply's own marker.
+  await act(async () => root.render(createElement(Row, { row: reply("Done:\n- a"), live: false })));
+  expect(markers()).toHaveLength(2);
+  expect(markers()[1]).toBe("•");
+  expect(markers()[0]).not.toBe("•");
+  await act(async () => root.unmount());
+});
+
+it("mutes a question the owner dismissed, unlike a real answer", async () => {
+  const { Row, ChatColorsContext } = await import("../src/conversation/ConversationRows");
+  const { tokens } = await import("../src/theme/tokens");
+  const entry = { id: "1".padStart(22, "0"), kind: "question", text: "Tea?", reply: "menu" };
+  const root = createRoot();
+  const answer = async (text: string) => {
+    await act(async () =>
+      root.render(
+        createElement(
+          ChatColorsContext.Provider,
+          { value: { agent: "#f00", agentName: "Claude", you: "#0f0" } },
+          createElement(Row, {
+            row: { kind: "question", key: "q", entry, answer: text } as never,
+            live: false,
+          }),
+        ),
+      ),
+    );
+    return root.container.queryAll((n) => n.props.testID === "question-answer")[0]!.props.style;
+  };
+  expect((await answer("Red, Blue")).color).toBe("#0f0");
+  const dismissed = await answer("Not answered");
+  expect(dismissed.color).toBe(tokens.textMuted);
+  await act(async () => root.unmount());
+});
+
+it("cuts a long step title in the middle, so the file name at its end still shows", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { conversationRows } = await import("../src/conversation/conversation-rows");
+  const id = (n: number) => String(n).padStart(22, "0");
+  const title = "Write · …/a-very-long-folder-name/another-long-folder/f3.ts · +1";
+  const rows = conversationRows([
+    { id: id(1), kind: "tool-call", text: title, detail: "+x" },
+    { id: id(2), kind: "tool-call", text: "Read · src/f22.ts" },
+  ]);
+  const root = createRoot();
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  // The card's own line, and each step inside it once opened.
+  const card = root.container.queryAll((n) => n.props.accessibilityRole === "button")[0]!;
+  await act(async () => card.props.onPress());
+  const lines = root.container.queryAll((n) => n.type === "Text" && n.props.numberOfLines === 1);
+  expect(lines.length).toBeGreaterThan(1);
+  for (const line of lines) expect(line.props.ellipsizeMode).toBe("middle");
+  await act(async () => root.unmount());
+});
+
 it("shows a lone tool step as a quiet line and keeps the card for two or more", async () => {
   const { Row } = await import("../src/conversation/ConversationRows");
   const { conversationRows } = await import("../src/conversation/conversation-rows");

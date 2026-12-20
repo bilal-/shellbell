@@ -187,6 +187,9 @@ function failed(entry: Entry): boolean {
 /** Claude Code's AskUserQuestion result: `"<question>"="<answer>"` for each question. */
 const ANSWER_PAIR = /"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g;
 
+/** The answer shown for a question the owner dismissed; Chat draws it muted, unlike a choice. */
+export const NOT_ANSWERED = "Not answered";
+
 /** What Claude Code records when the owner dismisses its question. */
 const DISMISSED = /\b(?:doesn't want to proceed|declined|rejected)\b/i;
 
@@ -198,7 +201,7 @@ const DISMISSED = /\b(?:doesn't want to proceed|declined|rejected)\b/i;
  */
 export function menuAnswers(result: Entry, questions: readonly Entry[]): string[] | null {
   const detail = result.detail ?? "";
-  if (failed(result)) return DISMISSED.test(detail) ? questions.map(() => "Not answered") : null;
+  if (failed(result)) return DISMISSED.test(detail) ? questions.map(() => NOT_ANSWERED) : null;
   const said = new Map<string, string>();
   for (const [, question, answer] of detail.matchAll(ANSWER_PAIR))
     said.set(question!.replace(/\\"/g, '"'), answer!.replace(/\\"/g, '"'));

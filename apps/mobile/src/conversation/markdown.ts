@@ -20,6 +20,8 @@ export type MarkdownBlock =
         readonly key: string;
         readonly marker: string;
         readonly depth: number;
+        /** A task list item, `- [x]` or `- [ ]`: its box replaces the marker. */
+        readonly task?: "done" | "open";
         readonly inline: readonly MarkdownInline[];
       }[];
     }
@@ -52,6 +54,17 @@ function fenceOf(line: string): { marker: string; language: string } | null {
 }
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+/** A task box at the start of an item, `[x]`, `[ ]` or `[]`. */
+const TASK = /^\[([ xX]?)\]\s+(.*)$/;
+/** A task line without a bullet, such as `[x] 1. Add comment`. */
+const TASK_LINE = /^(\s*)\[[ xX]?\]\s+\S/;
+/** A list item: a bullet or number, or a bare task box read as a bullet. */
+function itemOf(line: string): { indent: string; marker: string; text: string } | null {
+  const item = ITEM.exec(line);
+  if (item) return { indent: item[1]!, marker: item[2]!, text: item[3]! };
+  const task = TASK_LINE.exec(line);
+  return task ? { indent: task[1]!, marker: "-", text: line.trimStart() } : null;
+}
 const QUOTE = /^ {0,3}>\s?(.*)$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 // Bounded spans, and no `[` inside a link label, keep long unclosed runs such as `[[[[` linear.
@@ -184,19 +197,30 @@ export function markdownBlocks(source: string): MarkdownBlock[] {
       });
       continue;
     }
-    if (ITEM.test(line) && (!paragraph.length || LIST_START.test(line))) {
+    const first = itemOf(line);
+    if (first && (!paragraph.length || LIST_START.test(line) || TASK_LINE.test(line))) {
       endParagraph();
-      const items: { key: string; marker: string; depth: number; inline: MarkdownInline[] }[] = [];
-      const ordered = /\d/.test(ITEM.exec(line)![2]!);
+      const items: {
+        key: string;
+        marker: string;
+        depth: number;
+        task?: "done" | "open";
+        inline: MarkdownInline[];
+      }[] = [];
+      const ordered = /\d/.test(first.marker);
       for (; i < lines.length; i++) {
-        const item = ITEM.exec(lines[i]!);
+        const item = itemOf(lines[i]!);
         if (item) {
-          const marker = /\d/.test(item[2]!) ? item[2]!.replace(")", ".") : "•";
+          const numbered = /\d/.test(item.marker);
+          const marker = numbered ? item.marker.replace(")", ".") : "•";
+          const task = TASK.exec(item.text);
           items.push({
             key: String(i),
             marker,
-            depth: Math.min(3, Math.floor(item[1]!.replace(/\t/g, "  ").length / 2)),
-            inline: markdownInline(item[3]!),
+            depth: Math.min(3, Math.floor(item.indent.replace(/\t/g, "  ").length / 2)),
+            ...(task && { task: task[1]!.trim() ? ("done" as const) : ("open" as const) }),
+            // A numbered task keeps its number in the text, as its box takes the marker's place.
+            inline: markdownInline(task ? `${numbered ? `${marker} ` : ""}${task[2]!}` : item.text),
           });
         } else if (fenceOf(lines[i]!.trimStart())) {
           // A code block inside an item ends the list here and is read as code below.

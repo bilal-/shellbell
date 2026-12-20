@@ -241,6 +241,30 @@ describe("Antigravity edits", () => {
   });
 });
 
+describe("Antigravity paths in titles", () => {
+  it("titles a file relative to the step's folder, or short, keeping it whole in details", () => {
+    const deep = "/home/me/repo/src/deep/f7.ts";
+    const entries = rows([
+      tool(
+        0,
+        {
+          name: "edit_file",
+          args: { Path: deep, Cwd: "/home/me/repo", Target: "a", Replacement: "b" },
+        },
+        1,
+      ),
+      tool(1, { name: "view_file", args: { Path: deep } }, 1),
+      tool(2, { name: "run_command", args: { CommandLine: `cat ${deep}` } }, 1),
+    ]);
+    expect(entries).toEqual([
+      { kind: "tool-call", text: "Edit file · src/deep/f7.ts · +1 −1", detail: "-a\n+b" },
+      { kind: "tool-call", text: "View file · …/deep/f7.ts", detail: deep },
+      // A command is shown as typed, paths and all.
+      { kind: "tool-call", text: `Run command · cat ${deep}` },
+    ]);
+  });
+});
+
 describe("Antigravity step checklists", () => {
   const steps = (idx: number, list: unknown) =>
     tool(idx, { name: "update_steps", args: { steps: list }, output: "Steps updated." });

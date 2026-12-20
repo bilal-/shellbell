@@ -63,6 +63,16 @@ describe("an agent's whole dialog, for answering it", () => {
     expect(dialog.submit).toBe("Submit");
   });
 
+  it("reads a multi-select whose free-text row holds the owner's words, which tick it", () => {
+    const highlighted = promptDialog(screen("claude-2.1.353-ask-multi-freetext-highlighted.txt"))!;
+    const dialog = promptDialog(screen("claude-2.1.353-ask-multi-freetext-typed.txt"))!;
+    expect(dialog.kind).toBe("question");
+    expect(dialog.options.at(-1)).toMatchObject({ label: "Plum tree", checked: true });
+    expect(dialog.highlighted).toBe(3);
+    expect(dialog.submit).toBe("Submit");
+    expect(highlighted.options.at(-1)).toMatchObject({ role: "free-text", checked: false });
+  });
+
   it("doesn't read checkboxes without their menu's hint row", () => {
     const text = readFileSync(
       join(

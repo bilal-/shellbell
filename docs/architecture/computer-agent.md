@@ -919,6 +919,13 @@ at least 10,000 ms; quiet output after 30,000 ms with at least 1,500 ms activity
 one local ring per session per 60 seconds. Existing explicit settings are preserved.
 iTerm2 can report actual completion, tmux quietness is a heuristic, and Herdr can
 report blocked state. Known semantic states suppress the unknown-state quiet heuristic.
+Herdr reports some Claude Code dialogs, such as a multi-select question, as
+`done`. [`dialog-watch.ts`](../../apps/agent/src/dialog-watch.ts) holds each
+`idle`/`done` report for one bounded screen read and shows an answerable dialog
+(the same reader that answers it from Chat) as `blocked`, so it rings once as a
+question. After that it reads only on screen changes, at most twice a second,
+for 10 seconds after the agent stopped or while the dialog stays up; a working
+or quiet idle pane is never read.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond

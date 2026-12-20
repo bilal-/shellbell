@@ -54,6 +54,7 @@ import {
   savePairings,
 } from "./config.js";
 import { configRevision } from "./config-values.js";
+import { DialogWatch } from "./dialog-watch.js";
 import { EventEngine } from "./events.js";
 import { hostPlatform } from "./host-platform.js";
 import { LOCAL_CONTROL_VERSION, type LocalRuntime, type LocalStatus } from "./local-status.js";
@@ -131,6 +132,8 @@ const CHAT_INPUT_PROOF_MS = 5_000;
 const CHAT_INPUT_SCREEN_MS = 300;
 /** Longest wait for the screen read that shows an answer's question is still on screen. */
 const ANSWER_SCREEN_MS = 1_000;
+/** How long the dialog watch waits for one screen read before keeping the terminal's state. */
+const DIALOG_SCREEN_MS = 500;
 /** An answered question can't be answered again from a phone for this long. */
 const ANSWERED_MS = 2_000;
 export class Agent {
@@ -150,6 +153,8 @@ export class Agent {
     { generation: number; lease: ServiceViewLease; conversation?: ConversationLease; web?: WebHost }
   >();
   readonly events: EventEngine;
+  /** Shows an agent as waiting when its screen shows a dialog its terminal reports as done. */
+  private readonly dialogs: DialogWatch;
   readonly notifier: Notifier;
   private readonly notificationState: NotificationState;
   private notificationRelayCapable = false;
@@ -309,6 +314,14 @@ export class Agent {
       idleQuietMs: o.config.idleQuietMs,
       idleMinActiveMs: o.config.idleMinActiveMs,
     });
+    this.dialogs = new DialogWatch({
+      read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
+      deliver: (e) =>
+        this.safe("dialog-watch", () => {
+          this.events.onBackendEvent(e);
+          this.scheduleSessions();
+        }),
+    });
     this.notificationState = new NotificationState(o.paths);
     // Counters are only usable with a pairing's key; rows for removed phones only hold capacity.
     this.notificationState.retain(new Set(this.pairings.map((p) => p.phoneFp)));
@@ -458,6 +471,7 @@ export class Agent {
     void this.closePages();
     this.pairRequests.clear();
     this.relay.stop();
+    this.dialogs.stop();
   }
 
   /**
@@ -1037,7 +1051,7 @@ export class Agent {
           let start: PromptDialog | null = null;
           await reg.sendSteps(
             msg.sessionId,
-            "text" in msg.answer ? msg.answer.text : "",
+            "text" in msg.answer ? (msg.answer.text ?? "") : "",
             async (send) => {
               let typed = false;
               try {
@@ -1134,11 +1148,18 @@ export class Agent {
   // ---- backend ----
 
   private onBackendEvent(e: BackendEvent): void {
+    // An agent's state reaches the engine through the dialog watch, which may read its screen
+    // first; everything else goes straight there.
+    if (e.type === "agent-state") {
+      this.dialogs.onAgentState(e);
+      return;
+    }
     this.events.onBackendEvent(e);
     // NB: the ScreenTracker subscribes to the registry itself and owns `markDirty` /
     // `sessionRemoved`. Do not mirror those calls here.
     switch (e.type) {
       case "screen-changed":
+        this.dialogs.onScreenChanged(e.sessionId);
         // Phones sort agents by their last activity; refresh it now and then, not per frame.
         if (Date.now() - this.activityPublished >= ACTIVITY_PUBLISH_MS) {
           this.activityPublished = Date.now();
@@ -1160,6 +1181,7 @@ export class Agent {
         // the contract holds even if that internal handling ever changes).
         this.notifier.forget(e.sessionId);
         this.events.forget(e.sessionId);
+        this.dialogs.forget(e.sessionId);
         this.scheduleSessions();
         return;
       case "title-changed":
@@ -1175,7 +1197,6 @@ export class Agent {
       case "command-start":
       case "command-end":
       case "prompt":
-      case "agent-state":
         this.scheduleSessions();
         return;
       default:
@@ -1222,6 +1243,13 @@ export class Agent {
       return state === "blocked";
     };
     if (checked.waiting === true || waiting()) throw new TerminalInputError("waiting-for-you");
+    if (checked.waiting === false) {
+      // Herdr calls some dialogs done, and the dialog watch may not have read the screen yet:
+      // a whole answerable dialog on screen refuses too. A numbered list alone does not.
+      const screen = await this.screenWithin(sessionId, CHAT_INPUT_SCREEN_MS);
+      if ((screen !== null && promptDialog(screen)) || waiting())
+        throw new TerminalInputError("waiting-for-you");
+    }
     if (checked.waiting === undefined) {
       // No fresh agent state from this terminal: read its screen once, briefly.
       const screen = await this.screenWithin(sessionId, CHAT_INPUT_SCREEN_MS);

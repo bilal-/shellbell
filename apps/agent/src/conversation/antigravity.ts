@@ -1,3 +1,4 @@
+import { titlePath } from "./path-title.js";
 import type { ConversationEntry } from "./transcript-record.js";
 import { editLines, lineDiff, transcriptTail, transcriptText } from "./transcript-record.js";
 
@@ -137,6 +138,18 @@ const SUMMARY_ARGUMENTS = [
   "Url",
   "toolSummary",
 ];
+/** Arguments that name a file or folder: titled short by `titlePath`, whole in the details. */
+const PATH_ARGUMENTS: ReadonlySet<string> = new Set([
+  "Path",
+  "TargetFile",
+  "AbsolutePath",
+  "DirectoryPath",
+  "SearchPath",
+]);
+/** A path as a title shows it, from the step's own folder when it names one. */
+function shortPath(path: string, args: Record<string, unknown>): string {
+  return titlePath(path.trim(), textArgument(args, "Cwd"));
+}
 
 /** A tool step's arguments: the call's JSON (5.4.3) where it parses, else the 140.1 list. */
 function toolArguments(payload: Uint8Array): Record<string, unknown> {
@@ -222,7 +235,7 @@ function editView(name: string, args: Record<string, unknown>): CallView | null 
     }
   }
   return {
-    summary: line(path),
+    summary: line(shortPath(path, args)),
     detail: lines.join("\n"),
     suffix: WRITE_NAMES.has(name) ? `+${added}` : `+${added} −${removed}`,
   };
@@ -267,13 +280,19 @@ function callView(name: string | undefined, args: Record<string, unknown>): Call
         ? stepsView(args)
         : null;
   if (special) return special;
-  const value = SUMMARY_ARGUMENTS.map((key) => args[key]).find(
-    (item): item is string => typeof item === "string" && !!item.trim(),
-  );
-  if (value === undefined) return {};
+  const key = SUMMARY_ARGUMENTS.find((item) => {
+    const value = args[item];
+    return typeof value === "string" && !!value.trim();
+  });
+  if (key === undefined) return {};
+  const value = args[key] as string;
+  if (PATH_ARGUMENTS.has(key)) {
+    const shown = shortPath(value, args);
+    return { summary: line(shown), ...(shown !== value.trim() && { detail: value.trim() }) };
+  }
   const summary = line(value);
   // A command cut to its first line keeps the whole of it in the details.
-  const whole = summary !== value.trim() && args.CommandLine === value;
+  const whole = summary !== value.trim() && key === "CommandLine";
   return { summary, ...(whole && { detail: value }) };
 }
 

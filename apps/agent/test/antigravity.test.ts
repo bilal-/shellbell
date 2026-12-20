@@ -188,6 +188,20 @@ describe("Antigravity steps", () => {
     ]);
   });
 
+  it("shortens a long path in a tool run's title and keeps it whole in details", () => {
+    const path = "/private/tmp/claude-501/sb-loop/src/deep/f3.ts";
+    const [run] = antigravityEntries([
+      step(1, ANTIGRAVITY_STEP.tool, message([[140, [argument("Path", path)]]])),
+    ]);
+    expect(run).toMatchObject({ text: "Tool · …/deep/f3.ts", detail: path });
+    // A summary the agent wrote isn't a path and stays as written.
+    const [summary] = antigravityEntries([
+      step(2, ANTIGRAVITY_STEP.tool, message([[140, [argument("toolSummary", "a/b/c/d/e")]]])),
+    ]);
+    expect(summary).toMatchObject({ text: "Tool · a/b/c/d/e" });
+    expect(summary).not.toHaveProperty("detail");
+  });
+
   it("caps a tool call's text like any other row", () => {
     const entries = antigravityEntries([
       step(
@@ -401,6 +415,7 @@ describe("Antigravity reader", () => {
     }
   });
 
+  // Writes more than the 16 MiB budget into SQLite: slow when the whole suite runs at once.
   it("never fetches a row that grew past the budget after its size was read", async () => {
     const f = setup();
     const writer = new DatabaseSync(f.path);
@@ -441,7 +456,7 @@ describe("Antigravity reader", () => {
       writer.close();
       f.reader.close();
     }
-  });
+  }, 30_000);
 
   it("stays idle without proving anything, and wakes on a commit that changes only the -wal file", async () => {
     const f = setup();
