@@ -73,6 +73,9 @@ export function WaitingCard({
     kind: "text" | "amend";
   } | null>(null);
   const [draft, setDraft] = useState("");
+  // The owner's words for a multi-select's free-text row, sent with its ticks.
+  const [extra, setExtra] = useState<{ id: string; text: string } | null>(null);
+  const words = extra?.id === id ? extra.text : "";
   const field = writing?.id === id ? writing : null;
   const deny = dialog?.options.find((o) => o.role === "deny");
   // Checkboxes, answered only with the dialog's own Next or Submit.
@@ -165,11 +168,40 @@ export function WaitingCard({
   };
 
   const checkbox = (option: DialogOption) => {
-    if (option.role === "free-text")
+    // Words already in the terminal's row would join the owner's, so those stay there.
+    if (option.role === "free-text" && option.checked)
       return (
         <Text key={option.digit} style={{ color: tokens.textMuted, fontSize: 12 }}>
           {`${option.label}: answer in the terminal`}
         </Text>
+      );
+    if (option.role === "free-text")
+      return (
+        <TextInput
+          key={option.digit}
+          testID={`answer-${option.digit}`}
+          accessibilityLabel={option.label}
+          editable={answerable}
+          value={words}
+          onChangeText={(text) => setExtra({ id, text })}
+          placeholder={`${option.label}…`}
+          placeholderTextColor={tokens.textFaint}
+          multiline
+          maxLength={2000}
+          style={{
+            minHeight: 44,
+            maxHeight: 120,
+            color: tokens.text,
+            fontSize: 14,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderRadius: tokens.radius.sm,
+            borderWidth: 1,
+            borderColor: words.trim() ? WAITING_COLOR : tokens.border,
+            backgroundColor: tokens.surface2,
+            opacity: answerable ? 1 : 0.45,
+          }}
+        />
       );
     const on = chosen.has(option.digit);
     return (
@@ -324,10 +356,11 @@ export function WaitingCard({
                     () =>
                       onAnswer?.({
                         kind: "multi",
-                        // The box that takes words stays as the terminal has it.
+                        // The row that takes words is ticked by typing them, or left as it is.
                         digits: dialog.options
                           .filter((o) => o.role !== "free-text" && chosen.has(o.digit))
                           .map((o) => o.digit),
+                        ...(words.trim() ? { text: words.trim() } : {}),
                       }),
                     answerable,
                     "answer-submit",

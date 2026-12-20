@@ -213,7 +213,11 @@ export const PromptAnswerSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("esc") }),
   z.object({ kind: z.literal("text"), digit: MenuDigitSchema, text: AnswerTextSchema }),
   z.object({ kind: z.literal("amend"), digit: MenuDigitSchema, text: AnswerTextSchema }),
-  z.object({ kind: z.literal("multi"), digits: z.array(MenuDigitSchema).max(9) }),
+  z.object({
+    kind: z.literal("multi"),
+    digits: z.array(MenuDigitSchema).max(9),
+    text: AnswerTextSchema.optional(),
+  }),
 ]);
 
 const reqId = z.string().min(1).max(64);

@@ -68,8 +68,11 @@ class FakeQuestion {
       else if (keys === KEY_UP) this.highlight = Math.max(0, this.highlight - 1);
       else if (keys === " " && this.multi && this.highlight < this.labels.length && !free)
         this.checked[this.highlight] = !this.checked[this.highlight];
-      else if (keys.startsWith("\x1b[200~") && free) this.typed += keys.slice(6, -6);
-      else if (keys === "\r")
+      else if (keys.startsWith("\x1b[200~") && free) {
+        this.typed += keys.slice(6, -6);
+        // As Claude Code 2.1.353 does: words in a multi-select's free-text row tick it.
+        if (this.multi) this.checked[this.highlight] = this.typed.length > 0;
+      } else if (keys === "\r")
         this.answered = this.multi
           ? { checked: [...this.checked] }
           : { option: this.highlight, text: this.typed };
@@ -128,6 +131,52 @@ describe("a multi-select answered from the phone", () => {
       typeAnswer(start, { kind: "multi", digits: ["3"] }, fake.io, { pollMs: 1, settleMs: 20 }),
     ).rejects.toBeInstanceOf(PromptAnswerError);
     expect(fake.keys).not.toContain("\r");
+  });
+
+  it("types the owner's words into Type something else, which ticks it, then Next", async () => {
+    const fake = new FakeQuestion(FRUITS, true);
+    await typeAnswer(
+      fake.dialog(),
+      { kind: "multi", digits: ["2"], text: "Mango please" },
+      fake.io,
+      { pollMs: 1 },
+    );
+    expect(fake.answered).toEqual({ checked: [false, true, false, true] });
+    expect(fake.typed).toBe("Mango please");
+    expect(fake.keys).toEqual([
+      KEY_DOWN,
+      " ",
+      KEY_DOWN,
+      KEY_DOWN,
+      pastedAnswer("Mango please"),
+      KEY_DOWN,
+      "\r",
+    ]);
+  });
+
+  it("never presses Next when the words don't tick their row", async () => {
+    const fake = new FakeQuestion(FRUITS, true);
+    const send = fake.io.send;
+    fake.io.send = async (keys) =>
+      keys.startsWith("\x1b[200~") ? void fake.keys.push(keys) : send(keys);
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "multi", digits: [], text: "Mango" }, fake.io, {
+        pollMs: 1,
+        settleMs: 20,
+      }),
+    ).rejects.toMatchObject({ typed: true, message: "text-not-shown" });
+    expect(fake.keys).not.toContain("\r");
+    expect(fake.answered).toBeNull();
+  });
+
+  it("only adds words to an empty free-text row", () => {
+    const fake = new FakeQuestion(FRUITS, true);
+    expect(answerFits(fake.dialog(), { kind: "multi", digits: [], text: "Mango" })).toBe(true);
+    expect(answerFits(fake.dialog(), { kind: "multi", digits: [], text: " \n " })).toBe(false);
+    fake.checked[3] = true;
+    expect(answerFits(fake.dialog(), { kind: "multi", digits: [], text: "Mango" })).toBe(false);
+    const single = new FakeQuestion(FRUITS, false);
+    expect(answerFits(single.dialog(), { kind: "multi", digits: [], text: "Mango" })).toBe(false);
   });
 
   it("refuses a digit on a multi-select, where a digit would tick a box", () => {
@@ -280,10 +329,14 @@ describe("the answer on the wire", () => {
       { kind: "amend", digit: "3", text: "no" },
       { kind: "multi", digits: ["1", "3"] },
       { kind: "multi", digits: [] },
+      { kind: "multi", digits: ["2"], text: "Mango" },
     ];
     for (const answer of answers) expect(PromptAnswerSchema.parse(answer)).toEqual(answer);
     expect(PromptAnswerSchema.safeParse({ kind: "choose", digit: "0" }).success).toBe(false);
     expect(PromptAnswerSchema.safeParse({ kind: "text", digit: "1", text: "" }).success).toBe(
+      false,
+    );
+    expect(PromptAnswerSchema.safeParse({ kind: "multi", digits: [], text: "" }).success).toBe(
       false,
     );
     expect(PromptAnswerSchema.safeParse({ kind: "keys", keys: "\r" }).success).toBe(false);

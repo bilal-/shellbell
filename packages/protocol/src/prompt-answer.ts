@@ -19,14 +19,15 @@ export const ANSWER_TEXT_MAX = 2000;
  * - `esc`: cancel the dialog.
  * - `text`: the owner's own words, for a choice that takes them ("Type something else").
  * - `amend`: a No that says what to do instead, where the dialog offers "tab to amend".
- * - `multi`: exactly these boxes ticked, then the dialog's own Next or Submit.
+ * - `multi`: exactly these boxes ticked, and the owner's words in its "Type something else" row
+ *   when given (typing there ticks that row), then the dialog's own Next or Submit.
  */
 export type PromptAnswer =
   | { kind: "choose"; digit: string }
   | { kind: "esc" }
   | { kind: "text"; digit: string; text: string }
   | { kind: "amend"; digit: string; text: string }
-  | { kind: "multi"; digits: string[] };
+  | { kind: "multi"; digits: string[]; text?: string };
 
 /** An answer stopped: the dialog changed under it, or never matched. */
 export class PromptAnswerError extends Error {
@@ -93,7 +94,11 @@ export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean 
         dialog.amend === true && chosen === "deny" && !boxes(dialog) && !!cleanAnswer(answer.text)
       );
     }
-    case "multi":
+    case "multi": {
+      // Words go only into an empty "Type something else" row: words already there would join.
+      const free = dialog.options.find((o) => o.role === "free-text");
+      if (answer.text !== undefined && (!free || free.checked || !cleanAnswer(answer.text)))
+        return false;
       return (
         dialog.submit !== undefined &&
         new Set(answer.digits).size === answer.digits.length &&
@@ -102,6 +107,7 @@ export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean 
           return !!chosen && chosen.checked !== undefined && chosen.role !== "free-text";
         })
       );
+    }
   }
 }
 
@@ -199,11 +205,20 @@ export async function typeAnswer(
   };
 
   if (answer.kind === "multi") {
-    const wanted = (i: number, now: DialogOption) =>
-      now.role === "free-text" ? !!start.options[i]!.checked : answer.digits.includes(now.digit);
+    const free = start.options.findIndex((o) => o.role === "free-text");
+    const words = answer.text === undefined ? "" : cleanAnswer(answer.text).replace(/\s+/g, "");
+    // Rows by where they sit on `start`: words typed into the free-text row change its label.
+    const wanted = (i: number) =>
+      i === free
+        ? words
+          ? true
+          : !!start.options[i]!.checked
+        : answer.digits.includes(start.options[i]!.digit);
     let dialog = await until((d) => sameQuestion(start, d), "prompt-changed");
     for (let i = 0; i < start.options.length; i++) {
-      const want = wanted(i, start.options[i]!);
+      // Typing ticks the free-text row; Space there would type a space.
+      if (i === free) continue;
+      const want = wanted(i);
       if (!!dialog.options[i]!.checked === want) continue;
       await moveTo(i);
       await send(SPACE);
@@ -212,9 +227,24 @@ export async function typeAnswer(
         "toggle-failed",
       );
     }
+    if (words) {
+      await moveTo(free);
+      const before = await io.read();
+      const seen = before ? count(screenText(before), words) : 0;
+      await send(pastedAnswer(answer.text!));
+      // Every word shows in its row and the row is ticked, on the same question, before moving on.
+      await until(
+        (d, screen) =>
+          sameQuestion(start, d) &&
+          d.highlighted === free &&
+          !!d.options[free]!.checked &&
+          count(screenText(screen), words) > seen,
+        "text-not-shown",
+      );
+    }
     dialog = await moveTo(start.options.length);
     // The last look before moving on: every box as the owner chose, and nothing else.
-    if (dialog.options.some((o, i) => !!o.checked !== wanted(i, o))) throw fail("toggle-failed");
+    if (dialog.options.some((o, i) => !!o.checked !== wanted(i))) throw fail("toggle-failed");
     await send(ENTER);
     return;
   }
