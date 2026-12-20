@@ -363,8 +363,9 @@ Antigravity CLI (`agy`) keeps each conversation in its own SQLite database under
 `~/.gemini/antigravity-cli/conversations`, one protobuf row per step and no published
 schema. Its adapter (`src/conversation/antigravity.ts`) reads only the fields its
 fixture pins: the owner's text, the visible reply, announced tool calls, each tool run's
-summary argument and its own tool name (beside its call ID), output and failure text, API errors and background-task notices. The
-model's private reasoning field is never read into a row. Herdr proves the binding
+summary argument and its own tool name (beside its call ID), output and failure text,
+API errors and background-task notices. The model's private reasoning field is never
+read into a row. Herdr proves the binding
 (`agent_session` from its `antigravity_cli` integration), but that names the
 conversation whose hook ran last, which can be a background task's own conversation.
 So when the pane's `agy` process holds exactly one other `presence/<id>.lock`, that
@@ -380,8 +381,7 @@ Antigravity is bound by the presence lock it holds, so an idle `agy` that has
 released it shows Terminal until it takes the lock again.
 Older pages are read by step index, before the anchor row's step and position, at most
 128 steps and 2 MiB of payload each, so scrolling up reaches the first message however
-long the conversation is; a tool run whose announcing reply is on the next page shows
-as a plain tool.
+long the conversation is.
 `pnpm --filter shellbell conversation:fixture:agy` makes an anonymised fixture.
 
 Herdr reports which conversation a pane runs. tmux and iTerm2 don't, so for them the

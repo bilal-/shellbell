@@ -227,7 +227,6 @@ export class AntigravityReader {
   /**
    * The rows before an anchor, read by idx: at most `ANTIGRAVITY_PAGE_STEPS` steps and
    * `ANTIGRAVITY_PAGE_BYTES` of payload, one step's bytes at a time, then proven like a read.
-   * A tool run whose announcing reply is on the next page shows as a plain tool.
    */
   async older(
     anchor: Readonly<TranscriptPageAnchor>,
