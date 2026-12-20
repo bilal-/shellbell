@@ -119,6 +119,8 @@ export interface TranscriptNode {
   readonly results: readonly TranscriptToolLink[];
   readonly resultsOnly: boolean;
   readonly timestamp: string | null;
+  /** A prompt the owner typed, as Claude Code marks it; not a task's or another agent's. */
+  readonly typed?: true;
 }
 export interface TranscriptToolLink {
   readonly id: string;
@@ -153,6 +155,8 @@ export interface TranscriptRecord {
   readonly rewind?: string;
   /** Gemini replaced its whole message list; earlier records no longer apply. */
   readonly resets?: boolean;
+  /** Claude Code sent a request to its model; nothing shows. */
+  readonly request?: true;
   /** Claude Code's queue of messages typed while it was busy. Never a conversation row. */
   readonly queue?: Readonly<TranscriptQueueOperation>;
 }
@@ -714,6 +718,7 @@ function claude(
           calls: Object.freeze(calls),
           results: Object.freeze(results),
           resultsOnly: resultsOnly && results.length > 0,
+          ...(role === "user" && value.promptSource === "typed" && { typed: true as const }),
           timestamp:
             typeof value.timestamp === "string" &&
             value.timestamp.endsWith("Z") &&
@@ -825,7 +830,12 @@ function claude(
   }
   const queue = value.type === "queue-operation" ? claudeQueue(value) : null;
   const evidence = node();
-  return { kind, ...(evidence && { node: evidence }), ...(queue && { queue }) };
+  return {
+    kind,
+    ...(evidence && { node: evidence }),
+    ...(queue && { queue }),
+    ...(value.type === "api-request" && { request: true as const }),
+  };
 }
 
 function codex(
@@ -1212,6 +1222,7 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
       "sourceToolAssistantUUID",
       "version",
       "operation",
+      "promptSource",
     ],
     {
       // A message taken into a running turn.
@@ -1279,6 +1290,12 @@ export const TRANSCRIPT_VOCABULARY: ReadonlySet<string> = new Set([
   ...CODEX_TURN_ENDS,
   "turn_aborted",
   "error",
+  // Claude Code's typed prompts and messages taken into a running turn.
+  "typed",
+  "queued_command",
+  "prompt",
+  "task-notification",
+  "peer",
 ]);
 /** Agents whose transcripts are JSONL files, read by the decoders above. */
 const JSONL_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "gemini"]);

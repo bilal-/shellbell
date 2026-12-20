@@ -1447,7 +1447,7 @@ describe("Claude Code's turns as the terminal shows them", () => {
     expect(window.snapshot().entries.map((entry) => entry.text)).not.toContain("Fix it");
   });
 
-  it.skip("hides a typed prompt cancelled with nothing after it once the agent is idle", () => {
+  it("hides a typed prompt cancelled with nothing after it once the agent is idle", () => {
     const f = source();
     f.append(
       message("root", null, "Question"),
@@ -1464,6 +1464,9 @@ describe("Claude Code's turns as the terminal shows them", () => {
     expect(rows(f).at(-1)).toBe("user: Fix it");
     f.document.agentIdle(true);
     expect(rows(f)).toEqual(["user: Question", "assistant: Answer"]);
+    // Older pages can still start from the rows before it.
+    const answer = f.document.snapshot().entries.find((entry) => entry.text === "Answer")!;
+    expect(f.document.anchor(answer.id)).not.toBeNull();
     // An answer to it after all brings it back.
     f.document.agentIdle(false);
     f.append(reply("a1", "A-ctx", "Fixing"));
