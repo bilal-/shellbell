@@ -1476,3 +1476,37 @@ describe("Claude Code's turns as the terminal shows them", () => {
     ]);
   });
 });
+
+describe("Claude Code 2.1.353 bookkeeping", () => {
+  it.each([
+    { type: "api-request", id: "req", params: { model: "m" }, version: "2.1.353" },
+    { type: "api-request-blob", hash: "h", message: { role: "user", content: "Prompt" } },
+    { type: "api-request-route", credential: "c", provider: "p" },
+    {
+      type: "call-started",
+      input: { command: "ls" },
+      name: "Bash",
+      toolUseId: "t",
+      lastRowUuid: "u",
+      promptUuid: "p",
+    },
+    { type: "data-flow-records", records: [{ text: "x" }], snapshot: {}, v: 1 },
+    { type: "data-flow-incomplete", codes: ["x"], v: 1 },
+    { type: "session-owner", accountUuid: "a", organizationUuid: "o", via: "v" },
+    { type: "tools-used", tools: ["Bash"] },
+    { type: "derived-from", sessions: ["s"], v: 1 },
+    { type: "bridge-session", bridgeSessionId: "b", lastSequenceNum: 1 },
+  ])("shows no row and no unshown step for $type", (record) => {
+    const f = source();
+    f.append(message("root", null, "Question"), { ...record, sessionId: session });
+    f.append(
+      message("a1", "root", null, "assistant", {
+        message: { role: "assistant", id: "r", content: [{ type: "text", text: "Answer" }] },
+      }),
+    );
+    expect(f.document.snapshot().entries.map((entry) => `${entry.kind}: ${entry.text}`)).toEqual([
+      "user: Question",
+      "assistant: Answer",
+    ]);
+  });
+});

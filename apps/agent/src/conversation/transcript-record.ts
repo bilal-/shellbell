@@ -41,6 +41,15 @@ const CLAUDE_BOOKKEEPING: ReadonlySet<string> = new Set([
   "api-request",
   "api-request-blob",
   "api-request-shape",
+  // 2.1.33x-2.1.353: request routing, data-flow and tool tracking, account and lineage records.
+  "api-request-route",
+  "session-owner",
+  "call-started",
+  "tools-used",
+  "data-flow-records",
+  "data-flow-incomplete",
+  "derived-from",
+  "bridge-session",
 ]);
 const CODEX_IGNORED_EVENTS: ReadonlySet<string> = new Set([
   "token_count",

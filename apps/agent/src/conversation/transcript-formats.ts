@@ -7,7 +7,7 @@ import type { TranscriptAgent } from "./transcript-file.js";
  * raise `through` here. Older versions inside the range keep their fixtures.
  */
 export const TRANSCRIPT_FORMATS = {
-  claude: { name: "Claude Code", from: "2.1.286", through: "2.1.310" },
+  claude: { name: "Claude Code", from: "2.1.286", through: "2.1.353" },
   codex: { name: "Codex", from: "0.164.0", through: "0.166.0" },
   // Gemini's records don't say which version wrote them, so this range is checked by its
   // fixture only, never against a running Gemini.
