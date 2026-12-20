@@ -313,6 +313,49 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("still says it is caught up after an older page while the transcript stays put", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    const anchor: TranscriptPageAnchor = {
+      agent: "claude",
+      start: 0,
+      end: 100,
+      recordHash: "proof",
+      entryHash: "proof",
+      entryId: "private-row-0",
+      nodeId: "native-0",
+    };
+    f.follower.anchor = (_revision, entry) => (entry === anchor.entryId ? anchor : null);
+    f.follower.older = async () => ({
+      status: "page",
+      entries: [{ entry: row(-1), anchor: null }],
+      history: "complete",
+      more: false,
+    });
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    f.receive({
+      type: "conversation.history.get",
+      subscriptionId: id("sub"),
+      generation: f.batches()[0]!.generation,
+      requestId: id("older"),
+      cursor: f.batches()[0]!.olderCursor!,
+    });
+    await f.step();
+    await f.step();
+    expect(f.batches().at(-1)).toMatchObject({ operation: "prepend" });
+    f.acknowledge();
+    for (let i = 0; i < 5; i++) await f.step();
+    const ready = f.frames.filter(
+      (m): m is Extract<ConversationMessage, { type: "conversation.status" }> =>
+        m.type === "conversation.status" && m.state === "ready",
+    );
+    // An older page says nothing about the newest end: the phone must not stay on Catching up.
+    expect(ready.at(-1)?.caughtUp).toBe(true);
+    f.source.close();
+  });
+
   it("keeps reading a long older page without waiting between reads", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
