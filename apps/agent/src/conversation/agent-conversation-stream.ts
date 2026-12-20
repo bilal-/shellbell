@@ -377,7 +377,8 @@ export class AgentConversationStream {
           this.unlinkedHistory ||= result.history === "unlinked";
           this.lastSourceAt = this.options.now();
           this.authorizedUntil = this.options.now() + 200;
-          this.caughtUp = false;
+          // An older page says nothing about the newest end, so the last proof's word stands;
+          // nothing re-proves it once the page is applied to an unchanged transcript.
           if (!result.entries.length)
             this.finishHistory(
               result.history === "complete" && !this.unlinkedHistory ? "complete" : "unavailable",

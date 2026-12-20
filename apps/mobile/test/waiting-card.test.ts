@@ -74,13 +74,26 @@ describe("the waiting card's controls for each kind of question", () => {
       // Ticking sends nothing; the terminal is only typed into on Next.
       expect(card.answers).toEqual([]);
       expect(card.byId("answer-3")!.props.accessibilityState).toMatchObject({ checked: true });
-      // The box that takes words can't be ticked from here.
-      expect(card.byId("answer-4")).toBeUndefined();
+      // The row that takes words is a field, not a box: typing there is what ticks it.
+      expect(card.byId("answer-4")!.type).toBe("TextInput");
       await card.press("answer-submit");
       expect(card.answers).toEqual([{ kind: "multi", digits: ["3"] }]);
       // The tab row as steps, the current one marked.
       expect(card.byId("waiting-steps")).toBeDefined();
       expect(card.texts().join("")).toContain("Colour ✔");
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("sends the owner's words for Type something else with the ticked boxes", async () => {
+    const card = await mount("claude-2.1.353-ask-multi.txt");
+    try {
+      await card.press("answer-2");
+      await act(async () => card.byId("answer-4")!.props.onChangeText("  Mango please "));
+      expect(card.answers).toEqual([]);
+      await card.press("answer-submit");
+      expect(card.answers).toEqual([{ kind: "multi", digits: ["2"], text: "Mango please" }]);
     } finally {
       await act(async () => card.root.unmount());
     }
@@ -94,6 +107,8 @@ describe("the waiting card's controls for each kind of question", () => {
       ),
     }));
     try {
+      expect(card.byId("answer-4")).toBeUndefined();
+      expect(card.texts().join("")).toContain("answer in the terminal");
       await card.press("answer-submit");
       expect(card.answers).toEqual([{ kind: "multi", digits: ["2"] }]);
     } finally {
