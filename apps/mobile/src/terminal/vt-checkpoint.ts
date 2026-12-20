@@ -9,6 +9,8 @@ export interface VtHistoryCheckpoint {
   readonly data: Uint8Array;
   readonly rows: number;
   readonly dropped: boolean;
+  /** A stitched Herdr idle replacement found no overlap and kept old rows above a gap divider. */
+  readonly gap?: boolean;
 }
 
 /** Public xterm APIs shared by the browser terminal and the headless conformance tests. */
@@ -60,6 +62,17 @@ function tabStops(cols: number): Uint8Array {
   let data = "\x1b[3g";
   for (let col = 8; col < cols; col += 8) data += `\x1b[1;${col + 1}H\x1bH`;
   return encoder.encode(`${data}\x1b[H\x1b7`);
+}
+
+/** One dim label row pushed into history; the cursor returns home on an empty screen. */
+export async function writeDivider(
+  term: CheckpointTerminal,
+  text: string,
+  cols: number,
+  rows: number,
+): Promise<void> {
+  const label = text.slice(0, cols);
+  await writeVt(term, encoder.encode(`\x1b[2m${label}\x1b[0m\x1b[${rows};1H\n\x1b[H`));
 }
 
 /**
@@ -115,6 +128,7 @@ export async function checkpointVtHistory(
   rows: number,
   budget = VT_HISTORY_BYTES,
   readingPosition?: { row: number },
+  divider = true,
 ): Promise<VtHistoryCheckpoint> {
   geometry(cols, rows);
   if (!Number.isSafeInteger(budget) || budget < 0 || budget > VT_HISTORY_BYTES)
@@ -134,8 +148,7 @@ export async function checkpointVtHistory(
     if (pulled > 0)
       await writeVt(term, encoder.encode(`\x1b[${rows};1H${"\n".repeat(pulled)}\x1b[2J\x1b[H`));
     await writeVt(term, tabStops(cols));
-    const label = "[History may have a gap or overlap]".slice(0, cols);
-    await writeVt(term, encoder.encode(`\x1b[2m${label}\x1b[0m\x1b[${rows};1H\n\x1b[H`));
+    if (divider) await writeDivider(term, "[History may have a gap or overlap]", cols, rows);
     const available = term.buffer.normal.baseY;
     const serialize = (keep: number, newer = 0): Uint8Array =>
       keep === 0

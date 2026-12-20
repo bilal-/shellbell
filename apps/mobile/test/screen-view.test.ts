@@ -743,7 +743,9 @@ it("shows recovery and replacement reasons without adding a healthy output bar",
     await m.render({
       stream: { ...stream(), output: { state: "live", replacement: "herdr-idle" } },
     });
-    expect(m.words()).toContain("Agent history reloaded from Herdr; earlier phone rows replaced");
+    expect(m.words()).toContain(
+      "Agent history reloaded from Herdr; some earlier phone rows may be missing",
+    );
     await m.render({
       stream: {
         status: "closed",

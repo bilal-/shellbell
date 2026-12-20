@@ -161,7 +161,10 @@ export class TerminalVtBridge {
       flight.source instanceof VtReplayLog &&
       !flight.source.isDisposed
     ) {
-      if (flight.kind === "capture" && flight.source.history === null) {
+      if (
+        flight.source.history === null &&
+        (flight.kind === "capture" ? !flight.source.stitch : flight.completeSeed)
+      ) {
         this.fail("checkpoint-missing");
         return;
       }
@@ -280,7 +283,12 @@ export class TerminalVtBridge {
       else source.verifyNativeHistory(message.valid, message.normalRows);
       return true;
     }
-    if (!(source instanceof VtReplayLog) || flight.kind !== "capture") {
+    // A stitched Herdr idle replacement commits its kept rows when the seed completes.
+    if (
+      !(source instanceof VtReplayLog) ||
+      (flight.kind !== "capture" &&
+        !(source.stitch && flight.kind === "seed" && flight.completeSeed))
+    ) {
       this.fail("invalid-transfer");
       return true;
     }
@@ -384,7 +392,12 @@ export class TerminalVtBridge {
         this.phase = "seed";
         this.materialized = false;
         this.emit(source, new Uint8Array(), "capture", {
-          checkpoint: { kind: "capture", cols: source.cols, rows: source.rows },
+          checkpoint: {
+            kind: "capture",
+            cols: source.cols,
+            rows: source.rows,
+            ...(source.stitch ? { stitch: true } : {}),
+          },
         });
       } else {
         this.phase = history.data.length > 0 ? "history" : "seed";
@@ -400,7 +413,7 @@ export class TerminalVtBridge {
             cols: source.cols,
             rows: source.rows,
             history: { bytes: history.data.length, rows: history.rows, dropped: history.dropped },
-            ...(source.meta.historyProof ? { nativeSeed: true } : {}),
+            ...(source.nativeSeed ? { nativeSeed: true } : {}),
             ...(prepend ? { nativePage: { rows: prepend.addedRows, proof: prepend.proof } } : {}),
           },
         });
@@ -429,11 +442,11 @@ export class TerminalVtBridge {
           checkpoint: {
             kind: "seed",
             complete,
-            ...(complete && source.meta.historyProof
+            ...(complete && source.nativeSeed
               ? {
                   native: {
                     rows: source.meta.historyRows!,
-                    proof: source.meta.historyProof,
+                    proof: source.meta.historyProof!,
                     precedingRows: source.history!.rows,
                   },
                 }

@@ -540,23 +540,167 @@ describe("negotiated native/WebView bridge", () => {
     expect(h.failures).toEqual([]);
   });
 
-  it("labels Herdr idle replacement by replacing the old buffer rather than appending its history", async () => {
-    const h = harness();
-    const old = source("old\r\n1\r\n2\r\n3\r\n4");
-    h.bridge.present(old);
-    await h.drain();
-    old.dispose();
-    const replacement = source("idle history\r\n1\r\n2\r\n3\r\n4", {
+  const numbered = (prefix: string, from: number, to: number) =>
+    Array.from({ length: to - from }, (_, i) => `${prefix} line ${from + i}`);
+  const idle = (text: string, patch: Partial<VtSeed> = {}) =>
+    source(text, {
       generation: 2,
       disposition: "replace",
       reason: "herdr-idle",
       cursor: "guessed",
       alternate: "unknown",
+      ...patch,
+    });
+  const filled = (term: Terminal) => lines(term).filter((line) => line !== "");
+  const viewTop = (term: Terminal) =>
+    term.buffer.normal.getLine(term.buffer.active.viewportY)!.translateToString(true);
+
+  it("stitches a Herdr idle replacement below the old rows it overlaps, without duplicates", async () => {
+    const h = harness();
+    const old = source(numbered("agent", 0, 60).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    // The capture keeps the 56 history rows; Herdr's transcript starts inside them.
+    const replacement = idle(numbered("agent", 30, 80).join("\r\n"));
+    h.bridge.present(replacement);
+    await h.drain();
+    expect(filled(h.term)).toEqual(numbered("agent", 0, 80));
+    expect(replacement.history).toMatchObject({ rows: 30, dropped: false });
+    expect(replacement.history?.gap).toBeUndefined();
+    expect(replacement.olderBefore).toBeNull();
+    expect(h.failures).toEqual([]);
+    // Reload replays the stitched history then the seed: the same buffer.
+    const before = lines(h.term);
+    h.reload("doc-b");
+    await h.drain();
+    expect(lines(h.term)).toEqual(before);
+    expect(h.failures).toEqual([]);
+  });
+
+  it("stitches at the newest copy of a repeated block", async () => {
+    const h = harness();
+    const block = numbered("same", 0, 8);
+    const oldRows = [
+      ...numbered("a", 0, 5),
+      ...block,
+      ...numbered("b", 0, 5),
+      ...block,
+      ...numbered("c", 0, 9),
+    ];
+    const old = source(oldRows.join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.bridge.present(idle([...block, ...numbered("new", 0, 6)].join("\r\n")));
+    await h.drain();
+    expect(filled(h.term)).toEqual([
+      ...numbered("a", 0, 5),
+      ...block,
+      ...numbered("b", 0, 5),
+      ...block,
+      ...numbered("new", 0, 6),
+    ]);
+  });
+
+  it("keeps old rows above a gap divider when the replacement does not overlap them", async () => {
+    const h = harness();
+    const old = source(numbered("old", 0, 20).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    const replacement = idle(numbered("fresh", 0, 12).join("\r\n"));
+    h.bridge.present(replacement);
+    await h.drain();
+    expect(filled(h.term)).toEqual([
+      ...numbered("old", 0, 16),
+      "[Earlier rows from this phone · some rows may be missing]".slice(0, 40),
+      ...numbered("fresh", 0, 12),
+    ]);
+    expect(replacement.history).toMatchObject({ rows: 17, gap: true });
+    const before = lines(h.term);
+    h.reload("doc-b");
+    await h.drain();
+    expect(lines(h.term)).toEqual(before);
+    expect(h.failures).toEqual([]);
+  });
+
+  it("keeps the row being read on screen when it stays above the replacement", async () => {
+    const h = harness();
+    const old = source(numbered("agent", 0, 60).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.term.scrollToLine(5);
+    expect(viewTop(h.term)).toBe("agent line 5");
+    h.bridge.present(idle(numbered("agent", 30, 80).join("\r\n")));
+    await h.drain();
+    expect(viewTop(h.term)).toBe("agent line 5");
+  });
+
+  it("keeps the row being read on screen when the replacement now holds it", async () => {
+    const h = harness();
+    const old = source(["top", ...numbered("agent", 0, 60)].join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.term.scrollToLine(41);
+    expect(viewTop(h.term)).toBe("agent line 40");
+    // The replacement's two blank leading rows map onto the old rows above its match.
+    h.bridge.present(idle(["", "", ...numbered("agent", 30, 80)].join("\r\n")));
+    await h.drain();
+    expect(viewTop(h.term)).toBe("agent line 40");
+    expect(filled(h.term)).toEqual(["top", ...numbered("agent", 0, 80)]);
+  });
+
+  it("follows the bottom after a stitch when the reader was at the bottom", async () => {
+    const h = harness();
+    const old = source(numbered("agent", 0, 60).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.bridge.present(idle(numbered("agent", 30, 80).join("\r\n")));
+    await h.drain();
+    expect(h.term.buffer.active.viewportY).toBe(h.term.buffer.active.baseY);
+  });
+
+  it("ignores a stitched replacement's native proof and keeps older paging off", async () => {
+    const h = harness();
+    const old = source(numbered("agent", 0, 60).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    const replacement = idle(numbered("agent", 30, 80).join("\r\n"), {
+      historyBefore: 30,
+      historyRows: 46,
+      historyProof: "a".repeat(64),
     });
     h.bridge.present(replacement);
     await h.drain();
-    expect(lines(h.term)[0]).toBe("idle history");
-    expect(lines(h.term)).not.toContain("old");
+    expect(
+      h.sent.some((message) => message.checkpoint?.kind === "seed" && message.checkpoint.native),
+    ).toBe(false);
+    expect(h.events.some((event) => event.type === "vt-native-proof")).toBe(false);
+    expect(replacement.nativeSeed).toBe(false);
+    expect(replacement.olderBefore).toBeNull();
+    expect(filled(h.term)).toEqual(numbered("agent", 0, 80));
+  });
+
+  it("still wipes the phone rows on an explicit history refresh", async () => {
+    const h = harness();
+    const old = source(numbered("old", 0, 20).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.bridge.present(
+      source(numbered("fresh", 0, 12).join("\r\n"), {
+        generation: 2,
+        disposition: "replace",
+        reason: "refresh",
+      }),
+    );
+    await h.drain();
+    expect(filled(h.term)).toEqual(numbered("fresh", 0, 12));
     expect(h.events.filter((event) => event.type === "vt-history-start")).toHaveLength(0);
   });
 

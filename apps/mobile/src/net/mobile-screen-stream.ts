@@ -809,7 +809,7 @@ export class MobileScreenStream {
                   ? "end"
                   : log.olderBefore !== null
                     ? "ready"
-                    : log.meta.historyProof
+                    : log.nativeSeed
                       ? "waiting"
                       : "reset";
         change = { ...change, historyStatus };

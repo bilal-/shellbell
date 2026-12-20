@@ -267,7 +267,7 @@ export function ScreenView({
   const replacement = stream?.output?.replacement;
   const replacementNotice = replacement
     ? {
-        "herdr-idle": "Agent history reloaded from Herdr; earlier phone rows replaced",
+        "herdr-idle": "Agent history reloaded from Herdr; some earlier phone rows may be missing",
         "history-refresh": "History refreshed from the terminal; earlier phone rows replaced",
         snapshots: "Live terminal switched to snapshots; earlier phone rows replaced",
         "checkpoint-lost": "Terminal history restarted; earlier phone rows unavailable",
