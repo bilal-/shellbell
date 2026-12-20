@@ -554,6 +554,9 @@ describe("Claude Code 2.1.353's plan approval", () => {
     const typed = promptDialog(screen("claude-2.1.353-plan-feedback-typed.txt"))!;
     expect(typed.options[2]).toMatchObject({ label: "also add a test", role: "free-text" });
     expect(typed.kind).toBe("plan");
+    // Words already in the field are the terminal's: more from the phone would join them.
+    expect(typed.editing).toBe(true);
+    expect(highlighted.editing).toBeUndefined();
   });
 
   it("reads it on a short screen, where the plan runs off the top", () => {

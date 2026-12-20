@@ -494,6 +494,8 @@ const FREE_TEXT = /^Type something\b/i;
  * that choice is a field for the owner's words, whatever it shows.
  */
 const FEEDBACK_HINT = /^shift\+tab to approve with this feedback$/i;
+/** That field's own words while it is empty. */
+const PLAN_FIELD = /^Tell \S+ what to change$/i;
 const AMEND_HINT = /\btab to amend\b/i;
 /**
  * The hint under a checkbox menu: "space to toggle", or, while its free-text row is highlighted,
@@ -757,13 +759,16 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
   // Claude Code after Tab on its No: the No row is the agent's own field for words ("No, and
   // tell Claude what to do differently", then what is typed) and its hint has no Tab any more.
   const highlightedOption = options[menu.highlighted];
+  // The plan approval's field for what to change, once it holds words: they are the agent's,
+  // and more typed there would join them.
   const editing =
-    kind === "permission" &&
-    !!highlightedOption &&
-    /^No,\s/i.test(highlightedOption.label) &&
-    !hinted[menu.highlighted] &&
-    !AMEND_HINT.test(all[footer]!.text) &&
-    menu.highlighted === options.length - 1;
+    (kind === "permission" &&
+      !!highlightedOption &&
+      /^No,\s/i.test(highlightedOption.label) &&
+      !hinted[menu.highlighted] &&
+      !AMEND_HINT.test(all[footer]!.text) &&
+      menu.highlighted === options.length - 1) ||
+    (kind === "plan" && options.some((o) => feedback(o) && !PLAN_FIELD.test(o.label)));
   return {
     kind,
     rows: dialog,
