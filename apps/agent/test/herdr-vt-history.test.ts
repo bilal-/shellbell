@@ -66,10 +66,11 @@ function fixture() {
           source: "recent",
           format: params.format,
           truncated: false,
-          text: (params.format === "text"
-            ? [...recent.slice(-Number(params.lines)), ...textTail]
-            : recent.slice(-Number(params.lines)).slice(-(ansiRows ?? Number(params.lines)))
-          ).join("\n"),
+          text:
+            (params.format === "text"
+              ? [...recent.slice(-Number(params.lines)), ...textTail]
+              : recent.slice(-Number(params.lines)).slice(-(ansiRows ?? Number(params.lines)))
+            ).join("\n") + (params.format === "text" ? "\n" : ""),
         },
       } as T;
     },
@@ -147,9 +148,9 @@ describe("raw Herdr history capture", () => {
       oldestAvailable: 0,
       lines: lines("old0", "old1"),
     });
-    expect(f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format)).toEqual(
-      ["ansi", "text"],
-    );
+    expect(
+      f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format),
+    ).toEqual(["ansi", "text"]);
   });
 
   it("refuses a text page that does not end in the captured screen", async () => {
@@ -162,9 +163,9 @@ describe("raw Herdr history capture", () => {
   it("never reads text when the ANSI page is complete", async () => {
     const f = fixture();
     await f.history.read(f.request);
-    expect(f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format)).toEqual(
-      ["ansi"],
-    );
+    expect(
+      f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format),
+    ).toEqual(["ansi"]);
   });
 
   it("rejects copied capabilities and mismatched coordinates before reading", async () => {

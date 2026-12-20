@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { type Line, parseSgrLine } from "@shellbell/protocol";
+import { HerdrError, UNSUPPORTED_CODES } from "./client.js";
 import { lineCells, parseAnsiLines } from "./convert.js";
-import { GONE_CODES, HerdrError } from "./client.js";
 
 export interface HerdrHistoryFacts {
   readonly paneId: string;
@@ -187,8 +187,9 @@ export async function readRecentRows(
   try {
     textValue = await request("pane.read", { ...params, format: "text" });
   } catch (err) {
-    // Herdr refused the text read (a busy agent, say): the ANSI rows alone are still sound.
-    if (!(err instanceof HerdrError) || GONE_CODES.has(err.code)) throw err;
+    // A Herdr without text reads: the ANSI rows alone are still sound. Any other failure
+    // (a busy agent, a gone pane) reaches the caller as the ANSI read's would.
+    if (!(err instanceof HerdrError) || !UNSUPPORTED_CODES.has(err.code)) throw err;
     return { rows: ansi, textRows: 0 };
   }
   const text = plainRows(textValue, { paneId: read.paneId, rows: read.lines, cols: read.cols });

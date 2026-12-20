@@ -89,7 +89,8 @@ class FakePane {
         ...pane,
         source,
         format: source === "detection" ? "text" : (params.format as string),
-        text: rows.join("\n"),
+        // Like Herdr, a text read ends in a newline; an ANSI read does not.
+        text: rows.join("\n") + (params.format === "text" ? "\n" : ""),
         truncated: false,
       },
     } as T;

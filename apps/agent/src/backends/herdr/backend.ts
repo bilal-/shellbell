@@ -1014,18 +1014,15 @@ export class HerdrBackend implements TerminalBackend {
       minRows: 0,
     });
     if (!tail) throw unavailable();
-    const read = await readRecentRows(
-      (method, params) => this.call(sessionId, method, params),
-      {
-        paneId: pane.paneId,
-        cols,
-        viewportRows: rows,
-        lines: want,
-        anchorRows: tail.length,
-        expect: scrollMax + tail.length,
-        ansi: res,
-      },
-    );
+    const read = await readRecentRows((method, params) => this.call(sessionId, method, params), {
+      paneId: pane.paneId,
+      cols,
+      viewportRows: rows,
+      lines: want,
+      anchorRows: tail.length,
+      expect: scrollMax + tail.length,
+      ansi: res,
+    });
     const aligned =
       read &&
       alignRecentRows(read.rows, {
