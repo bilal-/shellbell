@@ -12,6 +12,8 @@ export interface AgentStatus {
   readonly seconds: number | null;
   /** The rest of its line worth showing, such as `↑ 1.2k tokens`. */
   readonly detail: string | null;
+  /** Something going wrong while it works, such as an API error it is retrying. */
+  readonly problem?: string;
 }
 
 /** How far up from the bottom of the screen a status line may sit (Claude's box and hints). */
@@ -73,6 +75,11 @@ function readCodex(line: string): AgentStatus | null {
   return parts && /esc to interrupt/i.test(match[2]!) ? { label: match[1]!, ...parts } : null;
 }
 
+/** Claude Code under its spinner: `⎿ API Error (Overloaded) · Retrying in 7 seconds… (attempt 3/10)`. */
+const CLAUDE_RETRY =
+  /^(?:⎿\s*)?(API Error(?: \([^()]{1,40}\))?(?::[^·]{1,60})? · Retrying in \d{1,4} seconds?…?(?: \(attempt \d{1,3}\/\d{1,3}\))?)$/;
+const PROBLEMS: Readonly<Record<string, RegExp>> = { claude: CLAUDE_RETRY };
+
 const READERS: Readonly<Record<string, (line: string) => AgentStatus | null>> = {
   claude: readClaude,
   codex: readCodex,
@@ -86,13 +93,16 @@ export function readAgentStatus(
   const key = kind?.trim().toLowerCase() ?? "";
   const read = Object.hasOwn(READERS, key) ? READERS[key] : undefined;
   if (!read) return null;
+  const problemLine = Object.hasOwn(PROBLEMS, key) ? PROBLEMS[key] : undefined;
+  let problem: string | undefined;
   for (let i = rows.length - 1, seen = 0; i >= 0 && seen < ROWS; i--, seen++) {
     const line = rows[i]!.trim();
     if (!line) continue;
+    problem ??= problemLine?.exec(line)?.[1];
     const status = read(line);
-    if (status) return status;
+    if (status) return problem ? { ...status, problem } : status;
   }
-  return null;
+  return problem ? { label: "Retrying…", seconds: null, detail: null, problem } : null;
 }
 
 /** `12s`, `1m 05s`, `1h 02m`: short enough for the bar, steady enough not to jitter. */

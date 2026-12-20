@@ -13,6 +13,8 @@ export type ActivityBarState =
       /** The ticking time, such as `12s`; `null` when nothing says when the work started. */
       readonly elapsed: string | null;
       readonly detail: string | null;
+      /** Something going wrong while it works, such as an API error it is retrying. */
+      readonly problem?: string;
     };
 
 export interface ActivityInput {
@@ -54,6 +56,7 @@ export function activityBar(input: ActivityInput): ActivityBarState | null {
       label: input.status.label,
       elapsed: ticked,
       detail: input.status.detail,
+      ...(input.status.problem && { problem: input.status.problem }),
     };
   }
   if (input.sessionState !== "running") return null;

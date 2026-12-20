@@ -31,6 +31,14 @@ describe("activity bar", () => {
     });
   });
 
+  it("carries an API retry problem through, for the bar to show in amber", () => {
+    const status = { label: "Cogitating…", seconds: 12, detail: null, problem: "API Error" };
+    expect(bar({ status, statusAt: NOW })).toMatchObject({ problem: "API Error" });
+    expect(bar({ status: { ...status, problem: undefined }, statusAt: NOW })).not.toHaveProperty(
+      "problem",
+    );
+  });
+
   it("falls back to the session's state when no status line reads", () => {
     expect(bar({})).toEqual({
       kind: "working",
