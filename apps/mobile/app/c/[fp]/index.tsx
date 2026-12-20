@@ -59,8 +59,6 @@ const ERROR_COPY: Record<string, { text: string; action?: string }> = {
 const FAB_SIZE = 56;
 const FAB_BOTTOM = 32;
 const FAB_CLEARANCE = 16;
-/** The Agents list re-sorts at most this often, so rows don't move under a finger. */
-const RESORT_MS = 3000;
 /**
  * FlashList otherwise keeps its top row in place when rows arrive above it, such as a group
  * header for a second session, so a list at the top opens part-way down. Steady rows already
@@ -80,29 +78,31 @@ function useMinuteClock(running: boolean): number {
   return now;
 }
 
-/** The Agents order, re-sorted at most every `RESORT_MS` (see `settleOrder`). */
-function useSettledOrder(ids: readonly string[]): string[] {
-  const shown = useRef<string[]>([...ids]);
-  const last = useRef(0);
+/**
+ * The Agents order, held still while the list is on screen so a tap lands on the row it was
+ * aimed at: new agents join at the end and ended ones leave (see `settleOrder`). It re-sorts
+ * when the list comes into view, on pull-to-refresh, and when `resetKey` (the filter) changes.
+ */
+function useSettledOrder(
+  ids: readonly string[],
+  resetKey: string,
+): { order: string[]; resort: () => void } {
+  const shown = useRef<string[] | null>(null);
+  const reset = useRef(resetKey);
+  const latest = useRef(ids);
+  latest.current = ids;
   const [, resorted] = useState(0);
-  const key = ids.join("\n");
-  useEffect(() => {
-    const due = last.current + RESORT_MS - Date.now();
-    const resort = () => {
-      last.current = Date.now();
-      shown.current = key ? key.split("\n") : [];
-      resorted((n) => n + 1);
-    };
-    if (due <= 0) {
-      resort();
-      return;
-    }
-    const timer = setTimeout(resort, due);
-    return () => clearTimeout(timer);
-  }, [key]);
-  // Joins and leaves apply now and are remembered, so a new row stays where it first appeared.
-  shown.current = settleOrder(shown.current, ids);
-  return shown.current;
+  const resort = useCallback(() => {
+    shown.current = [...latest.current];
+    resorted((n) => n + 1);
+  }, []);
+  useFocusEffect(resort);
+  if (reset.current !== resetKey) {
+    reset.current = resetKey;
+    shown.current = null;
+  }
+  shown.current = shown.current ? settleOrder(shown.current, ids) : [...ids];
+  return { order: shown.current, resort };
 }
 
 /** Per-computer views, with Apps only for a supported nonempty catalog. */
@@ -335,7 +335,10 @@ function ComputerSessions() {
   );
   const waiting = waitingCount(conn?.sessions ?? [], reportsStates);
   const setView = (next: SessionListView) => useUiStore.getState().setSessionView(fp ?? "", next);
-  const agentOrder = useSettledOrder(agents.map((s) => s.id));
+  const { order: agentOrder, resort: resortAgents } = useSettledOrder(
+    agents.map((s) => s.id),
+    filter ? `${filter.kind}:${filter.value}` : "",
+  );
   const orderKey = agentOrder.join("\n");
   // Ages and dimming move with the clock, not only when the computer sends something.
   const now = useMinuteClock(view === "agents");
@@ -454,6 +457,9 @@ function ComputerSessions() {
           data={steadyAgents.rows}
           keyExtractor={(row) => row.session.id}
           maintainVisibleContentPosition={NO_POSITION_HOLD}
+          // Pulling down puts the list back in order: waiting first, then the most active.
+          refreshing={false}
+          onRefresh={resortAgents}
           contentContainerStyle={{ padding: 12, paddingBottom: 24 + insets.bottom }}
           renderItem={({ item: row }) => (
             <SessionRow

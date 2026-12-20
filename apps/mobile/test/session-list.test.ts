@@ -57,15 +57,17 @@ vi.mock("@shopify/flash-list", () => ({
     renderItem,
     contentContainerStyle,
     ListFooterComponent,
+    onRefresh,
   }: {
     data: unknown[];
     renderItem: (input: { item: unknown; index: number }) => ReactNode;
     contentContainerStyle?: object;
     ListFooterComponent?: ReactNode;
+    onRefresh?: () => void;
   }) =>
     createElement(
       "FlashList",
-      { contentContainerStyle },
+      { contentContainerStyle, onRefresh },
       ...data.map((item, index) => renderItem({ item, index })),
       ListFooterComponent ?? null,
     ),
@@ -521,6 +523,66 @@ it("lists agents waiting for you first, says when a state is unknown, and switch
       root.container.queryAll((n) => n.props.accessibilityLabel === "New session"),
     ).toHaveLength(1);
   } finally {
+    await act(async () => root.unmount());
+    ui.sessionViews = { computer: "terminals" };
+  }
+});
+
+it("holds the Agents order still while it is on screen, and re-sorts on focus or a pull", async () => {
+  ui.sessionViews = { computer: "agents" };
+  const now = Date.now();
+  const agent = (id: string, project: string, activeAt: number) =>
+    session(id, {
+      project,
+      state: "running",
+      activeAt,
+      agent: { kind: "claude", reportsState: true },
+    });
+  const show = (sessions: unknown[]) =>
+    act(async () => {
+      useConnectionsStore.getState().patch("computer", () => ({
+        status: "online",
+        sessionsComplete: true,
+        sessions: sessions as never,
+      }));
+    });
+  useConnectionsStore.setState({ byComputer: {} });
+  await show([agent("herdr:a", "alpha", now - 1_000), agent("herdr:b", "beta", now - 2_000)]);
+  const root = createRoot();
+  const names = () =>
+    root.container
+      .queryAll((n) => n.type === "Pressable" && typeof n.props.accessibilityHint === "string")
+      .map((row) => row.props.accessibilityLabel.split(", ")[0]);
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    expect(names()).toEqual(["alpha", "beta"]);
+    // beta becomes the most active and gamma starts, sorted first: nothing moves, gamma joins last.
+    await show([
+      agent("herdr:a", "alpha", now - 1_000),
+      agent("herdr:b", "beta", now),
+      agent("herdr:c", "gamma", now + 1_000),
+    ]);
+    expect(names()).toEqual(["alpha", "beta", "gamma"]);
+    // Even long after, while the list stays on screen.
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+    expect(names()).toEqual(["alpha", "beta", "gamma"]);
+    // An agent that ends leaves at once.
+    await show([agent("herdr:b", "beta", now), agent("herdr:c", "gamma", now + 1_000)]);
+    expect(names()).toEqual(["beta", "gamma"]);
+    // Pull to refresh puts it in order.
+    const list = root.container.queryAll((n) => n.type === "FlashList")[0]!;
+    await act(async () => list.props.onRefresh());
+    expect(names()).toEqual(["gamma", "beta"]);
+    // Coming back to the list re-sorts it too.
+    await show([agent("herdr:b", "beta", now + 5_000), agent("herdr:c", "gamma", now + 1_000)]);
+    expect(names()).toEqual(["gamma", "beta"]);
+    actions.focused = false;
+    await act(async () => root.render(createElement(Computer)));
+    actions.focused = true;
+    await act(async () => root.render(createElement(Computer)));
+    expect(names()).toEqual(["beta", "gamma"]);
+  } finally {
+    actions.focused = true;
     await act(async () => root.unmount());
     ui.sessionViews = { computer: "terminals" };
   }
