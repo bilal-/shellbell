@@ -7,7 +7,12 @@ import type {
   HistoryReadResult,
   VtSeed,
 } from "../types.js";
-import { alignRecentHistory, type HerdrHistoryFacts, parseHistoryFacts } from "./history.js";
+import {
+  alignRecentRows,
+  type HerdrHistoryFacts,
+  parseHistoryFacts,
+  readRecentRows,
+} from "./history.js";
 import type { HerdrVtPane } from "./vt-source.js";
 
 interface Options {
@@ -143,22 +148,25 @@ export class HerdrVtHistory {
         if (request.before <= oldestReadable)
           return { status: "unavailable", reason: "fetch-window" };
         const want = Math.min(1000, evidence.facts.viewportRows + request.reported - from);
-        const result = await this.options.request("pane.read", {
-          pane_id: evidence.pane.paneId,
-          source: "recent",
-          format: "ansi",
-          lines: want,
-        });
-        const readStop = stopped();
-        if (readStop) return readStop;
-        const aligned = alignRecentHistory(result, {
+        const read = await readRecentRows(this.options.request, {
           paneId: evidence.pane.paneId,
           cols: evidence.pane.cols,
           viewportRows: evidence.facts.viewportRows,
-          historyRows: evidence.facts.history,
-          requestedRows: want,
-          visible: evidence.visible,
+          lines: want,
+          anchorRows: evidence.visible.length,
+          // Herdr's facts: native rows above the screen, then the captured visible rows.
+          expect: evidence.facts.history + evidence.visible.length,
         });
+        const readStop = stopped();
+        if (readStop) return readStop;
+        const aligned =
+          read &&
+          alignRecentRows(read.rows, {
+            viewportRows: evidence.facts.viewportRows,
+            historyRows: evidence.facts.history,
+            requestedRows: want,
+            visible: evidence.visible,
+          });
         if (!aligned) return { status: "unavailable", reason: "changed" };
         const start = Math.max(from, aligned.from);
         if (start >= request.before) return { status: "unavailable", reason: "fetch-window" };

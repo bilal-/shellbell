@@ -23,6 +23,11 @@ class FakePane {
   private revision = 1;
   gone = false;
   reads: string[] = [];
+  formats: string[] = [];
+  /** Herdr 0.9.5: an ANSI recent read of an agent transcript stops at the screen. */
+  ansiRecentScreenOnly = false;
+  /** Rewrites a text read's rows, to break its alignment with the screen. */
+  textRows: ((rows: string[]) => string[]) | undefined;
   constructor(
     public cols = 20,
     readonly rows = 4,
@@ -64,21 +69,26 @@ class FakePane {
       throw new Error("synthetic read failure");
     }
     this.reads.push(source);
+    if (source === "recent") this.formats.push(params.format as string);
     const visible = this.visible();
     const above =
       this.agent && (this.agentStatus === "idle" || this.agentStatus === "done")
         ? this.transcript
         : this.history;
-    const rows =
-      source === "visible" || source === "detection"
+    let rows =
+      source === "visible" ||
+      source === "detection" ||
+      (source === "recent" && params.format === "ansi" && this.ansiRecentScreenOnly)
         ? visible
         : [...above, ...visible].slice(-(params.lines as number));
+    if (source === "recent" && params.format === "text" && this.textRows)
+      rows = this.textRows(rows);
     return {
       type: "pane_read",
       read: {
         ...pane,
         source,
-        format: source === "detection" ? "text" : "ansi",
+        format: source === "detection" ? "text" : (params.format as string),
         text: rows.join("\n"),
         truncated: false,
       },
@@ -401,6 +411,55 @@ describe("HerdrVtSource", () => {
     pane.screen = ["> ", "", "", ""];
     await until(() => phone.seeds === 2);
     expect(await phone.lines()).toEqual(["> fix it", "Done.", ">"]);
+  });
+
+  it("seeds the rows above an idle transcript from a text read when the ANSI read stops at the screen", async () => {
+    const pane = new FakePane();
+    pane.agent = true;
+    pane.agentStatus = "idle";
+    pane.ansiRecentScreenOnly = true;
+    pane.transcript = Array.from({ length: 150 }, (_, i) => `T1-LINE ${i + 1}`);
+    pane.screen = ["T1 done", "> ", "", ""];
+    source = pane.source();
+    const phone = new Phone(source);
+    await source.start(300);
+    expect(await phone.lines()).toEqual([...pane.transcript, "T1 done", ">"]);
+    expect(pane.formats).toEqual(["ansi", "text"]);
+  });
+
+  it("never seeds text rows that do not end in the screen's rows", async () => {
+    const pane = new FakePane();
+    pane.agent = true;
+    pane.agentStatus = "idle";
+    pane.ansiRecentScreenOnly = true;
+    pane.transcript = ["older", "old"];
+    pane.screen = ["T1 done", "> ", "", ""];
+    // A text read one row behind the screen: its rows above would land one line off.
+    pane.textRows = () => ["older", "old", "stale", "T1 done"];
+    source = pane.source();
+    const phone = new Phone(source);
+    await source.start(300);
+    expect(phone.seeds).toBe(0);
+    await until(() => phone.ended !== undefined, 4_000);
+    expect(phone.ended).toBe("unsettled");
+    expect(phone.seeds).toBe(0);
+  });
+
+  it("never reads text when the ANSI read returns every row", async () => {
+    const pane = new FakePane();
+    pane.agent = true;
+    pane.agentStatus = "idle";
+    pane.transcript = ["> fix it", "Done."];
+    pane.screen = ["> ", "", "", ""];
+    source = pane.source();
+    const phone = new Phone(source);
+    await source.start(2);
+    expect(await phone.lines()).toEqual(["> fix it", "Done.", ">"]);
+    pane.history = ["a", "b"];
+    pane.agent = false;
+    await source.reseed(2);
+    expect(await phone.lines()).toEqual(["a", "b", ">"]);
+    expect(pane.formats).toEqual(["ansi", "ansi"]);
   });
 
   it("waits while the pane is scrolled on the computer", async () => {

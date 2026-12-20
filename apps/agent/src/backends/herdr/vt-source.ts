@@ -11,7 +11,12 @@ import {
 import { lineAnsi } from "./ansi.js";
 import { GONE_CODES, HerdrError, UNSUPPORTED_CODES } from "./client.js";
 import { fakeCursor } from "./convert.js";
-import { exactPhysicalRows, type HerdrHistoryFacts, parseHistoryFacts } from "./history.js";
+import {
+  exactPhysicalRows,
+  type HerdrHistoryFacts,
+  parseHistoryFacts,
+  readRecentRows,
+} from "./history.js";
 import type { PaneReadResult } from "./types.js";
 import { HerdrVtHistory, type HerdrVtHistoryFacts, nativeHistorySource } from "./vt-history.js";
 
@@ -298,23 +303,17 @@ export class HerdrVtSource
     let rows: Line[] = [];
     if (count > 0 && visible.length > 0) {
       const lines = Math.min(HERDR_READ_LINES, count + visible.length);
-      const recent = exactPhysicalRows(
-        await this.opts.request("pane.read", {
-          pane_id: pane.paneId,
-          source: "recent",
-          format: "ansi",
-          lines,
-        }),
-        {
-          paneId: pane.paneId,
-          source: "recent",
-          rows: lines,
-          cols: pane.cols,
-          minRows: visible.length,
-        },
-      );
-      if (!recent || !sameRows(recent.slice(-visible.length), visible)) throw new Unsettled();
-      rows = recent.slice(0, -visible.length);
+      // The screen keeps its ANSI rows; rows above it may come from a text read when Herdr's
+      // ANSI read stops short (see readRecentRows). Either way they end in the screen's rows.
+      const recent = await readRecentRows(this.opts.request, {
+        paneId: pane.paneId,
+        cols: pane.cols,
+        viewportRows: before.viewportRows,
+        lines,
+        anchorRows: visible.length,
+      });
+      if (!recent || !sameRows(recent.rows.slice(-visible.length), visible)) throw new Unsettled();
+      rows = recent.rows.slice(0, -visible.length);
     }
     const after = await this.facts(pane);
     if (!sameFacts(before, after)) throw new Unsettled();
