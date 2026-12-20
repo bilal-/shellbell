@@ -345,7 +345,10 @@ export class HerdrVtSource
           budget: { now, deadline, stopped: () => this.ended },
         }),
       );
-      if (!recent || !sameRows(recent.rows.slice(-visible.length), visible)) throw new Unsettled();
+      // A stream closed mid-read may have skipped its text reads: its rows say nothing about
+      // the remembered size, which the next stream still needs.
+      if (this.ended || !recent || !sameRows(recent.rows.slice(-visible.length), visible))
+        throw new Unsettled();
       if (recent.hint && recent.textRows > 0) transcripts.set(pane.terminalId, recent.hint);
       // A remembered size that brought nothing would cost every later open a wasted read.
       else transcripts.delete(pane.terminalId);
@@ -443,6 +446,12 @@ export class HerdrVtSource
             anchorRows: 1,
             hint: from,
             maxReads: 2,
+            // A closed stream's refinement starts no further read.
+            budget: {
+              now: this.opts.now ?? Date.now,
+              deadline: Number.POSITIVE_INFINITY,
+              stopped: () => this.ended,
+            },
           });
           // Neither bound moved (the remembered size itself failed, say): stop spending reads.
           if (

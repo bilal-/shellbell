@@ -607,6 +607,101 @@ describe("HerdrVtSource", () => {
     }
   });
 
+  it("makes no transcript reads for a stream closed while its seed waited in the queue", async () => {
+    // Live: the phone reconnected again and again during a slow seed. Each closed stream's
+    // queued seed still read the transcript, and the live stream's seed waited behind them.
+    const pane = new FakePane(20, 48);
+    pane.agent = true;
+    pane.agentStatus = "done";
+    pane.ansiRecentScreenOnly = true;
+    pane.textRecentScreenOnlyPastEnd = true;
+    pane.textReadMs = 900;
+    pane.transcript = Array.from({ length: 300 }, (_, i) => `T1-LINE ${i + 1}`);
+    pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+    const transcripts = new TranscriptReads();
+    // A remembered size: each queued seed would start with a text read of it.
+    transcripts.set("t1", { lines: 250, head: "", fails: 1001, exact: false, cap: 1000 });
+    let finish!: () => void;
+    const held = transcripts.exclusive(
+      "t1",
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const closed = Array.from({ length: 3 }, () => pane.source(transcripts));
+    const starts = closed.map((stream) => stream.start(2000));
+    await until(() => pane.reads.filter((read) => read === "visible").length === 3);
+    for (const stream of closed) stream.close();
+    pane.formats = [];
+    finish();
+    await held;
+    await Promise.all(starts);
+    expect(pane.formats).toEqual([]);
+    // The live stream behind them reads at once.
+    pane.clock = 0;
+    source = pane.source(transcripts);
+    const phone = new Phone(source);
+    await source.start(2000);
+    expect((await phone.lines()).length).toBeGreaterThan(200);
+    expect(pane.clock).toBeLessThanOrEqual(SEED_READ_BUDGET_MS + 900);
+  });
+
+  it("keeps the remembered size when a stream closes during its seed's reads", async () => {
+    const pane = new FakePane(20, 48);
+    pane.agent = true;
+    pane.agentStatus = "done";
+    pane.ansiRecentScreenOnly = true;
+    pane.textRecentScreenOnlyPastEnd = true;
+    pane.transcript = Array.from({ length: 300 }, (_, i) => `T1-LINE ${i + 1}`);
+    pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+    const transcripts = new TranscriptReads();
+    const hint = { lines: 302, head: "", fails: 303, exact: true, cap: 1000 };
+    transcripts.set("t1", hint);
+    const stream = pane.source(transcripts);
+    source = stream;
+    // The phone goes away while the seed's ANSI read is in flight.
+    const request = pane.request.bind(pane);
+    pane.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (params.source === "recent" && params.format === "ansi") stream.close();
+      return request(method, params);
+    };
+    await stream.start(2000);
+    expect(transcripts.get("t1")).toEqual(hint);
+  });
+
+  it("stops a background refinement once its stream closes", async () => {
+    const pane = new FakePane(20, 48);
+    pane.agent = true;
+    pane.agentStatus = "done";
+    pane.ansiRecentScreenOnly = true;
+    pane.textRecentScreenOnlyPastEnd = true;
+    // Slow reads: the seed's budget leaves the search unfinished for the refinement.
+    pane.textReadMs = 1400;
+    pane.transcript = Array.from({ length: 300 }, (_, i) => `T1-LINE ${i + 1}`);
+    pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+    const transcripts = new TranscriptReads();
+    const stream = pane.source(transcripts);
+    source = stream;
+    const phone = new Phone(stream);
+    // Close the stream as soon as a text read starts after the first screen was sent.
+    const request = pane.request.bind(pane);
+    let afterSeed = 0;
+    pane.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (phone.seeds > 0 && params.format === "text") {
+        afterSeed++;
+        stream.close();
+      }
+      return request(method, params);
+    };
+    await stream.start(2000);
+    expect(transcripts.get("t1")?.exact).toBe(false);
+    await until(() => afterSeed > 0);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // The refinement's read in flight finishes; it starts no other.
+    expect(afterSeed).toBe(1);
+  });
+
   it("never seeds text rows that do not end in the screen's rows", async () => {
     const pane = new FakePane();
     pane.agent = true;
