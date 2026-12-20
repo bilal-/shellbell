@@ -559,6 +559,7 @@ export class HerdrBackend implements TerminalBackend {
     const owner = pane.conversationOwner;
     const reported = pane.reported;
     const bound = pane.conversation?.agent === "agy" ? pane.conversation.value.toLowerCase() : null;
+    const order = ++this.antigravityProofs;
     const revision = pane.conversationRevision;
     const epoch = this.conversationEpoch;
     try {
@@ -637,6 +638,10 @@ export class HerdrBackend implements TerminalBackend {
       // Only a proof still current may say which conversation the agent last held: a slower,
       // older one must not bring back a conversation a newer proof has moved on from.
       const proved = agy ? (background as AntigravityProof) : null;
+      if (agy) {
+        if ((this.antigravityStood.get(pane.paneId) ?? 0) > order) return null;
+        this.antigravityStood.set(pane.paneId, order);
+      }
       if (proved?.status === "resolved" && proved.held)
         this.antigravityHeld.set(pane.paneId, proved.held);
       this.setConversationReference(current, identity, result.pane.revision);
@@ -724,15 +729,21 @@ export class HerdrBackend implements TerminalBackend {
       const resolved = (
         session: string,
         extra?: { held?: { process: string; session: string }; unsettled?: boolean },
-      ): AntigravityProof =>
-        session === value && !extra
+      ): AntigravityProof => {
+        // Anything but waiting for a parent to claim the report ends that wait.
+        if (!extra?.unsettled) this.antigravityUnlinked.delete(paneId);
+        return session === value && !extra
           ? { status: "unchanged" }
           : { status: "resolved", session, owner: `agy-presence:${session}`, ...extra };
-      /** Nothing says which conversation is the agent's: the one shown stands until something does. */
-      const unresolved = (): AntigravityProof =>
+      };
+      /**
+       * Nothing says which conversation is the agent's: the one shown stands until something does,
+       * proved again shortly when time may tell.
+       */
+      const unresolved = (retry = true): AntigravityProof =>
         !bound
           ? { status: "unavailable" }
-          : bound === value
+          : bound === value || !retry
             ? resolved(bound)
             : resolved(bound, { unsettled: true });
       if (held.size === 1) {
@@ -749,22 +760,17 @@ export class HerdrBackend implements TerminalBackend {
         value,
         [last?.session, bound].filter((id): id is string => !!id),
       );
-      if (lineage.kind === "parent") {
-        this.antigravityUnlinked.delete(paneId);
-        return resolved(lineage.id);
-      }
-      if (lineage.kind === "unknown") return unresolved();
+      if (lineage.kind === "parent") return resolved(lineage.id);
+      // A parent chain doesn't change: proving it again wouldn't tell more.
+      if (lineage.kind === "unknown") return unresolved(false);
       // No parent has recorded it, yet: a subagent only just started, or a new top-level one.
-      if (!bound || bound === value) {
-        this.antigravityUnlinked.delete(paneId);
-        return resolved(value);
-      }
+      if (!bound || bound === value) return resolved(value);
       const pending = this.antigravityUnlinked.get(paneId);
       const since = pending?.value === value ? pending.since : Date.now();
-      this.antigravityUnlinked.set(paneId, { value, since });
-      if (Date.now() - since < (this.opts.antigravityUnlinkedMs ?? ANTIGRAVITY_UNLINKED_MS))
+      if (Date.now() - since < (this.opts.antigravityUnlinkedMs ?? ANTIGRAVITY_UNLINKED_MS)) {
+        this.antigravityUnlinked.set(paneId, { value, since });
         return unresolved();
-      this.antigravityUnlinked.delete(paneId);
+      }
       return resolved(value);
     } catch {
       return { status: "unavailable" };
@@ -786,6 +792,9 @@ export class HerdrBackend implements TerminalBackend {
   private readonly antigravityRetries = new Map<string, ReturnType<typeof setTimeout>>();
   /** Per pane, a reported conversation no parent has claimed, and since when. */
   private readonly antigravityUnlinked = new Map<string, { value: string; since: number }>();
+  /** Antigravity proofs in the order they started, and per pane the newest that has stood. */
+  private antigravityProofs = 0;
+  private readonly antigravityStood = new Map<string, number>();
 
   /** The conversation each pane's `agy` process last held a presence lock for. */
   private readonly antigravityHeld = new Map<string, { process: string; session: string }>();
@@ -1889,8 +1898,8 @@ export class HerdrBackend implements TerminalBackend {
     this.byPaneId = byPaneId;
     for (const paneId of this.antigravityHeld.keys())
       if (!byPaneId.has(paneId)) this.antigravityHeld.delete(paneId);
-    for (const paneId of this.antigravityUnlinked.keys())
-      if (!byPaneId.has(paneId)) this.antigravityUnlinked.delete(paneId);
+    for (const map of [this.antigravityUnlinked, this.antigravityStood])
+      for (const paneId of map.keys()) if (!byPaneId.has(paneId)) map.delete(paneId);
     this.workspaces = workspaces;
     this.focusedWorkspace = snap.focused_workspace_id ?? null;
     this.sortOrder();

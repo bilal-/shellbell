@@ -468,6 +468,34 @@ describe("Herdr conversation identity lifetime", () => {
       held = [];
       expect((await proof())?.value).toBe(fresh);
     });
+
+    it("lets no older proof stand after a newer one, even one that changed nothing", async () => {
+      agyPane();
+      pane.agent_session = reports(main);
+      const first = await proof();
+      expect(first?.value).toBe(main);
+      const presence = join(server.dir, "agy", "presence");
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let reads = 0;
+      processProof = async (file) => {
+        if (file !== "lsof") return "";
+        const now = held;
+        if (++reads === 1) await gate;
+        return now.map((id) => `p4100\nn${presence}/${id}.lock\n`).join("");
+      };
+      // The slow proof sees another conversation's lock for a moment.
+      held = [children[0]!];
+      const slow = proof();
+      await waitFor(() => reads === 1);
+      held = [main];
+      expect((await proof())?.owner).toBe(first?.owner);
+      release();
+      expect(await slow).toBeNull();
+      expect((await proof())?.owner).toBe(first?.owner);
+    });
   });
 
   it("resolves a parked Claude conversation without replacing Herdr's native identity", async () => {
