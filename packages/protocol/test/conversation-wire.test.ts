@@ -192,6 +192,21 @@ describe("conversation direct wire", () => {
     ).toBe(false);
   });
 
+  it("pairs steps and background jobs only by opaque keys, a job always with its state", () => {
+    const ok = (extra: Record<string, unknown>) =>
+      ConversationEntrySchema.safeParse({ ...entry, kind: "tool-result", ...extra }).success;
+    expect(ok({ link: "Ab3_-xyzAb3_-xyz", job: "Zz9_-xyzZz9_-xyz", jobState: "started" })).toBe(
+      true,
+    );
+    expect(ok({ at: 1_797_791_241_000 })).toBe(true);
+    expect(ok({ job: "Zz9_-xyzZz9_-xyz" })).toBe(false);
+    expect(ok({ jobState: "finished" })).toBe(false);
+    expect(ok({ job: "Zz9_-xyzZz9_-xyz", jobState: "paused" })).toBe(false);
+    for (const raw of ["toolu_01UvSwen1i3wv/x", "a b c d e f g h", "short"])
+      expect(ok({ link: raw })).toBe(false);
+    expect(ok({ at: -1 })).toBe(false);
+  });
+
   it("bounds entry count separately from encoded size", () => {
     const entries = Array.from({ length: CONVERSATION_LIMITS.entriesPerBatch + 1 }, (_, index) => ({
       ...entry,

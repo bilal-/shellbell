@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   CONVERSATION_LIMITS,
   type ConversationBatch,
@@ -16,7 +16,7 @@ import type {
   TranscriptPageAnchor,
 } from "./transcript-document.js";
 import type { TranscriptFollower, TranscriptPoll } from "./transcript-follower.js";
-import { transcriptText } from "./transcript-record.js";
+import { type ConversationEntry, transcriptText } from "./transcript-record.js";
 
 type Row = { local: string; id: string; hash: string };
 
@@ -154,6 +154,8 @@ export class AgentConversationStream {
   private lastSourceAt: number;
   private unlinkedHistory = false;
   private readonly historicalBranch = new Map<string, number>();
+  /** Keys the pairing of calls, results and jobs for this subscription alone. */
+  private readonly pairingKey = randomBytes(32);
 
   constructor(options: AgentConversationOptions) {
     if (!StreamIdSchema.safeParse(options.subscriptionId).success)
@@ -389,7 +391,7 @@ export class AgentConversationStream {
             );
             const rows = result.entries.map(({ entry: source, anchor }) => {
               const id = known.get(source.id) ?? this.id();
-              const entry = Object.freeze({ ...source, id });
+              const entry = this.wire(source, id);
               const bytes = encodeCbor(entry);
               const hash = createHash("sha256").update(bytes).digest("base64url");
               bytes.fill(0);
@@ -631,7 +633,7 @@ export class AgentConversationStream {
         const source = snapshot.entries[index]!;
         if (source.id.startsWith("history:")) continue;
         const id = known.get(source.id) ?? this.id();
-        const entry = Object.freeze({ ...source, id });
+        const entry = this.wire(source, id);
         const encoded = encodeCbor(entry);
         bytes += encoded.byteLength;
         const hash = createHash("sha256").update(encoded).digest("base64url");
@@ -1106,6 +1108,21 @@ export class AgentConversationStream {
     this.discontinuity = 0;
     this.unlinkedHistory = false;
     this.historicalBranch.clear();
+  }
+  /**
+   * An entry as the phone gets it: its wire ID, and the agent's own call and job IDs replaced by
+   * keys that pair the same entries but say nothing about the transcript.
+   */
+  private wire(source: ConversationEntry, id: string): ConversationEntry {
+    const { link, job, ...rest } = source;
+    const key = (value: string) =>
+      createHmac("sha256", this.pairingKey).update(value).digest("base64url").slice(0, 16);
+    return Object.freeze({
+      ...rest,
+      id,
+      ...(link !== undefined && { link: key(`link:${link}`) }),
+      ...(job !== undefined && { job: key(`job:${job}`) }),
+    });
   }
   private id(): string {
     const id = this.options.newId();

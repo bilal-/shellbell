@@ -103,6 +103,25 @@ function text(bytes: Uint8Array, path: readonly number[]): string | null {
   }
 }
 
+/** A number field of the message at `path`, or null. */
+function numberAt(bytes: Uint8Array, path: readonly number[], number: number): number | null {
+  for (const message of path.length ? messages(bytes, path) : [bytes])
+    for (const field of protobufFields(message, path.length) ?? [])
+      if (field.number === number && field.wire === 0) return field.value;
+  return null;
+}
+/** When a step was made, in Unix milliseconds (field 5.1, seconds then nanoseconds). */
+function stepTime(payload: Uint8Array): number | undefined {
+  const seconds = numberAt(payload, [5, 1], 1);
+  if (seconds === null || seconds <= 0 || seconds > 1e11) return undefined;
+  return seconds * 1000 + Math.floor((numberAt(payload, [5, 1], 2) ?? 0) / 1e6);
+}
+/** Antigravity's ID of a background task, such as `<conversation>/task-3`. */
+function taskId(value: string | null): string | undefined {
+  const id = value?.trim();
+  return id && id.length <= 256 && /^[\w./:-]+$/.test(id) ? id : undefined;
+}
+
 export interface AntigravityStep {
   readonly idx: number;
   readonly type: number;
@@ -291,6 +310,16 @@ function stepsView(args: Record<string, unknown>): CallView | null {
   };
 }
 
+/** `manage_task` actions that stop a background task. */
+const STOPS = /^(?:kill|stop|terminate|cancel)$/i;
+/** A background task's action, as `status task-3`: the task's own short name, not the path. */
+function taskView(args: Record<string, unknown>): CallView | null {
+  const action = textArgument(args, "Action")?.trim();
+  const task = taskId(textArgument(args, "TaskId") ?? null);
+  if (!action && !task) return null;
+  return { summary: line([action, task?.split("/").at(-1)].filter(Boolean).join(" ")) };
+}
+
 /** A call's title summary and details, from its own tool name and arguments. */
 function callView(name: string | undefined, args: Record<string, unknown>): CallView {
   const special =
@@ -298,7 +327,9 @@ function callView(name: string | undefined, args: Record<string, unknown>): Call
       ? editView(name, args)
       : name === "update_steps"
         ? stepsView(args)
-        : null;
+        : name === "manage_task"
+          ? taskView(args)
+          : null;
   if (special) return special;
   const key = SUMMARY_ARGUMENTS.find((item) => {
     const value = args[item];
@@ -317,9 +348,13 @@ function callView(name: string | undefined, args: Record<string, unknown>): Call
 }
 
 /** A command's exit code: the step's own number for it, else the line its output starts with. */
-function exitCode(payload: Uint8Array, output: string): number | undefined {
-  for (const message of messages(payload, [140, 2, 3, 10, 3]))
-    for (const field of protobufFields(message, 5) ?? [])
+function exitCode(
+  payload: Uint8Array,
+  output: string,
+  path: readonly number[] = [140, 2, 3, 10, 3],
+): number | undefined {
+  for (const message of messages(payload, path))
+    for (const field of protobufFields(message, path.length) ?? [])
       if (field.number === 3 && field.wire === 0) {
         // A negative code, such as -1 for a killed process, is a ten-byte varint; the field
         // reader keeps its low bits, which read as a signed 32-bit number.
@@ -378,6 +413,8 @@ export type ParsedStep =
       readonly view: CallView;
       readonly final: boolean;
       readonly result: ConversationEntry | undefined;
+      /** When the step was made, in Unix milliseconds. */
+      readonly at?: number;
     };
 
 function entry(
@@ -392,6 +429,8 @@ function entry(
     tail?: boolean;
     failed?: boolean;
     style?: "checklist";
+    at?: number;
+    job?: { id: string; state: NonNullable<ConversationEntry["jobState"]> };
   } = {},
 ): ConversationEntry {
   const main = transcriptText(value, TEXT_BYTES);
@@ -411,6 +450,8 @@ function entry(
     ...((options.truncated || main.truncated || body?.truncated) && { truncated: true }),
     ...(options.failed && { failed: true as const }),
     ...(options.style && { style: options.style }),
+    ...(kind === "tool-call" && options.at !== undefined && { at: options.at }),
+    ...(options.job && { job: options.job.id, jobState: options.job.state }),
   });
 }
 
@@ -447,6 +488,13 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     const args = toolArguments(payload);
     const view = callView(own, args);
     const final = FINAL.has(step.status);
+    // A command sent to the background names its task (field 148); it runs on after the turn.
+    const task = taskId(text(payload, [148, 1]));
+    // Stopping a task ends it, as its own notice would.
+    const stopping =
+      own === "manage_task" && STOPS.test(textArgument(args, "Action") ?? "")
+        ? taskId(textArgument(args, "TaskId") ?? null)
+        : undefined;
     let result: ConversationEntry | undefined;
     if (final) {
       const ended = ENDED[step.status];
@@ -462,9 +510,21 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
         "tool-result",
         exited ? `Exited with code ${code}` : (ended?.text ?? "Tool result"),
         ended ? output : editOutput(own, args, view, output),
-        { collapsed: true, tail: failed, failed },
+        {
+          collapsed: true,
+          tail: failed,
+          failed,
+          ...(task
+            ? { job: { id: task, state: failed ? "failed" : ended ? "stopped" : "finished" } }
+            : stopping && !failed && { job: { id: stopping, state: "stopped" as const } }),
+        },
       );
-    }
+    } else if (task)
+      // Still running, but in the background: the turn goes on without it.
+      result = entry(step.idx, 1, "tool-result", "Running in the background", undefined, {
+        collapsed: true,
+        job: { id: task, state: "started" },
+      });
     return {
       kind: "tool",
       idx: step.idx,
@@ -472,6 +532,7 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
       view,
       final,
       result,
+      ...(stepTime(payload) !== undefined && { at: stepTime(payload) }),
     };
   } else if (step.type === ANTIGRAVITY_STEP.error) {
     const message = (text(payload, [24, 3, 2]) ?? text(payload, [31, 2]))?.trim();
@@ -481,10 +542,30 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
       add("status", title, title === message ? undefined : message, { failed: true });
     }
   } else if (step.type === ANTIGRAVITY_STEP.notice) {
+    const kind = text(payload, [114, 3]) ?? "";
     const title = text(payload, [114, 2, 1]);
-    add("group", title ? `Background task · ${line(title)}` : "Background task", undefined, {
-      collapsed: true,
-    });
+    const task = kind === "task_notification" ? taskId(text(payload, [114, 4, 3])) : undefined;
+    if (/^hook_/.test(kind)) {
+      // Context a hook added for the model, which the terminal doesn't show.
+    } else if (task) {
+      // A background command ended: a notice, as the terminal prints it, with its output and
+      // exit code one tap away, and the command it started from marked as ended.
+      const output = text(payload, [114, 2, 10, 3, 4]) ?? "";
+      const code = exitCode(payload, "", [114, 2, 10, 3]);
+      const failed = code !== undefined && code !== 0;
+      const detail = [output.trimEnd(), code === undefined ? "" : `Exit code ${code}`]
+        .filter(Boolean)
+        .join("\n\n");
+      add("status", title ? line(title) : "A background task finished", detail || undefined, {
+        collapsed: true,
+        tail: true,
+        failed,
+        job: { id: task, state: failed ? "failed" : "finished" },
+      });
+    } else
+      add("group", title ? `Background task · ${line(title)}` : "Background task", undefined, {
+        collapsed: true,
+      });
   } else add("unsupported", UNKNOWN);
   return done();
 }
@@ -509,7 +590,12 @@ export function assembleAntigravity(parsed: readonly ParsedStep[]): Conversation
     // The same limits and shortened mark as every other row.
     const text = [name, summary, suffix].filter(Boolean).join(" · ");
     entries.push(
-      entry(step.idx, 0, "tool-call", text, detail, { collapsed: true, style, truncated }),
+      entry(step.idx, 0, "tool-call", text, detail, {
+        collapsed: true,
+        style,
+        truncated,
+        ...(step.at !== undefined && { at: step.at }),
+      }),
     );
     if (step.result) entries.push(step.result);
   }

@@ -397,3 +397,107 @@ describe("Antigravity notices", () => {
       expect(rows([change(hidden)])).toEqual([]);
   });
 });
+
+describe("Antigravity background commands", () => {
+  const task = "33333333-3333-4333-8333-333333333333/task-3";
+  /** A task notice (step 101) as agy 1.6.1 writes it when a background command ends. */
+  const finished = (idx: number, exitCode: number, kind = "task_notification") =>
+    step(
+      idx,
+      ANTIGRAVITY_STEP.notice,
+      protobuf([
+        [
+          114,
+          [
+            [
+              2,
+              [
+                [1, "Background sleep command finished"],
+                [
+                  10,
+                  [
+                    [
+                      3,
+                      [
+                        [1, "sleep 20; echo bg-done"],
+                        [3, exitCode],
+                        [4, "bg-done\n"],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+            [3, kind],
+            [4, [[3, task]]],
+          ],
+        ],
+      ]),
+    );
+  const background = (status: number, extra: { output?: string; exitCode?: number } = {}) =>
+    tool(
+      3,
+      {
+        name: "run_command",
+        args: { CommandLine: "sleep 20; echo bg-done", WaitMsBeforeAsync: 500 },
+        task,
+        created: 1_797_791_241,
+        ...extra,
+      },
+      status,
+    );
+
+  it("shows a command still running in the background as started, with when it began", () => {
+    const entries = antigravityEntries([background(2)]);
+    expect(entries[0]).toMatchObject({
+      kind: "tool-call",
+      text: "Run command · sleep 20; echo bg-done",
+      at: 1_797_791_241_000,
+    });
+    expect(entries[1]).toMatchObject({
+      kind: "tool-result",
+      text: "Running in the background",
+      job: task,
+      jobState: "started",
+    });
+  });
+
+  it("marks it ended when the step is final, and failed for a non-zero exit", () => {
+    const done = antigravityEntries([background(3, { output: "bg-done\n", exitCode: 0 })]);
+    expect(done[1]).toMatchObject({ job: task, jobState: "finished" });
+    const failed = antigravityEntries([background(3, { output: "x", exitCode: 3 })]);
+    expect(failed[1]).toMatchObject({ job: task, jobState: "failed", failed: true });
+  });
+
+  it("shows the task's notice with its output and exit code, as the end of that job", () => {
+    expect(antigravityEntries([finished(7, 0)])).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "Background sleep command finished",
+        detail: "bg-done\n\nExit code 0",
+        job: task,
+        jobState: "finished",
+      }),
+    ]);
+    expect(antigravityEntries([finished(7, 3)])[0]).toMatchObject({
+      failed: true,
+      jobState: "failed",
+    });
+  });
+
+  it("hides a hook's injected context instead of counting it as a background task", () => {
+    expect(antigravityEntries([finished(1, 0, "hook_json_PreInvocation")])).toEqual([]);
+  });
+
+  it("titles a task status check by its action and the task's short name", () => {
+    const rows = antigravityEntries([
+      tool(9, { name: "manage_task", args: { Action: "status", TaskId: task }, output: "DONE" }),
+    ]);
+    expect(rows[0]?.text).toBe("Manage task · status task-3");
+    expect(rows[1]?.job).toBeUndefined();
+    const stop = antigravityEntries([
+      tool(9, { name: "manage_task", args: { Action: "kill", TaskId: task }, output: "Killed" }),
+    ]);
+    expect(stop[1]).toMatchObject({ job: task, jobState: "stopped" });
+  });
+});
