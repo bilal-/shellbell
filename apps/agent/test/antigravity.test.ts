@@ -68,7 +68,7 @@ function steps(path: string): AntigravityStep[] {
 }
 
 describe("Antigravity steps", () => {
-  it("reads messages, replies, tool runs and failures, never reasoning", () => {
+  it("reads messages, replies with their thinking summary, tool runs and failures", () => {
     const entries = antigravityEntries([
       step(0, ANTIGRAVITY_STEP.user, message([[19, [[2, "Fix the build"]]]])),
       step(
@@ -79,7 +79,7 @@ describe("Antigravity steps", () => {
             20,
             [
               [1, "Running the tests."],
-              [3, "PRIVATE reasoning"],
+              [3, "Checking the build"],
               [
                 7,
                 [
@@ -123,6 +123,7 @@ describe("Antigravity steps", () => {
     ]);
     expect(entries.map((entry) => [entry.kind, entry.text, entry.detail])).toEqual([
       ["user", "Fix the build", undefined],
+      ["group", "Thinking · Checking the build", "Checking the build"],
       ["assistant", "Running the tests.", undefined],
       ["tool-call", "Run command · make test", undefined],
       ["tool-result", "Tool result", "ok"],
@@ -135,7 +136,6 @@ describe("Antigravity steps", () => {
       ["unsupported", "(Something this version can't show)", undefined],
       ["status", "A step was too large to show here", undefined],
     ]);
-    expect(JSON.stringify(entries)).not.toContain("PRIVATE");
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
   });
 

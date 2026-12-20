@@ -142,7 +142,7 @@ describe("Antigravity commands", () => {
     ]);
     expect(entries.filter((entry) => entry.kind === "tool-result")).toEqual([
       { kind: "tool-result", text: "Permission denied", detail: "denied by owner", failed: true },
-      { kind: "tool-result", text: "Cancelled", detail: "" },
+      { kind: "tool-result", text: "Cancelled" },
       { kind: "tool-result", text: "Invalid arguments", detail: "bad arguments", failed: true },
       { kind: "tool-result", text: "Tool error", detail: "boom", failed: true },
     ]);
@@ -395,5 +395,122 @@ describe("Antigravity notices", () => {
       "The user changed setting `Model Selection` from A to B.",
     ])
       expect(rows([change(hidden)])).toEqual([]);
+  });
+});
+
+/** A reply step as agy 1.6 writes it: text 20.1, thinking summary 20.3, thinking time 20.11. */
+const reply = (
+  idx: number,
+  options: { text?: string; thought?: string; seconds?: number; nanos?: number },
+  status = 3,
+) => {
+  const fields: [number, Parameters<typeof protobuf>[0][number][1]][] = [];
+  if (options.text !== undefined) fields.push([1, options.text]);
+  if (options.thought !== undefined) fields.push([3, options.thought]);
+  if (options.seconds !== undefined || options.nanos !== undefined)
+    fields.push([
+      11,
+      [
+        ...(options.seconds !== undefined ? [[1, options.seconds] as const] : []),
+        ...(options.nanos !== undefined ? [[2, options.nanos] as const] : []),
+      ],
+    ]);
+  return step(idx, ANTIGRAVITY_STEP.reply, protobuf([[20, fields]]), status);
+};
+
+describe("Antigravity thinking", () => {
+  it("shows the thinking summary its own screen shows, collapsed, with how long it thought", () => {
+    expect(
+      rows([
+        reply(0, {
+          thought: "Weighing the options\nSecond line\nThird line",
+          seconds: 7,
+          nanos: 100_000_000,
+          text: "Done.",
+        }),
+        reply(1, { thought: "Long think", seconds: 65 }),
+        reply(2, { thought: "Untimed" }),
+      ]),
+    ).toEqual([
+      {
+        kind: "group",
+        text: "Thinking · 7.1s · Weighing the options…",
+        detail: "Weighing the options\nSecond line\nThird line",
+      },
+      { kind: "assistant", text: "Done." },
+      { kind: "group", text: "Thinking · 1m 5s · Long think", detail: "Long think" },
+      { kind: "group", text: "Thinking · Untimed", detail: "Untimed" },
+    ]);
+    const [thinking] = antigravityEntries([reply(0, { thought: "x", seconds: 1 })]);
+    expect(thinking?.collapsed).toBe(true);
+  });
+
+  it("adds no thinking row without a summary, or for a zero or absurd duration's time", () => {
+    expect(
+      rows([
+        reply(0, { text: "Plain reply" }),
+        reply(1, { thought: "   \n ", seconds: 3, text: "Blank thought" }),
+        // A compacted reply keeps its text but drops its thinking.
+        reply(2, { text: "Old reply", seconds: 9 }, 5),
+      ]),
+    ).toEqual([
+      { kind: "assistant", text: "Plain reply" },
+      { kind: "assistant", text: "Blank thought" },
+      { kind: "assistant", text: "Old reply" },
+    ]);
+    expect(rows([reply(0, { thought: "t", seconds: 0 })])[0]?.text).toBe("Thinking · t");
+    expect(rows([reply(0, { thought: "t", seconds: 10 ** 12 })])[0]?.text).toBe("Thinking · t");
+  });
+});
+
+describe("Antigravity long conversations", () => {
+  it("reads a message kept as parts (19.3.1), as newer versions write it", () => {
+    const user = (fields: Parameters<typeof protobuf>[0]) =>
+      step(0, ANTIGRAVITY_STEP.user, protobuf([[19, fields]]), 5);
+    expect(rows([user([[3, [[1, "Audit the bills"]]]])])).toEqual([
+      { kind: "user", text: "Audit the bills" },
+    ]);
+    expect(
+      rows([
+        user([
+          [3, [[1, "Part one, "]]],
+          [3, [[1, "part two"]]],
+        ]),
+      ]),
+    ).toEqual([{ kind: "user", text: "Part one, part two" }]);
+    // The whole text wins when both are there; neither still reads as something unknown.
+    expect(
+      rows([
+        user([
+          [2, "Whole"],
+          [3, [[1, "Part"]]],
+        ]),
+      ]),
+    ).toEqual([{ kind: "user", text: "Whole" }]);
+    expect(rows([user([[3, [[2, "not text"]]]])])[0]?.kind).toBe("unsupported");
+  });
+
+  it("finishes a compacted tool step, keeping a failed exit code but no output", () => {
+    expect(
+      rows([
+        tool(0, { name: "run_command", args: { CommandLine: "make" } }, 5),
+        tool(1, { name: "run_command", args: { CommandLine: "make bad" }, exitCode: 2 }, 5),
+        tool(2, { name: "view_file", args: { Path: "a.ts" } }, 5),
+      ]),
+    ).toEqual([
+      { kind: "tool-call", text: "Run command · make" },
+      { kind: "tool-result", text: "Tool result" },
+      { kind: "tool-call", text: "Run command · make bad" },
+      { kind: "tool-result", text: "Exited with code 2", failed: true },
+      { kind: "tool-call", text: "View file · a.ts" },
+      { kind: "tool-result", text: "Tool result" },
+    ]);
+  });
+
+  it("leaves a step still running without a result", () => {
+    for (const status of [1, 2])
+      expect(
+        rows([tool(0, { name: "run_command", args: { CommandLine: "sleep 9" } }, status)]),
+      ).toEqual([{ kind: "tool-call", text: "Run command · sleep 9" }]);
   });
 });
