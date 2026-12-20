@@ -63,7 +63,6 @@ const CODEX_IGNORED_EVENTS: ReadonlySet<string> = new Set([
   "mcp_tool_call_end",
   "web_search_end",
   "image_generation_end",
-  "item_completed",
 ]);
 const CODEX_IGNORED_ITEMS: ReadonlySet<string> = new Set([
   "reasoning",
@@ -100,6 +99,10 @@ export interface ConversationEntry {
   readonly options?: string[];
   /** How a question is answered: as the next message, or on the agent's own menu. */
   readonly reply?: "message" | "menu";
+  /** The step failed, or the notice reports an error. */
+  readonly failed?: true;
+  /** `checklist`: the detail is a plan's steps, one per line, each led by ✔, ◐ or □. */
+  readonly style?: "checklist";
 }
 
 /** Private graph evidence; a projector must select the active branch before exposing entries. */
@@ -164,6 +167,13 @@ export interface TranscriptRecord {
   readonly request?: { readonly at: number | null };
   /** Claude Code's queue of messages typed while it was busy. Never a conversation row. */
   readonly queue?: Readonly<TranscriptQueueOperation>;
+  /**
+   * Codex 0.17x runs its tools inside one `exec` script: this is that script's call, or its
+   * output, by call ID. When the script ran steps the document shows those instead of it.
+   */
+  readonly script?: { readonly call: string; readonly output: boolean; readonly failed?: true };
+  /** A step Codex reports it finished, such as a command run inside a script. */
+  readonly step?: true;
 }
 /** One change to Claude Code's queue of messages typed while it works. */
 export interface TranscriptQueueOperation {
@@ -272,7 +282,7 @@ class Entries {
     detail?: string,
     collapsed = false,
     clipped = false,
-    question?: Pick<ConversationEntry, "options" | "reply">,
+    extra?: Pick<ConversationEntry, "options" | "reply" | "failed" | "style">,
   ): ConversationEntry | undefined {
     if (this.full) {
       this.clipped = true;
@@ -292,8 +302,10 @@ class Entries {
       ...(body && { detail: body.text }),
       ...(collapsed && { collapsed: true }),
       ...((clipped || main.truncated || body?.truncated) && { truncated: true }),
-      ...(question?.options?.length && { options: [...question.options] }),
-      ...(question?.reply && { reply: question.reply }),
+      ...(extra?.options?.length && { options: [...extra.options] }),
+      ...(extra?.reply && { reply: extra.reply }),
+      ...(extra?.failed && { failed: true as const }),
+      ...(extra?.style && { style: extra.style }),
     };
     const bytes = Buffer.byteLength(JSON.stringify(entry)) + 1;
     if (bytes + this.bytes > TRANSCRIPT_RECORD_BYTES - 512) {
@@ -866,6 +878,302 @@ function claudeTime(value: Record<string, unknown>): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
+/** A string field, or undefined. */
+function str(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+/** One step shown as finished one-line work, with what the terminal shows under it. */
+function addStep(
+  entries: Entries,
+  tool: string,
+  summary: string | undefined,
+  detail: string | undefined,
+  failed = false,
+  clipped = false,
+): void {
+  const head = summary === undefined ? undefined : preview(summary);
+  entries.add(
+    "group",
+    head?.summary ? `${tool} · ${head.summary}` : tool,
+    detail || undefined,
+    true,
+    clipped,
+    failed ? { failed: true } : undefined,
+  );
+}
+
+/** The first tool a Codex `exec` script calls: `tools.exec_command({cmd: …})` and the like. */
+const SCRIPT_TOOL = /\btools\.([A-Za-z_]\w{0,127})\s*\(/;
+const SCRIPT_COMMAND =
+  /\bcmd["']?\s*:\s*(`(?:[^`\\]|\\[\s\S])*`|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')/;
+const SCRIPT_PATCH = /\*\*\* (?:Update|Add|Delete) File: ([^\n\\`]+)/;
+const SCRIPT_TOOLS: Record<string, string> = {
+  exec_command: "Shell",
+  write_stdin: "Terminal",
+  apply_patch: "Edit",
+  view_image: "View image",
+  web__run: "Web search",
+  update_plan: "Updated Plan",
+};
+/**
+ * A running script's step, titled from the first tool it calls, as the terminal's `Running`
+ * line is. The script's own source stays in details.
+ */
+function scriptCall(input: string): ArgumentsPreview & { tool: string } {
+  const source = input.slice(0, TRANSCRIPT_TEXT_BYTES);
+  const body = transcriptText(input, TRANSCRIPT_DETAIL_BYTES);
+  const base = { text: body.text, clipped: body.truncated };
+  const name = SCRIPT_TOOL.exec(source)?.[1];
+  // A script that calls no tool reads as its own first line.
+  if (!name) return { ...preview(input), tool: "exec" };
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  const tool = mcp ? `${mcp[1]}.${mcp[2]}` : (SCRIPT_TOOLS[name] ?? name);
+  let summary: string | undefined;
+  if (name === "exec_command") {
+    const quoted = SCRIPT_COMMAND.exec(source)?.[1];
+    summary = quoted?.slice(1, -1).replace(/\\([\s\S])/g, "$1");
+  } else if (name === "apply_patch") summary = SCRIPT_PATCH.exec(source)?.[1]?.trim();
+  const head = summary ? preview(summary) : null;
+  return { ...base, tool, ...(head?.summary && { summary: head.summary }) };
+}
+
+const PARSED_VERBS: Record<string, string> = { read: "Read", search: "Search", list_files: "List" };
+/**
+ * What a read-only command looked at, as the terminal's `Explored` lines put it: `Read a.ts,
+ * b.ts`, `Search foo in src`, `List src`. Null when any part may change something.
+ */
+function explored(parsed: unknown): { verb: string; summary: string } | null {
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const parts: { verb: string; text: string }[] = [];
+  for (const item of parsed.slice(0, MAX_BLOCKS)) {
+    const part = object(item);
+    const verb = PARSED_VERBS[String(part?.type)];
+    if (!part || !verb) return null;
+    const path = str(part.path);
+    const label =
+      part.type === "read"
+        ? (str(part.name) ?? path)
+        : part.type === "search"
+          ? [str(part.query), path && `in ${path}`].filter(Boolean).join(" ")
+          : path;
+    parts.push({ verb, text: label || str(part.cmd) || "" });
+  }
+  const verb = parts[0]!.verb;
+  return {
+    verb,
+    summary: parts
+      .map((part) => (part.verb === verb ? part.text : `${part.verb} ${part.text}`))
+      .join(", "),
+  };
+}
+
+function codexCommand(item: Record<string, unknown>, entries: Entries): void {
+  const command = item.command;
+  const cmd = Array.isArray(command)
+    ? command.length === 3 && typeof command[2] === "string" && /^-l?c$/.test(String(command[1]))
+      ? command[2]
+      : command.filter((part) => typeof part === "string").join(" ")
+    : (str(command) ?? "");
+  const exit = typeof item.exit_code === "number" ? item.exit_code : null;
+  const failed =
+    item.status === "failed" || item.status === "declined" || (exit !== null && exit !== 0);
+  const output = str(item.aggregated_output) ?? "";
+  // The end of a command's output is where its result and errors usually are, as in the terminal.
+  const tail = transcriptTail(output, failed ? TRANSCRIPT_DETAIL_BYTES / 2 : RESULT_BYTES);
+  const look = explored(item.parsed_cmd);
+  const head = preview(cmd);
+  const detail = [
+    look || head.complete ? "" : `$ ${head.text}`,
+    tail.text.trimEnd(),
+    failed && exit !== null ? `Exit code ${exit}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  addStep(entries, look?.verb ?? "Shell", look?.summary ?? cmd, detail, failed, tail.truncated);
+}
+
+/** Added and removed lines in a unified diff, not counting its file headers. */
+function diffCounts(diff: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++ ")) added++;
+    else if (line.startsWith("-") && !line.startsWith("--- ")) removed++;
+  }
+  return { added, removed };
+}
+/** A file's whole content as added or removed diff lines. */
+function asDiff(content: string, mark: "+" | "-"): string {
+  const lines = content.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.map((line) => `${mark}${line}`).join("\n");
+}
+
+/** Each file a patch changed: `Edit · path (+3 −1)` with its diff, as the terminal shows it. */
+function codexFileChange(item: Record<string, unknown>, entries: Entries): void {
+  const failed = item.status === "failed" || item.status === "declined";
+  const problem = failed ? (str(item.stderr) ?? "").trim() : "";
+  const changes = Object.entries(object(item.changes) ?? {});
+  if (changes.length > MAX_BLOCKS) entries.clipped = true;
+  if (!changes.length) addStep(entries, "Edit", undefined, problem, failed);
+  for (const [path, value] of changes.slice(0, MAX_BLOCKS)) {
+    const change = object(value);
+    const type = str(change?.type) ?? str(object(change?.type)?.type);
+    const content = str(change?.content) ?? "";
+    let diff = str(change?.unified_diff) ?? "";
+    let verb = "Edit";
+    if (type === "add") {
+      verb = "Add";
+      diff = asDiff(content, "+");
+    } else if (type === "delete") {
+      verb = "Delete";
+      diff = asDiff(content, "-");
+    }
+    const { added, removed } = diffCounts(diff);
+    const counts = [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ");
+    const moved = str(change?.move_path);
+    const name = moved ? `${path} → ${moved}` : path;
+    addStep(
+      entries,
+      verb,
+      counts ? `${name} (${counts})` : name,
+      [problem, diff].filter(Boolean).join("\n\n"),
+      failed,
+    );
+  }
+}
+
+function codexMcp(item: Record<string, unknown>, entries: Entries): void {
+  const tool = `${toolName(item.server)}.${toolName(item.tool)}`;
+  const args =
+    typeof item.arguments === "string"
+      ? jsonArgumentsPreview(item.arguments)
+      : argumentsPreview(item.arguments);
+  const result = object(item.result);
+  const error = str(item.error) ?? str(object(item.error)?.message);
+  const failed = item.status === "failed" || result?.isError === true || error !== undefined;
+  const output = error ?? resultText(result?.content ?? "", RESULT_BYTES, failed)?.text ?? "";
+  entries.add(
+    "group",
+    args.summary ? `${tool} · ${args.summary}` : tool,
+    [args.summary && !args.complete ? args.text : "", output].filter(Boolean).join("\n\n") ||
+      undefined,
+    true,
+    false,
+    failed ? { failed: true } : undefined,
+  );
+}
+
+function codexExtension(item: Record<string, unknown>, entries: Entries): boolean {
+  if (item.kind === "clock.sleep") return false;
+  if (item.kind === "web.search") {
+    const action = object(item.action);
+    const query =
+      str(item.query) ??
+      str(action?.query) ??
+      (Array.isArray(action?.queries) ? str(action.queries[0]) : undefined) ??
+      str(action?.url);
+    const results = (Array.isArray(item.results) ? item.results : [])
+      .slice(0, 10)
+      .map(object)
+      .filter((result) => result !== null)
+      .map((result) =>
+        [str(result.title) ?? str(result.url), str(result.domain)].filter(Boolean).join(" — "),
+      )
+      .filter(Boolean);
+    addStep(entries, "Web search", query, results.join("\n"));
+    return true;
+  }
+  if (item.kind === "image_gen.generation") {
+    addStep(entries, "Image generation", undefined, undefined);
+    return true;
+  }
+  addStep(entries, toolName(item.kind), undefined, undefined);
+  return true;
+}
+
+/**
+ * What Codex reports it did, one `item_completed` record at a time: commands, file edits, MCP
+ * calls, web searches, images it looked at and agents finishing. Its messages and reasoning
+ * repeat records shown elsewhere and show nothing here. True when it is a step a script ran.
+ */
+function codexItem(item: Record<string, unknown>, entries: Entries): boolean {
+  switch (item.type) {
+    case "CommandExecution":
+      codexCommand(item, entries);
+      return true;
+    case "FileChange":
+      codexFileChange(item, entries);
+      return true;
+    case "McpToolCall":
+      codexMcp(item, entries);
+      return true;
+    case "Extension":
+      return codexExtension(item, entries);
+    case "ImageView":
+      addStep(entries, "View image", str(item.path), undefined);
+      return true;
+    case "SubAgentActivity":
+      // Spawning shows as its call, and messages as their own records.
+      if (item.kind === "completed")
+        addStep(entries, "Agent finished", str(item.agent_path), undefined);
+      return false;
+    case "EnteredReviewMode": {
+      const hint = str(item.user_facing_hint)?.trim();
+      entries.add("status", hint ? `Code review started: ${hint}` : "Code review started");
+      return false;
+    }
+    case "ExitedReviewMode":
+      entries.add("status", "Code review finished");
+      return false;
+    default:
+      return false;
+  }
+}
+
+/** `update_plan`'s steps, each led by the terminal's ✔, ◐ or □. */
+const PLAN_MARKS: Record<string, string> = { completed: "✔", in_progress: "◐", pending: "□" };
+function planChecklist(value: unknown): string | null {
+  const args = object(value);
+  if (!args || !Array.isArray(args.plan)) return null;
+  const steps = args.plan
+    .slice(0, MAX_BLOCKS)
+    .map(object)
+    .filter((step) => step !== null && typeof step.step === "string")
+    .map((step) => `${PLAN_MARKS[String(step!.status)] ?? "□"} ${step!.step}`);
+  const explanation = str(args.explanation)?.trim();
+  return [explanation, steps.join("\n")].filter(Boolean).join("\n\n");
+}
+
+/** Codex's agent tools, titled by the task or agent they name, with the message in details. */
+const AGENT_TOOLS: Record<string, { tool: string; field: string }> = {
+  spawn_agent: { tool: "Agent", field: "task_name" },
+  send_message: { tool: "Message agent", field: "target" },
+  followup_task: { tool: "Message agent", field: "target" },
+};
+function agentCall(name: string, value: unknown): ArgumentsPreview | null {
+  const args = object(value);
+  const field = AGENT_TOOLS[name]?.field;
+  if (!args || !field) return null;
+  const message = transcriptText(str(args.message) ?? "", TRANSCRIPT_DETAIL_BYTES);
+  const target = str(args[field]);
+  const head = target ? preview(target) : null;
+  return {
+    text: message.text,
+    clipped: message.truncated,
+    ...(head?.summary && { summary: head.summary }),
+    ...(!message.text && { complete: true }),
+  };
+}
+function parsedArguments(value: unknown): unknown {
+  if (typeof value !== "string" || value.length >= 65536) return null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
 function codex(
   line: Extract<TranscriptLine, { kind: "record" }>,
   entries: Entries,
@@ -904,10 +1212,9 @@ function codex(
     );
     return { kind: "compaction" };
   }
-  if (
-    value.type === "inter_agent_communication" ||
-    value.type === "inter_agent_communication_metadata"
-  ) {
+  // Which turn woke an agent: bookkeeping, with nothing the terminal shows.
+  if (value.type === "inter_agent_communication_metadata") return { kind: "ignored" };
+  if (value.type === "inter_agent_communication") {
     entries.add(
       "group",
       "Subagent activity",
@@ -932,6 +1239,16 @@ function codex(
     if (typeof payload.type === "string" && CODEX_TURN_STARTS.has(payload.type))
       return { kind: "ignored" };
     if (typeof payload.type === "string" && CODEX_TURN_ENDS.has(payload.type)) {
+      const error = object(payload.error);
+      if (error) {
+        // A turn that ended in an error, such as a usage limit, shows that, as the terminal
+        // does, not how long it took.
+        const message = str(error.message)?.trim();
+        entries.add("status", message || "The turn ended with an error", undefined, false, false, {
+          failed: true,
+        });
+        return { kind: "status" };
+      }
       // Codex's own screen ends a turn with how long it took.
       const ms = payload.duration_ms;
       if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return { kind: "ignored" };
@@ -941,6 +1258,13 @@ function codex(
     if (payload.type === "turn_aborted") {
       entries.add("status", "Interrupted");
       return { kind: "status" };
+    }
+    if (payload.type === "item_completed") {
+      const item = object(payload.item);
+      const step = item ? codexItem(item, entries) : false;
+      return entries.items.length || entries.clipped
+        ? { kind: "message", ...(step && { step: true as const }) }
+        : { kind: "ignored" };
     }
     if (payload.type === "error") {
       // Its text can hold private details, so the phone gets only the fact.
@@ -979,7 +1303,10 @@ function codex(
       return { kind: "message" };
     }
     if (payload.type === "agent_message") {
-      entries.add("group", "Subagent activity", undefined, true);
+      // A message between agents, as the terminal shows it: who wrote to whom, and what.
+      const route = [toolName(payload.author), toolName(payload.recipient)].join(" → ");
+      const content = resultText(payload.content ?? "");
+      entries.add("group", `Agent message · ${route}`, content?.text, true, content?.clipped);
       return { kind: "message" };
     }
     if (payload.type === "message") {
@@ -1066,6 +1393,29 @@ function codex(
         );
         return { kind: "message" };
       }
+      const name = typeof payload.name === "string" ? payload.name : "";
+      const args = payload.type === "function_call" ? parsedArguments(payload.arguments) : null;
+      const plan = name === "update_plan" ? planChecklist(args) : null;
+      if (plan !== null) {
+        // A call, so the result Codex writes for it pairs with it on the phone.
+        entries.add("tool-call", "Updated Plan", plan, true, false, { style: "checklist" });
+        return { kind: "message" };
+      }
+      const agent = agentCall(name, args);
+      if (agent) {
+        addCall(entries, AGENT_TOOLS[name]!.tool, agent);
+        return { kind: "message" };
+      }
+      if (
+        payload.type === "custom_tool_call" &&
+        name === "exec" &&
+        typeof payload.input === "string"
+      ) {
+        const script = scriptCall(payload.input);
+        addCall(entries, script.tool, script);
+        const call = key(payload.call_id);
+        return { kind: "message", ...(call && { script: { call, output: false } }) };
+      }
       addCall(
         entries,
         payload.name,
@@ -1078,8 +1428,19 @@ function codex(
       payload.type === "function_call_output" ||
       payload.type === "custom_tool_call_output"
     ) {
-      addResult(entries, payload.output);
-      return { kind: "message" };
+      // A script's output starts `Script completed`, `Script failed` or `Script running`.
+      const first = resultText(payload.output, 32)?.text ?? "";
+      const call = key(payload.call_id);
+      const script = /^Script (completed|failed|running)\b/.exec(first)?.[1];
+      const failed = script === "failed";
+      addResult(entries, payload.output, failed);
+      return {
+        kind: "message",
+        ...(script &&
+          call && {
+            script: { call, output: true, ...(failed && { failed: true as const }) },
+          }),
+      };
     }
   }
   entries.unknown();
@@ -1220,6 +1581,34 @@ const GEMINI_MESSAGE = outline(["id", "type"], {
     }),
   },
 });
+/** What Codex's `item_completed` records hold that the decoder reads. A patch's changes are
+ * keyed by file, which an outline can't list, so an oversized one shows without them. */
+const CODEX_ITEM = outline(
+  [
+    "type",
+    "status",
+    "aggregated_output",
+    "exit_code",
+    "stderr",
+    "server",
+    "tool",
+    "kind",
+    "query",
+    "path",
+    "agent_path",
+    "user_facing_hint",
+    "changes",
+  ],
+  {
+    command: { items: LEAF },
+    parsed_cmd: { items: outline(["type", "cmd", "name", "path", "query"]) },
+    arguments: ARGUMENTS,
+    error: outline(["message"]),
+    result: outline(["isError"], { content: TEXT_BLOCKS }),
+    action: outline(["query", "url"], { queries: { items: LEAF } }),
+    results: { items: outline(["title", "domain", "url"]) },
+  },
+);
 const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline>> = {
   // Gemini's `thoughts` are left out, so they are never buffered.
   gemini: {
@@ -1288,8 +1677,17 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
         "arguments",
         "cli_version",
         "duration_ms",
+        "call_id",
+        "author",
+        "recipient",
       ],
-      { content: TEXT_BLOCKS, input: ARGUMENTS, output: TEXT_BLOCKS },
+      {
+        content: TEXT_BLOCKS,
+        input: ARGUMENTS,
+        output: TEXT_BLOCKS,
+        error: outline(["message"]),
+        item: CODEX_ITEM,
+      },
     ),
     metadata: outline(
       [
@@ -1319,6 +1717,18 @@ export const TRANSCRIPT_VOCABULARY: ReadonlySet<string> = new Set([
   ...CODEX_TURN_ENDS,
   "turn_aborted",
   "error",
+  // Codex's `item_completed` items and the kinds of extension step it reports.
+  "CommandExecution",
+  "FileChange",
+  "McpToolCall",
+  "Extension",
+  "ImageView",
+  "SubAgentActivity",
+  "EnteredReviewMode",
+  "ExitedReviewMode",
+  "web.search",
+  "clock.sleep",
+  "image_gen.generation",
   // Claude Code's typed prompts and messages taken into a running turn.
   "typed",
   "queued_command",
