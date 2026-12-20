@@ -182,9 +182,31 @@ export interface ReadBudget {
   readonly stopped?: () => boolean;
 }
 
-/** Bounded per-terminal transcript hints, and one transcript read at a time per terminal. */
+/** The rows a seed last sent the phone for one terminal, and the screen they were above. */
+export interface ShownRows {
+  readonly cols: number;
+  readonly viewportRows: number;
+  readonly agent: boolean;
+  readonly above: readonly Line[];
+  readonly visible: readonly Line[];
+}
+
+function remember<T>(map: Map<string, T>, key: string, value: T, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const old of map.keys()) {
+    if (map.size <= limit) break;
+    map.delete(old);
+  }
+}
+
+/**
+ * Bounded per-terminal transcript hints and last-sent rows, and one transcript read at a time
+ * per terminal.
+ */
 export class TranscriptReads {
   private readonly hints = new Map<string, TranscriptHint>();
+  private readonly shownRows = new Map<string, ShownRows>();
   private readonly queues = new Map<string, Promise<unknown>>();
   constructor(private readonly limit = 64) {}
 
@@ -192,12 +214,21 @@ export class TranscriptReads {
     return this.hints.get(key);
   }
   set(key: string, hint: TranscriptHint): void {
+    remember(this.hints, key, hint, this.limit);
+  }
+  /** A terminal's pane closed or a new agent started in it: nothing it read still applies. */
+  forget(key: string): void {
     this.hints.delete(key);
-    this.hints.set(key, hint);
-    for (const old of this.hints.keys()) {
-      if (this.hints.size <= this.limit) break;
-      this.hints.delete(old);
-    }
+    this.shownRows.delete(key);
+  }
+  forgetShown(key: string): void {
+    this.shownRows.delete(key);
+  }
+  shown(key: string): ShownRows | undefined {
+    return this.shownRows.get(key);
+  }
+  setShown(key: string, rows: ShownRows): void {
+    remember(this.shownRows, key, rows, this.limit);
   }
   delete(key: string): void {
     this.hints.delete(key);
@@ -273,7 +304,16 @@ export async function readRecentRows(
     /** Most text reads to make; defaults to one plus `TEXT_READ_RETRIES`. */
     maxReads?: number;
   },
-): Promise<{ rows: Line[]; textRows: number; hint?: TranscriptHint } | null> {
+): Promise<{
+  rows: Line[];
+  textRows: number;
+  hint?: TranscriptHint;
+  /**
+   * The rows reach the transcript's top or fill the request. When false, Herdr holds more rows
+   * above them that this read did not get (its render limit, a cut-short search).
+   */
+  complete: boolean;
+} | null> {
   const params = { pane_id: read.paneId, source: "recent" };
   // Checked first, so a read queued behind others (see `TranscriptReads.exclusive`) for a
   // stream that has since closed makes no native read at all.
@@ -290,9 +330,10 @@ export async function readRecentRows(
     minRows: Math.min(read.anchorRows, read.lines),
   });
   if (!ansi) return null;
-  const alone = { rows: ansi, textRows: 0 };
-  if (ansi.length >= Math.min(read.lines, read.expect ?? read.lines) || ansi.length === 0)
-    return alone;
+  const alone = { rows: ansi, textRows: 0, complete: false };
+  if (ansi.length >= Math.min(read.lines, read.expect ?? read.lines))
+    return { ...alone, complete: true };
+  if (ansi.length === 0) return alone;
 
   /**
    * Rows above the ANSI ones from a text read of `lines` rows. `"none"`: Herdr gave no rows above
@@ -380,6 +421,9 @@ export async function readRecentRows(
   const done = (found: Found) => ({
     rows: found.rows,
     textRows: found.rows.length - ansi.length,
+    // Herdr's own end of the transcript, or every row asked for. (A read past Herdr's render
+    // limit also says `truncated: false`, but it brings no rows above the screen: never found.)
+    complete: !found.truncated || found.read >= read.lines,
     hint: {
       lines: found.read,
       head: head(found.rows),
@@ -448,6 +492,60 @@ export async function readRecentRows(
     }
   }
   return best ? done(best) : alone;
+}
+
+/** Rows the old and new reads must share before the old ones above them are kept. */
+const KEEP_OVERLAP = 8;
+
+/**
+ * The rows above the screen a seed should send when its read stopped short of rows it sent
+ * before (see `readRecentRows`'s `complete`): Herdr 0.9.5's render limit moves between reads
+ * (live, from 318 to 345 rows of one transcript), so an unchanged transcript can read shorter
+ * than last time. When the new rows begin with the bottom of the rows shown before (at least
+ * `KEEP_OVERLAP` of them, not all blank) the transcript only kept them or added rows below
+ * them, so the older shown rows go back on top. A read of fewer rows needs the same screen
+ * as before too, and with no rows at all a screen of at least `KEEP_OVERLAP` content rows.
+ * Anything else (a `/clear`, a new session, rewritten rows) is `null`: the new read stands.
+ * At most `max` rows come back.
+ */
+export function keepShownRows(
+  previous: { above: readonly Line[]; visible: readonly Line[] },
+  next: { above: readonly Line[]; visible: readonly Line[] },
+  max: number,
+): Line[] | null {
+  const old = previous.above.map(plainText);
+  const now = next.above.map(plainText);
+  if (now.length < KEEP_OVERLAP) {
+    // Too few rows to line up on their own (a border or a prompt row repeats across sessions):
+    // only an unchanged screen with the same rows over it, or with no rows read over it and
+    // enough content of its own, says nothing changed.
+    const screen = next.visible.map(plainText);
+    const content = screen.filter((row) => row !== "").length;
+    const same =
+      screen.length === previous.visible.length &&
+      content > 0 &&
+      screen.every((row, i) => row === plainText(previous.visible[i]!)) &&
+      now.length < old.length &&
+      now.every((row, i) => row === old[old.length - now.length + i]) &&
+      (now.some((row) => row !== "") || content >= KEEP_OVERLAP);
+    return same
+      ? [...previous.above.slice(0, old.length - now.length), ...next.above].slice(-max)
+      : null;
+  }
+  // The largest overlap first: the fewest rows taken for new.
+  for (let from = 1; from < old.length; from++) {
+    const overlap = old.length - from;
+    if (overlap < KEEP_OVERLAP) break;
+    if (overlap > now.length) continue;
+    let same = true;
+    let content = false;
+    for (let i = 0; i < overlap && same; i++) {
+      same = old[from + i] === now[i];
+      content ||= now[i] !== "";
+    }
+    if (same && content) return [...previous.above.slice(0, from), ...next.above].slice(-max);
+  }
+  return null;
 }
 
 /**

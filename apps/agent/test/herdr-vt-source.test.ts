@@ -33,6 +33,8 @@ class FakePane {
   ansiRecentScreenOnly = false;
   /** Herdr 0.9.5: a text recent read asking for more rows than exist returns only the screen. */
   textRecentScreenOnlyPastEnd = false;
+  /** Herdr 0.9.5's render limit: a text read of more rows comes back as the screen alone. */
+  textLimit: number | undefined;
   /** Overlapping text reads get only the screen back, as in Herdr 0.9.5. */
   textContention = false;
   private textInFlight = 0;
@@ -108,6 +110,7 @@ class FakePane {
       source === "detection" ||
       (source === "recent" && params.format === "ansi" && this.ansiRecentScreenOnly) ||
       (text && this.textRecentScreenOnlyPastEnd && lines > all.length) ||
+      (text && this.textLimit !== undefined && lines > this.textLimit) ||
       contended
         ? visible
         : all.slice(-lines);
@@ -700,6 +703,161 @@ describe("HerdrVtSource", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     // The refinement's read in flight finishes; it starts no other.
     expect(afterSeed).toBe(1);
+  });
+
+  describe("when Herdr's render limit drops between reads", () => {
+    // Live (Herdr 0.9.5) the largest full text read of one transcript moved between 318 and
+    // 345 rows. A later seed whose remembered size failed settled lower within its budget and
+    // the phone showed less history than before, then every later open kept the smaller size.
+    function idlePane(transcript: string[]) {
+      const pane = new FakePane(20, 48);
+      pane.agent = true;
+      pane.agentStatus = "done";
+      pane.ansiRecentScreenOnly = true;
+      pane.textRecentScreenOnlyPastEnd = true;
+      pane.transcript = transcript;
+      pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+      return pane;
+    }
+    async function open(pane: FakePane, transcripts: TranscriptReads) {
+      source?.close();
+      pane.clock = 0;
+      source = pane.source(transcripts);
+      const phone = new Phone(source);
+      await source.start(2000);
+      return phone.lines();
+    }
+    const numbered = (n: number, label = "T1-LINE") =>
+      Array.from({ length: n }, (_, i) => `${label} ${i + 1}`);
+
+    it("keeps serving every row of an unchanged transcript and its remembered size", async () => {
+      const pane = idlePane(numbered(330));
+      const transcripts = new TranscriptReads();
+      pane.textLimit = 345;
+      const full = [...pane.transcript, "T1 done", ">"];
+      expect(await open(pane, transcripts)).toEqual(full);
+      await until(() => transcripts.get("t1")?.exact === true);
+      const remembered = transcripts.get("t1")!.lines;
+      // The limit drops and reads are slow: the seed's search ends well short of the top.
+      pane.textLimit = 250;
+      pane.textReadMs = 900;
+      source?.close();
+      expect(await open(pane, transcripts)).toEqual(full);
+      expect(transcripts.get("t1")!.lines).toBe(remembered);
+      // New output on top of the unchanged rows: the old rows stay and the new ones follow.
+      pane.transcript.push(...numbered(20, "turn 2"));
+      expect(await open(pane, transcripts)).toEqual([...pane.transcript, "T1 done", ">"]);
+    });
+
+    it("never lowers the remembered size in a background refinement", async () => {
+      const pane = idlePane(numbered(330));
+      const transcripts = new TranscriptReads();
+      pane.textLimit = 345;
+      pane.textReadMs = 900;
+      source = pane.source(transcripts);
+      const phone = new Phone(source);
+      // The limit drops once the first screen is sent, while the refinement runs.
+      const request = pane.request.bind(pane);
+      pane.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+        if (phone.seeds > 0) pane.textLimit = 250;
+        return request(method, params);
+      };
+      await source.start(2000);
+      const seeded = transcripts.get("t1")!;
+      expect(seeded.exact).toBe(false);
+      // Let the refinement run its reads: each takes its turn in the terminal's queue.
+      const reads = pane.textLines.length;
+      await until(() => pane.textLines.length > reads);
+      for (let turn = 0; turn < 5; turn++) {
+        await transcripts.exclusive("t1", async () => {});
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(transcripts.get("t1")!.lines).toBeGreaterThanOrEqual(seeded.lines);
+    });
+
+    it("remembers rows a poll scrolled into history, not just the last poll's rows", async () => {
+      // A pane whose ANSI read stops at the screen, so its rows above come from text reads.
+      const pane = new FakePane(20, 48);
+      pane.ansiRecentScreenOnly = true;
+      pane.textRecentScreenOnlyPastEnd = true;
+      pane.history = numbered(330, "H");
+      pane.screen = ["prompt", "> ", ...Array<string>(46).fill("")];
+      pane.textLimit = 345;
+      const transcripts = new TranscriptReads();
+      source = pane.source(transcripts);
+      const phone = new Phone(source);
+      await source.start(2000);
+      expect((await phone.lines()).length).toBe(332);
+      // Five rows scroll off the screen; the poll sends them to the phone's history.
+      pane.history.push(...numbered(5, "S"));
+      pane.screen = ["prompt 2", "> ", ...Array<string>(46).fill("")];
+      await until(async () => (await phone.lines()).includes("prompt 2"));
+      // Then the limit drops and a refresh's search ends short of the top.
+      pane.textLimit = 250;
+      pane.textReadMs = 900;
+      pane.clock = 0;
+      await source.reseed(2000);
+      expect(await phone.lines()).toEqual([...pane.history, "prompt 2", ">"]);
+    });
+
+    it("forgets the rows it sent once a seed sends none above the screen", async () => {
+      const pane = idlePane(numbered(330));
+      const transcripts = new TranscriptReads();
+      pane.textLimit = 345;
+      await open(pane, transcripts);
+      expect(transcripts.shown("t1")).toBeDefined();
+      // A working agent's seed has no rows above its screen.
+      pane.agentStatus = "working";
+      await open(pane, transcripts);
+      expect(transcripts.shown("t1")).toBeUndefined();
+    });
+
+    it("still shrinks after a real /clear", async () => {
+      const pane = idlePane(numbered(330));
+      const transcripts = new TranscriptReads();
+      pane.textLimit = 345;
+      await open(pane, transcripts);
+      await until(() => transcripts.get("t1")?.exact === true);
+      // /clear: a new, short transcript and a new screen; the limit drops at the same time.
+      pane.transcript = ["Claude Code banner", "", "> /clear", "(no content)"];
+      pane.screen = ["cleared", "> ", ...Array<string>(46).fill("")];
+      pane.textLimit = 3;
+      const cleared = [...pane.transcript, "cleared", ">"];
+      const lines = await open(pane, transcripts);
+      expect(lines).toEqual(cleared.slice(-lines.length));
+      expect(lines.some((line) => line.startsWith("T1-LINE"))).toBe(false);
+      // A refresh once the limit is back reads the whole new transcript.
+      pane.textLimit = 345;
+      const phone = new Phone(source!);
+      await source!.reseed(2000);
+      expect(await phone.lines()).toEqual(cleared);
+    });
+
+    it("still shrinks when the shorter transcript is read in full", async () => {
+      const pane = idlePane(numbered(330));
+      const transcripts = new TranscriptReads();
+      pane.textLimit = 345;
+      await open(pane, transcripts);
+      await until(() => transcripts.get("t1")?.exact === true);
+      // The agent rewrote its transcript shorter (a compacted conversation): Herdr reads all
+      // of it, so it is the whole transcript even though its rows match the old bottom rows.
+      pane.transcript = pane.transcript.slice(-100);
+      expect(await open(pane, transcripts)).toEqual([...pane.transcript, "T1 done", ">"]);
+    });
+
+    it("does not keep old rows across a width change", async () => {
+      const pane = idlePane(numbered(330));
+      const transcripts = new TranscriptReads();
+      pane.textLimit = 345;
+      await open(pane, transcripts);
+      await until(() => transcripts.get("t1")?.exact === true);
+      pane.cols = 30;
+      pane.textLimit = 250;
+      pane.textReadMs = 900;
+      const lines = await open(pane, transcripts);
+      expect(lines.length).toBeLessThan(pane.transcript.length);
+      expect(lines).toEqual([...pane.transcript, "T1 done", ">"].slice(-lines.length));
+    });
   });
 
   it("never seeds text rows that do not end in the screen's rows", async () => {

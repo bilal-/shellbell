@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HerdrBackend, type HerdrBackendOptions } from "../src/backends/herdr/backend.js";
 import { HerdrClient } from "../src/backends/herdr/client.js";
+import type { TranscriptReads } from "../src/backends/herdr/history.js";
 import { type BackendEvent, BadWindow, SessionGone } from "../src/backends/types.js";
 import { createLogger, type Logger } from "../src/log.js";
 import { FakeHerdr } from "./fakes/fake-herdr.js";
@@ -492,6 +493,20 @@ describe("HerdrBackend.getScreen / getHistory", () => {
     await expect(b.getHistory("term_a", 20, 10)).rejects.toMatchObject({
       name: "BackendUnavailable",
     });
+  });
+
+  it("forgets the rows a terminal's seeds sent when its pane exits or a new agent starts", async () => {
+    const b = await connect();
+    await b.getScreen("term_a");
+    const transcripts = (b as unknown as { transcripts: TranscriptReads }).transcripts;
+    const rows = { cols: 80, viewportRows: 24, agent: true, above: [], visible: [] };
+    for (const event of ["pane.agent_detected", "pane.exited", "pane.closed"]) {
+      transcripts.setShown("term_a", rows);
+      transcripts.set("term_a", { lines: 300, head: "", fails: 301, exact: true, cap: 1000 });
+      herdr.pushEvent(event, { pane_id: "w1:p1" });
+      await vi.waitFor(() => expect(transcripts.shown("term_a")).toBeUndefined());
+      expect(transcripts.get("term_a")).toBeUndefined();
+    }
   });
 
   it("caps a history read at herdr's 1000-line limit", async () => {
