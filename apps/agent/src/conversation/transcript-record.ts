@@ -1344,16 +1344,21 @@ const PARSED_VERBS: Record<string, string> = { read: "Read", search: "Search", l
  * What a read-only command looked at, as the terminal's `Explored` lines put it: `Read a.ts,
  * b.ts`, `Search foo in src`, `List src`. Null when any part may change something.
  */
-function explored(parsed: unknown, cwd?: string): { verb: string; summary: string } | null {
+function explored(
+  parsed: unknown,
+  cwd?: string,
+): { verb: string; summary: string; shortened: boolean } | null {
   // A list too long to check whole may hide a command that changes something.
   if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_BLOCKS) return null;
   const parts: { verb: string; text: string }[] = [];
+  let shortened = false;
   for (const item of parsed) {
     const part = object(item);
     const verb = lookup(PARSED_VERBS, part?.type);
     if (!part || !verb) return null;
     const where = str(part.path);
     const path = where === undefined ? undefined : titlePath(where, cwd);
+    if (path !== where) shortened = true;
     const label =
       part.type === "read"
         ? (str(part.name) ?? path)
@@ -1365,6 +1370,7 @@ function explored(parsed: unknown, cwd?: string): { verb: string; summary: strin
   const verb = parts[0]!.verb;
   return {
     verb,
+    shortened,
     summary: parts
       .map((part) => (part.verb === verb ? part.text : `${part.verb} ${part.text}`))
       .join(", "),
@@ -1389,7 +1395,8 @@ function codexCommand(item: Record<string, unknown>, entries: Entries): void {
   // A long command leaves room for the output and exit code after it.
   const shown = transcriptText(cmd, TRANSCRIPT_DETAIL_BYTES / 4);
   const detail = [
-    look || head.complete ? "" : `$ ${shown.text}${shown.truncated ? "…" : ""}`,
+    // A title that shortened a path leaves the command, with the whole path, in details.
+    (look ? !look.shortened : head.complete) ? "" : `$ ${shown.text}${shown.truncated ? "…" : ""}`,
     tail.text.trimEnd(),
     failed && exit !== null ? `Exit code ${exit}` : "",
   ]

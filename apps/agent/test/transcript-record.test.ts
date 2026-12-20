@@ -1773,5 +1773,17 @@ describe("paths in step titles", () => {
       parsed_cmd: [{ type: "list_files", cmd: "ls", path: `${cwd}/src` }],
     });
     expect(read.entries[0]?.text).toBe("List · src");
+    // The title shortened the path, so details keep the command with it whole.
+    expect(read.entries[0]?.detail).toContain("$ cat x");
+    const spaced = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "ls"],
+      cwd: "file:///Users/someone/My%20Project",
+      status: "completed",
+      exit_code: 0,
+      aggregated_output: "",
+      parsed_cmd: [{ type: "list_files", cmd: "ls", path: "/Users/someone/My Project/src" }],
+    });
+    expect(spaced.entries[0]?.text).toBe("List · src");
   });
 });
