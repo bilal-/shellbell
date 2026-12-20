@@ -76,13 +76,15 @@ export class DialogWatch {
       return;
     }
     s.watchUntil = this.now() + this.watchMs;
+    const shown = s.dialog;
     const seq = s.seq;
     s.reading = true;
     void this.check(event.sessionId).then((question) => {
       if (this.stopped || this.sessions.get(event.sessionId) !== s || s.seq !== seq) return;
       s.reading = false;
-      // An unread screen proves nothing: the terminal's own report stands.
-      s.dialog = question ?? null;
+      // An unread screen proves nothing: what was last read stands (a dialog found before one
+      // idle report stays through the next), else the terminal's own report.
+      s.dialog = question === undefined ? shown : question;
       this.o.deliver(s.dialog === null ? event : { ...event, state: "blocked" });
       if (s.again) this.schedule(event.sessionId, s);
     });

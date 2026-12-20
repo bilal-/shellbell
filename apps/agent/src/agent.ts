@@ -1051,7 +1051,7 @@ export class Agent {
           let start: PromptDialog | null = null;
           await reg.sendSteps(
             msg.sessionId,
-            "text" in msg.answer ? msg.answer.text : "",
+            "text" in msg.answer ? (msg.answer.text ?? "") : "",
             async (send) => {
               let typed = false;
               try {
@@ -1243,6 +1243,13 @@ export class Agent {
       return state === "blocked";
     };
     if (checked.waiting === true || waiting()) throw new TerminalInputError("waiting-for-you");
+    if (checked.waiting === false) {
+      // Herdr calls some dialogs done, and the dialog watch may not have read the screen yet:
+      // a whole answerable dialog on screen refuses too. A numbered list alone does not.
+      const screen = await this.screenWithin(sessionId, CHAT_INPUT_SCREEN_MS);
+      if ((screen !== null && promptDialog(screen)) || waiting())
+        throw new TerminalInputError("waiting-for-you");
+    }
     if (checked.waiting === undefined) {
       // No fresh agent state from this terminal: read its screen once, briefly.
       const screen = await this.screenWithin(sessionId, CHAT_INPUT_SCREEN_MS);

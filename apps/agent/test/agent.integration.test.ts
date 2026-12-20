@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -889,6 +889,69 @@ it("refuses input from Chat on fresh evidence that the agent waits, not on cache
     expect(await send("known-blocked")).toMatchObject({ ok: false, error: "waiting-for-you" });
     release();
     expect(backend.sentText.map((sent) => sent.text)).toEqual(["answered\r"]);
+  } finally {
+    phone.ws.close();
+    locate.mockRestore();
+  }
+});
+
+it("shows a dialog the terminal calls done as waiting, and refuses Chat input on it", async () => {
+  const session = "11111111-1111-4111-8111-111111111111";
+  const reference = vi.fn(async (_sessionId: string) => ({
+    agent: "claude" as const,
+    kind: "id" as const,
+    value: session,
+    owner: "pane-generation-1",
+    // Herdr's fresh word for Claude Code's multi-select question.
+    waiting: false,
+  }));
+  Object.assign(backend, { conversationReference: reference });
+  const locate = vi.spyOn(TranscriptLocator.prototype, "locate").mockResolvedValue({
+    status: "candidate",
+    candidate: { agent: "claude", path: `/test/${session}.jsonl`, session },
+  });
+  const dialog = readFileSync(
+    join(
+      import.meta.dirname,
+      "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-ask-multi.txt",
+    ),
+    "utf8",
+  )
+    .replace(/\n$/, "")
+    .split("\n");
+  backend.addSession("S4", { rows: dialog.length, lines: dialog });
+  backend.naming.set("S4", { project: "agent", agent: { kind: "claude" } });
+  const phone = await pairAndConnect();
+  try {
+    const listed = () =>
+      phone.inner
+        .filter((m): m is Extract<typeof m, { type: "sessions" }> => m.type === "sessions")
+        .at(-1)
+        ?.list.find((s) => s.id === "iterm2:S4");
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() => listed()?.chat?.state === "found", 5000);
+    backend.emit({ type: "agent-state", sessionId: "S4", state: "working", at: Date.now() });
+    backend.emit({ type: "agent-state", sessionId: "S4", state: "done", at: Date.now() });
+    await waitFor(() => listed()?.state === "blocked", 5000);
+    const send = async (reqId: string) => {
+      phone.send(
+        phone.phone.seal({
+          type: "input.line",
+          reqId,
+          sessionId: "iterm2:S4",
+          text: reqId,
+          expect: { chat: listed()!.chat!.id! },
+        }),
+      );
+      await waitFor(() => phone.inner.some((m) => m.type === "ack" && m.reqId === reqId));
+      return phone.inner.find((m) => m.type === "ack" && m.reqId === reqId);
+    };
+    expect(await send("on-dialog")).toMatchObject({ ok: false, error: "waiting-for-you" });
+    // Dismissed in the terminal: back to the terminal's own state, and Chat types again.
+    backend.setLines("S4", ["⏺ Done.", "", "> ", "", ""]);
+    await waitFor(() => listed()?.state === "finished", 5000);
+    expect(await send("after")).toMatchObject({ ok: true });
+    expect(backend.sentText.map((sent) => sent.text)).toEqual(["after\r"]);
   } finally {
     phone.ws.close();
     locate.mockRestore();
