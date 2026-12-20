@@ -27,6 +27,7 @@ function textScreen(text: string): PromptScreen {
 
 const MULTI = fixture("claude-2.1.353-ask-multi.txt");
 const MULTI_FREE_TEXT = fixture("claude-2.1.353-ask-multi-freetext-highlighted.txt");
+const PLAN = fixture("claude-2.1.353-plan.txt");
 /** Another question, as asked in a later turn. */
 const MULTI_B = MULTI.replace(
   "Which of these fruits do you like: apple, banana, cherry?",
@@ -328,6 +329,105 @@ describe("a question asked in a turn the terminal reports as done throughout", (
     await vi.advanceTimersByTimeAsync(600);
     expect(h.engine.stateOf(SESSION)).toBe("blocked");
     expect(h.rings).toHaveLength(2);
+  });
+
+  it("rings question B drawn straight over question A before B's call is read", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_A");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    // The screen is read before the transcript: A's call still reads as open.
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_B");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked"]);
+    // Its redraws ring nothing more.
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(2);
+  });
+
+  it("rings question B drawn over question A once A's call is answered, before B's is read", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_A");
+    await vi.advanceTimersByTimeAsync(600);
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, null);
+    h.show(MULTI_B);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(2);
+    h.watch.onTranscriptQuestion(SESSION, "toolu_B");
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(2);
+  });
+
+  for (const callFirst of [true, false])
+    it(`rings a second plan with the same dialog in a new call (${callFirst ? "call" : "screen"} read first)`, async () => {
+      const h = harness(PLAN);
+      h.state("working");
+      h.state("done");
+      h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(h.rings).toHaveLength(1);
+      // Feedback on the plan: the dialog goes and its call is answered; Herdr still says done.
+      h.show(COMPOSER);
+      h.redraw();
+      h.watch.onTranscriptActivity(SESSION);
+      h.watch.onTranscriptQuestion(SESSION, null);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(h.engine.stateOf(SESSION)).toBe("finished");
+      h.watch.onTranscriptActivity(SESSION);
+      if (callFirst) h.watch.onTranscriptQuestion(SESSION, "toolu_2");
+      h.show(PLAN);
+      h.redraw();
+      await vi.advanceTimersByTimeAsync(600);
+      if (!callFirst) h.watch.onTranscriptQuestion(SESSION, "toolu_2");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(h.engine.stateOf(SESSION)).toBe("blocked");
+      expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked"]);
+    });
+
+  it("does not ring a plan again when its call is answered while it is still drawn", async () => {
+    const h = harness(PLAN);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(600);
+    // The answer is written a moment before the dialog goes.
+    h.watch.onTranscriptActivity(SESSION);
+    h.watch.onTranscriptQuestion(SESSION, null);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    h.show(COMPOSER);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.rings).toHaveLength(1);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+  });
+
+  it("does not ring the same plan again for transcript growth alone", async () => {
+    const h = harness(PLAN);
+    h.state("working");
+    h.state("done");
+    h.watch.onTranscriptQuestion(SESSION, "toolu_1");
+    await vi.advanceTimersByTimeAsync(600);
+    for (const screen of [COMPOSER, PLAN]) {
+      h.show(screen);
+      h.redraw();
+      h.watch.onTranscriptActivity(SESSION);
+      await vi.advanceTimersByTimeAsync(600);
+    }
+    expect(h.rings).toHaveLength(1);
   });
 
   it("keeps one call's tabs one question, even with transcript growth while a tab reads as none", async () => {
