@@ -68,11 +68,12 @@ function harness(initial: string | null) {
     watchMs: 10_000,
     gapMs: 500,
   });
-  const state = (s: AgentState) => {
+  const state = (s: AgentState, agent?: string) => {
     const e: AgentStateEvent = {
       type: "agent-state",
       sessionId: SESSION,
       state: s,
+      ...(agent !== undefined && { agent }),
       at: Date.now(),
     };
     watch.onAgentState(e);
@@ -549,5 +550,134 @@ describe("an open question in the transcript with no dialog on screen", () => {
       expect(h.engine.stateOf(SESSION)).toBe("finished");
       expect(h.watch.waiting(SESSION)).toBe(false);
       expect(h.rings).toEqual([]);
+    });
+});
+
+/** Synthetic Antigravity screens: its conversation, spinner, input box, tray and footer. */
+const AGY_RULE = "─".repeat(100);
+const AGY_FOOTER = "◐ Gemini 3 Pro · fast │ ━━── 12% 120k/1M │ demo ⎇ main";
+function agyScreen(parts: { spinner?: string; tray?: readonly string[] }): string {
+  return [
+    "● Ran (pnpm test)",
+    "  └ 12 passed",
+    "",
+    ...(parts.spinner ? [parts.spinner, "└ 2 subagents"] : []),
+    AGY_RULE,
+    "> ",
+    AGY_RULE,
+    ...(parts.tray?.length ? [...parts.tray, AGY_RULE] : []),
+    AGY_FOOTER,
+  ].join("\n");
+}
+const SUBAGENT_A = "● Agent(reviewer: Check the parser) · Gemini Neon  Running command · 1m4s";
+const SUBAGENT_B = "● Agent(writer: Draft the notes) · Gemini Neon  Thinking · 12s";
+const AGY_DELEGATING = agyScreen({ tray: [SUBAGENT_A, SUBAGENT_B] });
+const AGY_IDLE = agyScreen({});
+
+describe("Antigravity reported idle while its own screen shows work going on", () => {
+  it("stays working through Herdr's idle flips while subagents run, then finishes once", async () => {
+    const h = harness(AGY_DELEGATING);
+    h.state("working", "agy");
+    await vi.advanceTimersByTimeAsync(20_000);
+    // Herdr's flips, as measured: idle for seconds between turns of the main loop.
+    for (let flip = 0; flip < 3; flip++) {
+      h.state("idle");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.engine.stateOf(SESSION)).toBe("running");
+      for (let i = 0; i < 8; i++) {
+        h.redraw();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(h.engine.stateOf(SESSION)).toBe("running");
+      }
+      h.state("working");
+      await vi.advanceTimersByTimeAsync(25_000);
+    }
+    expect(h.rings).toEqual([]);
+    expect(h.delivered.every((state) => state === "working")).toBe(true);
+
+    // The last subagent ends and the main loop with it: idle, rung once as a finished turn.
+    h.state("idle");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    h.show(AGY_IDLE);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+    expect(h.rings[0]?.durationMs).toBeGreaterThan(90_000);
+  });
+
+  it("keeps reading for as long as the work lasts, past the usual watch", async () => {
+    const h = harness(AGY_DELEGATING);
+    h.state("working", "agy");
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 120; i++) {
+      h.redraw();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    h.show(AGY_IDLE);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.delivered).toEqual(["working", "working", "done"]);
+  });
+
+  it("counts the spinner above the box alone as work", async () => {
+    const h = harness(agyScreen({ spinner: "⣟  Running command... 5s" }));
+    h.state("working", "agy");
+    h.state("idle");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+  });
+
+  it("learns the agent from a later report too", async () => {
+    const h = harness(AGY_DELEGATING);
+    h.state("working");
+    h.state("idle", "agy");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+  });
+});
+
+describe("Antigravity screens that must not keep a session working", () => {
+  const cases: [string, string | null, string | undefined][] = [
+    ["an idle Antigravity", AGY_IDLE, "agy"],
+    [
+      "only a schedule in the tray",
+      agyScreen({ tray: ["● [12:23:26] cron (every 20 minutes) running"] }),
+      "agy",
+    ],
+    [
+      "only a background shell in the tray",
+      agyScreen({ tray: ["● [12:23:26] pnpm dev running"] }),
+      "agy",
+    ],
+    ["a subagent's row in the conversation above the box", `${SUBAGENT_A}\n${AGY_IDLE}`, "agy"],
+    [
+      "a spinner-like line in the conversation, not over the box",
+      `⣟  Loading data... 5s\n\nIt printed that while it ran.\n${AGY_IDLE}`,
+      "agy",
+    ],
+    ["the same tray under another agent", AGY_DELEGATING, "claude"],
+    ["the same tray with no agent known", AGY_DELEGATING, undefined],
+    ["an unreadable screen", null, "agy"],
+  ];
+  for (const [name, screen, agent] of cases)
+    it(name, async () => {
+      const h = harness(screen);
+      h.state("working", agent);
+      await vi.advanceTimersByTimeAsync(20_000);
+      h.state("idle");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.engine.stateOf(SESSION)).toBe("finished");
+      expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+      // A quiet idle pane is still read no more once its watch is over.
+      await vi.advanceTimersByTimeAsync(20_000);
+      const reads = h.reads();
+      h.redraw();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(h.reads()).toBe(reads);
     });
 });

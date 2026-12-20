@@ -337,6 +337,20 @@ describe("HerdrBackend.connect", () => {
     await waitFor(() => idsOf("screen-changed").includes("term_a"));
   });
 
+  it("names the pane's agent on a live status change", async () => {
+    await connect({ syncDebounceMs: 5000 });
+    events.length = 0;
+    herdr.pushEvent("pane_updated", {
+      pane: { pane_id: "w1:p1", agent: "agy", agent_status: "working", revision: 3 },
+    });
+    await waitFor(() => agentStateEvents().length === 1);
+    expect(agentStateEvents()[0]).toMatchObject({
+      sessionId: "term_a",
+      state: "working",
+      agent: "agy",
+    });
+  });
+
   it("a replayed pane.agent_status_changed hint at bootstrap adds no agent-state beyond the snapshot's own", async () => {
     // A stale status replayed right after the ack -- it carries no revision, so only the
     // (unaffected) snapshot it schedules gets to speak, and that snapshot still answers "unknown"

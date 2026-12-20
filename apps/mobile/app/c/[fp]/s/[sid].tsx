@@ -25,6 +25,7 @@ import {
   readRunningTray,
   type TrayItem,
 } from "../../../../src/conversation/agentStatus";
+import { agyTail, agyTailRows } from "../../../../src/conversation/agyTail";
 import {
   ChatChecking,
   ChatNotice,
@@ -673,12 +674,19 @@ function SessionScreen() {
    * the filters know, and arrive late.
    */
   const privateScreen = facts.secret || secretActive || secretHold.current !== null;
-  const tail = advanceTail(tailMemory.current, {
-    rows: screenRows,
+  // Antigravity's spinner and key hints aren't output, and its tool rows redraw as they go.
+  const agy = agentKind === "agy";
+  const tailRows = useMemo(
+    () => (agy && screenRows ? agyTailRows(screenRows) : screenRows),
+    [agy, screenRows],
+  );
+  const rawTail = advanceTail(tailMemory.current, {
+    rows: tailRows,
     private: privateScreen,
     working,
     step: runningStep,
   });
+  const tail = useMemo(() => (agy ? agyTail(rawTail) : rawTail), [agy, rawTail]);
   const liveTail = showConversation && working && !privateScreen && tail.length ? tail : null;
   // The agent's own tray of running work. Its identity holds while it reads the same, so the
   // conversation doesn't re-render for every terminal frame.

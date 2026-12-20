@@ -2069,7 +2069,16 @@ export class HerdrBackend implements TerminalBackend {
         const state = agentStateOf(info?.agent_status);
         if (pane.agentStatus !== state) {
           pane.agentStatus = state;
-          this.emit({ type: "agent-state", sessionId: pane.terminalId, state, at: Date.now() });
+          // Named as the snapshot names it, so a pane whose agent started after the snapshot that
+          // first listed it is still known by its agent (the dialog watch reads screens by it).
+          const agent = info?.display_agent ?? info?.agent;
+          this.emit({
+            type: "agent-state",
+            sessionId: pane.terminalId,
+            state,
+            ...(agent && { agent }),
+            at: Date.now(),
+          });
         }
         if (typeof info?.revision === "number" && info.revision !== pane.revision) {
           pane.revision = info.revision;

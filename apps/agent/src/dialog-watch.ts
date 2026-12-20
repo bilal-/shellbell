@@ -1,4 +1,5 @@
 import { dialogQuestion, type PromptScreen, promptDialog } from "@shellbell/protocol";
+import { agentBusy } from "./agent-busy.js";
 import type { AgentState, BackendEvent } from "./backends/types.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
@@ -24,6 +25,11 @@ interface Watched {
   seq: number;
   /** The question on screen while this session is shown as waiting because of it. */
   dialog: string | null;
+  /**
+   * The agent's own screen showed it still at work, such as Antigravity's running subagents,
+   * when the screen was last read while its terminal reported it stopped: shown as working.
+   */
+  busy: boolean;
   /** Until when screen changes are read after the agent stopped. */
   watchUntil: number;
   /**
@@ -66,6 +72,10 @@ const GAP_MS = 500;
  * waiting for an answer, or for as long as a dialog it found is still shown. A quiet idle pane is
  * never read again. Herdr can stay `done` through a whole new turn, so the transcript is what
  * says a question may be coming; only a dialog on screen makes the agent waiting.
+ *
+ * The same reads keep an agent working whose own screen shows work still going on while its
+ * terminal reports it stopped (`agentBusy`: Antigravity's running subagents): its screen changes
+ * are read until that work ends, and only then does the stop reach the session's state.
  */
 export class DialogWatch {
   private readonly sessions = new Map<string, Watched>();
@@ -96,6 +106,7 @@ export class DialogWatch {
     this.cancel(s);
     if (event.state !== "idle" && event.state !== "done") {
       s.dialog = null;
+      s.busy = false;
       s.watchUntil = 0;
       s.armedUntil = 0;
       s.call = null;
@@ -111,13 +122,23 @@ export class DialogWatch {
     const shown = s.dialog;
     const seq = s.seq;
     s.reading = true;
-    void this.check(event.sessionId).then((question) => {
+    void this.check(event.sessionId, s.agent).then((read) => {
       if (this.stopped || this.sessions.get(event.sessionId) !== s || s.seq !== seq) return;
       s.reading = false;
       // An unread screen proves nothing: what was last read stands (a dialog found before one
-      // idle report stays through the next), else the terminal's own report.
-      s.dialog = question === undefined ? shown : question;
-      this.o.deliver(s.dialog === null ? event : this.blocked(s, event));
+      // idle report stays through the next, so does work seen going on), else the terminal's own
+      // report.
+      if (read) {
+        s.dialog = read.question;
+        s.busy = read.busy;
+      } else s.dialog = shown;
+      this.o.deliver(
+        s.dialog !== null
+          ? this.blocked(s, event)
+          : s.busy
+            ? { ...event, state: "working" }
+            : event,
+      );
       if (s.again) this.schedule(event.sessionId, s);
     });
   }
@@ -126,7 +147,8 @@ export class DialogWatch {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
     const now = this.now();
-    if (s.dialog === null && now >= s.armedUntil && now >= s.watchUntil) return;
+    // Work shown going on is read until it ends, however long: its end is the idle to report.
+    if (s.dialog === null && !s.busy && now >= s.armedUntil && now >= s.watchUntil) return;
     this.read(sessionId, s);
   }
 
@@ -210,6 +232,7 @@ export class DialogWatch {
         backend: "unknown",
         seq: 0,
         dialog: null,
+        busy: false,
         watchUntil: 0,
         armedUntil: 0,
         call: null,
@@ -248,13 +271,16 @@ export class DialogWatch {
     if (this.stopped || this.sessions.get(sessionId) !== s) return;
     const seq = s.seq;
     s.reading = true;
-    void this.check(sessionId).then((question) => {
+    void this.check(sessionId, s.agent).then((read) => {
       if (this.stopped || this.sessions.get(sessionId) !== s || s.seq !== seq) return;
       s.reading = false;
       const was = s.dialog;
+      const busy = s.busy;
       // A failed read changes nothing; a later redraw reads again.
-      if (question !== undefined) {
+      if (read) {
+        const question = read.question;
         s.dialog = question;
+        s.busy = read.busy;
         const state = s.backend;
         const event = (next: AgentState): AgentStateEvent => ({
           type: "agent-state",
@@ -275,19 +301,30 @@ export class DialogWatch {
           // transcript showed only now: a new question rings. Until then the question last rung
           // stays the one asked, so a call read later still tells this one apart from it.
           this.o.deliver(this.blocked(s, event(state)));
-        else if (was !== null && question === null) this.o.deliver(event(state));
+        else if (question === null && (was !== null || busy !== s.busy))
+          // The dialog went, or work shown going on ended or began again.
+          this.o.deliver(event(s.busy ? "working" : state));
       }
       if (s.again) this.schedule(sessionId, s);
     });
   }
 
-  /** The answerable dialog's question on screen, `null` for none, `undefined` when unread. */
-  private async check(sessionId: string): Promise<string | null | undefined> {
+  /**
+   * The answerable dialog's question on screen, `null` for none, and whether the agent's screen
+   * shows it still at work; `undefined` when unread.
+   */
+  private async check(
+    sessionId: string,
+    agent: string | undefined,
+  ): Promise<{ question: string | null; busy: boolean } | undefined> {
     try {
       const screen = await this.o.read(sessionId);
       if (!screen) return undefined;
       const dialog = promptDialog(screen);
-      return dialog ? dialogQuestion(dialog) : null;
+      return {
+        question: dialog ? dialogQuestion(dialog) : null,
+        busy: !dialog && agentBusy(agent, screen),
+      };
     } catch {
       return undefined;
     }
