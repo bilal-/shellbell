@@ -176,6 +176,15 @@ describe("raw Herdr history capture", () => {
     expect(await page).toMatchObject({ status: "page", lines: lines("old0", "old1") });
   });
 
+  it("makes one text read for a page, since no smaller read can align", async () => {
+    const f = fixture();
+    // The text read brings no rows above the screen (Herdr past its render limit).
+    f.ansiStopsAt(2);
+    f.recent(["view0", "view1"]);
+    expect(await f.history.read(f.request)).toMatchObject({ status: "unavailable" });
+    expect(f.calls.filter((call) => call.params.format === "text")).toHaveLength(1);
+  });
+
   it("refuses a text page that does not end in the captured screen", async () => {
     const f = fixture();
     // One row more than the screen: each older text row would land one line off.

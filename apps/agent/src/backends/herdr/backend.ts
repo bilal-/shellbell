@@ -944,6 +944,8 @@ export class HerdrBackend implements TerminalBackend {
             lines: want,
             anchorRows: evidence.visible.length,
             expect: facts.history + evidence.visible.length,
+            // A page needs every row it asks for: no smaller read can align, so one read only.
+            maxReads: 1,
             // A page cancelled while it waited for the queue reads nothing.
             budget: {
               now: Date.now,
@@ -1109,6 +1111,7 @@ export class HerdrBackend implements TerminalBackend {
         anchorRows: tail.length,
         expect: scrollMax + tail.length,
         ansi: res,
+        maxReads: 1,
       }),
     );
     const aligned =

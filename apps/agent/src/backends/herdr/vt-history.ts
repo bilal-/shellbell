@@ -160,6 +160,8 @@ export class HerdrVtHistory {
             anchorRows: evidence.visible.length,
             // Herdr's facts: native rows above the screen, then the captured visible rows.
             expect: evidence.facts.history + evidence.visible.length,
+            // A page needs every row it asks for: no smaller read can align, so one read only.
+            maxReads: 1,
             // A page cancelled while it waited for the queue reads nothing.
             budget: {
               now: Date.now,

@@ -293,6 +293,53 @@ describe("readRecentRows", () => {
     expect(below!.textRows).toBeGreaterThan(older.length - 101 - 6);
   });
 
+  it("reads the one row above a tall screen with the usual 1,000-row cap", async () => {
+    const screen = Array.from({ length: 128 }, (_, i) => `screen ${i + 1}`);
+    const h = herdr(screen, transcript(["above"], screen));
+    const got = await readRecentRows(h.request, {
+      ...read,
+      viewportRows: 128,
+      lines: 1000,
+      anchorRows: 128,
+    });
+    expect(got!.rows.map(plainText)).toEqual(["above", ...screen]);
+  });
+
+  it("grows past a read that fell inside the screen's blank tail", async () => {
+    // A 48-row screen with two rows of content: a text read keeps the 46 blank rows below them.
+    const older = Array.from({ length: 12 }, (_, i) => `row ${i + 1}`);
+    const screen = ["one", "two", ...Array<string>(46).fill("")];
+    const all = [...older, ...screen];
+    const h = herdr(["one", "two"], (lines) =>
+      lines > all.length
+        ? { rows: screen, truncated: false }
+        : { rows: all.slice(-lines), truncated: lines < all.length },
+    );
+    const got = await readRecentRows(h.request, {
+      ...read,
+      viewportRows: 48,
+      lines: 1000,
+      anchorRows: 2,
+    });
+    expect(got!.rows.map(plainText)).toEqual([...older, "one", "two"]);
+  });
+
+  it("reads the whole request first when the remembered size is larger", async () => {
+    // A size a background refinement found with a taller cap than this seed's.
+    const older = Array.from({ length: 600 }, (_, i) => `row ${i + 1}`);
+    const hint = {
+      lines: 548,
+      head: older.slice(600 - 546, 600 - 530).join("\n"),
+      fails: 549,
+      exact: true,
+      cap: 548,
+    };
+    const h = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(h.request, { ...read, lines: 502, hint });
+    expect(h.lines).toEqual([502]);
+    expect(got!.textRows).toBe(500);
+  });
+
   it("does not take an earlier request's cap for a failed read", async () => {
     const older = Array.from({ length: 1500 }, (_, i) => `row ${i + 1}`);
     // An unfinished search of a 300-row request: nothing failed, 301 was only its cap.

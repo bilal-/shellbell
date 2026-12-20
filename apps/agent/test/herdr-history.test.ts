@@ -211,6 +211,31 @@ it("reads history pages through the terminal's transcript read queue", async () 
     await backend.close();
   }
 });
+it("makes one text read for a history page, since no smaller read can align", async () => {
+  const { native, backend } = await fixture();
+  try {
+    // Herdr answers the text read with the screen alone (past its render limit).
+    native.intercept = (method, params) =>
+      method === "pane.read" && params.source === "recent"
+        ? Promise.resolve(buffer("recent", "view A\nview B\n", String(params.format)))
+        : undefined;
+    const token = await capture(backend);
+    const textReads = () =>
+      native.calls.filter((call) => call.method === "pane.read" && call.params.format === "text");
+    native.calls = [];
+    expect(await backend.getHistoryPage!("t1", request(token))).toMatchObject({
+      status: "unavailable",
+    });
+    expect(textReads()).toHaveLength(1);
+    native.calls = [];
+    await expect(backend.getHistory!("t1", 3, 2)).rejects.toMatchObject({
+      name: "BackendUnavailable",
+    });
+    expect(textReads()).toHaveLength(1);
+  } finally {
+    await backend.close();
+  }
+});
 async function revokedWithoutQuery(
   native: SyntheticHerdr,
   backend: TerminalBackend,
