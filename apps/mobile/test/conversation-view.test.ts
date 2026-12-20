@@ -168,7 +168,7 @@ it("shows every call still waiting in the newest work as running", async () => {
   });
 });
 
-it("uses Terminal's font size and row height, and follows changes to it", async () => {
+it("reads prose in the system face, a little larger than Terminal, and follows its font size", async () => {
   const { useUiStore } = await import("../src/store/computers");
   const { conversationType } = await import("../src/conversation/ConversationRows");
   const before = useUiStore.getState().fontSize;
@@ -178,28 +178,147 @@ it("uses Terminal's font size and row height, and follows changes to it", async 
     await act(async () =>
       root.render(createElement(ConversationView, { snapshot: snapshot(), onLoadOlder: vi.fn() })),
     );
-    // The rendered reply's name, marker and prose follow the setting, not just chrome.
+    // The reply's name, its marker and its prose all follow the setting.
     const sizes = () =>
       root.container
         .queryAll((node) => node.type === "Text")
-        .map((node) => [node.props.style.fontSize, node.props.style.lineHeight]);
+        .map((node) => [
+          node.props.style.fontFamily ?? "system",
+          node.props.style.fontSize,
+          node.props.style.lineHeight,
+        ]);
     expect(sizes()).toEqual([
-      [11, 15],
-      [11, 15],
-      [11, 15],
+      ["system", 11, 16],
+      ["JetBrainsMonoNF-Regular", 11, 19],
+      ["system", 13, 19],
     ]);
     await act(async () => useUiStore.getState().setFontSize(16));
     expect(sizes()).toEqual([
-      [16, 21],
-      [16, 21],
-      [16, 21],
+      ["system", 17, 25],
+      ["JetBrainsMonoNF-Regular", 16, 28],
+      ["system", 19, 28],
     ]);
-    // Prose and marker columns share the size: one marker is two terminal cells wide.
+    // Terminal rows and the marker column still match Terminal: one marker is two cells wide.
     expect(conversationType(16)).toMatchObject({ lineHeight: 21, gutter: 20 });
+    expect(conversationType(16).text).toMatchObject({ fontFamily: "JetBrainsMonoNF-Regular" });
+    // Prose is two or three points larger and about 1.45 times as tall.
+    for (const size of [10, 12, 14, 16])
+      expect(conversationType(size).prose.fontSize - size).toBeGreaterThanOrEqual(2);
+    expect(conversationType(14).prose).toMatchObject({ fontSize: 17, lineHeight: 25 });
+    expect(conversationType(14).prose).not.toHaveProperty("fontFamily");
   } finally {
     await act(async () => root.unmount());
     useUiStore.getState().setFontSize(before);
   }
+});
+
+it("keeps code, tables and inline code in the terminal font inside system-font prose", async () => {
+  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const root = createRoot();
+  await act(async () =>
+    root.render(
+      createElement(Markdown, {
+        text: [
+          "# Plan",
+          "Run **all** of `make test` *now*.",
+          "",
+          "1. first",
+          "10. tenth",
+          "",
+          "> quoted",
+          "",
+          "| a | b |",
+          "| - | - |",
+          "| 1 | 2 |",
+          "",
+          "```sh",
+          "ls",
+          "```",
+        ].join("\n"),
+      }),
+    ),
+  );
+  const texts = root.container.queryAll((n) => n.type === "Text");
+  const byText = (text: string) =>
+    texts.find((n) => n.children.filter((c) => typeof c === "string").join("") === text)!;
+  const mono = "JetBrainsMonoNF-Regular";
+  expect(byText("Plan").props.style).toMatchObject({ fontWeight: "700" });
+  expect(byText("Plan").props.style.fontFamily).toBeUndefined();
+  // Bold and italic are weights and styles of the system face, not the terminal's bold.
+  expect(byText("all").props.style).toEqual({ fontWeight: "700" });
+  expect(byText("now").props.style).toMatchObject({ fontStyle: "italic" });
+  expect(byText("make test").props.style.fontFamily).toBe(mono);
+  expect(byText("first").props.style.fontFamily).toBeUndefined();
+  expect(byText("quoted").props.style.fontFamily).toBeUndefined();
+  // The list's markers share one column wide enough for `10.`, so items line up.
+  expect(byText("1.").props.style.width).toBe(byText("10.").props.style.width);
+  // Table cells are counted in terminal cells, so the table stays monospace.
+  const border = texts.find((n) => n.children.join("").startsWith("┌"))!;
+  const table = border.parent!;
+  expect(table.props.style.fontFamily).toBe(mono);
+  expect(byText("ls").props.style.fontFamily).toBe(mono);
+  await act(async () => root.unmount());
+});
+
+it("puts a code block's copy button in its top-right corner, not on a row of its own", async () => {
+  const Clipboard = await import("expo-clipboard");
+  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const root = createRoot();
+  await act(async () =>
+    root.render(createElement(Markdown, { text: "```\nREADME.md: 2 lines\n```" })),
+  );
+  const copy = root.container.queryAll((n) => n.props.accessibilityLabel === "Copy code")[0]!;
+  expect(copy.props.style).toMatchObject({ position: "absolute", top: 0, right: 0 });
+  // The code's own lane stops short of the button, so no code ever sits under it.
+  const lane = root.container.queryAll((n) => n.type === "ScrollView")[0]!;
+  expect(lane.props.style.marginRight).toBe(copy.props.style.width);
+  // A short block is just its code: nothing else in the block takes a row.
+  const block = lane.parent!;
+  expect(block.children.filter((c) => typeof c !== "string" && c.type === "Pressable")).toEqual([
+    copy,
+  ]);
+  await act(async () => copy.props.onPress());
+  expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith("README.md: 2 lines");
+  expect(root.container.queryAll((n) => n.props.accessibilityLabel === "Code copied")).toHaveLength(
+    1,
+  );
+  await act(async () => root.unmount());
+});
+
+it("shows a lone tool step as a quiet line and keeps the card for two or more", async () => {
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { conversationRows } = await import("../src/conversation/conversation-rows");
+  const id = (n: number) => String(n).padStart(22, "0");
+  const rows = conversationRows([
+    { id: id(1), kind: "tool-call", text: "Read · src/f21.ts", detail: "args" },
+    { id: id(2), kind: "tool-result", text: "Read 3 lines", detail: "export const f21" },
+    { id: id(3), kind: "assistant", text: "f21 multiplies by 21." },
+    { id: id(4), kind: "tool-call", text: "Read · src/f22.ts" },
+    { id: id(5), kind: "tool-result", text: "Read 3 lines" },
+    { id: id(6), kind: "tool-call", text: "Read · src/f23.ts" },
+  ]);
+  expect(rows.map((row) => row.kind)).toEqual(["work", "assistant", "work"]);
+  const root = createRoot();
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  expect(root.container.queryAll((n) => n.props.testID === "work-card")).toHaveLength(0);
+  const line = root.container.queryAll((n) => n.props.testID === "work-step")[0]!;
+  // No border or background: just the line, still named by its tool and file.
+  expect(line.props.style).not.toHaveProperty("borderWidth");
+  expect(line.props.style).not.toHaveProperty("backgroundColor");
+  const step = root.container.queryAll(
+    (n) => n.props.accessibilityLabel === "Read · src/f21.ts",
+  )[0]!;
+  expect(step.props.style.minHeight).toBe(32);
+  // Nothing is hidden: it opens in place to its output.
+  await act(async () => step.props.onPress());
+  const shown = root.container
+    .queryAll((n) => n.type === "Text")
+    .map((n) => n.children.filter((c) => typeof c === "string").join(""));
+  expect(shown).toContain("export const f21");
+  // Two steps still share one card.
+  await act(async () => root.render(createElement(Row, { row: rows[2]!, live: true })));
+  expect(root.container.queryAll((n) => n.props.testID === "work-card")).toHaveLength(1);
+  await act(async () => root.unmount());
 });
 
 it("copies a reply on a long press, with a copy button only for screen readers", async () => {

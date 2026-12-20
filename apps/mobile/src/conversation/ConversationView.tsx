@@ -96,7 +96,7 @@ export const ConversationView = memo(function ConversationView({
   const fontSize = useUiStore((s) => s.fontSize);
   const type = useMemo(() => conversationType(fontSize), [fontSize]);
   const screenReader = useScreenReader();
-  const chrome = type.small;
+  const chrome = type.note;
   const [away, setAway] = useState(false);
   const [nearTop, setNearTop] = useState(false);
   // Sizes for deciding whether the oldest row is near the screen, including before any scroll.
