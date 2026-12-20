@@ -131,4 +131,32 @@ describe("readRecentRows", () => {
     );
     expect(await readRecentRows(h.request, { ...read, lines: 1000 })).toBeNull();
   });
+
+  it("starts at a remembered size and reads once while the transcript is unchanged", async () => {
+    const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
+    const first = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const found = await readRecentRows(first.request, { ...read, lines: 1000 });
+    const hint = found!.hint!;
+    expect(hint.lines).toBe(found!.rows.length);
+    const again = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(again.request, { ...read, lines: 1000, hint });
+    expect(again.lines).toEqual([hint.lines]);
+    expect(got?.rows.map(plainText)).toEqual(found!.rows.map(plainText));
+    expect(got?.hint).toEqual(hint);
+  });
+
+  it("grows from a remembered size after new rows, and searches down after a shrink", async () => {
+    const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
+    const hint = { lines: 250, head: "stale" };
+    const grown = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(grown.request, { ...read, lines: 1000, hint });
+    // 302 rows: 250 works, 250 + 64 passes the top, then the gap is halved.
+    expect(grown.lines.slice(0, 3)).toEqual([250, 314, 282]);
+    expect(got!.textRows).toBeGreaterThan(older.length - 4);
+    const shrunk = herdr(["one", "two"], transcript(older.slice(-100), ["one", "two"]));
+    const less = await readRecentRows(shrunk.request, { ...read, lines: 1000, hint });
+    expect(shrunk.lines[0]).toBe(250);
+    expect(shrunk.lines.slice(1).every((lines) => lines < 250)).toBe(true);
+    expect(less!.textRows).toBeGreaterThan(100 - 4);
+  });
 });

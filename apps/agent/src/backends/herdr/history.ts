@@ -145,6 +145,20 @@ export function alignRecentRows(
 
 /** Extra text reads `readRecentRows` may make to find how many transcript rows Herdr will give. */
 export const TEXT_READ_RETRIES = 8;
+/** Rows compared to tell whether a transcript gained rows since its size was remembered. */
+const HEAD_ROWS = 16;
+/** First step above a remembered size once the transcript has grown; doubled on each success. */
+const GROWTH_STEP = 64;
+
+/**
+ * The largest text read Herdr last answered in full for one transcript, and its first rows. The
+ * next read starts there: the same first rows mean the transcript has not grown, so one read
+ * is enough; Herdr renders the whole transcript for every read, so each one costs.
+ */
+export interface TranscriptHint {
+  readonly lines: number;
+  readonly head: string;
+}
 
 /**
  * Herdr 0.9.5 can stop an ANSI `recent` read at the screen while a `text` read of the same
@@ -167,6 +181,11 @@ export const TEXT_READ_RETRIES = 8;
  * that brings rows above the screen wins. From 1000 lines that ends within about 4 rows of the
  * transcript's top, so only its oldest few rows (the agent's banner) can be missed. Each read
  * costs Herdr a transcript render (about 0.5-0.9 s there), hence the bound.
+ *
+ * With a `hint` from an earlier read of the same transcript the first text read asks for the
+ * remembered size. Unchanged first rows (or a complete read) end the search there; a transcript
+ * that grew is searched upward from it, one that shrank downward. The result carries the hint
+ * for the next read.
  */
 export async function readRecentRows(
   request: <T>(method: string, params: Record<string, unknown>) => Promise<T>,
@@ -181,8 +200,10 @@ export async function readRecentRows(
     expect?: number;
     /** The ANSI read's result when the caller already made it. */
     ansi?: unknown;
+    /** What an earlier read of this transcript found; see `TranscriptHint`. */
+    hint?: TranscriptHint;
   },
-): Promise<{ rows: Line[]; textRows: number } | null> {
+): Promise<{ rows: Line[]; textRows: number; hint?: TranscriptHint } | null> {
   const params = { pane_id: read.paneId, source: "recent" };
   const value =
     "ansi" in read
@@ -206,7 +227,7 @@ export async function readRecentRows(
    */
   const textRead = async (
     lines: number,
-  ): Promise<{ rows: Line[]; truncated: boolean } | "none" | "alone" | null> => {
+  ): Promise<{ rows: Line[]; truncated: boolean; read: number } | "none" | "alone" | null> => {
     let textValue: unknown;
     try {
       textValue = await request("pane.read", { ...params, lines, format: "text" });
@@ -219,6 +240,7 @@ export async function readRecentRows(
     const text = plainRows(textValue, { paneId: read.paneId, rows: lines, cols: read.cols });
     // Not a plain text read of this range: nothing to add, and nothing wrong with the ANSI rows.
     if (!text) return "alone";
+    const count = text.rows.length;
     // Ghostty leaves trailing blank rows off; a text read may keep the screen's blank tail. Blank
     // rows are alike, so dropping the extra ones (no more than the screen could have trimmed)
     // cannot shift a row with content.
@@ -228,32 +250,62 @@ export async function readRecentRows(
     if (text.rows.length <= ansi.length) return "none";
     const older = text.rows.length - ansi.length;
     if (ansi.some((row, i) => plainText(row) !== plainText(text.rows[older + i]!))) return null;
-    return { rows: [...text.rows.slice(0, older), ...ansi], truncated: text.truncated };
+    return {
+      rows: [...text.rows.slice(0, older), ...ansi],
+      truncated: text.truncated,
+      // Rows Herdr returned: a later read of this size reaches the same top row.
+      read: count,
+    };
   };
 
-  let best = await textRead(read.lines);
-  if (best === null) return null;
-  if (best === "alone") return alone;
-  if (best === "none") {
-    // Herdr fell back to the screen; find the largest read it still answers in full.
-    let works = ansi.length;
-    let fails = read.lines;
-    for (let retry = 0; retry < TEXT_READ_RETRIES && fails - works > 1; retry++) {
-      const lines = Math.floor((works + fails) / 2);
-      const got = await textRead(lines);
-      if (got === null) return null;
-      if (got === "alone") return alone;
-      if (got === "none") fails = lines;
-      else {
-        best = got;
-        // Herdr returned everything it has; no larger read can add a row.
-        if (!got.truncated) break;
-        works = lines;
-      }
+  type Found = Exclude<Awaited<ReturnType<typeof textRead>>, "none" | "alone" | null>;
+  const head = (rows: readonly Line[]) => rows.slice(0, HEAD_ROWS).map(plainText).join("\n");
+  const done = (found: Found) => ({
+    rows: found.rows,
+    textRows: found.rows.length - ansi.length,
+    hint: { lines: found.read, head: head(found.rows) },
+  });
+  let best: Found | null = null;
+  let works = ansi.length;
+  let fails = read.lines + 1;
+  let reads = 0;
+  // A remembered size: one read when the transcript is unchanged.
+  const hint = read.hint;
+  if (hint && hint.lines > ansi.length && hint.lines < read.lines) {
+    const got = await textRead(hint.lines);
+    reads++;
+    if (got === null) return null;
+    if (got === "alone") return alone;
+    if (got === "none") fails = hint.lines;
+    else {
+      if (!got.truncated || head(got.rows) === hint.head) return done(got);
+      best = got;
+      works = hint.lines;
     }
-    if (best === "none") return alone;
   }
-  return { rows: best.rows, textRows: best.rows.length - ansi.length };
+  // Grow by doubling steps above a known working size, then halve the gap to the first failure.
+  let step = GROWTH_STEP;
+  while (fails - works > 1 && reads < 1 + TEXT_READ_RETRIES) {
+    const lines =
+      fails > read.lines
+        ? best
+          ? Math.min(read.lines, works + step)
+          : read.lines
+        : Math.floor((works + fails) / 2);
+    if (fails > read.lines && best) step *= 2;
+    const got = await textRead(lines);
+    reads++;
+    if (got === null) return null;
+    if (got === "alone") return alone;
+    if (got === "none") fails = lines;
+    else {
+      best = got;
+      // Herdr returned everything it has; no larger read can add a row.
+      if (!got.truncated || lines >= read.lines) break;
+      works = lines;
+    }
+  }
+  return best ? done(best) : alone;
 }
 
 function trailingBlank(rows: readonly Line[]): number {

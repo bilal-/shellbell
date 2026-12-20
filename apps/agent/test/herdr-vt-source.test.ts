@@ -1,7 +1,7 @@
 import xterm from "@xterm/headless";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HerdrError } from "../src/backends/herdr/client.js";
-import { TEXT_READ_RETRIES } from "../src/backends/herdr/history.js";
+import { TEXT_READ_RETRIES, type TranscriptHint } from "../src/backends/herdr/history.js";
 import { HerdrVtSource } from "../src/backends/herdr/vt-source.js";
 import type { AgentState, VtSeed, VtSourceEnd } from "../src/backends/types.js";
 import { createLogger } from "../src/log.js";
@@ -107,8 +107,9 @@ class FakePane {
     } as T;
   }
 
-  source() {
+  source(transcripts?: Map<string, TranscriptHint>) {
     return new HerdrVtSource({
+      ...(transcripts ? { transcripts } : {}),
       request: (method, params) => this.request(method, params),
       pane: () =>
         this.gone
@@ -468,6 +469,41 @@ describe("HerdrVtSource", () => {
     expect(missed).toBeLessThan(4);
     expect(lines).toEqual([...pane.transcript.slice(missed), "T1 done", ">"]);
     expect(pane.textLines[0]).toBe(1000);
+    expect(pane.textLines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
+  });
+
+  it("reads a remembered idle transcript once on the next open", async () => {
+    const pane = new FakePane(20, 48);
+    pane.agent = true;
+    pane.agentStatus = "done";
+    pane.ansiRecentScreenOnly = true;
+    pane.textRecentScreenOnlyPastEnd = true;
+    pane.transcript = Array.from({ length: 310 }, (_, i) => `T1-LINE ${i + 1}`);
+    pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+    const transcripts = new Map<string, TranscriptHint>();
+    source = pane.source(transcripts);
+    const first = new Phone(source);
+    await source.start(2000);
+    const seeded = await first.lines();
+    expect(pane.textLines.length).toBeGreaterThan(2);
+    source.close();
+    // A second open of the same idle pane: one text read at the remembered size.
+    pane.textLines = [];
+    source = pane.source(transcripts);
+    const second = new Phone(source);
+    await source.start(2000);
+    expect(await second.lines()).toEqual(seeded);
+    expect(pane.textLines).toEqual([transcripts.get("t1")!.lines]);
+    // A new turn adds rows: the search grows from the remembered size and finds every row.
+    source.close();
+    pane.transcript.push(...Array.from({ length: 100 }, (_, i) => `turn 2 ${i + 1}`));
+    pane.textLines = [];
+    source = pane.source(transcripts);
+    const third = new Phone(source);
+    await source.start(2000);
+    const lines = await third.lines();
+    expect(lines.slice(-102)).toEqual([...pane.transcript.slice(-100), "T1 done", ">"]);
+    expect(lines.length).toBeGreaterThanOrEqual(seeded.length + 100);
     expect(pane.textLines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
   });
 

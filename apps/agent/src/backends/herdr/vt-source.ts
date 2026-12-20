@@ -16,6 +16,7 @@ import {
   type HerdrHistoryFacts,
   parseHistoryFacts,
   readRecentRows,
+  type TranscriptHint,
 } from "./history.js";
 import type { PaneReadResult } from "./types.js";
 import { HerdrVtHistory, type HerdrVtHistoryFacts, nativeHistorySource } from "./vt-history.js";
@@ -41,7 +42,15 @@ export interface HerdrVtSourceOptions {
   pane: () => HerdrVtPane | undefined;
   log: Logger;
   pollMs?: number;
+  /**
+   * Remembered transcript sizes by terminal id, shared by every stream of one backend so a
+   * second open of an idle agent's pane reads its transcript once instead of searching.
+   */
+  transcripts?: Map<string, TranscriptHint>;
 }
+
+/** Terminals whose transcript size a backend remembers. */
+const REMEMBERED_TRANSCRIPTS = 64;
 
 interface Frame {
   facts: HerdrVtHistoryFacts;
@@ -311,14 +320,29 @@ export class HerdrVtSource
         viewportRows: before.viewportRows,
         lines,
         anchorRows: visible.length,
+        hint: this.opts.transcripts?.get(pane.terminalId),
       });
       if (!recent || !sameRows(recent.rows.slice(-visible.length), visible)) throw new Unsettled();
+      if (recent.hint && recent.textRows > 0) this.remember(pane.terminalId, recent.hint);
+      // A remembered size that brought nothing would cost every later open a wasted read.
+      else this.opts.transcripts?.delete(pane.terminalId);
       rows = recent.rows.slice(0, -visible.length);
     }
     const after = await this.facts(pane);
     if (!sameFacts(before, after)) throw new Unsettled();
     this.history.observe(pane, after);
     return { facts: after, visible, above: rows };
+  }
+
+  private remember(terminalId: string, hint: TranscriptHint): void {
+    const transcripts = this.opts.transcripts;
+    if (!transcripts) return;
+    transcripts.delete(terminalId);
+    transcripts.set(terminalId, hint);
+    for (const key of transcripts.keys()) {
+      if (transcripts.size <= REMEMBERED_TRANSCRIPTS) break;
+      transcripts.delete(key);
+    }
   }
 
   private async seed(): Promise<void> {
