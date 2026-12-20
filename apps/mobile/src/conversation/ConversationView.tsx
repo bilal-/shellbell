@@ -115,7 +115,12 @@ export const ConversationView = memo(function ConversationView({
     if (jumping.current) clearTimeout(jumping.current);
     jumping.current = null;
   };
-  useEffect(() => endJump, []);
+  useEffect(
+    () => () => {
+      if (jumping.current) clearTimeout(jumping.current);
+    },
+    [],
+  );
   // Sizes for deciding whether the oldest row is near the screen, including before any scroll.
   const size = useRef({ offset: 0, content: 0, layout: 0 });
   const measure = (next: Partial<typeof size.current>) => {
