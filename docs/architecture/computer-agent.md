@@ -268,6 +268,19 @@ conversation; the native owner bounds readers only. Otherwise the ack says
 later input still runs. A changed proof also ends the generation, so the status gets a new
 `id`. Input without `expect` is unchanged.
 
+An answer to the agent's dialog from Chat (`input.answer`) says what the owner
+chose, not keys: a choice, Esc, words for a "Type something" choice, a No with
+words where the dialog offers "tab to amend", or the boxes ticked on a
+multi-select. Inside the input queue the computer reads the screen fresh and
+types only if `promptDialog` shows the same whole dialog the phone answered, and
+the answer fits it (`answerFits` in `packages/protocol/src/prompt-answer.ts`).
+`typeAnswer` then works out the keys from that dialog: a digit or Esc is one key;
+anything longer moves the highlight one row at a time, reads the screen after
+every key, pastes words as one bracketed paste, and types Enter only as the last
+key after a final check, so a multi-select moves on only when the owner pressed
+its Next or Submit. Each key rechecks the session, backend and chat. A stop
+before any key says `prompt-changed`; after one, `delivery-unknown`.
+
 The separate transcript locator accepts exact UUIDs or explicit paths only in
 the supported Claude `projects/<project>/<id>.jsonl` and Codex dated rollout
 layouts (including legacy root-level rollouts). It does not read file contents.
