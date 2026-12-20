@@ -1326,8 +1326,16 @@ describe("running and background steps", () => {
     const strip = () => root.container.queryAll((n) => n.props.testID === "background-work");
     const flat = (n: { children: unknown[] }): string =>
       n.children.map((c) => (typeof c === "string" ? c : flat(c as never))).join("");
+    // Each item's parts: its marker, its title, its time, and what it does now under them.
     const lines = () =>
-      root.container.queryAll((n) => n.props.testID === "running-item").map((n) => flat(n));
+      root.container
+        .queryAll((n) => n.props.testID === "running-item")
+        .map((n) =>
+          n
+            .queryAll((t) => t.type === "Text")
+            .map((t) => flat(t))
+            .join(" | "),
+        );
     const toggle = () =>
       root.container.queryAll((n) => n.props.testID === "background-work-toggle")[0];
     // One running item shows as its own line.
@@ -1336,7 +1344,7 @@ describe("running and background steps", () => {
         createElement(ConversationView, { snapshot: snapshot({ entries }), onLoadOlder: vi.fn() }),
       ),
     );
-    expect(lines()).toEqual(["◌ Subagent · researcher — Audit #1 · 6m 14s"]);
+    expect(lines()).toEqual(["◌ | Subagent · researcher — Audit #1 | 6m 14s"]);
     expect(toggle()).toBeUndefined();
     await act(async () =>
       root.render(
@@ -1351,7 +1359,7 @@ describe("running and background steps", () => {
     expect(flat(strip()[0]!)).toBe("◌ 3 running\u00a0[+]");
     expect(toggle()!.props.accessibilityLabel).toBe("3 running in the background");
     await act(async () => toggle()!.props.onPress());
-    expect(lines()).toEqual(["◌ Subagent · researcher — Audit #1 · 6m 14s"]);
+    expect(lines()).toEqual(["◌ | Subagent · researcher — Audit #1 | 6m 14s"]);
     expect(flat(strip()[0]!)).toContain("2 more running in the background");
     // A finished command never stays in the strip.
     await act(async () =>
@@ -1407,8 +1415,16 @@ describe("running and background steps", () => {
       );
     const flat = (n: { children: unknown[] }): string =>
       n.children.map((c) => (typeof c === "string" ? c : flat(c as never))).join("");
+    // Each item's parts: its marker, its title, its time, and what it does now under them.
     const lines = () =>
-      root.container.queryAll((n) => n.props.testID === "running-item").map((n) => flat(n));
+      root.container
+        .queryAll((n) => n.props.testID === "running-item")
+        .map((n) =>
+          n
+            .queryAll((t) => t.type === "Text")
+            .map((t) => flat(t))
+            .join(" | "),
+        );
     const toggle = () =>
       root.container.queryAll((n) => n.props.testID === "background-work-toggle")[0];
     await render(screen);
@@ -1417,14 +1433,211 @@ describe("running and background steps", () => {
     await act(async () => toggle()!.props.onPress());
     expect(lines()).toEqual([
       // The recorded call keeps its own title and start, with the tray's activity.
-      "◌ Subagent · Data Integrity Red Teamer (data-integrity-red-teamer) — Audit #160… · Running command · 1m 30s",
-      "◌ Subagent · surveillance-funding-investigator — Draft SURV-09 · Reading files",
-      "◌ Schedule · cron (every 20 minutes)",
-      "◌ Schedule · cron (hourly)",
+      "◌ | Subagent · Data Integrity Red Teamer (data-integrity-red-teamer) — Audit #160… | 1m 30s | Running command",
+      "◌ | Subagent · surveillance-funding-investigator — Draft SURV-09 | Reading files",
+      "◌ | Schedule · cron (every 20 minutes)",
+      "◌ | Schedule · cron (hourly)",
     ]);
     // A schedule cancelled leaves the tray, and the strip with it.
     await render(screen.filter((line) => !line.includes("hourly")));
     expect(lines()).toHaveLength(3);
+    await act(async () => root.unmount());
+  });
+
+  it("shows a subagent's activity inline and in the strip, and both leave together", async () => {
+    const { readRunningTray } = await import("../src/conversation/agentStatus");
+    const root = createRoot();
+    const at = Date.now() - 95_000;
+    const started = [
+      {
+        id: id(1),
+        kind: "tool-call" as const,
+        text: "Subagent · Civic Researcher (civic-researcher) — Data audit",
+        at,
+      },
+      {
+        id: id(2),
+        kind: "tool-result" as const,
+        text: "Running in the background",
+        job: "child-1",
+        jobState: "started" as const,
+      },
+    ];
+    const ended = [
+      ...started,
+      {
+        id: id(3),
+        kind: "status" as const,
+        text: "Civic Researcher replied",
+        job: "child-1",
+        jobState: "finished" as const,
+      },
+    ];
+    // The tray cuts the title open inside its own brackets; the activity still reads.
+    const tray = readRunningTray("agy", [
+      "● Agent(civic-researcher: Civic Researcher (Dat...) · Gemini Neon  Initial numerical checks · 1m35s",
+    ]);
+    const render = (entries: typeof ended | typeof started) =>
+      act(async () =>
+        root.render(
+          createElement(ConversationView, {
+            snapshot: snapshot({ entries }),
+            onLoadOlder: vi.fn(),
+            agent: "agy",
+            working: true,
+            screenRunning: tray,
+          }),
+        ),
+      );
+    const texts = () =>
+      root.container
+        .queryAll((n) => n.type === "Text")
+        .map((n) => n.children.filter((c) => typeof c === "string").join(""));
+    const strip = () => root.container.queryAll((n) => n.props.testID === "running-item");
+    await render(started);
+    expect(texts()).toContain("Running in the background · Initial numerical checks · 1m 35s");
+    expect(strip()).toHaveLength(1);
+    expect(
+      root.container.queryAll((n) => n.props.testID === "running-activity")[0]!.children,
+    ).toEqual(["Initial numerical checks"]);
+    // Ended in Chat's rows while the tray still lists it: gone from both at once.
+    await render(ended);
+    expect(texts()).toContain("Finished in the background");
+    expect(texts().join("\n")).not.toContain("Initial numerical checks");
+    expect(strip()).toHaveLength(0);
+    await act(async () => root.unmount());
+  });
+
+  it("caps the open strip and keeps the jump button above it", async () => {
+    const root = createRoot();
+    const entries = [1, 2, 3, 4, 5, 6].flatMap((n) => [
+      { id: id(n * 2), kind: "tool-call" as const, text: `Bash · sleep ${n}`, at: Date.now() },
+      {
+        id: id(n * 2 + 1),
+        kind: "tool-result" as const,
+        text: "Running in the background",
+        job: `job${n}AAAAAAAA`,
+        jobState: "started" as const,
+      },
+    ]);
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, { snapshot: snapshot({ entries }), onLoadOlder: vi.fn() }),
+      ),
+    );
+    const find = (testID: string) => root.container.queryAll((n) => n.props.testID === testID)[0];
+    await act(async () => find("background-work-toggle")!.props.onPress());
+    // Its place takes at most two fifths of the chat; the list inside scrolls.
+    expect(find("running-now-slot")!.props.style).toMatchObject({ maxHeight: "40%" });
+    expect(find("background-work-list")!.type).toBe("ScrollView");
+    expect(find("background-work-list")!.props.style).toMatchObject({ flexShrink: 1 });
+    await act(async () =>
+      find("running-now-slot")!.props.onLayout({ nativeEvent: { layout: { height: 180 } } }),
+    );
+    const list = root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    await act(async () =>
+      list.props.onScroll({
+        nativeEvent: {
+          contentOffset: { y: 900 },
+          contentSize: { height: 5000 },
+          layoutMeasurement: { height: 800 },
+        },
+      }),
+    );
+    expect(find("latest-pill")!.props.style).toMatchObject({ bottom: 192 });
+    // Closed, the strip is one line and the button follows it down.
+    await act(async () => find("background-work-toggle")!.props.onPress());
+    await act(async () =>
+      find("running-now-slot")!.props.onLayout({ nativeEvent: { layout: { height: 28 } } }),
+    );
+    expect(find("latest-pill")!.props.style).toMatchObject({ bottom: 40 });
+    await act(async () => root.unmount());
+  });
+
+  it("shows agy's summarized thinking as its own row between calls", async () => {
+    const root = createRoot();
+    const entries = [
+      { id: id(1), kind: "tool-call" as const, text: "Run command · ls" },
+      { id: id(2), kind: "tool-result" as const, text: "Tool result" },
+      {
+        id: id(3),
+        kind: "group" as const,
+        text: "Thinking · 7.1s · Weighing the parser",
+        detail: "Weighing the parser change.",
+        collapsed: true,
+      },
+      { id: id(4), kind: "tool-call" as const, text: "Run command · npm test" },
+      { id: id(5), kind: "tool-result" as const, text: "Tool result" },
+    ];
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries }),
+          onLoadOlder: vi.fn(),
+          agent: "agy",
+          idle: true,
+        }),
+      ),
+    );
+    // Three single steps, none folded into a card's count.
+    expect(root.container.queryAll((n) => n.props.testID === "work-step")).toHaveLength(3);
+    expect(root.container.queryAll((n) => n.props.testID === "work-card")).toHaveLength(0);
+    const labels = root.container
+      .queryAll((n) => typeof n.props.accessibilityLabel === "string")
+      .map((n) => n.props.accessibilityLabel as string);
+    expect(labels).toContain("Thinking · 7.1s · Weighing the parser");
+    await act(async () => root.unmount());
+  });
+});
+
+describe("phone and tablet widths", () => {
+  const id = (n: number) => String(n).padStart(22, "0");
+  /** Every fixed width in a rendered tree: none may be a phone's, so a tablet's room is used. */
+  const fixedWidths = (root: ReturnType<typeof createRoot>) =>
+    root.container
+      .queryAll((n) => !!n.props.style)
+      .flatMap((n) => {
+        const style = [n.props.style].flat(Infinity).filter(Boolean) as Record<string, unknown>[];
+        return style.flatMap((part) =>
+          ["width", "minWidth"].map((key) => part[key]).filter((v) => typeof v === "number"),
+        );
+      }) as number[];
+
+  it("centres rows and the strip in one capped column, with no fixed phone widths", async () => {
+    const { tokens } = await import("../src/theme/tokens");
+    const root = createRoot();
+    const entries = [
+      { id: id(1), kind: "user" as const, text: "Check it" },
+      { id: id(2), kind: "assistant" as const, text: "A long reply. ".repeat(80) },
+      { id: id(3), kind: "tool-call" as const, text: "Bash · sleep 9", at: Date.now() },
+      {
+        id: id(4),
+        kind: "tool-result" as const,
+        text: "Running in the background",
+        job: "jobAAAAAAAAAA",
+        jobState: "started" as const,
+      },
+    ];
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, { snapshot: snapshot({ entries }), onLoadOlder: vi.fn() }),
+      ),
+    );
+    const column = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" };
+    const rises = root.container.queryAll((n) => n.type === "RiseIn");
+    expect(rises.length).toBe(3);
+    for (const rise of rises) {
+      const cell = rise.children[0];
+      expect(typeof cell === "string" ? null : cell?.props.style).toMatchObject(column);
+    }
+    expect(
+      root.container.queryAll((n) => n.props.testID === "running-now-slot")[0]!.props.style,
+    ).toMatchObject(column);
+    // A phone of 360 and a tablet of 1200 both fit: nothing is fixed wider than a marker.
+    expect(Math.max(0, ...fixedWidths(root))).toBeLessThanOrEqual(64);
+    // The column is narrower than a tablet and wider than a phone, so phones are unchanged.
+    expect(tokens.readingWidth).toBeGreaterThan(600);
+    expect(tokens.readingWidth).toBeLessThan(1024);
     await act(async () => root.unmount());
   });
 });

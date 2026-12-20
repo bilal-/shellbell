@@ -16,6 +16,7 @@ import {
   LiveTailContext,
   OpenQuestionContext,
   Row,
+  RunningActivityContext,
   RunningNow,
   ScreenReaderContext,
   TurnContext,
@@ -24,6 +25,7 @@ import {
 import {
   type ConversationRow,
   conversationRows,
+  endedWork,
   openQuestion,
   runningJobs,
   runningNow,
@@ -39,6 +41,8 @@ const LOAD_AHEAD_SCREENS = 2;
 const AWAY_PX = 160;
 /** The longest a jump to the latest row can take before scroll events count again. */
 const JUMP_MS = 1500;
+/** Each row, the strip and the list's ends share one column, centred and capped on a tablet. */
+const COLUMN = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" } as const;
 
 /** How to let the computer tell which Codex session a terminal shows. */
 export const CODEX_INTEGRATION_HINT =
@@ -160,9 +164,26 @@ export const ConversationView = memo(function ConversationView({
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;
   const running = useMemo(
-    () => runningNow(runningWork(rows).reverse(), screenRunning),
+    () => runningNow(runningWork(rows).reverse(), screenRunning, endedWork(rows)),
     [rows, screenRunning],
   );
+  // What each step still running in the background does now, for its inline line.
+  // Keyed by its text: the tray's timers change every second, and rows re-render only when an
+  // activity itself does.
+  const activityKey = running
+    .flatMap((item) => (item.activity ? [`${item.key}\u0000${item.activity}`] : []))
+    .join("\n");
+  const activities = useMemo(
+    () =>
+      new Map(
+        activityKey
+          ? activityKey.split("\n").map((pair) => pair.split("\u0000", 2) as [string, string])
+          : [],
+      ),
+    [activityKey],
+  );
+  // The strip's height, so the button to the latest rows sits above it rather than on it.
+  const [stripHeight, setStripHeight] = useState(0);
   const recorded = useMemo(() => runningJobs(snapshot.entries), [snapshot.entries]);
   // The agent's own count, when its screen shows one, covers work its records don't name.
   const extra = Math.max(0, (screenBackground ?? 0) - Math.max(recorded, running.length));
@@ -235,130 +256,141 @@ export const ConversationView = memo(function ConversationView({
               <ConversationTypeContext.Provider value={type}>
                 <AgentStyleContext.Provider value={agentStyle(agent)}>
                   <ScreenReaderContext.Provider value={screenReader}>
-                    <View
-                      testID="conversation-view"
-                      style={{ flex: 1, backgroundColor: tokens.bg }}
-                    >
-                      {snapshot.notice === "skipped" ? (
-                        <Text accessibilityLiveRegion="polite" style={{ ...chrome, padding: 12 }}>
-                          Some messages were skipped while catching up. Showing recent ones.
-                        </Text>
-                      ) : null}
-                      {snapshot.caughtUp === false ? (
-                        <Text
-                          accessibilityLiveRegion="polite"
-                          style={{ ...chrome, paddingHorizontal: 12, paddingVertical: 4 }}
-                        >
-                          Catching up…
-                        </Text>
-                      ) : null}
-                      <FlatList
-                        ref={list}
-                        data={rows}
-                        inverted
-                        keyExtractor={(row) => row.key}
-                        renderItem={({ item }) => {
-                          const arrived = track.at.get(item.key);
-                          return (
-                            <RiseIn
-                              rise={arrived !== undefined && Date.now() - arrived < ARRIVAL_MS}
-                            >
-                              <Row row={item} live={item.key === liveKey} />
-                            </RiseIn>
-                          );
-                        }}
-                        maintainVisibleContentPosition={{
-                          minIndexForVisible: 0,
-                          autoscrollToTopThreshold: 80,
-                        }}
-                        keyboardShouldPersistTaps="handled"
-                        onEndReachedThreshold={LOAD_AHEAD_SCREENS}
-                        onEndReached={() => {
-                          if (canLoad) onLoadOlder();
-                        }}
-                        onScroll={(event) => {
-                          const { contentOffset, contentSize, layoutMeasurement } =
-                            event.nativeEvent;
-                          settle(contentOffset.y);
-                          measure({
-                            offset: contentOffset.y,
-                            content: contentSize.height,
-                            layout: layoutMeasurement.height,
-                          });
-                        }}
-                        // The owner taking over the scroll ends a jump; where they stop decides.
-                        onScrollBeginDrag={endJump}
-                        onScrollEndDrag={(event) => settle(event.nativeEvent.contentOffset.y)}
-                        onMomentumScrollEnd={(event) => settle(event.nativeEvent.contentOffset.y)}
-                        onContentSizeChange={(_width, height) => {
-                          measure({ content: height });
-                          // Rows that arrive while the owner reads the newest ones are already seen.
-                          if (size.current.offset <= AWAY_PX) settle(size.current.offset);
-                        }}
-                        onLayout={(event) => measure({ layout: event.nativeEvent.layout.height })}
-                        scrollEventThrottle={100}
-                        ListEmptyComponent={
-                          <Text style={{ ...chrome, padding: 16 }}>
-                            {snapshot.state === "checking"
-                              ? "Opening the chat…"
-                              : "Waiting for messages…"}
+                    <RunningActivityContext.Provider value={activities}>
+                      <View
+                        testID="conversation-view"
+                        style={{ flex: 1, backgroundColor: tokens.bg }}
+                      >
+                        {snapshot.notice === "skipped" ? (
+                          <Text accessibilityLiveRegion="polite" style={{ ...chrome, padding: 12 }}>
+                            Some messages were skipped while catching up. Showing recent ones.
                           </Text>
-                        }
-                        ListFooterComponent={
-                          snapshot.entries.length > 0 ? (
-                            <View style={{ padding: 16, alignItems: "center" }}>
-                              <Text style={{ ...chrome, textAlign: "center" }}>{olderText}</Text>
-                              {snapshot.canRequestOlder ? (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  accessibilityLabel="Load earlier messages"
-                                  onPress={onLoadOlder}
-                                  style={{ minHeight: 44, justifyContent: "center" }}
-                                >
-                                  <Text style={{ ...chrome, color: tokens.text }}>
-                                    [load earlier messages]
-                                  </Text>
-                                </Pressable>
-                              ) : null}
-                            </View>
-                          ) : null
-                        }
-                      />
-                      <RunningNow work={running} extra={extra} />
-                      {away ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={
-                            track.unseen > 0
-                              ? `${track.unseen} new ${track.unseen === 1 ? "message" : "messages"}, go to latest`
-                              : "Go to latest message"
-                          }
-                          onPress={jumpToLatest}
-                          testID="latest-pill"
-                          // At the right edge, clear of the reading column's middle, and solid with
-                          // a border and shadow so it reads as a button above the rows, not part of them.
-                          style={{
-                            position: "absolute",
-                            bottom: 12,
-                            right: 12,
-                            backgroundColor: tokens.surface2,
-                            borderWidth: 1,
-                            borderColor: tokens.textFaint,
-                            borderRadius: 22,
-                            minWidth: 44,
-                            minHeight: 44,
-                            paddingHorizontal: track.unseen > 0 ? 14 : 0,
-                            alignItems: "center",
-                            justifyContent: "center",
-                            boxShadow: "0 2px 10px rgba(0, 0, 0, 0.9)",
+                        ) : null}
+                        {snapshot.caughtUp === false ? (
+                          <Text
+                            accessibilityLiveRegion="polite"
+                            style={{ ...chrome, paddingHorizontal: 12, paddingVertical: 4 }}
+                          >
+                            Catching up…
+                          </Text>
+                        ) : null}
+                        <FlatList
+                          ref={list}
+                          data={rows}
+                          inverted
+                          keyExtractor={(row) => row.key}
+                          renderItem={({ item }) => {
+                            const arrived = track.at.get(item.key);
+                            return (
+                              <RiseIn
+                                rise={arrived !== undefined && Date.now() - arrived < ARRIVAL_MS}
+                              >
+                                <View style={COLUMN}>
+                                  <Row row={item} live={item.key === liveKey} />
+                                </View>
+                              </RiseIn>
+                            );
                           }}
+                          maintainVisibleContentPosition={{
+                            minIndexForVisible: 0,
+                            autoscrollToTopThreshold: 80,
+                          }}
+                          keyboardShouldPersistTaps="handled"
+                          onEndReachedThreshold={LOAD_AHEAD_SCREENS}
+                          onEndReached={() => {
+                            if (canLoad) onLoadOlder();
+                          }}
+                          onScroll={(event) => {
+                            const { contentOffset, contentSize, layoutMeasurement } =
+                              event.nativeEvent;
+                            settle(contentOffset.y);
+                            measure({
+                              offset: contentOffset.y,
+                              content: contentSize.height,
+                              layout: layoutMeasurement.height,
+                            });
+                          }}
+                          // The owner taking over the scroll ends a jump; where they stop decides.
+                          onScrollBeginDrag={endJump}
+                          onScrollEndDrag={(event) => settle(event.nativeEvent.contentOffset.y)}
+                          onMomentumScrollEnd={(event) => settle(event.nativeEvent.contentOffset.y)}
+                          onContentSizeChange={(_width, height) => {
+                            measure({ content: height });
+                            // Rows that arrive while the owner reads the newest ones are already seen.
+                            if (size.current.offset <= AWAY_PX) settle(size.current.offset);
+                          }}
+                          onLayout={(event) => measure({ layout: event.nativeEvent.layout.height })}
+                          scrollEventThrottle={100}
+                          ListEmptyComponent={
+                            <Text style={{ ...chrome, padding: 16 }}>
+                              {snapshot.state === "checking"
+                                ? "Opening the chat…"
+                                : "Waiting for messages…"}
+                            </Text>
+                          }
+                          ListFooterComponent={
+                            snapshot.entries.length > 0 ? (
+                              <View style={{ ...COLUMN, padding: 16, alignItems: "center" }}>
+                                <Text style={{ ...chrome, textAlign: "center" }}>{olderText}</Text>
+                                {snapshot.canRequestOlder ? (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Load earlier messages"
+                                    onPress={onLoadOlder}
+                                    style={{ minHeight: 44, justifyContent: "center" }}
+                                  >
+                                    <Text style={{ ...chrome, color: tokens.text }}>
+                                      [load earlier messages]
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                            ) : null
+                          }
+                        />
+                        {/* At most two fifths of the chat's height: a long list scrolls inside. */}
+                        <View
+                          testID="running-now-slot"
+                          style={{ ...COLUMN, maxHeight: "40%" }}
+                          onLayout={(event) => setStripHeight(event.nativeEvent.layout.height)}
                         >
-                          <Text style={{ ...chrome, color: tokens.text, fontWeight: "600" }}>
-                            {track.unseen > 0 ? `↓ ${track.unseen} new` : "↓"}
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
+                          <RunningNow work={running} extra={extra} />
+                        </View>
+                        {away ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={
+                              track.unseen > 0
+                                ? `${track.unseen} new ${track.unseen === 1 ? "message" : "messages"}, go to latest`
+                                : "Go to latest message"
+                            }
+                            onPress={jumpToLatest}
+                            testID="latest-pill"
+                            // At the right edge, clear of the reading column's middle, and solid with
+                            // a border and shadow so it reads as a button above the rows, not part of them.
+                            style={{
+                              position: "absolute",
+                              bottom: stripHeight + 12,
+                              right: 12,
+                              backgroundColor: tokens.surface2,
+                              borderWidth: 1,
+                              borderColor: tokens.textFaint,
+                              borderRadius: 22,
+                              minWidth: 44,
+                              minHeight: 44,
+                              paddingHorizontal: track.unseen > 0 ? 14 : 0,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              boxShadow: "0 2px 10px rgba(0, 0, 0, 0.9)",
+                            }}
+                          >
+                            <Text style={{ ...chrome, color: tokens.text, fontWeight: "600" }}>
+                              {track.unseen > 0 ? `↓ ${track.unseen} new` : "↓"}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </RunningActivityContext.Provider>
                   </ScreenReaderContext.Provider>
                 </AgentStyleContext.Provider>
               </ConversationTypeContext.Provider>
