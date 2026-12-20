@@ -200,11 +200,14 @@ describe("Herdr conversation identity lifetime", () => {
     expect((await proof())?.value).toBe(interactive);
     held = [];
     expect((await proof())?.value).toBe(interactive);
-    // Another process that holds none, such as an older Antigravity: Herdr's report stands.
+    // Another process that holds none, such as an older Antigravity: Herdr's report stands once
+    // no parent has claimed it for a while, as a subagent's parent would.
     server.reply("pane.process_info", () => ({
       type: "pane_process_info",
       process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid: 4200, name: "agy" }] },
     }));
+    expect((await proof())?.value).toBe(interactive);
+    Reflect.get(backend, "opts").antigravityUnlinkedMs = 0;
     expect((await proof())?.value).toBe(background);
   });
 
@@ -361,9 +364,109 @@ describe("Herdr conversation identity lifetime", () => {
       // A top-level conversation is its own.
       pane.agent_session = reports(main);
       expect((await proof())?.value).toBe(main);
-      // One no conversation created stands as Herdr names it.
+      // One no conversation created is a new top-level one, once no parent has claimed it for a
+      // while: a parent may record its subagent's id only just after the subagent starts.
+      Reflect.get(backend, "opts").antigravityUnlinkedMs = 150;
       pane.agent_session = reports(children[0]!);
+      expect((await proof())?.value).toBe(main);
+      await new Promise((resolve) => setTimeout(resolve, 200));
       expect((await proof())?.value).toBe(children[0]);
+    });
+
+    function conversations() {
+      const dir = join(server.dir, "agy", "conversations");
+      mkdirSync(dir, { recursive: true });
+      const invoke = (child: string) =>
+        protobuf([
+          [5, [[4, [[2, "invoke_subagent"]]]]],
+          [140, [[2, [[6, [[2, [[2, [[1, child]]]]]]]]]]],
+        ]);
+      return (id: string, ...kids: string[]) => {
+        const db = new DatabaseSync(join(dir, `${id}.db`));
+        db.exec(
+          "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)",
+        );
+        db.exec("DELETE FROM steps");
+        for (const [index, kid] of kids.entries())
+          db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)").run(index + 1, 132, 3, invoke(kid));
+        db.close();
+      };
+    }
+
+    it("keeps the bound conversation while a reported subagent's parent hasn't recorded it yet", async () => {
+      agyPane(4200);
+      held = [];
+      const write = conversations();
+      write(main);
+      pane.agent_session = reports(main);
+      const first = await proof();
+      expect(first?.value).toBe(main);
+      const before = changes();
+      // Herdr hears the subagent's hook before its parent commits the step that names it.
+      pane.agent_session = reports(children[0]!);
+      pane.revision++;
+      server.pushEvent("pane_updated", { pane: structuredClone(pane) });
+      expect((await proof())?.value).toBe(main);
+      // The parent commits a moment later: found at once, not after a cached "no parent".
+      write(main, children[0]!);
+      expect((await proof())?.value).toBe(main);
+      await waitFor(() => !Reflect.get(backend, "antigravityReproving").size);
+      expect(changes()).toBe(before);
+      expect((await proof())?.owner).toBe(first?.owner);
+    });
+
+    it("never adopts an intermediate subagent when the parent chain is deeper than it follows", async () => {
+      agyPane(4200);
+      held = [];
+      const write = conversations();
+      const chain = Array.from(
+        { length: 6 },
+        (_, index) => `0f000000-0000-4000-8000-00000000001${index}`,
+      );
+      write(main, chain[0]!);
+      for (let index = 0; index < chain.length - 1; index++)
+        write(chain[index]!, chain[index + 1]!);
+      write(chain.at(-1)!);
+      pane.agent_session = reports(main);
+      expect((await proof())?.value).toBe(main);
+      pane.agent_session = reports(chain.at(-1)!);
+      expect((await proof())?.value).toBe(main);
+      // Nothing bound yet: no ancestor four links up is taken for the top-level conversation.
+      const parents = Reflect.get(backend, "antigravityParents");
+      expect(await parents.topLevel(chain.at(-1)!)).toEqual({ kind: "unknown" });
+      expect(await parents.topLevel(chain[0]!)).toEqual({ kind: "parent", id: main });
+      expect(await parents.topLevel(main)).toEqual({ kind: "own" });
+    });
+
+    it("doesn't let a proof finished after a newer /new bring the older conversation back", async () => {
+      agyPane();
+      pane.agent_session = reports(main);
+      expect((await proof())?.value).toBe(main);
+      const presence = join(server.dir, "agy", "presence");
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let reads = 0;
+      processProof = async (file) => {
+        if (file !== "lsof") return "";
+        const now = held;
+        // The slow proof read the main conversation's lock, then waits.
+        if (++reads === 1) await gate;
+        return now.map((id) => `p4100\nn${presence}/${id}.lock\n`).join("");
+      };
+      const slow = proof();
+      await waitFor(() => reads === 1);
+      // `/new` meanwhile, proved by a newer proof.
+      const fresh = "0e000000-0000-4000-8000-000000000005";
+      held = [fresh];
+      pane.agent_session = reports(fresh);
+      expect((await proof())?.value).toBe(fresh);
+      release();
+      expect(await slow).toBeNull();
+      // Between turns the agent holds no lock: the conversation it last proved is the new one.
+      held = [];
+      expect((await proof())?.value).toBe(fresh);
     });
   });
 

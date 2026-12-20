@@ -9,8 +9,16 @@ const RECENT = 32;
 /** Subagents of subagents: how many parents up a lookup follows at most. */
 const DEPTH = 4;
 const CACHED = 512;
-/** How long "no parent" stands: a parent may record its subagent's id just after it starts. */
-const NO_PARENT_MS = 30_000;
+
+/**
+ * Where a conversation sits: `own` when no conversation records it as its subagent (it is top
+ * level, or its parent hasn't recorded it yet), `parent` for the top-level conversation it belongs
+ * to, `unknown` when its chain of parents is too deep to follow or loops.
+ */
+export type AntigravityLineage =
+  | { readonly kind: "own" }
+  | { readonly kind: "parent"; readonly id: string }
+  | { readonly kind: "unknown" };
 
 /**
  * Finds the top-level conversation an Antigravity subagent's conversation belongs to.
@@ -18,44 +26,46 @@ const NO_PARENT_MS = 30_000;
  * Antigravity's Herdr integration names whichever conversation's hook ran last, which is often a
  * subagent's. A subagent's conversation is created by an `invoke_subagent` step in its parent,
  * whose result names it, so the parent is the conversation that has such a step for it. A child's
- * parent never changes, so found parents are kept; "none" is kept only briefly.
+ * parent never changes, so found parents are kept. "None" is kept only until a searched
+ * conversation is written again: the parent may record its subagent just after it starts.
  */
 export class AntigravityParents {
   private readonly parents = new Map<string, string>();
-  private readonly orphans = new Map<string, number>();
+  /** Children no conversation recorded, with what the searched conversations looked like. */
+  private readonly orphans = new Map<string, string>();
 
-  constructor(
-    private readonly dir: string,
-    private readonly now: () => number = Date.now,
-  ) {}
+  constructor(private readonly dir: string) {}
 
   /**
-   * The top-level conversation `id` belongs to, or null when it is itself top level or none is
-   * found. `likely` are searched first, such as the conversation the pane last showed.
+   * Where `id` sits among its parents. `likely` are searched first, such as the conversation the
+   * pane last showed. A chain deeper than `DEPTH`, or one that loops, is `unknown`: an ancestor
+   * part way up may itself be a subagent.
    */
-  async topLevel(id: string, likely: readonly string[] = []): Promise<string | null> {
+  async topLevel(id: string, likely: readonly string[] = []): Promise<AntigravityLineage> {
     let current = id.toLowerCase();
-    if (!ID.test(current)) return null;
+    if (!ID.test(current)) return { kind: "own" };
     const seen = new Set([current]);
-    for (let depth = 0; depth < DEPTH; depth++) {
+    for (let depth = 0; depth <= DEPTH; depth++) {
       const parent = await this.parent(current, likely);
-      if (!parent || seen.has(parent)) break;
+      if (!parent)
+        return current === id.toLowerCase() ? { kind: "own" } : { kind: "parent", id: current };
+      if (seen.has(parent) || depth === DEPTH) return { kind: "unknown" };
       seen.add(parent);
       current = parent;
     }
-    return current === id.toLowerCase() ? null : current;
+    return { kind: "unknown" };
   }
 
   private async parent(child: string, likely: readonly string[]): Promise<string | null> {
     const known = this.parents.get(child);
     if (known) return known;
-    const orphan = this.orphans.get(child);
-    if (orphan !== undefined && this.now() - orphan < NO_PARENT_MS) return null;
     const open = await antigravityDatabase();
     if (!open) return null;
-    const candidates = [
-      ...new Set([...likely.map((value) => value.toLowerCase()), ...(await this.recent())]),
-    ].filter((candidate) => candidate !== child && ID.test(candidate));
+    const dated = await this.dated(likely);
+    const candidates = dated.filter(({ id }) => id !== child).map(({ id }) => id);
+    // Unchanged since the last search found nothing: no conversation has recorded it since.
+    const seen = JSON.stringify(dated);
+    if (this.orphans.get(child) === seen) return null;
     const needle = Buffer.from(child, "utf8");
     for (const [index, candidate] of candidates.entries()) {
       // Each search is synchronous: let the service's other work run between databases.
@@ -90,7 +100,8 @@ export class AntigravityParents {
         database?.close();
       }
     }
-    this.orphans.set(child, this.now());
+    this.orphans.delete(child);
+    this.orphans.set(child, seen);
     if (this.orphans.size > CACHED) this.orphans.delete(this.orphans.keys().next().value!);
     return null;
   }
@@ -101,8 +112,11 @@ export class AntigravityParents {
     if (this.parents.size > CACHED) this.parents.delete(this.parents.keys().next().value!);
   }
 
-  /** The most recently written conversations: a running subagent's parent is one of them. */
-  private async recent(): Promise<string[]> {
+  /**
+   * The conversations to search, `likely` first, then the most recently written: a running
+   * subagent's parent is one of them. Each with when it was last written.
+   */
+  private async dated(likely: readonly string[]): Promise<{ id: string; at: number }[]> {
     let names: string[];
     try {
       names = (await readdir(this.dir)).filter((name) => name.endsWith(".db"));
@@ -124,9 +138,11 @@ export class AntigravityParents {
         /* removed meanwhile */
       }
     }
-    return dated
+    const first = new Set(likely.map((value) => value.toLowerCase()));
+    const recent = dated
+      .filter(({ id }) => !first.has(id))
       .sort((a, b) => b.at - a.at)
-      .slice(0, RECENT)
-      .map(({ id }) => id);
+      .slice(0, RECENT);
+    return [...dated.filter(({ id }) => first.has(id)), ...recent];
   }
 }
