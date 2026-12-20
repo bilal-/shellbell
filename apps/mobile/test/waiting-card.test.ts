@@ -417,6 +417,13 @@ describe("the waiting card's height and what doesn't fit", () => {
       expect(card.byId("waiting-fade")).toBeUndefined();
       await act(async () => list().props.onScroll(at(40)));
       expect(card.byId("waiting-more")).toBeDefined();
+      // A scroll that comes to rest at the end with no scroll event there (the hint's own
+      // animated scroll on Android) still hides the hint.
+      await act(async () => list().props.onMomentumScrollEnd(at(220)));
+      expect(card.byId("waiting-more")).toBeUndefined();
+      await act(async () => list().props.onScroll(at(40)));
+      await act(async () => list().props.onScrollEndDrag(at(221)));
+      expect(card.byId("waiting-more")).toBeUndefined();
     } finally {
       await act(async () => card.root.unmount());
     }

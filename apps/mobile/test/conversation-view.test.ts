@@ -1722,3 +1722,53 @@ describe("phone and tablet widths", () => {
     await act(async () => root.unmount());
   });
 });
+
+it("names Claude and Codex in what the owner told them instead, not 'the agent'", async () => {
+  const entries = [
+    { id: "1".padStart(22, "0"), kind: "tool-call", text: "Bash · rm -rf build" },
+    {
+      id: "2".padStart(22, "0"),
+      kind: "tool-result",
+      text: "Declined",
+      declined: true,
+      detail: "rejected",
+    },
+    { id: "3".padStart(22, "0"), kind: "user", text: "Keep it", declined: true },
+  ] as MobileConversationSnapshot["entries"];
+  const caption = (root: ReturnType<typeof createRoot>) =>
+    root.container
+      .queryAll((n) => typeof n.props.accessibilityLabel === "string")
+      .map((n) => n.props.accessibilityLabel as string)
+      .find((label) => label.startsWith("You, told"));
+  for (const [agent, name] of [
+    ["claude", "Claude"],
+    ["codex", "Codex"],
+    ["agy", "Antigravity"],
+  ] as const) {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries }),
+          onLoadOlder: vi.fn(),
+          agent,
+        }),
+      ),
+    );
+    expect(caption(root)).toBe(`You, told ${name} instead: Keep it`);
+    await act(async () => root.unmount());
+  }
+  // Must not fire: an agent the phone can't name still reads "the agent".
+  const root = createRoot();
+  await act(async () =>
+    root.render(
+      createElement(ConversationView, {
+        snapshot: snapshot({ entries }),
+        onLoadOlder: vi.fn(),
+        agent: "unknown",
+      }),
+    ),
+  );
+  expect(caption(root)).toBe("You, told the agent instead: Keep it");
+  await act(async () => root.unmount());
+});

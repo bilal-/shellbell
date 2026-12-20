@@ -416,10 +416,15 @@ export function WaitingCard({
                 reveal();
               }}
               onScroll={onScroll}
+              // Throttled scroll events can miss where a scroll comes to rest, such as the end
+              // the hint scrolls to: the hint would stay up with nothing left below.
+              onScrollEndDrag={onScroll}
+              onMomentumScrollEnd={onScroll}
               scrollEventThrottle={32}
               nestedScrollEnabled
               keyboardShouldPersistTaps="handled"
-              contentContainerStyle={{ gap: 8 }}
+              // Room under the last choice, so its border isn't cut at the list's edge.
+              contentContainerStyle={{ gap: 8, paddingBottom: 4 }}
             >
               {dialog.hiddenAbove ? (
                 <Text testID="waiting-cut" style={{ color: WAITING_COLOR, fontSize: 12 }}>

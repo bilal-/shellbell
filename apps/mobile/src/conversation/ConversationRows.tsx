@@ -498,7 +498,7 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   return (
     <View
       accessible
-      accessibilityLabel={`You${instead ? `, ${instead.toLowerCase()}` : ""}: ${entry.text}`}
+      accessibilityLabel={`You${entry.declined ? `, told ${agent} instead` : ""}: ${entry.text}`}
       style={{ alignItems: "flex-end", paddingHorizontal: 12, marginVertical: lineHeight / 2 }}
     >
       <Text style={{ ...note, color: colors.you, fontWeight: "700" }}>You</Text>

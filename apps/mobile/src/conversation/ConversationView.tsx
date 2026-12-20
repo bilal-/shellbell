@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
-import { agentHarness, agentStyle, agentTextColor } from "../agents/registry";
+import { agentStyle, agentTextColor } from "../agents/registry";
 import { agentName } from "../input/agentPrompt";
 import { useScreenReader } from "../input/useScreenReader";
 import type { MobileConversationSnapshot } from "../net/mobile-conversation";
@@ -256,7 +256,7 @@ export const ConversationView = memo(function ConversationView({
             <TurnContext.Provider value={turn}>
               <ConversationTypeContext.Provider value={type}>
                 <AgentStyleContext.Provider value={agentStyle(agent)}>
-                  <AgentNameContext.Provider value={agentHarness(agent)?.name ?? "the agent"}>
+                  <AgentNameContext.Provider value={agentName(agent) ?? "the agent"}>
                     <ScreenReaderContext.Provider value={screenReader}>
                       <RunningActivityContext.Provider value={activities}>
                         <View
