@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HerdrBackend } from "../src/backends/herdr/backend.js";
 import { HerdrClient } from "../src/backends/herdr/client.js";
@@ -12,6 +13,7 @@ import type {
 import { BackendRegistry } from "../src/backends/registry.js";
 import type { BackendEvent } from "../src/backends/types.js";
 import { createLogger, type Logger } from "../src/log.js";
+import { protobuf } from "./fakes/antigravity-db.js";
 import { FakeHerdr } from "./fakes/fake-herdr.js";
 import { waitFor } from "./fakes/wait.js";
 
@@ -154,7 +156,7 @@ describe("Herdr conversation identity lifetime", () => {
   }
 
   it("follows the Antigravity conversation the pane's agent holds open, not a background task's", async () => {
-    const interactive = "39a39238-0000-4000-8000-000000000001";
+    const interactive = "0a000000-0000-4000-8000-000000000001";
     const background = "9eaa690c-0000-4000-8000-000000000002";
     const presence = join(server.dir, "agy", "presence");
     // Herdr's hook names the background task's conversation, which holds no presence lock.
@@ -204,6 +206,165 @@ describe("Herdr conversation identity lifetime", () => {
       process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid: 4200, name: "agy" }] },
     }));
     expect((await proof())?.value).toBe(background);
+  });
+
+  describe("Antigravity subagents", () => {
+    const main = "0a000000-0000-4000-8000-000000000001";
+    const children = [
+      "0b000000-0000-4000-8000-000000000002",
+      "0c000000-0000-4000-8000-000000000003",
+      "0d000000-0000-4000-8000-000000000004",
+    ];
+    const reports = (value: string): AgentSessionInfo => ({
+      source: "herdr:antigravity_cli",
+      agent: "agy",
+      kind: "id",
+      value,
+    });
+    let held: string[];
+    let lsof: number;
+    const changes = () => events.filter((e) => e.type === "conversation-changed").length;
+    function agyPane(pid = 4100) {
+      pane.agent = "agy";
+      server.reply("pane.process_info", () => ({
+        type: "pane_process_info",
+        process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid, name: "agy" }] },
+      }));
+    }
+    beforeEach(() => {
+      held = [main];
+      lsof = 0;
+      const presence = join(server.dir, "agy", "presence");
+      processProof = async (file) => {
+        if (file !== "lsof") return "";
+        lsof++;
+        return held.map((id) => `p4100\nn${presence}/${id}.lock\n`).join("");
+      };
+    });
+    /** Herdr names another conversation, as its hook does for each subagent turn. */
+    async function names(value: string) {
+      const before = lsof;
+      pane.agent_session = reports(value);
+      pane.revision++;
+      server.pushEvent("pane_updated", { pane: structuredClone(pane) });
+      // The report only asks for new proof; the proof itself reads the agent's locks again.
+      await waitFor(() => lsof > before);
+      await waitFor(() => !Reflect.get(backend, "antigravityReproving").size);
+    }
+
+    it("keeps the conversation the agent holds while Herdr names its subagents", async () => {
+      agyPane();
+      pane.agent_session = reports(children[0]!);
+      const first = await proof();
+      expect(first).toMatchObject({ agent: "agy", kind: "id", value: main });
+      expect(first?.background).toBeUndefined();
+      const before = changes();
+      for (let turn = 0; turn < 9; turn++) {
+        // Now and then the agent holds no lock for a moment, or Herdr names the main one.
+        held = turn % 3 === 1 ? [] : [main];
+        await names(turn % 4 === 3 ? main : children[turn % children.length]!);
+        expect(await proof()).toEqual(first);
+      }
+      expect(changes()).toBe(before);
+    });
+
+    it("keeps the proven conversation across a resync while Herdr names a subagent", async () => {
+      agyPane();
+      pane.agent_session = reports(children[0]!);
+      expect((await proof())?.value).toBe(main);
+      const stored = () => Reflect.get(backend, "panes").get("term_a").conversation?.value;
+      const settled = () => events.filter((e) => e.type === "conversation-settled").length;
+      const before = settled();
+      pane.agent_session = reports(children[1]!);
+      server.pushEvent("pane_moved", { pane_id: pane.pane_id });
+      await waitFor(() => settled() > before);
+      expect(stored()).toBe(main);
+      expect((await proof())?.value).toBe(main);
+    });
+
+    it("proves a report that comes in while an earlier proof is under way", async () => {
+      agyPane();
+      pane.agent_session = reports(children[0]!);
+      expect((await proof())?.value).toBe(main);
+      const before = changes();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const presence = join(server.dir, "agy", "presence");
+      let reads = 0;
+      processProof = async (file) => {
+        if (file !== "lsof") return "";
+        // The first proof reads the locks before `/new`, then waits.
+        const now = held;
+        if (++reads === 1) await gate;
+        return now.map((id) => `p4100\nn${presence}/${id}.lock\n`).join("");
+      };
+      pane.agent_session = reports(children[1]!);
+      pane.revision++;
+      server.pushEvent("pane_updated", { pane: structuredClone(pane) });
+      await waitFor(() => reads === 1);
+      const fresh = "0e000000-0000-4000-8000-000000000005";
+      held = [fresh];
+      pane.agent_session = reports(fresh);
+      pane.revision++;
+      server.pushEvent("pane_updated", { pane: structuredClone(pane) });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      release();
+      await waitFor(() => changes() > before);
+      expect((await proof())?.value).toBe(fresh);
+    });
+
+    it("rebinds when the pane's agent starts a new top-level conversation", async () => {
+      agyPane();
+      pane.agent_session = reports(children[0]!);
+      const first = await proof();
+      expect(first?.value).toBe(main);
+      const before = changes();
+      // `/new`: the agent releases its lock and takes the new conversation's.
+      const fresh = "0e000000-0000-4000-8000-000000000005";
+      held = [fresh];
+      await names(fresh);
+      await waitFor(() => changes() > before);
+      const next = await proof();
+      expect(next?.value).toBe(fresh);
+      expect(next?.owner).not.toBe(first?.owner);
+    });
+
+    it("follows a subagent's conversation to its top-level parent when no lock proves one", async () => {
+      // No process holds a lock, such as an older Antigravity: only Herdr's report is evidence.
+      agyPane(4200);
+      held = [];
+      const conversations = join(server.dir, "agy", "conversations");
+      mkdirSync(conversations, { recursive: true });
+      const middle = children[1]!;
+      const invoke = (child: string) =>
+        protobuf([
+          [5, [[4, [[2, "invoke_subagent"]]]]],
+          [140, [[2, [[6, [[2, [[2, [[1, child]]]]]]]]]]],
+        ]);
+      const write = (id: string, child: string) => {
+        const db = new DatabaseSync(join(conversations, `${id}.db`));
+        db.exec(
+          "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)",
+        );
+        db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)").run(1, 132, 3, invoke(child));
+        db.close();
+      };
+      // A subagent of a subagent: the child's parent is itself a child of the main one.
+      write(main, middle);
+      write(middle, children[2]!);
+      pane.agent_session = reports(children[2]!);
+      expect((await proof())?.value).toBe(main);
+      pane.agent_session = reports(middle);
+      expect((await proof())?.value).toBe(main);
+      // A top-level conversation is its own.
+      pane.agent_session = reports(main);
+      expect((await proof())?.value).toBe(main);
+      // One no conversation created stands as Herdr names it.
+      pane.agent_session = reports(children[0]!);
+      expect((await proof())?.value).toBe(children[0]);
+    });
   });
 
   it("resolves a parked Claude conversation without replacing Herdr's native identity", async () => {

@@ -62,11 +62,12 @@ interface Database {
   };
   close(): void;
 }
+export type AntigravityDatabase = Database;
 type Open = (path: string) => Database;
 
 let loading: Promise<Open | null> | null = null;
 /** Node's SQLite ships unflagged from 22.13; older runtimes keep the Terminal view. */
-function sqlite(): Promise<Open | null> {
+export function antigravityDatabase(): Promise<Open | null> {
   loading ??= (async () => {
     // The module warns that it is experimental on first load. That warning is for developers.
     const emit = process.emitWarning;
@@ -160,7 +161,7 @@ export class AntigravityReader {
       }
     }
     if (!allowed || (await realpath(path)) !== path) return { status: "stopped", reason: "unsafe" };
-    const open = await sqlite();
+    const open = await antigravityDatabase();
     if (!open) return { status: "stopped", reason: "unsupported" };
     this.database = open(path);
     return null;

@@ -346,6 +346,68 @@ describe("shared Conversation coordinator", () => {
     }
   });
 
+  it("keeps a ready chat on screen while the same conversation is proved again", async () => {
+    const f = fixture();
+    const a = f.route("a");
+    try {
+      // Each new reader reads the conversation its proof names at the time it opens.
+      let value = "0a000000-0000-4000-8000-000000000001";
+      let owner = 0;
+      const create = f.followers.create.getMockImplementation()!;
+      f.followers.create.mockImplementation((options) => {
+        const follower = create(options);
+        const reference = Object.freeze({
+          agent: "agy" as const,
+          kind: "id" as const,
+          value,
+          owner: `epoch:${++owner}`,
+        });
+        Object.defineProperty(follower, "reference", { get: () => reference });
+        return follower;
+      });
+      a.lease.focus("herdr:a");
+      a.subscribe();
+      await vi.advanceTimersByTimeAsync(400);
+      const batch = a.frames.filter((m) => m.type === "conversation.batch").at(-1)!;
+      a.receive({
+        type: "conversation.applied",
+        subscriptionId: id("a"),
+        generation: batch.generation,
+        batchId: batch.batchId,
+        revision: batch.revision,
+        oldestId: batch.entries[0]!.id,
+        newestId: batch.entries.at(-1)!.id,
+        retainedCount: batch.entries.length,
+      });
+      const shown = a.frames.length;
+      // Herdr names one subagent after another every two seconds; once in a while the proof
+      // is missing for a moment, as while Herdr resynchronises.
+      for (let turn = 0; turn < 10; turn++) {
+        if (turn % 4 === 2) f.polls.push({ status: "stopped", reason: "unbound" });
+        f.event({ type: "conversation-changed", sessionId: "herdr:a" });
+        await vi.advanceTimersByTimeAsync(2000);
+      }
+      const during = a.frames.slice(shown);
+      expect(during.filter((m) => m.type === "conversation.clear")).toEqual([]);
+      expect(during.filter((m) => m.type === "conversation.status" && m.state !== "ready")).toEqual(
+        [],
+      );
+      expect(during.filter((m) => m.type === "conversation.batch")).toEqual([]);
+      expect(f.readers.length).toBeGreaterThan(10);
+
+      // A new top-level conversation in the same pane does end the generation.
+      value = "0e000000-0000-4000-8000-000000000005";
+      f.event({ type: "conversation-changed", sessionId: "herdr:a" });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(a.frames.slice(shown).at(-1)).toMatchObject({
+        type: "conversation.clear",
+        reason: "changed",
+      });
+    } finally {
+      f.coordinator.close();
+    }
+  });
+
   it("ends an idle reader's generation when a fresh proof outside it finds another conversation", async () => {
     const f = fixture();
     const a = f.route("a");

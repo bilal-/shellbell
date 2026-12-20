@@ -388,6 +388,83 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("keeps rows and older pages when the same conversation is proved again", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    Object.defineProperty(f.follower, "reference", {
+      get: () => ({ agent: "claude", kind: "id", value: "private-session", owner: "native" }),
+    });
+    // A reader accepts only the anchors it gave itself; each reopened reader is a new one.
+    let reader = 0;
+    vi.mocked(f.follower.close).mockImplementation(() => {
+      reader++;
+    });
+    f.follower.anchor = (_revision, entry) =>
+      entry === "private-row-0"
+        ? {
+            agent: "claude",
+            start: 0,
+            end: 100,
+            recordHash: `reader-${reader}`,
+            entryHash: "proof",
+            entryId: entry,
+            nodeId: "native-0",
+          }
+        : null;
+    f.follower.older = async (from) =>
+      from.recordHash === `reader-${reader}`
+        ? {
+            status: "page",
+            entries: [{ entry: row(-1), anchor: null }],
+            history: "complete",
+            more: false,
+          }
+        : { status: "unavailable" };
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const shown = f.frames.length;
+    f.source.reprove();
+    await f.step();
+    await f.step();
+    expect(f.follow).toHaveBeenCalledTimes(2);
+    expect(
+      f.frames.slice(shown).filter((m) => m.type !== "conversation.status" || m.state !== "ready"),
+    ).toEqual([]);
+    f.receive({
+      type: "conversation.history.get",
+      subscriptionId: id("sub"),
+      generation: f.batches()[0]!.generation,
+      requestId: id("older"),
+      cursor: f.batches()[0]!.olderCursor!,
+    });
+    await f.step();
+    await f.step();
+    expect(f.batches().at(-1)).toMatchObject({ operation: "prepend" });
+    f.acknowledge();
+    // Herdr names one subagent after another: the phone's loaded rows, the older page
+    // included, never shrink and it never goes back to Checking.
+    const loaded = f.frames.length;
+    for (let turn = 0; turn < 10; turn++) {
+      if (turn % 3 === 1)
+        vi.mocked(f.follower.poll).mockResolvedValueOnce({ status: "stopped", reason: "changed" });
+      f.source.reprove();
+      await f.step();
+      await f.step();
+    }
+    expect(
+      f.frames
+        .slice(loaded)
+        .filter(
+          (m) =>
+            m.type === "conversation.clear" ||
+            (m.type === "conversation.batch" && m.operation !== "patch") ||
+            (m.type === "conversation.status" && m.state !== "ready"),
+        ),
+    ).toEqual([]);
+    f.source.close();
+  });
+
   it("keeps reading a long older page without waiting between reads", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
@@ -1095,7 +1172,7 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
-  it("reports prolonged shared-reader contention and recovers without clearing loaded rows", async () => {
+  it("keeps loaded rows ready through prolonged shared-reader contention", async () => {
     const f = fixture(3);
     await f.step();
     await f.step();
@@ -1104,15 +1181,14 @@ describe("owned Conversation source", () => {
     vi.mocked(f.follower.poll).mockResolvedValueOnce({ status: "busy" });
     f.state.now += CONVERSATION_LIMITS.progressMs;
     await f.step();
-    expect(f.frames.slice(liveFrames)).toContainEqual({
-      type: "conversation.status",
-      subscriptionId: id("sub"),
-      state: "checking",
-      reason: "busy",
-    });
     await f.step();
     await f.step();
-    expect(f.frames.at(-1)).toMatchObject({ type: "conversation.status", state: "ready" });
+    // A phone already showing the conversation is never told it is checking again.
+    expect(
+      f.frames
+        .slice(liveFrames)
+        .some((message) => message.type === "conversation.status" && message.state !== "ready"),
+    ).toBe(false);
     expect(f.frames.some((message) => message.type === "conversation.clear")).toBe(false);
     expect(f.batches()).toHaveLength(1);
     f.source.close();
