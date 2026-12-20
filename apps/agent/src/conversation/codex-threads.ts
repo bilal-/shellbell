@@ -30,7 +30,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAME_CHARS = 48;
 const PROJECT_CHARS = 24;
 const SPINNER = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /;
-const ACTION_REQUIRED = /^\[ [!.] \] Action Required \| /;
+/** Codex's status lead: `[ ! ] Action Required | `, `[ . ] Working | `; never `[WIP] `. */
+const ACTION_REQUIRED = /^\[ [!.] \] [^|[\]]{1,40}? \| /;
+/** The same status alone, when no name or project follows it. */
+const STATUS_ONLY = /^\[ [!.] \] [^|[\]]{1,40}$/;
 const INDEX_BYTES = 4 * 1024 * 1024;
 const META_BYTES = 1024 * 1024;
 const MISSING_MS = 10_000;
@@ -44,13 +47,22 @@ interface SessionMeta {
   readonly sideOf?: string;
 }
 
+/**
+ * A Codex title without its activity marks: the dot listening for speech adds, a spinner frame,
+ * and a status such as `[ ! ] Action Required | `. Empty when the title is only marks.
+ */
+export function codexTitleText(title: string): string {
+  let rest = title.trim();
+  if (rest.startsWith("● ")) rest = rest.slice(2);
+  else if (rest === "●") return "";
+  rest = rest.replace(SPINNER, "").replace(ACTION_REQUIRED, "");
+  return STATUS_ONLY.test(rest) ? "" : rest;
+}
+
 /** A title's session name and project, without Codex's activity marks, or null. */
 export function codexTitleParts(title: string): { name: string; project: string } | null {
-  let rest = title.trim();
-  // Listening for speech adds a dot; activity adds a spinner frame or a blinking prompt.
-  if (rest.startsWith("● ")) rest = rest.slice(2);
-  else if (rest === "●") return null;
-  rest = rest.replace(SPINNER, "").replace(ACTION_REQUIRED, "");
+  const rest = codexTitleText(title);
+  if (!rest) return null;
   const at = rest.lastIndexOf(" | ");
   if (at <= 0) return null;
   const name = rest.slice(0, at);

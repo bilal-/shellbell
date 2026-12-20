@@ -7,6 +7,7 @@ import {
   type SessionInfo,
 } from "@shellbell/protocol";
 import { AGENTS, canonicalAgent } from "./agents.js";
+import { codexTitleText } from "./conversation/codex-threads.js";
 import {
   cleanLabel,
   commandName,
@@ -41,6 +42,8 @@ const GLYPHS = "\\u2800-\\u28FF\\u25D0-\\u25D3\\u2722\\u2733\\u2736\\u273B\\u273
 const LEADING_STATUS = new RegExp(`^[${GLYPHS}][${GLYPHS}\\uFE0F]*\\s+(?=\\S)`, "u");
 const BRAILLE_LEAD = /^[⠀-⣿]/u;
 const VERSION = /^v?\d+(?:\.\d+)+$/;
+/** Codex's status before its title, perhaps after its listening dot: `[ ! ] `, `[ . ] `. */
+const CODEX_STATUS = /^(?:● )?\[ [!.] \] /u;
 
 /** A title without its leading status glyph run; titles without one are only trimmed. */
 export function stripStatusGlyphs(title: string): string {
@@ -141,6 +144,13 @@ function taskText(
 ): string | undefined {
   if (!raw) return undefined;
   let text = stripStatusGlyphs(raw.replace(/[\r\n\t]+/g, " "));
+  // Codex leads with what it is doing, `[ ! ] Action Required | `: a state, never the task.
+  // What follows it is `<name> | <project>`, or the project alone, which is no task.
+  if (kind === "codex") {
+    const rest = codexTitleText(text);
+    if (CODEX_STATUS.test(text) && !rest.includes(" | ")) return undefined;
+    text = rest;
+  }
   // Gemini's title is its state and folder, never a task.
   if (kind === "gemini" && GEMINI_TITLE.test(text)) return undefined;
   // Pi titles the terminal `π - <folder>`, or `π - <session name> - <folder>`; only a session
