@@ -180,7 +180,9 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
           // `prev === null` means we have never seen this session before: agent start, or a herdr
           // reconnect (which removes and re-adds every pane, dropping this state). Adopt the
           // state, but never ring for history.
-          if (prev !== null && !x.blockedNotified)
+          // Herdr can report a whole new turn as `done`, never `working`; the dialog watch marks
+          // a new question asked in such a turn.
+          if (prev !== null && (!x.blockedNotified || e.renew))
             this.emit("ring", { sessionId: e.sessionId, kind: "blocked", reason: "agent-blocked" });
           x.blockedNotified = true;
           return;

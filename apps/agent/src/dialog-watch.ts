@@ -24,6 +24,12 @@ interface Watched {
   dialog: string | null;
   /** Until when screen changes are read after the agent stopped. */
   watchUntil: number;
+  /** The agent's transcript shows a question it waits on: screen changes are read until answered. */
+  armed: boolean;
+  /** The question last shown as waiting, kept after it goes until the agent works again. */
+  asked: string | null;
+  /** The transcript grew while no dialog was shown since `asked` was shown: a new turn. */
+  turned: boolean;
   reading: boolean;
   again: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -41,8 +47,10 @@ const GAP_MS = 500;
  * Reads are cheap and bounded: none while an agent works or is reported blocked; one when it
  * reports idle or done (that report waits for the read, so a question rings as a question, not as
  * a finished turn); then, on screen changes only, at most one read per `gapMs` for `watchMs`
- * after it stopped, or for as long as a dialog it found is still shown. A quiet idle pane is
- * never read again.
+ * after it stopped or after its transcript last grew, while its transcript shows a question still
+ * waiting for an answer, or for as long as a dialog it found is still shown. A quiet idle pane is
+ * never read again. Herdr can stay `done` through a whole new turn, so the transcript is what
+ * says a question may be coming; only a dialog on screen makes the agent waiting.
  */
 export class DialogWatch {
   private readonly sessions = new Map<string, Watched>();
@@ -72,6 +80,9 @@ export class DialogWatch {
     if (event.state !== "idle" && event.state !== "done") {
       s.dialog = null;
       s.watchUntil = 0;
+      s.armed = false;
+      s.asked = null;
+      s.turned = false;
       this.o.deliver(event);
       return;
     }
@@ -85,7 +96,7 @@ export class DialogWatch {
       // An unread screen proves nothing: what was last read stands (a dialog found before one
       // idle report stays through the next), else the terminal's own report.
       s.dialog = question === undefined ? shown : question;
-      this.o.deliver(s.dialog === null ? event : { ...event, state: "blocked" });
+      this.o.deliver(s.dialog === null ? event : this.blocked(s, event));
       if (s.again) this.schedule(event.sessionId, s);
     });
   }
@@ -93,12 +104,31 @@ export class DialogWatch {
   onScreenChanged(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
-    if (s.dialog === null && this.now() >= s.watchUntil) return;
-    if (s.reading) {
-      s.again = true;
-      return;
-    }
-    this.schedule(sessionId, s);
+    if (s.dialog === null && !s.armed && this.now() >= s.watchUntil) return;
+    this.read(sessionId, s);
+  }
+
+  /**
+   * The agent's transcript grew while its terminal reports it stopped, such as a new prompt
+   * Herdr never reported as work: its screen changes are read again for the next `watchMs`.
+   */
+  onTranscriptActivity(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
+    s.watchUntil = Math.max(s.watchUntil, this.now() + this.watchMs);
+    if (s.dialog === null && s.asked !== null) s.turned = true;
+  }
+
+  /**
+   * Whether the agent's transcript shows a question tool call still waiting for its answer. While
+   * it does, screen changes are read whenever the terminal reports the agent stopped; arming
+   * reads once now too, as the dialog may have been drawn before the transcript was read.
+   */
+  onTranscriptQuestion(sessionId: string, open: boolean): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s) return;
+    s.armed = open;
+    if (open && (s.backend === "idle" || s.backend === "done")) this.read(sessionId, s);
   }
 
   forget(sessionId: string): void {
@@ -113,6 +143,27 @@ export class DialogWatch {
     this.sessions.clear();
   }
 
+  /**
+   * `event` as waiting on the dialog now shown. A different question than the last one, asked
+   * after the transcript showed a new turn, is marked to ring again: Herdr may never have
+   * reported that turn as work. Moving between a dialog's tabs adds nothing to the transcript.
+   */
+  private blocked(s: Watched, event: AgentStateEvent): AgentStateEvent {
+    const renew = s.turned && s.asked !== null && s.asked !== s.dialog;
+    s.asked = s.dialog;
+    s.turned = false;
+    return { ...event, state: "blocked", ...(renew && { renew: true as const }) };
+  }
+
+  /** One read soon: after the one in flight, or at the next free gap. */
+  private read(sessionId: string, s: Watched): void {
+    if (s.reading) {
+      s.again = true;
+      return;
+    }
+    this.schedule(sessionId, s);
+  }
+
   private get(sessionId: string): Watched {
     let s = this.sessions.get(sessionId);
     if (!s) {
@@ -121,6 +172,9 @@ export class DialogWatch {
         seq: 0,
         dialog: null,
         watchUntil: 0,
+        armed: false,
+        asked: null,
+        turned: false,
         reading: false,
         again: false,
         timer: null,
@@ -167,7 +221,7 @@ export class DialogWatch {
           ...(s.agent !== undefined && { agent: s.agent }),
           at: this.now(),
         });
-        if (was === null && question !== null) this.o.deliver(event("blocked"));
+        if (was === null && question !== null) this.o.deliver(this.blocked(s, event(state)));
         else if (was !== null && question === null) this.o.deliver(event(state));
       }
       if (s.again) this.schedule(sessionId, s);
