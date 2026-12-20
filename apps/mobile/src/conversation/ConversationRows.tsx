@@ -30,13 +30,25 @@ const TABLE_ROW = 1.15;
 const WORK_TARGET = 40;
 const STEP_TARGET = 32;
 
+/** Prose is this many times the terminal's font size: about two points larger at phone sizes. */
+const PROSE = 1.2;
+/** Prose line height as a share of its size, for comfortable reading. */
+const PROSE_ROW = 1.45;
+
 /**
- * Everything uses the terminal's font, size and row height, so Conversation reads like the
- * agent's own screen and follows the same font size setting as Terminal.
+ * Two faces that follow the same font size setting as Terminal. Prose (what you and the agent
+ * write, headings, lists, notices) uses the platform's own sans-serif, a little larger, for
+ * reading. The agent's own screen (code, tables, diffs, tool steps, file names) keeps the
+ * terminal's monospace font and row height, so columns and box lines still line up.
  */
 export function conversationType(fontSize: number) {
   const lineHeight = Math.round(fontSize * ROW);
   const mono = { fontFamily: FONT.regular, fontSize, lineHeight } as const;
+  const proseSize = Math.round(fontSize * PROSE);
+  // No fontFamily: the system face (San Francisco on iOS, Roboto on Android).
+  const prose = { fontSize: proseSize, lineHeight: Math.round(proseSize * PROSE_ROW) } as const;
+  const noteSize = Math.max(fontSize, proseSize - 2);
+  const note = { fontSize: noteSize, lineHeight: Math.round(noteSize * PROSE_ROW) } as const;
   return {
     lineHeight,
     /** The marker column: two cells, like the agent's own `⏺ ` and `⎿ `. */
@@ -45,6 +57,14 @@ export function conversationType(fontSize: number) {
     text: { ...mono, color: tokens.text },
     muted: { ...mono, color: tokens.textMuted },
     small: { ...mono, color: tokens.textMuted },
+    prose: { ...prose, color: tokens.text },
+    proseMuted: { ...prose, color: tokens.textMuted },
+    /** Names over messages, notices such as `Worked for 17s`, and the view's own status lines. */
+    note: { ...note, color: tokens.textMuted },
+    /** Inline code inside prose: monospace, a touch smaller so it sits in the line. */
+    inlineCode: { fontFamily: FONT.regular, fontSize: Math.round(proseSize * 0.9) },
+    /** Space between paragraphs: a little under one prose line. */
+    paragraph: Math.round(prose.lineHeight * 0.6),
   } as const;
 }
 export type ConversationType = ReturnType<typeof conversationType>;
@@ -110,48 +130,62 @@ function openLink(url: string) {
   ]);
 }
 
-/** A terminal line: a one-character marker in a fixed gutter, then its content. */
+/**
+ * A terminal line: a one-character marker in a fixed gutter, then its content. Beside prose the
+ * marker takes the prose line height, so it sits on the first line of text.
+ */
 function Line({
   marker,
   color = tokens.text,
+  prose = false,
   children,
 }: {
   marker: string;
   color?: string;
+  prose?: boolean;
   children: ReactNode;
 }) {
-  const { mono, gutter } = useType();
+  const type = useType();
+  const lineHeight = prose ? type.prose.lineHeight : type.lineHeight;
   return (
     <View style={{ flexDirection: "row" }}>
-      <Text style={{ ...mono, color, width: gutter }}>{marker}</Text>
+      <Text style={{ ...type.mono, lineHeight, color, width: type.gutter }}>{marker}</Text>
       <View style={{ flex: 1, minWidth: 0 }}>{children}</View>
     </View>
   );
 }
 
+/** Prose inlines: bold and italic in the system face, code in the terminal's. */
 function Inline({ parts }: { parts: readonly MarkdownInline[] }) {
   const localLink = useContext(LocalLinkContext);
+  const { inlineCode } = useType();
   return parts.map((part, index) => {
     const key = `${index}`;
-    const strong = "strong" in part && part.strong ? { fontFamily: FONT.bold } : null;
+    const bold = "strong" in part && !!part.strong;
+    const strong = bold ? ({ fontWeight: "700" } as const) : null;
     if (part.kind === "code")
       return (
         <Text
           key={key}
-          style={{ color: tokens.terminal16[6], backgroundColor: tokens.surface2, ...strong }}
+          style={{
+            ...inlineCode,
+            ...(bold && { fontFamily: FONT.bold }),
+            color: tokens.terminal16[6],
+            backgroundColor: tokens.surface2,
+          }}
         >
           {part.text}
         </Text>
       );
     if (part.kind === "bold")
       return (
-        <Text key={key} style={{ fontFamily: FONT.bold }}>
+        <Text key={key} style={{ fontWeight: "700" }}>
           {part.text}
         </Text>
       );
     if (part.kind === "italic")
       return (
-        <Text key={key} style={{ fontFamily: strong ? FONT.boldItalic : FONT.italic }}>
+        <Text key={key} style={{ fontStyle: "italic", ...strong }}>
           {part.text}
         </Text>
       );
@@ -172,8 +206,14 @@ function Inline({ parts }: { parts: readonly MarkdownInline[] }) {
   });
 }
 
+/** The terminal font's own copy and check icons (Nerd Font glyphs, bundled with the app). */
+const COPY_ICON = "\uF0C5";
+const COPIED_ICON = "\uF00C";
+/** Width kept clear at the right of a code block for its copy button, so no code sits under it. */
+const COPY_WIDTH = 36;
+
 function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
-  const { text, small } = useType();
+  const { text, small, mono, note } = useType();
   const lines = code.split("\n");
   const [all, setAll] = useState(lines.length <= CODE_LINES);
   const [copied, setCopied] = useState(false);
@@ -183,37 +223,52 @@ function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
         backgroundColor: tokens.surface,
         borderLeftWidth: 2,
         borderLeftColor: tokens.border,
+        borderRadius: 4,
       }}
     >
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <Text selectable style={{ ...text, padding: 10 }}>
+      {/* Code scrolls sideways in its own lane; the copy button sits in a strip to its right. */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ marginRight: COPY_WIDTH }}
+      >
+        <Text selectable style={{ ...text, paddingVertical: 8, paddingLeft: 10, paddingRight: 4 }}>
           {all ? code : lines.slice(0, CODE_LINES).join("\n")}
         </Text>
       </ScrollView>
-      <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 4 }}>
-        {all ? null : (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setAll(true)}
-            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 10 }}
-          >
-            <Text style={small}>[show all {lines.length} lines]</Text>
-          </Pressable>
-        )}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={copied ? "Code copied" : "Copy code"}
+        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+        onPress={() => {
+          void Clipboard.setStringAsync(code).then(() => setCopied(true));
+        }}
+        style={{
+          position: "absolute",
+          top: 0,
+          right: 0,
+          width: COPY_WIDTH,
+          height: Math.max(mono.lineHeight + 16, 32),
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Text style={{ ...small, color: copied ? green : tokens.textMuted }}>
+          {copied ? COPIED_ICON : COPY_ICON}
+        </Text>
+      </Pressable>
+      {all ? null : (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Copy code"
-          onPress={() => {
-            void Clipboard.setStringAsync(code).then(() => setCopied(true));
-          }}
+          onPress={() => setAll(true)}
           style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 10 }}
         >
-          <Text style={small}>{copied ? "[copied]" : "[copy]"}</Text>
+          <Text style={small}>[show all {lines.length} lines]</Text>
         </Pressable>
-      </View>
+      )}
       {open ? (
-        <Text style={{ ...small, paddingHorizontal: 10, paddingBottom: 8 }}>
-          This code block hasn't finished yet.
+        <Text style={{ ...note, paddingHorizontal: 10, paddingBottom: 8 }}>
+          This code block hasn’t finished yet.
         </Text>
       ) : null}
     </View>
@@ -277,12 +332,16 @@ function Table({
   );
 }
 
+/** Headings a little larger than prose by level, all bold; levels past 3 stay prose-sized. */
+const HEADING_STEP = [0, 4, 2, 1] as const;
+
 /** Rendered Markdown for agent replies; plain text is a paragraph like any other. */
 export function Markdown({ text: source }: { text: string }) {
-  const { text, muted, gutter, lineHeight } = useType();
+  const { prose, proseMuted, paragraph } = useType();
   const blocks = useMemo(() => markdownBlocks(source), [source]);
+  const indent = Math.round(prose.fontSize * 1.2);
   return (
-    <View style={{ gap: lineHeight }}>
+    <View style={{ gap: paragraph }}>
       {blocks.map((block, index) => {
         const key = `${index}`;
         if (block.kind === "code")
@@ -293,47 +352,57 @@ export function Markdown({ text: source }: { text: string }) {
           );
         if (block.kind === "rule")
           return <View key={key} style={{ height: 1, backgroundColor: tokens.border }} />;
-        if (block.kind === "heading")
+        if (block.kind === "heading") {
+          const size = prose.fontSize + (HEADING_STEP[block.level] ?? 0);
           return (
             <Text
               key={key}
               accessibilityRole="header"
               selectable
-              style={{ ...text, fontFamily: FONT.bold }}
+              style={{
+                ...prose,
+                fontSize: size,
+                lineHeight: Math.round(size * 1.3),
+                fontWeight: "700",
+              }}
             >
               <Inline parts={block.inline} />
             </Text>
           );
+        }
         if (block.kind === "quote")
           return (
-            <Line key={key} marker="│" color={tokens.textFaint}>
-              <Text selectable style={muted}>
+            <View
+              key={key}
+              style={{ borderLeftWidth: 2, borderLeftColor: tokens.textFaint, paddingLeft: 10 }}
+            >
+              <Text selectable style={proseMuted}>
                 <Inline parts={block.inline} />
               </Text>
-            </Line>
+            </View>
           );
-        if (block.kind === "list")
+        if (block.kind === "list") {
+          // One marker column per list, wide enough for its longest marker, so items line up.
+          const widest = Math.max(...block.items.map((item) => item.marker.length));
+          const markerWidth = Math.ceil(prose.fontSize * (0.62 * widest + 0.45));
           return (
-            <View key={key}>
+            <View key={key} style={{ gap: Math.round(paragraph / 3) }}>
               {block.items.map((item) => (
                 <View
                   key={item.key}
-                  style={{ flexDirection: "row", paddingLeft: item.depth * gutter }}
+                  style={{ flexDirection: "row", paddingLeft: item.depth * indent }}
                 >
-                  <Text
-                    style={{ ...muted, minWidth: item.marker.length > 1 ? gutter * 1.5 : gutter }}
-                  >
-                    {item.marker === "•" ? "-" : item.marker}
-                  </Text>
-                  <Text selectable style={{ ...text, flex: 1 }}>
+                  <Text style={{ ...proseMuted, width: markerWidth }}>{item.marker}</Text>
+                  <Text selectable style={{ ...prose, flex: 1 }}>
                     <Inline parts={item.inline} />
                   </Text>
                 </View>
               ))}
             </View>
           );
+        }
         return (
-          <Text key={key} selectable style={text}>
+          <Text key={key} selectable style={prose}>
             <Inline parts={block.inline} />
           </Text>
         );
@@ -343,13 +412,13 @@ export function Markdown({ text: source }: { text: string }) {
 }
 
 function Shortened({ entry }: { entry: Readonly<ConversationWireEntry> }) {
-  const { small } = useType();
-  return entry.truncated ? <Text style={small}>(shortened)</Text> : null;
+  const { note } = useType();
+  return entry.truncated ? <Text style={note}>(shortened)</Text> : null;
 }
 
 /** The owner's message: right-aligned under "You", with a bar in the computer's accent. */
 function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
-  const { text, small, lineHeight } = useType();
+  const { prose, note, lineHeight } = useType();
   const colors = useContext(ChatColorsContext);
   return (
     <View
@@ -357,7 +426,7 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
       accessibilityLabel={`You: ${entry.text}`}
       style={{ alignItems: "flex-end", paddingHorizontal: 12, marginVertical: lineHeight / 2 }}
     >
-      <Text style={{ ...small, color: colors.you, fontFamily: FONT.bold }}>You</Text>
+      <Text style={{ ...note, color: colors.you, fontWeight: "700" }}>You</Text>
       <View
         testID="user-message"
         style={{
@@ -365,11 +434,11 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
           borderRightWidth: 2,
           borderRightColor: colors.you,
           paddingHorizontal: 10,
-          paddingVertical: lineHeight / 4,
+          paddingVertical: lineHeight / 3,
           ...tint(colors.you, "right"),
         }}
       >
-        <Text selectable style={text}>
+        <Text selectable style={prose}>
           {entry.text}
         </Text>
         <Shortened entry={entry} />
@@ -379,7 +448,7 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
 }
 
 function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
-  const { lineHeight, small } = useType();
+  const { lineHeight, small, note } = useType();
   const screenReader = useContext(ScreenReaderContext);
   const style = useContext(AgentStyleContext);
   const [copied, setCopied] = useState(false);
@@ -399,20 +468,18 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
       onLongPress={copy}
       style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2 }}
     >
-      <Text style={{ ...small, color: colors.agent, fontFamily: FONT.bold }}>
-        {colors.agentName}
-      </Text>
+      <Text style={{ ...note, color: colors.agent, fontWeight: "700" }}>{colors.agentName}</Text>
       <View
         testID="agent-reply"
         style={{
           borderLeftWidth: 2,
           borderLeftColor: colors.agent,
           paddingLeft: 8,
-          paddingVertical: lineHeight / 4,
+          paddingVertical: lineHeight / 3,
           ...tint(colors.agent, "left"),
         }}
       >
-        <Line marker={copied ? "✓" : style.reply} color={copied ? green : style.replyColor}>
+        <Line prose marker={copied ? "✓" : style.reply} color={copied ? green : style.replyColor}>
           <Markdown text={entry.text} />
           <Shortened entry={entry} />
         </Line>
@@ -522,8 +589,17 @@ function StepTitle({ title, kind }: { title: string; kind: StepKind }) {
   );
 }
 
-function Step({ step, running }: { step: ConversationStep; running: boolean }) {
-  const { text, gutter, lineHeight } = useType();
+function Step({
+  step,
+  running,
+  quiet = false,
+}: {
+  step: ConversationStep;
+  running: boolean;
+  /** Standing alone in the chat: the summary after the tool name is muted, and running reads `…`. */
+  quiet?: boolean;
+}) {
+  const { text, muted, gutter, lineHeight } = useType();
   const [open, setOpen] = useState(false);
   const title = step.call?.text ?? step.result?.text ?? "";
   const details = step.call?.detail;
@@ -542,8 +618,8 @@ function Step({ step, running }: { step: ConversationStep; running: boolean }) {
       >
         <View style={{ flexDirection: "row" }}>
           <StatusDot running={running} failed={step.failed} />
-          <Text numberOfLines={open ? undefined : 1} style={{ ...text, flex: 1 }}>
-            <StepTitle title={title} kind={kind} />
+          <Text numberOfLines={open ? undefined : 1} style={{ ...(quiet ? muted : text), flex: 1 }}>
+            <StepTitle title={quiet && running ? ongoing(title) : title} kind={kind} />
             {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
           </Text>
         </View>
@@ -594,6 +670,31 @@ function LiveTail() {
 
 /** A step title that the computer already shortened ends in `…`; don't add another. */
 const ongoing = (title: string) => (title.endsWith("…") ? title : `${title}…`);
+
+/**
+ * One tool step on its own between messages: a quiet line with its status dot, tool name and
+ * summary, which opens in place, rather than a card around a single line.
+ */
+function SingleStep({
+  row,
+  live,
+}: {
+  row: Extract<ConversationRow, { kind: "work" }>;
+  live: boolean;
+}) {
+  const { lineHeight } = useType();
+  const step = row.steps[0]!;
+  const running = live && stepWaiting(step);
+  return (
+    <Resizes
+      testID="work-step"
+      style={{ marginHorizontal: 12, paddingHorizontal: 9, marginVertical: lineHeight / 4 }}
+    >
+      <Step step={step} running={running} quiet />
+      {running ? <LiveTail /> : null}
+    </Resizes>
+  );
+}
 
 function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; live: boolean }) {
   const { text, small, gutter, lineHeight } = useType();
@@ -661,10 +762,10 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
 }
 
 function Summary({ entry }: { entry: Readonly<ConversationWireEntry> }) {
-  const { small, lineHeight } = useType();
+  const { small, lineHeight, paragraph } = useType();
   const [open, setOpen] = useState(false);
   return (
-    <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2, gap: lineHeight }}>
+    <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2, gap: paragraph }}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
@@ -689,7 +790,7 @@ function Summary({ entry }: { entry: Readonly<ConversationWireEntry> }) {
  * a question on the agent's menu is answered on the waiting card.
  */
 function Question({ entry }: { entry: Readonly<ConversationWireEntry> }) {
-  const { text, small, lineHeight } = useType();
+  const { prose, note, lineHeight } = useType();
   const colors = useContext(ChatColorsContext);
   const open = useContext(OpenQuestionContext);
   const [picked, setPicked] = useState<string | null>(null);
@@ -699,7 +800,7 @@ function Question({ entry }: { entry: Readonly<ConversationWireEntry> }) {
       testID="agent-question"
       style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2, gap: lineHeight / 3 }}
     >
-      <Text style={{ ...small, color: colors.agent, fontFamily: FONT.bold }}>
+      <Text style={{ ...note, color: colors.agent, fontWeight: "700" }}>
         {colors.agentName} asks
       </Text>
       <View
@@ -712,7 +813,7 @@ function Question({ entry }: { entry: Readonly<ConversationWireEntry> }) {
           ...tint(colors.agent, "left"),
         }}
       >
-        <Text selectable style={text}>
+        <Text selectable style={prose}>
           {entry.text}
         </Text>
         {(entry.options ?? []).map((option, index) =>
@@ -739,12 +840,12 @@ function Question({ entry }: { entry: Readonly<ConversationWireEntry> }) {
                 opacity: pressed ? 0.6 : 1,
               })}
             >
-              <Text style={text}>{option}</Text>
+              <Text style={prose}>{option}</Text>
             </Pressable>
           ) : (
             <Text
               key={option}
-              style={{ ...text, color: picked === option ? colors.you : tokens.textMuted }}
+              style={{ ...prose, color: picked === option ? colors.you : tokens.textMuted }}
             >
               {`${index + 1}. ${option}`}
             </Text>
@@ -756,12 +857,10 @@ function Question({ entry }: { entry: Readonly<ConversationWireEntry> }) {
 }
 
 function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
-  const { small, lineHeight } = useType();
+  const { note, lineHeight } = useType();
   return (
     <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2 }}>
-      <Line marker="·" color={tokens.textFaint}>
-        <Text style={small}>{entry.text}</Text>
-      </Line>
+      <Text style={note}>{entry.text}</Text>
     </View>
   );
 }
@@ -784,7 +883,12 @@ export const Row = memo(
   function Row({ row, live }: { row: ConversationRow; live: boolean }) {
     if (row.kind === "user") return <UserMessage entry={row.entry} />;
     if (row.kind === "assistant") return <AgentReply entry={row.entry} />;
-    if (row.kind === "work") return <Work row={row} live={live} />;
+    if (row.kind === "work")
+      return row.steps.length === 1 ? (
+        <SingleStep row={row} live={live} />
+      ) : (
+        <Work row={row} live={live} />
+      );
     if (row.kind === "summary") return <Summary entry={row.entry} />;
     if (row.kind === "question") return <Question entry={row.entry} />;
     return <Notice entry={row.entry} />;
