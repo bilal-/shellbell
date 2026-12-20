@@ -91,7 +91,9 @@ missing" for Herdr idle, which also shows a notice, and the usual gap/overlap
 divider for a reconnect. It never guesses a join. A clean Herdr idle stitch shows
 no notice and no **Refresh history** row; a gap shows one line, with its notice
 beside **Refresh history** rather than stacked above it.
-The kept rows plus the seed fit 2.5 MiB and 10,000 rows, dropping the oldest kept
+A Herdr seed without native proof starts with a full reset (RIS), which would also
+erase xterm's scrollback, so a stitched log stores it with the continuation preamble
+in its place. The kept rows plus the seed fit 2.5 MiB and 10,000 rows, dropping the oldest kept
 rows first. The renderer rebuilds kept history then seed exactly as a reload would,
 and commits the kept rows as that source's history when the seed completes, so a
 reload replays the same buffer. A reader scrolled up keeps the same row on screen,

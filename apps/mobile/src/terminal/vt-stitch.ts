@@ -1,3 +1,4 @@
+import { STREAM_LIMITS, VT_CONTINUATION_PREAMBLE } from "@shellbell/protocol";
 import {
   type CheckpointTerminal,
   type HistorySerializer,
@@ -18,6 +19,23 @@ export const STITCH_MIN_CHARS = 16;
 const STITCH_MAX_ROWS = 256;
 export const STITCH_GAP_LABEL = "[Earlier rows from this phone · some rows may be missing]";
 export const RECONNECT_GAP_LABEL = "[History may have a gap or overlap]";
+
+const PREAMBLE = new TextEncoder().encode(VT_CONTINUATION_PREAMBLE);
+/** A stitched seed may grow by the preamble that replaces its leading full reset. */
+export const VT_STITCH_SEED_BYTES = STREAM_LIMITS.screenBytes + PREAMBLE.byteLength;
+
+/**
+ * A Herdr seed without native proof starts with RIS, which also erases xterm's scrollback:
+ * the kept phone rows restored before it. The continuation preamble resets the same parser
+ * and screen state but keeps scrollback. The log stores the result, so replay matches.
+ */
+export function keepScrollback(seed: Uint8Array): Uint8Array {
+  if (seed[0] !== 0x1b || seed[1] !== 0x63) return new Uint8Array(seed);
+  const out = new Uint8Array(PREAMBLE.byteLength + seed.byteLength - 2);
+  out.set(PREAMBLE);
+  out.set(seed.subarray(2), PREAMBLE.byteLength);
+  return out;
+}
 
 export interface StitchMatch {
   /** Old history row where the replacement's first nonblank row begins. */

@@ -6,6 +6,7 @@ import {
 import { VT_CHECKPOINT_BYTES, VT_HISTORY_BYTES, type VtHistoryCheckpoint } from "./vt-checkpoint";
 import { TERMINAL_BUFFER_LIMIT, VT_MESSAGE_BYTES } from "./vt-limits";
 import { encodeNativeHistoryPage } from "./vt-native-page";
+import { keepScrollback } from "./vt-stitch";
 
 export type VtSeed = Extract<StreamTransferMeta, { kind: "vt-seed" }>;
 export interface VtApplied {
@@ -100,13 +101,13 @@ export class VtReplayLog {
     this.generation = meta.generation;
     this.cols = meta.cols;
     this.rows = meta.rows;
-    this.seedBytes = new Uint8Array(seed);
     this.stitch =
       meta.disposition === "replace" && meta.reason === "herdr-idle"
         ? "idle"
         : meta.disposition === "discontinuity" && meta.reason === "reconnect"
           ? "reconnect"
           : null;
+    this.seedBytes = this.stitch ? keepScrollback(seed) : new Uint8Array(seed);
     this.nativeSeed =
       meta.historyProof !== undefined && meta.disposition !== "discontinuity" && !this.stitch;
     this.nativeBefore = this.nativeSeed ? (meta.historyBefore ?? null) : null;

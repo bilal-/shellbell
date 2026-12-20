@@ -590,6 +590,27 @@ describe("negotiated native/WebView bridge", () => {
     expect(filled(h.term)).toEqual(numbered("agent", 0, 70));
   });
 
+  it("keeps the old rows when the Herdr idle seed starts with a full reset", async () => {
+    // A pane without scrollback has no native proof, so the computer sends its plain seed,
+    // which begins with RIS. RIS erases xterm's scrollback, including the kept rows.
+    const h = harness();
+    const old = source(numbered("agent", 0, 60).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.term.scrollToLine(0);
+    const replacement = idle(`\x1bc${numbered("agent", 30, 64).join("\r\n")}`);
+    h.bridge.present(replacement);
+    await h.drain();
+    expect(h.failures).toEqual([]);
+    expect(filled(h.term)).toEqual(numbered("agent", 0, 64));
+    expect(viewTop(h.term)).toBe("agent line 0");
+    const before = lines(h.term);
+    h.reload("doc-b");
+    await h.drain();
+    expect(lines(h.term)).toEqual(before);
+  });
+
   it("stitches at the newest copy of a repeated block", async () => {
     const h = harness();
     const block = numbered("same", 0, 8);
