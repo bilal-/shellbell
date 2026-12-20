@@ -67,6 +67,7 @@ export const ConversationView = memo(function ConversationView({
   onLoadOlder,
   working = false,
   idle = false,
+  screenBackground = null,
   agent,
   accent = tokens.accents.emerald,
   liveTail = null,
@@ -79,6 +80,8 @@ export const ConversationView = memo(function ConversationView({
   working?: boolean;
   /** The agent is idle, its turn over: a step still without a result never got one. */
   idle?: boolean;
+  /** How many tasks the agent's own screen says run in the background, when it says. */
+  screenBackground?: number | null;
   /** The agent's kind, such as `claude`, so markers and colours match its own screen. */
   agent?: string;
   /** The computer's accent, for the owner's side of the conversation. */
@@ -149,7 +152,9 @@ export const ConversationView = memo(function ConversationView({
   const turn = useMemo(() => ({ working, idle }), [working, idle]);
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;
-  const background = useMemo(() => runningJobs(snapshot.entries), [snapshot.entries]);
+  const recorded = useMemo(() => runningJobs(snapshot.entries), [snapshot.entries]);
+  // The agent's own count, when its screen shows one, covers work its records don't name.
+  const background = Math.max(recorded, screenBackground ?? 0);
   // Rows that arrive live, at the newest end, rise in; the first page and older pages don't.
   const arrivals = useRef<{
     rows: readonly ConversationRow[] | null;
