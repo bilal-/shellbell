@@ -417,9 +417,20 @@ describe("questions on the agent's menu", () => {
   });
 
   it("say so when the question was dismissed", () => {
-    const rows = conversationRows([ask("Which colour?"), result(true)]);
+    const rows = conversationRows([
+      ask("Which colour?"),
+      entry("tool-result", "Tool error", {
+        detail: "The user doesn't want to proceed with this tool use.",
+      }),
+    ]);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ kind: "question", answer: "Not answered" });
+  });
+
+  it("leave another tool's result, finishing first, as a work step", () => {
+    const rows = conversationRows([ask("Which colour?"), result(), result(true)]);
+    expect(rows.map((row) => row.kind)).toEqual(["question", "work"]);
+    expect(rows[0]).not.toHaveProperty("answer");
   });
 
   it("stay unanswered while no result has come, and leave other results alone", () => {

@@ -877,11 +877,24 @@ export class BackendRegistry implements TerminalOperations {
     beforeInput?: InputCheck,
   ): Promise<void> {
     const { backend, native } = this.target(id);
+    const membership = this.historyMembership.get(backend.name);
     return this.enqueueInput(
       id,
       backend,
       typed,
-      () => operation((text) => backend.sendText(native, text)),
+      () =>
+        operation(async (text) => {
+          // Each step waits on the screen, so the session, its backend and the phone's right to
+          // type are checked again before every key, not only before the first.
+          if (canExecute?.() === false) throw new TerminalInputError("cancelled");
+          if (
+            this.members.get(backend.name) !== backend ||
+            backend.isConnected === false ||
+            this.historyMembership.get(backend.name) !== membership
+          )
+            throw new SessionGone(id);
+          await backend.sendText(native, text);
+        }),
       canExecute,
       beforeInput,
     );

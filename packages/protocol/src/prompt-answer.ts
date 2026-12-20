@@ -63,6 +63,10 @@ export function pastedAnswer(text: string): string {
   return `\x1b[200~${cleanAnswer(text)}\x1b[201~`;
 }
 
+function boxes(dialog: PromptDialog): boolean {
+  return dialog.submit !== undefined || dialog.options.some((o) => o.checked !== undefined);
+}
+
 function option(dialog: PromptDialog, digit: string): DialogOption | undefined {
   return dialog.options.find((o) => o.digit === digit);
 }
@@ -75,21 +79,18 @@ export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean 
     case "choose": {
       // A digit on a checkbox menu ticks a box rather than answering.
       const chosen = option(dialog, answer.digit);
-      return !!chosen && chosen.role !== "free-text" && dialog.submit === undefined;
+      return !!chosen && chosen.role !== "free-text" && !boxes(dialog);
     }
     case "text":
       return (
         option(dialog, answer.digit)?.role === "free-text" &&
-        dialog.submit === undefined &&
+        !boxes(dialog) &&
         !!cleanAnswer(answer.text)
       );
     case "amend": {
       const chosen = option(dialog, answer.digit)?.role;
       return (
-        dialog.amend === true &&
-        chosen === "deny" &&
-        dialog.submit === undefined &&
-        !!cleanAnswer(answer.text)
+        dialog.amend === true && chosen === "deny" && !boxes(dialog) && !!cleanAnswer(answer.text)
       );
     }
     case "multi":
@@ -219,41 +220,46 @@ export async function typeAnswer(
   }
 
   const target = index(answer.digit);
-  const words = cleanAnswer(answer.text).replace(/\s+/g, "").slice(0, 24);
+  const words = cleanAnswer(answer.text).replace(/\s+/g, "");
   if (!words) throw fail("answer-does-not-fit");
   const before = await io.read();
   const seen = before ? count(screenText(before), words) : 0;
-  await moveTo(target);
-  if (answer.kind === "amend") {
-    // Tab opens the agent's own field for words on the highlighted No.
-    const opened = await io.read();
-    const was = opened ? screenText(opened) : "";
-    await send(TAB);
+  /**
+   * Still the same question, its highlight on the chosen row. Words typed there can change how
+   * that row reads, so only the question and the other rows' count must hold.
+   */
+  const placed = (dialog: PromptDialog | null) =>
+    !!dialog &&
+    dialog.highlighted === target &&
+    dialog.options.length === start.options.length &&
+    dialog.body.join("\n") === start.body.join("\n") &&
+    JSON.stringify(dialog.steps ?? null) === JSON.stringify(start.steps ?? null);
+  const settled = async (ok: (screen: PromptScreen) => boolean, why: string) => {
     const deadline = Date.now() + settleMs;
     for (;;) {
-      const now = await io.read();
-      if (now && screenText(now) !== was) break;
-      if (Date.now() >= deadline) throw fail("amend-not-open");
+      const screen = await io.read();
+      if (screen && ok(screen)) return;
+      if (Date.now() >= deadline) throw fail(why);
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
-  }
+  };
+  const highlighted = await moveTo(target);
+  if (answer.kind === "amend") {
+    // Tab opens the agent's own field for words on the highlighted No; the screen must change,
+    // and still show the same permission with No highlighted, before any word is typed.
+    const was = (await io.read()) ?? null;
+    const before = was ? screenText(was) : "";
+    await send(TAB);
+    await settled(
+      (screen) => screenText(screen) !== before && placed(promptDialog(screen)),
+      "amend-not-open",
+    );
+  } else if (!placed(highlighted)) throw fail("prompt-changed");
   await send(pastedAnswer(answer.text));
-  // Enter only once the words show, on the same question, still on the chosen row.
-  const deadline = Date.now() + settleMs;
-  for (;;) {
-    const screen = await io.read();
-    const dialog = screen ? promptDialog(screen) : null;
-    const shown = !!screen && count(screenText(screen), words) > seen;
-    // Typed words can change how the choices read, so only the question and the row must hold.
-    const placed =
-      answer.kind === "amend" ||
-      (!!dialog &&
-        dialog.highlighted === target &&
-        dialog.options.length === start.options.length &&
-        dialog.body.join("\n") === start.body.join("\n"));
-    if (shown && placed) break;
-    if (Date.now() >= deadline) throw fail("text-not-shown");
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
+  // Enter only once all the words show, on the same question, still on the chosen row.
+  await settled(
+    (screen) => count(screenText(screen), words) > seen && placed(promptDialog(screen)),
+    "text-not-shown",
+  );
   await send(ENTER);
 }

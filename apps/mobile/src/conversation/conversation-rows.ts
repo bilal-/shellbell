@@ -125,19 +125,41 @@ function failed(entry: Entry): boolean {
 /** Claude Code's AskUserQuestion result: `"<question>"="<answer>"` for each question. */
 const ANSWER_PAIR = /"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g;
 
+/** What Claude Code records when the owner dismisses its question. */
+const DISMISSED = /\b(?:doesn't want to proceed|declined|rejected)\b/i;
+
 /**
  * What the owner answered to each question on the agent's menu, from the result the agent
- * recorded: the chosen words where the result names them, else that it was answered or not.
+ * recorded: the chosen words where the result names them, else that it was answered. `null`
+ * when the result doesn't read as the answer to these questions, such as another tool's
+ * output: results carry no call ID on the wire, so it stays a work step.
  */
-export function menuAnswers(result: Entry, questions: readonly Entry[]): string[] {
-  if (failed(result)) return questions.map(() => "Not answered");
+export function menuAnswers(result: Entry, questions: readonly Entry[]): string[] | null {
+  const detail = result.detail ?? "";
+  if (failed(result)) return DISMISSED.test(detail) ? questions.map(() => "Not answered") : null;
   const said = new Map<string, string>();
-  for (const [, question, answer] of (result.detail ?? "").matchAll(ANSWER_PAIR))
+  for (const [, question, answer] of detail.matchAll(ANSWER_PAIR))
     said.set(question!.replace(/\\"/g, '"'), answer!.replace(/\\"/g, '"'));
+  if (!questions.some((q) => said.has(q.text))) return null;
   return questions.map((q) => said.get(q.text) ?? "Answered");
 }
 
 type QuestionRow = Extract<ConversationRow, { kind: "question" }>;
+
+/** Puts `result` on the newest unanswered menu questions when it reads as their answer. */
+function answersMenu(rows: ConversationRow[], result: Entry): boolean {
+  const asked = unansweredMenu(rows);
+  if (!asked.length) return false;
+  const answers = menuAnswers(
+    result,
+    asked.map((i) => (rows[i] as QuestionRow).entry),
+  );
+  if (!answers) return false;
+  asked.forEach((i, n) => {
+    rows[i] = { ...(rows[i] as QuestionRow), answer: answers[n]! };
+  });
+  return true;
+}
 
 /** The newest rows when they are menu questions not yet answered: their indexes, else none. */
 function unansweredMenu(rows: readonly ConversationRow[]): number[] {
@@ -203,17 +225,9 @@ export function conversationRows(
       if (entry.kind === "group" && entry.text === "Conversation summary") {
         flush();
         rows.push({ kind: "summary", key: entry.id, entry });
-      } else if (entry.kind === "tool-result" && !steps.length && unansweredMenu(rows).length) {
+      } else if (entry.kind === "tool-result" && !steps.length && answersMenu(rows, entry)) {
         // The result of the agent's question tool says what the owner chose: it belongs on the
         // question, not in a work row of its own.
-        const asked = unansweredMenu(rows);
-        const answers = menuAnswers(
-          entry,
-          asked.map((i) => (rows[i] as QuestionRow).entry),
-        );
-        asked.forEach((i, n) => {
-          rows[i] = { ...(rows[i] as QuestionRow), answer: answers[n]! };
-        });
       } else if (entry.kind === "tool-result") {
         // Results carry no call ID on the wire. Parallel calls are answered in order.
         const waiting = open.shift();

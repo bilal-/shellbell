@@ -166,6 +166,20 @@ describe("a single choice answered from the phone", () => {
     expect(fake.keys).not.toContain("\r");
   });
 
+  it("doesn't press Enter when the field kept only part of the words", async () => {
+    const fake = new FakeQuestion(FRUITS, false);
+    const send = fake.io.send;
+    fake.io.send = async (keys) =>
+      send(keys.startsWith("\x1b[200~") ? `${keys.slice(0, 10)}\x1b[201~` : keys);
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "text", digit: "4", text: "Mango and kiwi" }, fake.io, {
+        pollMs: 1,
+        settleMs: 20,
+      }),
+    ).rejects.toMatchObject({ message: "text-not-shown" });
+    expect(fake.keys).not.toContain("\r");
+  });
+
   it("only takes words on the choice that asks for them", () => {
     const dialog = new FakeQuestion(FRUITS, false).dialog();
     expect(answerFits(dialog, { kind: "text", digit: "1", text: "x" })).toBe(false);
@@ -220,6 +234,22 @@ describe("a permission answered from the phone", () => {
     });
     expect(fake.keys).toEqual([KEY_DOWN, KEY_DOWN, "\t", pastedAnswer("use touch -c"), "\r"]);
     expect(fake.answered).toEqual({ option: 2, text: "use touch -c" });
+  });
+
+  it("types no words and no Enter when the permission closes after Tab", async () => {
+    const fake = new FakePermission();
+    const send = fake.io.send;
+    fake.io.send = async (keys) => {
+      await send(keys);
+      if (keys === "\t") fake.answered = { option: -1 };
+    };
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "amend", digit: "3", text: "stop" }, fake.io, {
+        pollMs: 1,
+        settleMs: 20,
+      }),
+    ).rejects.toMatchObject({ typed: true, message: "amend-not-open" });
+    expect(fake.keys).toEqual([KEY_DOWN, KEY_DOWN, "\t"]);
   });
 
   it("never amends a Yes, which would approve", () => {

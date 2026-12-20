@@ -75,7 +75,8 @@ export function WaitingCard({
   const [draft, setDraft] = useState("");
   const field = writing?.id === id ? writing : null;
   const deny = dialog?.options.find((o) => o.role === "deny");
-  const multi = dialog?.submit !== undefined;
+  // Checkboxes, answered only with the dialog's own Next or Submit.
+  const multi = dialog?.options.some((o) => o.checked !== undefined) ?? false;
 
   const button = (
     label: string,
@@ -316,11 +317,18 @@ export function WaitingCard({
           ) : (
             <View style={{ gap: 6 }}>
               {multi ? dialog.options.map(checkbox) : dialog.options.map(choiceButton)}
-              {multi
+              {multi && dialog.submit
                 ? button(
-                    dialog.submit!,
+                    dialog.submit,
                     `${dialog.submit}: send the ticked choices`,
-                    () => onAnswer?.({ kind: "multi", digits: [...chosen].sort() }),
+                    () =>
+                      onAnswer?.({
+                        kind: "multi",
+                        // The box that takes words stays as the terminal has it.
+                        digits: dialog.options
+                          .filter((o) => o.role !== "free-text" && chosen.has(o.digit))
+                          .map((o) => o.digit),
+                      }),
                     answerable,
                     "answer-submit",
                   )

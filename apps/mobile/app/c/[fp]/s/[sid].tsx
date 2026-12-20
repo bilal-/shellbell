@@ -1,5 +1,6 @@
 import {
   CONVERSATION_FEATURE,
+  dialogQuestion,
   type PromptAnswer,
   promptDialog,
   type SessionChat,
@@ -669,7 +670,9 @@ function SessionScreen() {
         : null,
     [waiting, liveScreen, privateScreen, inputChat, agentKind],
   );
-  const dialogKey = dialog?.key ?? null;
+  // The question, not the screen: the highlight moving or a box ticked while an answer is typed
+  // doesn't make it a new question to arm or answer again.
+  const dialogKey = dialog ? dialogQuestion(dialog) : null;
   // A dialog's choices take taps a moment after it appears, so a tap meant for what was there
   // before can't land on it.
   const [armedKey, setArmedKey] = useState<string | null>(null);
@@ -685,7 +688,7 @@ function SessionScreen() {
     const timer = setTimeout(() => setArmedKey(dialogKey), ANSWER_ARM_MS);
     return () => clearTimeout(timer);
   }, [dialogKey]);
-  const answerable = dialog !== null && armedKey === dialog.key && answeredKey !== dialog.key;
+  const answerable = dialogKey !== null && armedKey === dialogKey && answeredKey !== dialogKey;
   const answer = (choice: PromptAnswer) => {
     const c = connectionManager.get(fp ?? "");
     if (!dialog || !inputChat || !answerable) return;
@@ -693,7 +696,7 @@ function SessionScreen() {
       toast("Not sent: your computer isn’t connected.");
       return;
     }
-    const key = dialog.key;
+    const key = dialogKey;
     setAnsweredKey(key);
     void fireInput(
       c,
@@ -702,7 +705,7 @@ function SessionScreen() {
         reqId: c.newReqId(),
         sessionId,
         answer: choice,
-        expect: { chat: inputChat, prompt: key },
+        expect: { chat: inputChat, prompt: dialog.key },
       },
       pendingInputHooks(fp ?? "", sessionId),
     ).then((outcome) => {

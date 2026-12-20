@@ -347,6 +347,30 @@ describe("Claude Code 2.1.353's dialogs, as captured on a device", () => {
     expect(promptDialog(reply)).toBeNull();
   });
 
+  it("doesn't read the owner's own Next, typed under a reply's checklist, as its Next row", () => {
+    const text = [
+      "─".repeat(60),
+      "⏺ Pick some:",
+      "  1. [ ] Apple",
+      "  2. [ ] Banana",
+      "❯ Next",
+      "✻ Working…",
+      "  space to toggle",
+    ].join("\n");
+    expect(promptEvidence(blockedPrompt(textScreen(text)))).toBeNull();
+    expect(promptDialog(textScreen(text))).toBeNull();
+  });
+
+  it("can't answer checkboxes without their Next row or toggle hint in view", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/claude-2.1.353-ask-multi.txt"),
+      "utf8",
+    );
+    // A blank row cuts the Next row off the choices.
+    expect(promptDialog(textScreen(text.replace("       Next", "\n       Next")))).toBeNull();
+    expect(promptDialog(textScreen(text.replace("space to toggle", "enter to select")))).toBeNull();
+  });
+
   it("doesn't read a Next row under a plain numbered menu", () => {
     const text = [
       "─".repeat(60),

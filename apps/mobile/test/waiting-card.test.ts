@@ -17,7 +17,7 @@ vi.mock("../src/input/agentPrompt", () => ({
   agentName: (kind: string | undefined) => (kind === "claude" ? "Claude" : null),
 }));
 
-import { WaitingCard } from "../src/conversation/WaitingCard";
+import { type CardDialog, WaitingCard } from "../src/conversation/WaitingCard";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -36,7 +36,7 @@ function captured(name: string) {
   return promptDialog(screen)!;
 }
 
-async function mount(name: string) {
+async function mount(name: string, change = (d: CardDialog) => d) {
   const answers: PromptAnswer[] = [];
   const root = createRoot();
   await act(async () =>
@@ -44,7 +44,7 @@ async function mount(name: string) {
       createElement(WaitingCard, {
         agent: "claude",
         question: null,
-        dialog: captured(name),
+        dialog: change(captured(name)),
         answerable: true,
         onAnswer: (answer) => void answers.push(answer),
         onEscape: () => {},
@@ -81,6 +81,21 @@ describe("the waiting card's controls for each kind of question", () => {
       // The tab row as steps, the current one marked.
       expect(card.byId("waiting-steps")).toBeDefined();
       expect(card.texts().join("")).toContain("Colour ✔");
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("leaves the box that takes words as the terminal has it", async () => {
+    const card = await mount("claude-2.1.353-ask-multi.txt", (d) => ({
+      ...d,
+      options: d.options.map((o) =>
+        o.digit === "4" || o.digit === "2" ? { ...o, checked: true } : o,
+      ),
+    }));
+    try {
+      await card.press("answer-submit");
+      expect(card.answers).toEqual([{ kind: "multi", digits: ["2"] }]);
     } finally {
       await act(async () => card.root.unmount());
     }

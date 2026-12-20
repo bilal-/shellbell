@@ -202,10 +202,14 @@ function menus(rows: Row[]): Menu[] {
         });
         continue;
       }
-      // A checkbox menu ends at its own "Next" row, which is not a choice's description.
-      const submit = menu.options.some((o) => o.checked !== undefined)
-        ? SUBMIT_ROW.exec(current.text)
-        : null;
+      // A checkbox menu ends at its own "Next" row, which is not a choice's description. It sits
+      // indented under the choices; the agent's composer ("❯ Next" typed by the owner) doesn't.
+      const submit =
+        menu.options.some((o) => o.checked !== undefined) &&
+        current.indent > 0 &&
+        current.indent >= rows[i]!.indent
+          ? SUBMIT_ROW.exec(current.text)
+          : null;
       if (submit) {
         if (submit[1]) {
           menu.markers++;
@@ -392,6 +396,8 @@ export interface DialogOption {
 /** The choice of an agent's question tool that takes the owner's own words. */
 const FREE_TEXT = /^Type something\b/i;
 const AMEND_HINT = /\btab to amend\b/i;
+/** The hint under a checkbox menu: "space to toggle". */
+const TOGGLE_HINT = /\btoggle\b/i;
 const PLAN_CHOICE = /\bkeep planning\b/i;
 
 function optionRole(label: string, index: number, freeText: boolean): OptionRole {
@@ -482,12 +488,14 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
     .slice(top, first)
     .map((r) => r.text)
     .filter(Boolean);
+  // A menu of checkboxes is answered only with its own Next row and its toggle hint in view.
+  const boxes = menu.options.some((o) => o.checked !== undefined);
+  if (boxes && (!menu.submit || !TOGGLE_HINT.test(all[footer]!.text))) return null;
   // A tabbed question's tab row heads the body; it shows as steps, not as text.
   const steps = body.length ? tabSteps(body[0]!) : null;
   if (steps) body.shift();
-  const multi = menu.options.some((o) => o.checked !== undefined);
   // The agent's own question tool: the rows under a choice are its description, not its wrap.
-  const asks = multi || steps !== null || menu.options.some((o) => FREE_TEXT.test(o.label));
+  const asks = boxes || steps !== null || menu.options.some((o) => FREE_TEXT.test(o.label));
   const options: Omit<DialogOption, "role">[] = [];
   const submitRow = menu.submit ? from + menu.submit.row : -1;
   for (let i = from + menu.first; i <= from + menu.last; i++) {
@@ -539,4 +547,21 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
     ...(AMEND_HINT.test(all[footer]!.text) && { amend: true }),
     key,
   };
+}
+
+/**
+ * The question a dialog asks, apart from where its highlight is and which boxes are ticked: the
+ * same while an answer of several keys is typed into it. A choice that takes the owner's words
+ * may show them, so its label is left out.
+ */
+export function dialogQuestion(dialog: PromptDialog): string {
+  return JSON.stringify([
+    dialog.kind,
+    dialog.body,
+    dialog.submit ?? null,
+    dialog.steps ?? null,
+    dialog.options.map((o) =>
+      o.role === "free-text" ? o.digit : [o.digit, o.label, o.description ?? null],
+    ),
+  ]);
 }

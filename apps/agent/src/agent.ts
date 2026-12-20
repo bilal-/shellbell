@@ -9,6 +9,7 @@ import {
   CONVERSATION_FEATURE,
   type ConversationMessage,
   type CtrlMessage,
+  dialogQuestion,
   fromBase64Url,
   type Identity,
   type InnerMessage,
@@ -1038,16 +1039,28 @@ export class Agent {
             msg.sessionId,
             "text" in msg.answer ? msg.answer.text : "",
             async (send) => {
+              let typed = false;
               try {
                 await typeAnswer(start!, msg.answer, {
-                  send,
+                  send: async (keys) => {
+                    // Still the chat the phone answered, before every key.
+                    if (!this.chat.holds(msg.sessionId, msg.expect.chat))
+                      throw new TerminalInputError("conversation-changed");
+                    typed = true;
+                    await send(keys);
+                  },
                   read: () => this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS),
                 });
               } catch (err) {
-                if (!(err instanceof PromptAnswerError)) throw err;
-                this.log.warn("answer stopped", { why: err.message, typed: err.typed });
+                this.log.warn("answer stopped", {
+                  why: err instanceof PromptAnswerError ? err.message : safeErrorName(err),
+                  typed,
+                });
                 // Keys already typed: what the agent made of them is unknown.
-                throw new TerminalInputError(err.typed ? "delivery-unknown" : "prompt-changed");
+                if (typed) throw new TerminalInputError("delivery-unknown");
+                if (err instanceof PromptAnswerError)
+                  throw new TerminalInputError("prompt-changed");
+                throw err;
               }
             },
             canInput,
@@ -1259,15 +1272,18 @@ export class Agent {
     for (const [id, entry] of this.answered)
       if (now - entry.at >= ANSWERED_MS) this.answered.delete(id);
     const recent = this.answered.get(sessionId);
+    // Locked by the question, not the screen: moving the highlight or ticking a box while an
+    // answer is typed doesn't make it a new question to answer again.
+    const question = dialog ? dialogQuestion(dialog) : null;
     if (!dialog || dialog.key !== expect.prompt) {
-      if (recent && recent.key !== dialog?.key) this.answered.delete(sessionId);
+      if (recent && recent.key !== question) this.answered.delete(sessionId);
       throw new TerminalInputError("prompt-changed");
     }
-    if (recent?.key === dialog.key && now - recent.at < ANSWERED_MS)
+    if (recent?.key === question && now - recent.at < ANSWERED_MS)
       throw new TerminalInputError("prompt-changed");
     if (!answerFits(dialog, answer)) throw new TerminalInputError("prompt-changed");
     // Nothing awaits between here and typing the answer.
-    this.answered.set(sessionId, { key: dialog.key, at: now });
+    this.answered.set(sessionId, { key: question!, at: now });
     // Forgotten when the window ends: it holds the dialog's words.
     setTimeout(() => {
       if (this.answered.get(sessionId)?.at === now) this.answered.delete(sessionId);
