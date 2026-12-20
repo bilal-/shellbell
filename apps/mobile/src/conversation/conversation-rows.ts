@@ -48,6 +48,8 @@ export type ConversationRow =
 /** The lines agents end a turn with: how long it took, or that it was stopped. */
 const TURN_ENDS = /^(?:Worked for |Interrupted$)/;
 
+/** Thinking the computer titled with its summary, such as `Thinking · 7.1s · Weighing it`. */
+const SUMMARIZED_THOUGHT = /^Thinking · \S/;
 const WORK = new Set<ConversationWireEntry["kind"]>(["tool-call", "tool-result", "group"]);
 
 /** The tool name before ` · `, which the computer puts ahead of each call's summary. */
@@ -278,6 +280,16 @@ export function runningWork(rows: readonly ConversationRow[]): RunningWork[] {
   return found;
 }
 
+/** The titles of work sent to the background that has since ended, from built rows. */
+export function endedWork(rows: readonly ConversationRow[]): string[] {
+  const found: string[] = [];
+  for (const row of rows)
+    if (row.kind === "work")
+      for (const step of row.steps)
+        if (step.job && step.job !== "running" && step.call) found.push(step.call.text);
+  return found;
+}
+
 /** One line of the Running now strip: what runs, what it does now, and for how long. */
 export interface RunningItem {
   readonly key: string;
@@ -303,11 +315,13 @@ function trayNames(title: string): string[] {
 /**
  * Everything running now: the work Chat's rows say still runs, each with what the agent's own
  * tray says it is doing, then what the tray lists that the rows don't name, such as work begun
- * before the loaded history. Work the tray no longer lists still shows while its rows say it runs.
+ * before the loaded history. Work the tray no longer lists still shows while its rows say it runs;
+ * work the rows say `ended` doesn't, whatever the tray still lists.
  */
 export function runningNow(
   work: readonly RunningWork[],
   tray: readonly TrayItem[] | null | undefined,
+  ended: readonly string[] = [],
 ): RunningItem[] {
   const unmatched = [...(tray ?? [])];
   const items: RunningItem[] = work.map((item) => {
@@ -321,6 +335,11 @@ export function runningNow(
       ...(item.at === undefined && entry!.seconds !== undefined && { seconds: entry!.seconds }),
     };
   });
+  // The tray can list a subagent for a moment after Chat's rows say it ended; the strip drops it
+  // then too, so its inline line and its strip line leave together.
+  const gone = new Set(ended.flatMap(trayNames));
+  for (let i = unmatched.length - 1; i >= 0; i--)
+    if (gone.has(unmatched[i]!.match)) unmatched.splice(i, 1);
   unmatched.forEach((entry, index) => {
     // Steady while other lines come and go: its name, and which of that name it is.
     const nth = unmatched.slice(0, index).filter((other) => other.match === entry.match).length;
@@ -535,6 +554,12 @@ export function conversationRows(
         };
         if (waiting !== undefined) steps[waiting] = answered(steps[waiting]!, entry);
         else steps.push(answered(alone, entry));
+      } else if (entry.kind === "group" && SUMMARIZED_THOUGHT.test(entry.text)) {
+        // Thinking with its own summary stands alone, as the terminal's `Thought for 7.1s (…)`
+        // line does, rather than as one count in a card of the calls around it.
+        flush();
+        steps.push({ key: entry.id, call: entry, result: null, failed: false });
+        flush();
       } else {
         const step: ConversationStep = {
           key: entry.id,

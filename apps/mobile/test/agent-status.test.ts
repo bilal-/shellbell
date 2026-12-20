@@ -146,6 +146,21 @@ describe("Antigravity's live line and footer", () => {
       ).toEqual({ label: "Prioritizing amendments…", seconds: null, detail: null });
   });
 
+  it("reads the live line's own timer when it shows one", () => {
+    expect(readAgentStatus("agy", ["⣟  Thinking... 5s", RULE, ">", RULE])).toEqual({
+      label: "Thinking…",
+      seconds: 5,
+      detail: null,
+    });
+    expect(readAgentStatus("agy", ["⣟  Delegating... 1m 5s", RULE])).toMatchObject({
+      seconds: 65,
+    });
+    // Anything else after the dots, or no box, isn't the live line.
+    expect(readAgentStatus("agy", ["⣟  Thinking... later", RULE])).toBeNull();
+    expect(readAgentStatus("agy", ["⣟  Thinking... 5 apples", RULE])).toBeNull();
+    expect(readAgentStatus("agy", ["⣟  Thinking... 5s"])).toBeNull();
+  });
+
   it("leaves a spinner-like line that isn't right above the box alone", () => {
     // In the transcript, with prose under it.
     expect(
@@ -260,6 +275,34 @@ describe("agy's tray of running work", () => {
     ]);
   });
 
+  it("reads a title with brackets of its own, even one the tray cut open", () => {
+    expect(
+      readRunningTray("agy", [
+        "● Agent(civic-researcher: Civic Researcher (Dat...) · Gemini Neon  Initial numerical checks · 9m12s",
+        "● Agent(fact-checker: Bulletproofing (round 2)) · Gemini Neon  Reading files",
+      ]),
+    ).toEqual([
+      {
+        title: "Subagent · civic-researcher — Civic Researcher (Dat...",
+        activity: "Initial numerical checks",
+        seconds: 552,
+        match: "civicresearcher",
+      },
+      {
+        title: "Subagent · fact-checker — Bulletproofing (round 2)",
+        activity: "Reading files",
+        match: "factchecker",
+      },
+    ]);
+    // Prose with brackets and a dot after them is still not a tray line.
+    expect(
+      readRunningTray("agy", [
+        "● Agent(red-teamer) started (the audit) · now",
+        "● Agent(red-teamer) finished · see the report",
+      ]),
+    ).toBeNull();
+  });
+
   it("never reads a reply's words or lists as running work", () => {
     const reply = [
       "● Running command npm test",
@@ -292,5 +335,13 @@ describe("agy's tray of running work", () => {
     // Work that finished leaves both the records and the tray, and so the strip.
     expect(runningNow(work.slice(1), readRunningTray("agy", tray.slice(1)))).toHaveLength(3);
     expect(runningNow([], null)).toEqual([]);
+    // Ended in Chat's rows while the tray still lists it: dropped, so it leaves with its inline
+    // line. Another role's ending drops nothing.
+    const ended = ["Subagent · Investigator (investigator) — Draft"];
+    expect(runningNow([], readRunningTray("agy", tray), ended).map((i) => i.title)).toEqual([
+      "Subagent · red-teamer — Audit #160 …",
+      "Schedule · cron (every 20 minutes)",
+    ]);
+    expect(runningNow([], readRunningTray("agy", tray), ["Subagent · Other — x"])).toHaveLength(3);
   });
 });

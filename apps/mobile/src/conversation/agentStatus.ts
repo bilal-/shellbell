@@ -87,9 +87,9 @@ const READERS: Readonly<Record<string, (line: string) => AgentStatus | null>> = 
 
 /**
  * Antigravity: `⣻  Delegating...` with a braille spinner, the line just above its input box (a
- * `└` line of detail may sit between). It has no timer; the bar uses the session's.
+ * `└` line of detail may sit between). Its timer, when shown, follows; else the bar uses the session's.
  */
-const AGY = /^[\u2801-\u28ff]\s+(\S[^\n]{0,46}?)(?:\.\.\.|…)$/u;
+const AGY = /^[\u2801-\u28ff]\s+(\S[^\n]{0,46}?)(?:\.\.\.|…)(?:\s+(\d[\dhms ]{0,12}))?$/u;
 const RULE = /^─{12,}$/;
 /** Rows from the bottom its line can sit: the box, the tray of running agents, its footer. */
 const AGY_ROWS = 30;
@@ -102,7 +102,10 @@ function readAgy(rows: readonly string[]): AgentStatus | null {
     const below = rows.slice(i + 1, i + 4).map((row) => row.trim());
     const rule = below.findIndex((row) => RULE.test(row));
     if (rule < 0 || below.slice(0, rule).some((row) => row && !row.startsWith("└"))) continue;
-    return { label: `${match[1]!.trimEnd()}…`, seconds: null, detail: null };
+    // Its own timer, when it shows one: `⣟  Thinking... 5s`.
+    const time = match[2] === undefined ? null : seconds(match[2]);
+    if (match[2] !== undefined && time === null) continue;
+    return { label: `${match[1]!.trimEnd()}…`, seconds: time, detail: null };
   }
   return null;
 }
@@ -240,8 +243,14 @@ export function foldName(text: string): string {
 const TRAY_ROWS = 24;
 /** agy: `● [12:23:26] cron (every 20 minutes) running`. */
 const AGY_CRON = /^●\s+\[\d{1,2}:\d{2}(?::\d{2})?\]\s+(cron \([^()]{1,60}\))\s+running$/;
-/** agy: `● Agent(role: Title …) · Gemini Neon  Running command · 6m14s`; the model is required. */
-const AGY_AGENT = /^●\s+Agent\(([^()]{1,120})\)\s+·\s+([^·\s][^·]{0,40}?)(?:\s{2,}(\S.{0,120}))?$/;
+/**
+ * agy: `● Agent(role: Title …) · Gemini Neon  Running command · 6m14s`; the model is required. A
+ * title can hold brackets of its own, cut open by the tray (`Civic Researcher (Dat...)`), so the
+ * call ends at the first `) · ` rather than at a matching bracket. No `)` before it is followed by
+ * a space, which keeps prose such as `Agent(x) started (y) · now` out.
+ */
+const AGY_AGENT =
+  /^●\s+Agent\(((?:[^)]|\)(?!\s)){1,160}?)\)\s+·\s+([^·\s][^·]{0,40}?)(?:\s{2,}(\S.{0,120}))?$/;
 /** A trailing elapsed time on an activity: `Running command · 6m14s`. */
 const TRAILING_TIME = /^(.*?)\s*·\s*((?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s)$/;
 
