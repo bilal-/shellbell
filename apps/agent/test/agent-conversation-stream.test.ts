@@ -465,6 +465,55 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("keeps rows while proof is withheld for longer than a page's wait, until it names the same conversation", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    let reference = { agent: "claude", kind: "id", value: "private-session", owner: "native" };
+    Object.defineProperty(f.follower, "reference", { get: () => reference });
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const shown = f.frames.length;
+    // Herdr rebuilds its subscription and withholds identity for a while.
+    let withheld = true;
+    vi.mocked(f.follower.poll).mockImplementation(async () =>
+      withheld
+        ? { status: "stopped", reason: "unbound" }
+        : {
+            status: "snapshot",
+            snapshot: f.state.snapshot,
+            discontinuity: f.state.discontinuity,
+            caughtUp: true,
+          },
+    );
+    f.source.reprove();
+    const polls = () => vi.mocked(f.follower.poll).mock.calls.length;
+    const start = polls();
+    for (let i = 0; i < 4 * (CONVERSATION_LIMITS.progressMs / 1000); i++) await f.step();
+    // Missing proof is retried, backing off, never in a tight loop.
+    expect(polls() - start).toBeGreaterThan(2);
+    expect(polls() - start).toBeLessThan(4 * (CONVERSATION_LIMITS.progressMs / 1000));
+    withheld = false;
+    for (let i = 0; i < 8; i++) await f.step();
+    const after = f.frames
+      .slice(shown)
+      .filter(
+        (m) =>
+          m.type === "conversation.clear" ||
+          (m.type === "conversation.batch" && m.operation !== "patch") ||
+          (m.type === "conversation.status" && m.state !== "ready"),
+      );
+    expect(after).toEqual([]);
+    // A different conversation proven afterwards still replaces the rows.
+    f.source.reprove();
+    reference = { ...reference, value: "private-other" };
+    for (let i = 0; i < 3; i++) await f.step();
+    expect(f.frames.some((m) => m.type === "conversation.clear" && m.reason === "changed")).toBe(
+      true,
+    );
+    f.source.close();
+  });
+
   it("keeps reading a long older page without waiting between reads", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };

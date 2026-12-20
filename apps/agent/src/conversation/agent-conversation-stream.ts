@@ -229,7 +229,7 @@ export class AgentConversationStream {
   /**
    * The terminal says the source may have changed, such as a new native identity generation. A
    * phone showing this conversation keeps its rows, without a Checking state, while a fresh
-   * reader proves it again; only a different conversation, or no proof in time, clears them.
+   * reader proves it again, however long proof is missing; only a different conversation clears them.
    */
   reprove(): void {
     if (this.closed || this.ended) return;
@@ -1072,19 +1072,24 @@ export class AgentConversationStream {
     });
   }
   private stopped(reason: string): void {
-    // The same conversation under a new native proof, or proof missing for a moment, such as
-    // while the terminal resynchronises: prove it again before the phone's rows are cleared.
+    // The same conversation under a new native proof, or proof missing for a while, such as
+    // while the terminal resynchronises: the phone keeps its rows, read-only, and the source is
+    // proved again, backing off to a bounded rate. Only a different conversation proven, consent
+    // off or an unsupported format clears them.
     if (
       this.generation &&
       reason !== "disabled" &&
       reason !== "unsupported" &&
-      (reason === "changed" || this.reproving) &&
-      this.options.now() - (this.reproving?.since ?? this.options.now()) <
-        CONVERSATION_LIMITS.progressMs
+      (reason === "changed" || this.reproving)
     ) {
       const retry = !!this.reproving;
       this.reprove();
-      if (retry) this.due = this.options.now() + FIRST_RETRY_MS;
+      if (retry) {
+        this.retrying = true;
+        this.due =
+          this.options.now() +
+          Math.min(CONVERSATION_RETRY_MS, FIRST_RETRY_MS * 2 ** Math.min(this.retries++, 5));
+      }
       return;
     }
     this.reproving = null;
