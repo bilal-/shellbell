@@ -56,7 +56,7 @@ const QUOTE = /^ {0,3}>\s?(.*)$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 // Bounded spans, and no `[` inside a link label, keep long unclosed runs such as `[[[[` linear.
 const INLINE =
-  /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
+  /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|\[([^[\]\n]{1,500})\]\((?:file:\/\/|(?![a-zA-Z][\w+.-]*:))[\w./~#:+@%-]{1,2000}\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
 /** What one table may draw: an agent's reply is untrusted, and a sparse one could be vast. */
 export const TABLE_LIMITS = { columns: 12, rows: 100, cell: 200 } as const;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
@@ -82,7 +82,7 @@ export function markdownInline(text: string): MarkdownInline[] {
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     if (match.index > last) parts.push({ kind: "text", text: text.slice(last, match.index) });
-    const [, code, bold, boldAlt, label, url, italic, italicAlt] = match;
+    const [, code, bold, boldAlt, label, url, local, italic, italicAlt] = match;
     if (code !== undefined) parts.push({ kind: "code", text: code });
     else if (bold !== undefined || boldAlt !== undefined)
       // Bold can't contain its own marker, so this nests exactly one level.
@@ -92,6 +92,8 @@ export function markdownInline(text: string): MarkdownInline[] {
         else parts.push({ ...part, strong: true });
       }
     else if (label !== undefined) parts.push({ kind: "link", text: label, url: url! });
+    // A link to a file on the computer can't open on the phone; its name is what matters.
+    else if (local !== undefined) parts.push({ kind: "code", text: local });
     else parts.push({ kind: "italic", text: (italic ?? italicAlt)! });
     last = match.index + match[0].length;
   }
