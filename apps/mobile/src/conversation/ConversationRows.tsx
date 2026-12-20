@@ -860,7 +860,69 @@ function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { note, lineHeight } = useType();
   return (
     <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2 }}>
-      <Text style={note}>{entry.text}</Text>
+      <Text
+        testID={entry.failed ? "error-notice" : undefined}
+        selectable={entry.failed}
+        style={entry.failed ? { ...note, color: amber } : note}
+      >
+        {entry.failed ? `■ ${entry.text}` : entry.text}
+      </Text>
+    </View>
+  );
+}
+
+/** Each plan step's mark, as the terminal draws it: done, under way, or still to do. */
+const CHECK_MARKS: Readonly<Record<string, string>> = { "✔": green, "◐": amber, "□": "" };
+
+/** The agent's plan: its note, then each step with its mark. Only the newest plan shows. */
+function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
+  const { text, note, lineHeight, gutter } = useType();
+  const colors = useContext(ChatColorsContext);
+  const lines = (entry.detail ?? "").split("\n").filter((line) => line.trim());
+  return (
+    <View
+      testID="plan-checklist"
+      style={{
+        marginHorizontal: 12,
+        marginVertical: lineHeight / 4,
+        paddingHorizontal: 8,
+        paddingVertical: lineHeight / 2,
+        borderRadius: tokens.radius.sm,
+        borderWidth: 1,
+        borderColor: tokens.border,
+        backgroundColor: tokens.surface,
+      }}
+    >
+      <Text style={{ ...note, color: colors.agent, fontWeight: "700" }}>{entry.text}</Text>
+      {lines.map((line, index) => {
+        const mark = Object.hasOwn(CHECK_MARKS, line[0]!) ? line[0]! : null;
+        const done = mark === "✔";
+        return (
+          <View
+            // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional
+            key={`${index}`}
+            style={{ flexDirection: "row" }}
+          >
+            {mark ? (
+              <Text
+                style={{ ...text, width: gutter, color: CHECK_MARKS[mark] || tokens.textFaint }}
+              >
+                {mark}
+              </Text>
+            ) : null}
+            <Text
+              selectable
+              style={{
+                ...(mark ? text : note),
+                flex: 1,
+                ...(done && { color: tokens.textMuted, textDecorationLine: "line-through" }),
+              }}
+            >
+              {mark ? line.slice(1).trim() : line}
+            </Text>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -891,6 +953,7 @@ export const Row = memo(
       );
     if (row.kind === "summary") return <Summary entry={row.entry} />;
     if (row.kind === "question") return <Question entry={row.entry} />;
+    if (row.kind === "checklist") return <Checklist entry={row.entry} />;
     return <Notice entry={row.entry} />;
   },
   (before, after) => before.live === after.live && sameRow(before.row, after.row),

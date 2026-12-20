@@ -394,3 +394,65 @@ describe("step kinds and diffs", () => {
     expect(isDiff(undefined, "edit")).toBe(false);
   });
 });
+
+describe("Codex script steps", () => {
+  const step = (text: string, extra: Partial<ConversationWireEntry> = {}) =>
+    entry("group", text, { collapsed: true, ...extra });
+
+  it("names and counts one-line steps by their tool, and marks failed ones", () => {
+    const rows = conversationRows([
+      step("Read · a.ts, b.ts"),
+      step("Search · foo in src"),
+      step("List · src"),
+      step("Shell · pnpm test", { failed: true, detail: "1 failed\n\nExit code 1" }),
+      step("Edit · src/a.ts (+1 −1)", { detail: "-old\n+new" }),
+      step("Add · src/b.ts (+2)"),
+      step("Web search · codex"),
+      step("View image · /tmp/a.png"),
+      step("Agent message · /root/a → /root"),
+      step("Agent finished · /root/a"),
+    ]);
+    const work = rows[0];
+    if (work?.kind !== "work") throw new Error("no work row");
+    expect(work.title).toBe(
+      "Read 1 file, searched 2 times, ran 1 command, edited 2 files, looked up 1 page, viewed 1 image, 1 agent message, 1 agent finished",
+    );
+    expect(work.failed).toBe(1);
+    expect(work.steps[3]).toMatchObject({ failed: true });
+  });
+
+  it("names a spawned or messaged agent as a subagent step, not every message", () => {
+    const rows = conversationRows([
+      call("Agent · review"),
+      result(),
+      call("Message agent · /root/review"),
+      result(),
+    ]);
+    expect(rows[0]).toMatchObject({ title: "Ran 1 subagent, messaged 1 agent" });
+  });
+
+  it("shows only the newest plan, as its own row, and its result pairs with nothing else", () => {
+    const plan = (detail: string) =>
+      entry("tool-call", "Updated Plan", { detail, style: "checklist" });
+    const rows = conversationRows([
+      plan("◐ Read\n□ Fix"),
+      result(),
+      call("Bash · make"),
+      result(),
+      plan("✔ Read\n◐ Fix"),
+      entry("tool-result", "Tool result", { detail: "Plan updated" }),
+      entry("assistant", "Done"),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["work", "checklist", "assistant"]);
+    expect(rows[1]).toMatchObject({ entry: { detail: "✔ Read\n◐ Fix" } });
+    if (rows[0]?.kind !== "work") throw new Error("no work row");
+    expect(rows[0].steps.map((item) => [item.call?.text, item.result?.detail])).toEqual([
+      ["Bash · make", "output"],
+    ]);
+  });
+
+  it("marks an error notice", () => {
+    const rows = conversationRows([entry("status", "Usage limit reached", { failed: true })]);
+    expect(rows[0]).toMatchObject({ kind: "notice", entry: { failed: true } });
+  });
+});
