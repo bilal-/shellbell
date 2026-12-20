@@ -196,6 +196,8 @@ interface CallView {
   readonly suffix?: string;
   readonly style?: "checklist";
   readonly truncated?: boolean;
+  /** An edit or write whose details are its change as a diff. */
+  readonly diff?: true;
 }
 
 /** Edit tools, by their own names, and the arguments each change is in. */
@@ -238,7 +240,25 @@ function editView(name: string, args: Record<string, unknown>): CallView | null 
     summary: line(shortPath(path, args)),
     detail: lines.join("\n"),
     suffix: WRITE_NAMES.has(name) ? `+${added}` : `+${added} −${removed}`,
+    diff: true,
   };
+}
+
+/**
+ * What a finished edit or write adds under its call. Its diff already shows the change, so the
+ * tool's own "Made 1 replacement in /full/path…" is left out; without one, that note stays,
+ * with the file's path as the title shows it.
+ */
+function editOutput(
+  name: string | undefined,
+  args: Record<string, unknown>,
+  view: CallView,
+  output: string,
+): string | undefined {
+  if (!name || !(EDIT_NAMES.has(name) || WRITE_NAMES.has(name))) return output;
+  if (view.diff) return undefined;
+  const path = textArgument(args, "Path", "TargetFile", "AbsolutePath")?.trim();
+  return path?.startsWith("/") ? output.replaceAll(path, shortPath(path, args)) : output;
 }
 
 /** `update_steps` states, as the checklist marks every agent's rows share. */
@@ -424,7 +444,8 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     if (step.status === CANCELLED) add("status", "Interrupted");
   } else if (step.type === ANTIGRAVITY_STEP.tool) {
     const own = text(payload, [5, 4, 2])?.trim() || undefined;
-    const view = callView(own, toolArguments(payload));
+    const args = toolArguments(payload);
+    const view = callView(own, args);
     const final = FINAL.has(step.status);
     let result: ConversationEntry | undefined;
     if (final) {
@@ -440,7 +461,7 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
         1,
         "tool-result",
         exited ? `Exited with code ${code}` : (ended?.text ?? "Tool result"),
-        output,
+        ended ? output : editOutput(own, args, view, output),
         { collapsed: true, tail: failed, failed },
       );
     }

@@ -167,7 +167,36 @@ describe("Antigravity edits", () => {
       text: "Edit file · /repo/f7.ts · +1 −0",
       detail: "+// agy parity\n export function f7(x: number) {",
     });
-    expect(entries[1]).toMatchObject({ kind: "tool-result", text: "Tool result" });
+    // The diff says what changed, so the tool's own note, with its whole path, is left out.
+    expect(entries[1]).toEqual({ kind: "tool-result", text: "Tool result" });
+  });
+
+  it("keeps an edit's own note when there is no diff, with the path as the title shows it", () => {
+    const entries = rows([
+      tool(0, {
+        name: "edit_file",
+        args: { Path: "/repo/src/f7.ts", Cwd: "/repo", Edits: "not a list" },
+        output: "Made 1 replacement in /repo/src/f7.ts starting at line 1 (+1/-0 lines).",
+      }),
+      tool(
+        1,
+        {
+          name: "write_to_file",
+          args: { TargetFile: "/repo/x.ts", CodeContent: "z" },
+          error: "disk full: /repo/x.ts",
+        },
+        7,
+      ),
+    ]);
+    expect(entries.filter((entry) => entry.kind === "tool-result")).toEqual([
+      {
+        kind: "tool-result",
+        text: "Tool result",
+        detail: "Made 1 replacement in src/f7.ts starting at line 1 (+1/-0 lines).",
+      },
+      // A failed write keeps its error whole, beside its diff.
+      { kind: "tool-result", text: "Tool error", detail: "disk full: /repo/x.ts", failed: true },
+    ]);
   });
 
   it("joins several edits to one file with hunk marks", () => {
