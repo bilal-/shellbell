@@ -1,0 +1,18 @@
+
+  >_ OpenAI Codex (v0.173.0)
+     ~/project
+
+
+› Tidy up the build scripts
+
+
+• I'll look at the scripts first.
+
+■ You've hit your usage limit. Upgrade to Pro, or try again in 12 minutes.
+
+  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.
+  2. Keep current model
+  3. Keep current model (never show again)  Hide future rate limit reminders about switching models
+  enter select · esc back

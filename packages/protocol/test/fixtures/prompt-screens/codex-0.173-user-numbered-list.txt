@@ -1,0 +1,15 @@
+
+  >_ OpenAI Codex (v0.173.0)
+     ~/project
+
+
+› 1. Move the shared flags into one file.
+  2. Keep current scripts as thin wrappers.
+  3. Delete the unused release script.
+
+
+• Working on all three now.
+
+› Use /skills to list available skills
+
+  gpt-6 high · 74% left · ~/project

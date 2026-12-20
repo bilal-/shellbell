@@ -176,3 +176,72 @@ describe("an agent's whole dialog, for answering it", () => {
       expect(promptDialog(vector.screen), vector.name).toBeNull();
   });
 });
+
+describe("Codex's list pickers", () => {
+  it("reads the rate-limit model picker's three choices and their descriptions", () => {
+    const picker = screen("codex-0.173-rate-limit-model.txt");
+    const prompt = blockedPrompt(picker);
+    expect(promptEvidence(prompt)).toBe("menu");
+    expect(prompt.question).toBe("Switch to gpt-6-luna for lower credit usage?");
+    expect(prompt.options?.map((o) => o.label)).toEqual([
+      "Switch to gpt-6-luna",
+      "Keep current model",
+      "Keep current model (never show again)",
+    ]);
+    expect(prompt.options?.[0]!.description).toBe("Fast and affordable model for easier tasks.");
+    expect(prompt.options?.[1]!.description).toBeUndefined();
+
+    const dialog = promptDialog(picker)!;
+    expect(dialog.body).toEqual([
+      "Approaching rate limits",
+      "Switch to gpt-6-luna for lower credit usage?",
+    ]);
+    // Each choice answers with its own digit, the one Codex numbers it with.
+    expect(dialog.options).toEqual([
+      {
+        digit: "1",
+        label: "Switch to gpt-6-luna",
+        description: "Fast and affordable model for easier tasks.",
+      },
+      { digit: "2", label: "Keep current model" },
+      {
+        digit: "3",
+        label: "Keep current model (never show again)",
+        description: "Hide future rate limit reminders about switching models",
+      },
+    ]);
+    expect(dialog.highlighted).toBe(0);
+    // The usage-limit error above the picker is not part of what is answered.
+    expect(dialog.key).not.toContain("usage limit");
+    expect(dialog.key.split("\n")[0]).toBe("  Approaching rate limits");
+  });
+
+  it("is not answered without the picker's own hint below it", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/codex-0.173-rate-limit-model.txt"),
+      "utf8",
+    );
+    expect(promptDialog(textScreen(text.replace("enter select · esc back", "Done.")))).toBeNull();
+  });
+
+  it("is not answered when its title may start above the screen", () => {
+    const text = readFileSync(
+      join(import.meta.dirname, "fixtures/prompt-screens/codex-0.173-rate-limit-model.txt"),
+      "utf8",
+    );
+    const top = text.slice(text.indexOf("  Approaching"));
+    expect(promptDialog(textScreen(top))).toBeNull();
+  });
+
+  it("finds no prompt in a reply's numbered list", () => {
+    const reply = screen("codex-0.173-reply-numbered-list.txt");
+    expect(promptEvidence(blockedPrompt(reply))).toBeNull();
+    expect(promptDialog(reply)).toBeNull();
+  });
+
+  it("finds no prompt in the owner's own numbered message under the composer", () => {
+    const sent = screen("codex-0.173-user-numbered-list.txt");
+    expect(promptEvidence(blockedPrompt(sent))).toBeNull();
+    expect(promptDialog(sent)).toBeNull();
+  });
+});

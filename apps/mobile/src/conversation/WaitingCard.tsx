@@ -107,7 +107,7 @@ export function WaitingCard({
                 key={option.digit}
                 testID={`answer-${option.digit}`}
                 accessibilityRole="button"
-                accessibilityLabel={`${option.digit}. ${option.label}`}
+                accessibilityLabel={`${option.digit}. ${option.label}${option.description ? `. ${option.description}` : ""}`}
                 accessibilityState={{ disabled: !answerable }}
                 disabled={!answerable}
                 onPress={() => onAnswer?.(option.digit)}
@@ -127,6 +127,11 @@ export function WaitingCard({
                   <Text style={{ color: tokens.textMuted }}>{`${option.digit}  `}</Text>
                   {option.label}
                 </Text>
+                {option.description ? (
+                  <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 2 }}>
+                    {option.description}
+                  </Text>
+                ) : null}
               </Pressable>
             ))}
           </View>
