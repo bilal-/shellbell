@@ -1070,6 +1070,7 @@ function SessionScreen() {
                     onLoadOlder={loadOlderConversation}
                     accent={accent}
                     working={session?.state === "running"}
+                    idle={session?.state === "finished" || session?.state === "editing"}
                     agent={agentKind}
                     liveTail={liveTail}
                     onPickAnswer={composerHold === null ? pickAnswer : undefined}

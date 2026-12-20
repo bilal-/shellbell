@@ -156,8 +156,13 @@ it("shows every call still waiting in the newest work as running", async () => {
   const list = root.container.queryAll((node) => node.type === "FlatList")[0]!;
   const rows = list.props.data as { key: string }[];
   const item = list.props.renderItem({ item: rows[0], index: 0 });
+  const { TurnContext } = await import("../src/conversation/ConversationRows");
   const row = createRoot();
-  await act(async () => row.render(item));
+  await act(async () =>
+    row.render(
+      createElement(TurnContext.Provider, { value: { working: true, idle: false } }, item),
+    ),
+  );
   const open = row.container.queryAll((n) => n.props.accessibilityState?.expanded === false)[0]!;
   await act(async () => open.props.onPress());
   const labels = row.container
@@ -570,8 +575,17 @@ it("groups tool steps in a card with a dot per step, a coloured tool name and a 
     { id: id(4), kind: "tool-result", text: "Tool error" },
     { id: id(5), kind: "tool-call", text: "Read · README.md" },
   ]);
+  const { TurnContext } = await import("../src/conversation/ConversationRows");
   const root = createRoot();
-  await act(async () => root.render(createElement(Row, { row: row!, live: true })));
+  await act(async () =>
+    root.render(
+      createElement(
+        TurnContext.Provider,
+        { value: { working: true, idle: false } },
+        createElement(Row, { row: row!, live: true }),
+      ),
+    ),
+  );
   expect(root.container.queryAll((n) => n.props.testID === "work-card")).toHaveLength(1);
   const header = root.container.queryAll((n) => n.props.accessibilityState?.expanded === false)[0]!;
   await act(async () => header.props.onPress());
@@ -1147,4 +1161,136 @@ it("shows the newest plan as a checklist, an error notice, and a failed step's d
   expect(root.container.queryAll((n) => n.props.testID === "error-notice")).toHaveLength(1);
   expect(texts()).toEqual(["■ You've hit your usage limit."]);
   await act(async () => root.unmount());
+});
+
+describe("running and background steps", () => {
+  const id = (n: number) => String(n).padStart(22, "0");
+  const render = async (
+    entries: import("@shellbell/protocol").ConversationWireEntry[],
+    turn: { working: boolean; idle: boolean },
+  ) => {
+    const { Row, TurnContext } = await import("../src/conversation/ConversationRows");
+    const { conversationRows } = await import("../src/conversation/conversation-rows");
+    const row = conversationRows(entries).find((r) => r.kind === "work")!;
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(
+          TurnContext.Provider,
+          { value: turn },
+          createElement(Row, { row, live: true }),
+        ),
+      ),
+    );
+    const texts = () =>
+      root.container.queryAll((n) => n.type === "Text").map((n) => n.children.join(""));
+    const labels = () =>
+      root.container
+        .queryAll((n) => typeof n.props.accessibilityLabel === "string")
+        .map((n) => n.props.accessibilityLabel as string);
+    return { root, texts, labels };
+  };
+
+  it("shows a running command with how long it has run, from when its call was recorded", async () => {
+    const at = Date.now() - 65_000;
+    const { root, texts, labels } = await render(
+      [{ id: id(1), kind: "tool-call", text: "Bash · sleep 300", at }],
+      { working: true, idle: false },
+    );
+    expect(root.container.queryAll((n) => n.type === "BreathingDot")).toHaveLength(1);
+    expect(texts()).toContain(" · 1m 05s");
+    expect(labels()).toContain("Bash · sleep 300, running, 1m 05s");
+    await act(async () => root.unmount());
+  });
+
+  it("says a call has no result once the agent is idle, without a spinner", async () => {
+    const { root, texts, labels } = await render(
+      [{ id: id(1), kind: "tool-call", text: "Bash · sleep 300", at: Date.now() }],
+      { working: false, idle: true },
+    );
+    expect(root.container.queryAll((n) => n.type === "BreathingDot")).toHaveLength(0);
+    expect(texts()).toContain(" (no result)");
+    expect(labels()).toContain("Bash · sleep 300, no result");
+    await act(async () => root.unmount());
+  });
+
+  it("shows a background shell running there, then how it ended", async () => {
+    const started = [
+      { id: id(1), kind: "tool-call" as const, text: "Bash · sleep 8", at: Date.now() - 3_000 },
+      {
+        id: id(2),
+        kind: "tool-result" as const,
+        text: "Running in the background",
+        job: "jobAAAAAAAAA",
+        jobState: "started" as const,
+      },
+    ];
+    const running = await render(started, { working: false, idle: true });
+    expect(running.root.container.queryAll((n) => n.type === "BreathingDot")).toHaveLength(1);
+    expect(running.texts()).toContain("Running in the background · 3s");
+    expect(running.labels()).toContain("Bash · sleep 8, running in the background, 3s");
+    await act(async () => running.root.unmount());
+    const ended = await render(
+      [
+        ...started,
+        {
+          id: id(3),
+          kind: "status",
+          text: "Background command completed",
+          job: "jobAAAAAAAAA",
+          jobState: "finished",
+        },
+      ],
+      { working: false, idle: true },
+    );
+    expect(ended.root.container.queryAll((n) => n.type === "BreathingDot")).toHaveLength(0);
+    expect(ended.texts()).toContain("Finished in the background");
+    await act(async () => ended.root.unmount());
+  });
+
+  it("shows how many tasks still run in the background under the chat", async () => {
+    const root = createRoot();
+    const entries = [
+      { id: id(1), kind: "tool-call" as const, text: "Agent · a" },
+      {
+        id: id(2),
+        kind: "tool-result" as const,
+        text: "Running in the background",
+        job: "jobAAAAAAAAA",
+        jobState: "started" as const,
+      },
+      { id: id(3), kind: "tool-call" as const, text: "Agent · b" },
+      {
+        id: id(4),
+        kind: "tool-result" as const,
+        text: "Running in the background",
+        job: "jobBBBBBBBBB",
+        jobState: "started" as const,
+      },
+      {
+        id: id(5),
+        kind: "status" as const,
+        text: "Agent b completed",
+        job: "jobBBBBBBBBB",
+        jobState: "finished" as const,
+      },
+    ];
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, { snapshot: snapshot({ entries }), onLoadOlder: vi.fn() }),
+      ),
+    );
+    const line = root.container.queryAll((n) => n.props.testID === "background-work")[0]!;
+    expect(line.children.join("")).toBe("◌ 1 task running in the background");
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: entries.slice(0, 1) }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    expect(root.container.queryAll((n) => n.props.testID === "background-work")).toHaveLength(0);
+    await act(async () => root.unmount());
+  });
 });

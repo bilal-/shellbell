@@ -1,23 +1,34 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
 import * as Clipboard from "expo-clipboard";
 import * as Linking from "expo-linking";
-import { createContext, memo, type ReactNode, useContext, useMemo, useState } from "react";
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { type AgentStyle, agentStyle } from "../agents/registry";
 import { FONT, tokens } from "../theme/tokens";
 import { LocalLinkContext } from "../web/link-context";
+import { formatElapsed } from "./agentStatus";
 import {
   type ConversationRow,
   type ConversationStep,
   diffCounts,
   diffLineCounts,
   isDiff,
+  JOB_OUTCOMES,
   NOT_ANSWERED,
   type StepKind,
+  type StepState,
   sameChange,
   stepKind,
   stepOutcome,
-  stepWaiting,
+  stepState,
 } from "./conversation-rows";
 import { type MarkdownInline, markdownBlocks } from "./markdown";
 import { BreathingDot, Expand, Resizes } from "./motion";
@@ -115,6 +126,37 @@ export const AgentStyleContext = createContext<AgentStyle>(agentStyle(undefined)
  * already has; `null` when there are none or a password prompt is on screen.
  */
 export const LiveTailContext = createContext<readonly string[] | null>(null);
+
+/**
+ * Whether the agent works now or is idle. A call still without a result runs while it works,
+ * and never got one once it is idle; when neither is known, it shows as neither.
+ */
+export const TurnContext = createContext<{ working: boolean; idle: boolean }>({
+  working: false,
+  idle: false,
+});
+
+/** The phone's time, ticking each second while `active`, for a running step's elapsed time. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+/** How long a step has run, from when the computer recorded its call; null without a time. */
+function elapsed(step: ConversationStep, now: number): string | null {
+  const at = step.call?.at;
+  return at === undefined ? null : formatElapsed(Math.max(0, now - at) / 1000);
+}
+/** A step's state in this row, as the turn around it says. */
+function useStepState(step: ConversationStep, settled: boolean): StepState {
+  const turn = useContext(TurnContext);
+  return stepState(step, { ...turn, settled });
+}
 
 /** A screen reader is on; read once by the view rather than by every row. */
 export const ScreenReaderContext = createContext(false);
@@ -598,14 +640,29 @@ function Diff({ text: diff, shortened = false }: { text: string; shortened?: boo
   );
 }
 
-/** A step's state as a dot: breathing in the agent's colour while it runs, then green or amber. */
-function StatusDot({ running, failed }: { running: boolean; failed: boolean }) {
+/**
+ * A step's state as a dot: breathing in the agent's colour while it runs, here or in the
+ * background; a hollow ring while it has no result; then green or amber.
+ */
+function StatusDot({ state }: { state: StepState }) {
   const { gutter, lineHeight } = useType();
   const colors = useContext(ChatColorsContext);
   return (
     <View style={{ width: gutter, height: lineHeight, justifyContent: "center" }}>
-      {running ? (
+      {state === "running" || state === "background" ? (
         <BreathingDot color={colors.agent} size={8} />
+      ) : state === "none" || state === "pending" ? (
+        <View
+          accessible={false}
+          importantForAccessibility="no"
+          style={{
+            width: 8,
+            height: 8,
+            borderRadius: 4,
+            borderWidth: 1,
+            borderColor: tokens.textFaint,
+          }}
+        />
       ) : (
         <View
           accessible={false}
@@ -614,7 +671,7 @@ function StatusDot({ running, failed }: { running: boolean; failed: boolean }) {
             width: 8,
             height: 8,
             borderRadius: 4,
-            backgroundColor: failed ? amber : green,
+            backgroundColor: state === "failed" ? amber : green,
           }}
         />
       )}
@@ -655,23 +712,41 @@ function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
   );
 }
 
+/** What a step's state adds for a screen reader, after its title. */
+const STATE_LABELS: Readonly<Record<StepState, string>> = {
+  running: ", running",
+  background: ", running in the background",
+  none: ", no result",
+  pending: "",
+  done: "",
+  failed: ", failed",
+};
+
 function Step({
   step,
-  running,
+  state,
   quiet = false,
 }: {
   step: ConversationStep;
-  running: boolean;
+  state: StepState;
   /** Standing alone in the chat: the summary after the tool name is muted, and running reads `…`. */
   quiet?: boolean;
 }) {
   const { text, muted, gutter, lineHeight } = useType();
   const [open, setOpen] = useState(false);
+  const running = state === "running";
+  const now = useNow(running || state === "background");
+  const time = running || state === "background" ? elapsed(step, now) : null;
   const details = step.call?.detail;
   const output = step.result?.detail;
   const more = !!(details || output);
   const kind = stepKind(step.call);
-  const outcome = step.call ? stepOutcome(step.result) : null;
+  // Work sent to the background says how it stands now, not what its start said.
+  const outcome = step.job
+    ? `${JOB_OUTCOMES[step.job]}${state === "background" && time ? ` · ${time}` : ""}`
+    : step.call
+      ? stepOutcome(step.result)
+      : null;
   const detailsDiff = !!details && isDiff(details, kind);
   const resultDiff = !!output && isDiff(output, kind);
   // The agent's own patch, with its line numbers, stands in for the call's diff when it shows
@@ -689,13 +764,13 @@ function Step({
       <Pressable
         accessibilityRole={more ? "button" : "text"}
         accessibilityState={more ? { expanded: open } : undefined}
-        accessibilityLabel={`${title}${step.failed ? ", failed" : ""}${running ? ", running" : ""}`}
+        accessibilityLabel={`${title}${STATE_LABELS[state]}${time ? `, ${time}` : ""}`}
         disabled={!more}
         onPress={() => setOpen((value) => !value)}
         style={{ minHeight: Math.max(lineHeight, STEP_TARGET), justifyContent: "center" }}
       >
         <View style={{ flexDirection: "row" }}>
-          <StatusDot running={running} failed={step.failed} />
+          <StatusDot state={state} />
           {/* Cut in the middle: a path's file name and the step's state are at the end. */}
           <Text
             numberOfLines={open ? undefined : 1}
@@ -704,6 +779,12 @@ function Step({
           >
             <StepTitle title={quiet && running ? ongoing(title) : title} kind={kind} />
             {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
+            {state === "none" ? (
+              <Text style={{ color: tokens.textFaint }}> (no result)</Text>
+            ) : null}
+            {running && time ? (
+              <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text>
+            ) : null}
           </Text>
         </View>
       </Pressable>
@@ -792,14 +873,14 @@ function SingleStep({
 }) {
   const { lineHeight } = useType();
   const step = row.steps[0]!;
-  const running = live && stepWaiting(step);
+  const state = useStepState(step, row.settled);
   return (
     <Resizes
       testID="work-step"
       style={{ marginHorizontal: 12, paddingHorizontal: 9, marginVertical: lineHeight / 4 }}
     >
-      <Step step={step} running={running} quiet />
-      {running ? <LiveTail /> : null}
+      <Step step={step} state={state} quiet />
+      {live && state === "running" ? <LiveTail /> : null}
     </Resizes>
   );
 }
@@ -808,10 +889,16 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
   const { text, small, gutter, lineHeight } = useType();
   const style = useContext(AgentStyleContext);
   const [open, setOpen] = useState(false);
-  const latest = row.steps.at(-1)!;
-  // While the agent works, every call in its newest stretch still waiting for a result is
-  // running: parallel calls are answered in order, so the waiting ones are always the last.
-  const running = live && stepWaiting(latest);
+  const turn = useContext(TurnContext);
+  const states = row.steps.map((step) => stepState(step, { ...turn, settled: row.settled }));
+  // The card reads as running while a step in it runs: the newest such, as parallel calls
+  // and subagents can finish in any order.
+  const current = states.lastIndexOf("running");
+  const running = current >= 0;
+  const latest = row.steps[running ? current : row.steps.length - 1]!;
+  const now = useNow(running);
+  const time = running ? elapsed(latest, now) : null;
+  const others = running ? states.filter((state) => state === "running").length - 1 : 0;
   return (
     <Resizes
       testID="work-card"
@@ -853,6 +940,15 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
             ) : (
               row.title
             )}
+            {time ? <Text style={{ color: tokens.textFaint }}>{` · ${time}`}</Text> : null}
+            {others > 0 ? (
+              <Text style={{ color: tokens.textFaint }}>{` · ${others}\u00a0more running`}</Text>
+            ) : null}
+            {!running && row.background > 0 ? (
+              <Text style={{ color: style.workingColor }}>
+                {` ·\u00a0${row.background}\u00a0in\u00a0the\u00a0background`}
+              </Text>
+            ) : null}
             {/* No-break spaces keep "1 failed" and the toggle together, at the end of the last line. */}
             {row.failed ? (
               <Text style={{ color: amber }}> ·{`\u00a0${row.failed}\u00a0failed`}</Text>
@@ -863,14 +959,14 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
           </Text>
         </Line>
       </Pressable>
-      {running && !open ? <LiveTail /> : null}
+      {live && running && !open ? <LiveTail /> : null}
       {open ? (
         <Expand>
           <View style={{ paddingLeft: gutter, paddingBottom: lineHeight / 2 }}>
-            {row.steps.map((step) => (
-              <Step key={step.key} step={step} running={live && stepWaiting(step)} />
+            {row.steps.map((step, i) => (
+              <Step key={step.key} step={step} state={states[i]!} />
             ))}
-            {running ? <LiveTail /> : null}
+            {live && running ? <LiveTail /> : null}
           </View>
         </Expand>
       ) : null}
@@ -1163,8 +1259,14 @@ export function sameRow(a: ConversationRow, b: ConversationRow): boolean {
   if (a.kind !== "work" || b.kind !== "work")
     return "entry" in a && "entry" in b && a.entry === b.entry;
   return (
+    a.settled === b.settled &&
     a.steps.length === b.steps.length &&
-    a.steps.every((step, i) => step.call === b.steps[i]!.call && step.result === b.steps[i]!.result)
+    a.steps.every(
+      (step, i) =>
+        step.call === b.steps[i]!.call &&
+        step.result === b.steps[i]!.result &&
+        step.job === b.steps[i]!.job,
+    )
   );
 }
 

@@ -1,6 +1,12 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
-import { conversationRows, stepWaiting, workTitle } from "../src/conversation/conversation-rows";
+import {
+  conversationRows,
+  runningJobs,
+  stepState,
+  stepWaiting,
+  workTitle,
+} from "../src/conversation/conversation-rows";
 import { markdownBlocks, markdownInline } from "../src/conversation/markdown";
 
 let next = 0;
@@ -623,5 +629,137 @@ describe("questions on the agent's menu", () => {
       result(),
     ]);
     expect(rows.map((row) => row.kind)).toEqual(["question", "work"]);
+  });
+});
+
+describe("running, background and missing results", () => {
+  const work = (rows: ReturnType<typeof conversationRows>, index = 0) => {
+    const row = rows.filter((r) => r.kind === "work")[index];
+    if (row?.kind !== "work") throw new Error("no work row");
+    return row;
+  };
+  const state = (
+    rows: ReturnType<typeof conversationRows>,
+    turn: { working: boolean; idle: boolean },
+    index = 0,
+  ) => {
+    const row = work(rows, index);
+    return row.steps.map((step) => stepState(step, { ...turn, settled: row.settled }));
+  };
+  const working = { working: true, idle: false };
+  const idle = { working: false, idle: true };
+  const unknown = { working: false, idle: false };
+
+  it("puts each result under the call it names, whatever order parallel calls end in", () => {
+    const rows = conversationRows([
+      entry("tool-call", "Agent · first", { link: "linkAAAAAAAA" }),
+      entry("tool-call", "Agent · second", { link: "linkBBBBBBBB" }),
+      entry("tool-result", "Done (2 tool uses · 1k tokens · 3s)", { link: "linkBBBBBBBB" }),
+    ]);
+    const row = work(rows);
+    expect(row.steps.map((step) => [step.call?.text, step.result?.text ?? null])).toEqual([
+      ["Agent · first", null],
+      ["Agent · second", "Done (2 tool uses · 1k tokens · 3s)"],
+    ]);
+    // The first subagent still runs while the agent works; the second is done.
+    expect(state(rows, working)).toEqual(["running", "done"]);
+  });
+
+  it("never pairs a result with a call that names another, and answers unnamed ones in order", () => {
+    const rows = conversationRows([
+      entry("tool-call", "Read · a", { link: "linkAAAAAAAA" }),
+      entry("tool-call", "Read · b", { link: "linkBBBBBBBB" }),
+      entry("tool-result", "Tool result", { link: "linkCCCCCCCC" }),
+    ]);
+    expect(work(rows).steps.map((step) => [!!step.call, !!step.result])).toEqual([
+      [true, false],
+      [true, false],
+      [false, true],
+    ]);
+    const plain = conversationRows([call("Read · a"), call("Read · b"), result()]);
+    expect(work(plain).steps.map((step) => !!step.result)).toEqual([true, false]);
+  });
+
+  it("never shows a finished command as running, working or not", () => {
+    const rows = conversationRows([call("Bash · sleep 3"), result()]);
+    for (const turn of [working, idle, unknown]) expect(state(rows, turn)).toEqual(["done"]);
+  });
+
+  it("says a call has no result once the agent is idle, and runs only while it works", () => {
+    const rows = conversationRows([entry("user", "go"), call("Bash · sleep 300")]);
+    expect(state(rows, working)).toEqual(["running"]);
+    expect(state(rows, idle)).toEqual(["none"]);
+    // Neither known, such as while it waits on a permission prompt: no claim either way.
+    expect(state(rows, unknown)).toEqual(["pending"]);
+  });
+
+  it("says a call has no result once the turn moved on, even while a new one works", () => {
+    for (const end of [
+      entry("user", "next"),
+      entry("status", "Interrupted"),
+      entry("status", "Worked for 2s"),
+    ]) {
+      const rows = conversationRows([call("Bash · sleep 300"), end]);
+      expect(work(rows).settled).toBe(true);
+      expect(state(rows, working)).toEqual(["none"]);
+    }
+    // The agent's own words, or a notice, don't end its turn: a call before them still runs.
+    for (const after of [entry("assistant", "Meanwhile…"), entry("status", "Background done")]) {
+      const rows = conversationRows([call("Bash · sleep 300"), after]);
+      expect(state(rows, working)).toEqual(["running"]);
+    }
+  });
+
+  it("shows work sent to the background as running there until its end is seen", () => {
+    const start = [
+      entry("tool-call", "Bash · sleep 8; echo bg-done", { link: "linkAAAAAAAA", at: 5 }),
+      entry("tool-result", "Running in the background", {
+        link: "linkAAAAAAAA",
+        job: "jobAAAAAAAAA",
+        jobState: "started",
+      }),
+      entry("assistant", "Started it."),
+    ];
+    const running = conversationRows(start);
+    expect(work(running).steps[0]?.job).toBe("running");
+    expect(work(running).background).toBe(1);
+    // Still running in the background after the turn ends: not "no result", not done.
+    expect(state(running, idle)).toEqual(["background"]);
+    expect(runningJobs(start)).toBe(1);
+
+    const done = [
+      ...start,
+      entry("status", 'Background command "Sleep" completed (exit code 0)', {
+        job: "jobAAAAAAAAA",
+        jobState: "finished",
+      }),
+    ];
+    const finished = conversationRows(done);
+    expect(work(finished).steps[0]?.job).toBe("finished");
+    expect(state(finished, working)).toEqual(["done"]);
+    expect(runningJobs(done)).toBe(0);
+
+    const failedRows = conversationRows([
+      ...start,
+      entry("status", "Background command failed", { job: "jobAAAAAAAAA", jobState: "failed" }),
+    ]);
+    expect(work(failedRows).steps[0]).toMatchObject({ job: "failed", failed: true });
+    expect(work(failedRows).failed).toBe(1);
+  });
+
+  it("ends a job its stop call stopped, without marking the stop call itself", () => {
+    const entries = [
+      call("Bash · sleep 120"),
+      entry("tool-result", "Running in the background", {
+        job: "jobAAAAAAAAA",
+        jobState: "started",
+      }),
+      call("TaskStop · bcu77fsl5"),
+      entry("tool-result", "Tool result", { job: "jobAAAAAAAAA", jobState: "stopped" }),
+    ];
+    const row = work(conversationRows(entries));
+    expect(row.steps.map((step) => step.job ?? null)).toEqual(["stopped", null]);
+    expect(row.title).toBe("Ran 1 command, managed 1 background task");
+    expect(runningJobs(entries)).toBe(0);
   });
 });
