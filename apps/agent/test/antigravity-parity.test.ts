@@ -704,4 +704,17 @@ describe("Antigravity subagents and schedules", () => {
       jobState: "stopped",
     });
   });
+
+  it("never reads a compacted step as still running in the background", () => {
+    const task = `${child}/task-5`;
+    const entries = antigravityEntries([
+      tool(
+        4,
+        { name: "schedule", args: { Prompt: "say hi" }, task, taskLabel: "cron (hourly)" },
+        5,
+      ),
+    ]);
+    expect(entries[0]?.text).toBe("Schedule · cron (hourly)");
+    expect(entries.some((entry) => entry.jobState === "started")).toBe(false);
+  });
 });

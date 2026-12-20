@@ -1,4 +1,5 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
+import { foldName, type TrayItem } from "./agentStatus";
 
 type Entry = Readonly<ConversationWireEntry>;
 
@@ -275,6 +276,62 @@ export function runningWork(rows: readonly ConversationRow[]): RunningWork[] {
             ...(step.call?.at !== undefined && { at: step.call.at }),
           });
   return found;
+}
+
+/** One line of the Running now strip: what runs, what it does now, and for how long. */
+export interface RunningItem {
+  readonly key: string;
+  readonly title: string;
+  readonly activity?: string;
+  /** When it started, by the computer's record of its call; the line's time ticks from it. */
+  readonly at?: number;
+  /** How long the agent's own tray says it has run, when it has no recorded start. */
+  readonly seconds?: number;
+}
+
+/** The names a call's title could go by in the agent's tray: a subagent's role or type, a schedule. */
+function trayNames(title: string): string[] {
+  const [tool, ...rest] = title.split(" · ");
+  const summary = rest.join(" · ");
+  if (tool === "Schedule") return [foldName(summary)];
+  if (tool !== "Subagent") return [];
+  const who = summary.split(" — ", 1)[0]!;
+  const typed = /^(.*?)\s*\(([^()]+)\)$/.exec(who);
+  return (typed ? [typed[1]!, typed[2]!] : [who]).map(foldName).filter(Boolean);
+}
+
+/**
+ * Everything running now: the work Chat's rows say still runs, each with what the agent's own
+ * tray says it is doing, then what the tray lists that the rows don't name, such as work begun
+ * before the loaded history. Work the tray no longer lists still shows while its rows say it runs.
+ */
+export function runningNow(
+  work: readonly RunningWork[],
+  tray: readonly TrayItem[] | null | undefined,
+): RunningItem[] {
+  const unmatched = [...(tray ?? [])];
+  const items: RunningItem[] = work.map((item) => {
+    const names = trayNames(item.title);
+    const at = unmatched.findIndex((entry) => names.includes(entry.match));
+    if (at < 0) return item;
+    const [entry] = unmatched.splice(at, 1);
+    return {
+      ...item,
+      ...(entry!.activity && { activity: entry!.activity }),
+      ...(item.at === undefined && entry!.seconds !== undefined && { seconds: entry!.seconds }),
+    };
+  });
+  unmatched.forEach((entry, index) => {
+    // Steady while other lines come and go: its name, and which of that name it is.
+    const nth = unmatched.slice(0, index).filter((other) => other.match === entry.match).length;
+    items.push({
+      key: `tray:${entry.match}:${nth}`,
+      title: entry.title,
+      ...(entry.activity && { activity: entry.activity }),
+      ...(entry.seconds !== undefined && { seconds: entry.seconds }),
+    });
+  });
+  return items;
 }
 
 /** How many jobs the agent sent to the background still run, as far as these rows say. */

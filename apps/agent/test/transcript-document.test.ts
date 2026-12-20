@@ -1217,6 +1217,32 @@ describe("Claude's queue of messages typed while it works", () => {
     append(queue("popAll"));
     expect(document.snapshot().queued).toEqual([]);
   });
+  it("names Claude Code's own queued notices plainly, never as raw tags", () => {
+    const { append, document } = source();
+    append(message("root", null, "Question"));
+    append(
+      queue(
+        "enqueue",
+        '<task-notification>\n<task-id>b1x2</task-id>\n<status>completed</status>\n<summary>Background command "npm test" completed (exit code 0)</summary>\n</task-notification>',
+      ),
+      queue("enqueue", "<task-notification><status>killed</status></task-notification>"),
+      queue("enqueue", "<command-name>/review</command-name><command-args>PR 4</command-args>"),
+      queue("enqueue", "<system-reminder>internal</system-reminder>"),
+      // A message the owner typed that merely mentions a tag keeps its words.
+      queue("enqueue", "why does <task-notification> show up?"),
+      queue("enqueue", "<div> needs a fix"),
+    );
+    const queued = document.snapshot().queued!.map((item) => item.text);
+    expect(queued).toEqual([
+      'Background task update: Background command "npm test" completed (exit code 0)',
+      "Background task update",
+      "/review PR 4",
+      "Message from Claude Code",
+      "why does <task-notification> show up?",
+      "<div> needs a fix",
+    ]);
+  });
+
   it("shows attachment-only messages as attachments", () => {
     const { append, document } = source();
     append(message("root", null, "Question"));

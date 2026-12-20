@@ -23,7 +23,7 @@ import {
   isDiff,
   JOB_OUTCOMES,
   NOT_ANSWERED,
-  type RunningWork,
+  type RunningItem,
   type StepKind,
   type StepState,
   sameChange,
@@ -1325,47 +1325,94 @@ function Checklist({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   );
 }
 
-/** At most this many lines in the Running now strip; the rest are counted. */
-const RUNNING_LINES = 3;
-/**
- * A compact strip under the chat of what still runs in the background, as the agent's own
- * terminal tray lists it: each shell, subagent or schedule with how long it has run. `extra`
- * is how many more the agent's screen counts than its records name.
- */
-export function RunningNow({ work, extra }: { work: readonly RunningWork[]; extra: number }) {
+/** How long a strip line's work has run: ticking from its recorded start, else as its tray says. */
+function runningFor(item: RunningItem, now: number): string | null {
+  if (item.at !== undefined) return formatElapsed(Math.max(0, now - item.at) / 1000);
+  return item.seconds === undefined ? null : formatElapsed(item.seconds);
+}
+
+function RunningLine({ item, now }: { item: RunningItem; now: number }) {
   const { small } = useType();
   const style = useContext(AgentStyleContext);
-  const now = useNow(work.length > 0);
+  const time = runningFor(item, now);
+  const after = [item.activity, time].filter(Boolean).map((part) => ` · ${part}`);
+  return (
+    <View testID="running-item" style={{ flexDirection: "row" }}>
+      <Text style={{ ...small, color: style.workingColor }}>◌ </Text>
+      <Text numberOfLines={1} ellipsizeMode="tail" style={{ ...small, flexShrink: 1 }}>
+        {item.title}
+      </Text>
+      {after.length ? (
+        <Text numberOfLines={1} style={{ ...small, color: tokens.textFaint, flexShrink: 0 }}>
+          {after.join("")}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * A compact strip under the chat of what still runs in the background, as the agent's own
+ * terminal tray lists it: each shell, subagent or schedule with what it is doing and how long
+ * it has run. One item shows as its line; more show as a count that opens into the list.
+ * `extra` is how many more the agent's screen counts than anything names.
+ */
+export function RunningNow({ work, extra }: { work: readonly RunningItem[]; extra: number }) {
+  const { small } = useType();
+  const style = useContext(AgentStyleContext);
+  const [open, setOpen] = useState(false);
+  const now = useNow(work.some((item) => item.at !== undefined));
   const total = work.length + extra;
   if (!total) return null;
-  const shown = work.slice(-RUNNING_LINES);
-  const more = total - shown.length;
+  const unnamed =
+    extra > 0 ? (
+      <Text style={small}>
+        <Text style={{ color: style.workingColor }}>◌ </Text>
+        {work.length
+          ? `${extra} more running in the background`
+          : `${extra} ${extra === 1 ? "task" : "tasks"} running in the background`}
+      </Text>
+    ) : null;
+  const label = `${total} running in the background`;
+  if (total === 1)
+    return (
+      <View
+        testID="background-work"
+        accessible
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={label}
+        style={{ paddingHorizontal: 12, paddingVertical: 4 }}
+      >
+        {work[0] ? <RunningLine item={work[0]} now={now} /> : unnamed}
+      </View>
+    );
   return (
     <View
       testID="background-work"
-      accessible
       accessibilityLiveRegion="polite"
-      accessibilityLabel={`${total} running in the background`}
       style={{ paddingHorizontal: 12, paddingVertical: 4 }}
     >
-      {shown.map((item) => (
-        <Text key={item.key} numberOfLines={1} ellipsizeMode="tail" style={small}>
-          <Text style={{ color: style.workingColor }}>◌ </Text>
-          {item.title}
-          {item.at === undefined ? null : (
-            <Text style={{ color: tokens.textFaint }}>
-              {` · ${formatElapsed(Math.max(0, now - item.at) / 1000)}`}
-            </Text>
-          )}
-        </Text>
-      ))}
-      {more > 0 ? (
+      <Pressable
+        testID="background-work-toggle"
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={label}
+        onPress={() => setOpen((value) => !value)}
+        hitSlop={{ top: 8, bottom: 8 }}
+      >
         <Text style={small}>
           <Text style={{ color: style.workingColor }}>◌ </Text>
-          {shown.length
-            ? `${more} more running in the background`
-            : `${more} ${more === 1 ? "task" : "tasks"} running in the background`}
+          {`${total} running`}
+          <Text style={{ color: tokens.textFaint }}>{`\u00a0${open ? "[−]" : "[+]"}`}</Text>
         </Text>
+      </Pressable>
+      {open ? (
+        <View style={{ paddingLeft: 12 }}>
+          {work.map((item) => (
+            <RunningLine key={item.key} item={item} now={now} />
+          ))}
+          {unnamed}
+        </View>
       ) : null}
     </View>
   );

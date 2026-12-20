@@ -7,6 +7,7 @@ import type { MobileConversationSnapshot } from "../net/mobile-conversation";
 import { useUiStore } from "../store/computers";
 import { readableOnBlack } from "../theme/contrast";
 import { tokens } from "../theme/tokens";
+import type { TrayItem } from "./agentStatus";
 import {
   AgentStyleContext,
   ChatColorsContext,
@@ -25,6 +26,7 @@ import {
   conversationRows,
   openQuestion,
   runningJobs,
+  runningNow,
   runningWork,
 } from "./conversation-rows";
 import { RiseIn } from "./motion";
@@ -70,6 +72,7 @@ export const ConversationView = memo(function ConversationView({
   working = false,
   idle = false,
   screenBackground = null,
+  screenRunning = null,
   agent,
   accent = tokens.accents.emerald,
   liveTail = null,
@@ -84,6 +87,8 @@ export const ConversationView = memo(function ConversationView({
   idle?: boolean;
   /** How many tasks the agent's own screen says run in the background, when it says. */
   screenBackground?: number | null;
+  /** What the agent's own tray lists as running now, when its screen shows one. */
+  screenRunning?: readonly TrayItem[] | null;
   /** The agent's kind, such as `claude`, so markers and colours match its own screen. */
   agent?: string;
   /** The computer's accent, for the owner's side of the conversation. */
@@ -154,7 +159,10 @@ export const ConversationView = memo(function ConversationView({
   const turn = useMemo(() => ({ working, idle }), [working, idle]);
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;
-  const running = useMemo(() => runningWork(rows).reverse(), [rows]);
+  const running = useMemo(
+    () => runningNow(runningWork(rows).reverse(), screenRunning),
+    [rows, screenRunning],
+  );
   const recorded = useMemo(() => runningJobs(snapshot.entries), [snapshot.entries]);
   // The agent's own count, when its screen shows one, covers work its records don't name.
   const extra = Math.max(0, (screenBackground ?? 0) - Math.max(recorded, running.length));

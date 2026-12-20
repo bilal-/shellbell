@@ -213,7 +213,9 @@ function claudeQueue(value: Record<string, unknown>): TranscriptQueueOperation |
       else if (part) attachment = true;
     }
   else if (raw !== undefined && raw !== null) return null;
-  const shown = Array.from(text.trim()).slice(0, CONVERSATION_LIMITS.queuedChars).join("");
+  const shown = Array.from(queuedText(text.trim()))
+    .slice(0, CONVERSATION_LIMITS.queuedChars)
+    .join("");
   const present = raw !== undefined && raw !== null;
   return Object.freeze({
     operation,
@@ -225,6 +227,43 @@ function claudeQueue(value: Record<string, unknown>): TranscriptQueueOperation |
     ...(shown && { text: shown }),
     ...(attachment && { attachment: true as const }),
   });
+}
+
+/**
+ * A queued message as the owner should read it. Claude Code queues its own notices too, such
+ * as `<task-notification>` when background work ends: those read as what they say, never as
+ * raw tags.
+ */
+function queuedText(text: string): string {
+  const tag = /^<([a-z][a-z-]*)>/.exec(text)?.[1];
+  if (!tag) return text;
+  const inner = (name: string) =>
+    new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.replace(/\s+/g, " ").trim() ||
+    undefined;
+  switch (tag) {
+    case "task-notification": {
+      const summary = inner("summary");
+      return summary ? `Background task update: ${summary}` : "Background task update";
+    }
+    case "command-name":
+    case "command-message": {
+      const name =
+        inner("command-name") ?? (inner("command-message") && `/${inner("command-message")}`);
+      return name ? [name, inner("command-args")].filter(Boolean).join(" ") : "Command";
+    }
+    case "bash-input":
+      return `! ${inner("bash-input") ?? ""}`.trim();
+    case "system-reminder":
+    case "local-command-stdout":
+    case "local-command-stderr":
+    case "bash-stdout":
+    case "bash-stderr":
+    case "local-command-caveat":
+      return "Message from Claude Code";
+    default:
+      // Something the owner typed that starts with a tag of their own keeps its words.
+      return text;
+  }
 }
 
 function object(value: unknown): Record<string, unknown> | null {

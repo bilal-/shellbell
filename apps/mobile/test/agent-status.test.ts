@@ -5,7 +5,9 @@ import {
   readAgentFooter,
   readAgentStatus,
   readBackgroundCount,
+  readRunningTray,
 } from "../src/conversation/agentStatus";
+import { runningNow } from "../src/conversation/conversation-rows";
 
 /** A Claude Code screen while it works: transcript above, its box and hints below. */
 const CLAUDE_WORKING = [
@@ -235,5 +237,60 @@ describe("readBackgroundCount", () => {
       readBackgroundCount("codex", ["We had 2 background terminals running before."]),
     ).toBeNull();
     expect(readBackgroundCount("agy", claude)).toBeNull();
+  });
+});
+
+describe("agy's tray of running work", () => {
+  const tray = [
+    "● Agent(red-teamer: Audit #160 …) · Gemini Neon  Running command · 6m14s",
+    "● Agent(investigator) · Gemini Neon",
+    "● [12:23:26] cron (every 20 minutes) running",
+  ];
+
+  it("reads each subagent and schedule, with its activity and time", () => {
+    expect(readRunningTray("agy", ["✦ Working on it.", ...tray])).toEqual([
+      {
+        title: "Subagent · red-teamer — Audit #160 …",
+        activity: "Running command",
+        seconds: 374,
+        match: "redteamer",
+      },
+      { title: "Subagent · investigator", match: "investigator" },
+      { title: "Schedule · cron (every 20 minutes)", match: "cronevery20minutes" },
+    ]);
+  });
+
+  it("never reads a reply's words or lists as running work", () => {
+    const reply = [
+      "● Running command npm test",
+      "● Agent(red-teamer) started the audit",
+      "• Agent(red-teamer: Audit) · Gemini Neon  Running command",
+      "- cron (every 20 minutes) running",
+      "● cron (every 20 minutes) running",
+      "  1. Track A: data-integrity-red-teamer running Audit #160",
+    ];
+    expect(readRunningTray("agy", reply)).toBeNull();
+    // Other agents have no tray read this way, whatever their screen says.
+    expect(readRunningTray("claude", tray)).toBeNull();
+    expect(readRunningTray(undefined, tray)).toBeNull();
+  });
+
+  it("joins the tray to recorded work by role or schedule, and drops what finished", () => {
+    const work = [
+      { key: "a", title: "Subagent · Red Teamer (red-teamer) — Audit #160", at: 1000 },
+      { key: "b", title: "Bash · sleep 300", at: 2000 },
+    ];
+    const items = runningNow(work, readRunningTray("agy", tray));
+    expect(items.map((item) => [item.title, item.activity ?? null])).toEqual([
+      ["Subagent · Red Teamer (red-teamer) — Audit #160", "Running command"],
+      ["Bash · sleep 300", null],
+      ["Subagent · investigator", null],
+      ["Schedule · cron (every 20 minutes)", null],
+    ]);
+    // The recorded start wins over the tray's time.
+    expect(items[0]).not.toHaveProperty("seconds");
+    // Work that finished leaves both the records and the tray, and so the strip.
+    expect(runningNow(work.slice(1), readRunningTray("agy", tray.slice(1)))).toHaveLength(3);
+    expect(runningNow([], null)).toEqual([]);
   });
 });
