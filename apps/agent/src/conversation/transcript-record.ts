@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { CONVERSATION_LIMITS } from "@shellbell/protocol";
+import { titlePath } from "./path-title.js";
 import type { TranscriptAgent } from "./transcript-file.js";
 import { transcriptVersion } from "./transcript-formats.js";
 import { TRANSCRIPT_LINE_BYTES, type TranscriptLine } from "./transcript-jsonl.js";
@@ -256,6 +257,8 @@ export function transcriptText(value: string, limit: number): { text: string; tr
 
 class Entries {
   readonly items: ConversationEntry[] = [];
+  /** The folder the record's agent worked in, when the record says, for titling paths. */
+  cwd: string | undefined;
   private bytes = 2;
   clipped = false;
   /** Where the current prefix's rows start, so each prefix numbers its rows from 0. */
@@ -420,6 +423,20 @@ function preview(value: string, field?: string): ArgumentsPreview {
     ...(whole && { complete: true }),
   };
 }
+/** Arguments that name a file or folder, titled by `titlePath`. */
+const PATH_FIELDS: ReadonlySet<string> = new Set(["file_path", "path"]);
+/** A path's preview: titled short, with the whole path left in details. */
+function pathPreview(path: string, cwd: string | undefined, field?: string): ArgumentsPreview {
+  const whole = preview(path, field);
+  const shown = titlePath(path.trim(), cwd);
+  if (shown === path.trim()) return whole;
+  const head = preview(shown);
+  return {
+    text: whole.text,
+    clipped: whole.clipped,
+    ...(head.summary && { summary: head.summary }),
+  };
+}
 const ARGUMENT_FIELDS = [
   "command",
   "cmd",
@@ -432,13 +449,16 @@ const ARGUMENT_FIELDS = [
   "prompt",
 ] as const;
 /** A short argument preview, not serialization of arbitrary nested tool objects. */
-function argumentsPreview(value: unknown, listed = false): ArgumentsPreview {
+function argumentsPreview(value: unknown, listed = false, cwd?: string): ArgumentsPreview {
   if (typeof value === "string") return preview(value);
   const input = object(value);
   if (input) {
     for (const field of ARGUMENT_FIELDS) {
       const argument = input[field];
-      if (typeof argument === "string") return preview(argument, field);
+      if (typeof argument === "string")
+        return PATH_FIELDS.has(field)
+          ? pathPreview(argument, cwd, field)
+          : preview(argument, field);
     }
     if (listed) {
       const shown = listedArguments(input);
@@ -533,7 +553,7 @@ function claudeCall(
       return addCall(entries, name, preview(`${input.skill} ${args}`.trim()));
     }
   }
-  return addCall(entries, claudeToolName(name), argumentsPreview(value, true));
+  return addCall(entries, claudeToolName(name), argumentsPreview(value, true, entries.cwd));
 }
 
 const EDIT_TOOLS: ReadonlySet<string> = new Set(["Edit", "MultiEdit", "Write"]);
@@ -635,7 +655,7 @@ function editCall(
       removed += diff.removed;
     }
   }
-  const file = preview(path);
+  const file = preview(titlePath(path.trim(), entries.cwd));
   const counts = name === "Write" ? `+${added}` : `+${added} −${removed}`;
   return entries.add(
     "tool-call",
@@ -675,14 +695,14 @@ function todoChecklist(value: unknown): { lines: string[]; done: number; total: 
   }
   return lines.length || value.length === 0 ? { lines, done, total: lines.length } : null;
 }
-function jsonArgumentsPreview(value: unknown): ArgumentsPreview {
+function jsonArgumentsPreview(value: unknown, cwd?: string): ArgumentsPreview {
   // Arguments too long to read whole, from a line too large to buffer, can't be parsed.
   if (value === TRANSCRIPT_OMITTED)
     return { text: "Arguments too large to show here.", clipped: true };
   if (typeof value === "string") {
     try {
       const parsed: unknown = JSON.parse(value);
-      if (object(parsed)) return argumentsPreview(parsed);
+      if (object(parsed)) return argumentsPreview(parsed, false, cwd);
     } catch {
       // Parse errors can contain private text. Only the fixed omission notice is retained.
     }
@@ -1202,7 +1222,7 @@ function claude(
               if (tool && entry) calls.push(Object.freeze({ id: tool, entry: entry.id }));
             } else if (block.type === "server_tool_use" && role === "assistant") {
               // Tools the API runs itself, such as web search; their results arrive inline.
-              addCall(entries, block.name, argumentsPreview(block.input));
+              addCall(entries, block.name, argumentsPreview(block.input, false, entries.cwd));
             } else if (
               typeof block.type === "string" &&
               block.type.endsWith("_tool_result") &&
@@ -1324,15 +1344,21 @@ const PARSED_VERBS: Record<string, string> = { read: "Read", search: "Search", l
  * What a read-only command looked at, as the terminal's `Explored` lines put it: `Read a.ts,
  * b.ts`, `Search foo in src`, `List src`. Null when any part may change something.
  */
-function explored(parsed: unknown): { verb: string; summary: string } | null {
+function explored(
+  parsed: unknown,
+  cwd?: string,
+): { verb: string; summary: string; shortened: boolean } | null {
   // A list too long to check whole may hide a command that changes something.
   if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_BLOCKS) return null;
   const parts: { verb: string; text: string }[] = [];
+  let shortened = false;
   for (const item of parsed) {
     const part = object(item);
     const verb = lookup(PARSED_VERBS, part?.type);
     if (!part || !verb) return null;
-    const path = str(part.path);
+    const where = str(part.path);
+    const path = where === undefined ? undefined : titlePath(where, cwd);
+    if (path !== where) shortened = true;
     const label =
       part.type === "read"
         ? (str(part.name) ?? path)
@@ -1344,6 +1370,7 @@ function explored(parsed: unknown): { verb: string; summary: string } | null {
   const verb = parts[0]!.verb;
   return {
     verb,
+    shortened,
     summary: parts
       .map((part) => (part.verb === verb ? part.text : `${part.verb} ${part.text}`))
       .join(", "),
@@ -1363,12 +1390,13 @@ function codexCommand(item: Record<string, unknown>, entries: Entries): void {
   const output = str(item.aggregated_output) ?? "";
   // The end of a command's output is where its result and errors usually are, as in the terminal.
   const tail = transcriptTail(output, failed ? TRANSCRIPT_DETAIL_BYTES / 2 : RESULT_BYTES);
-  const look = explored(item.parsed_cmd);
+  const look = explored(item.parsed_cmd, entries.cwd);
   const head = preview(cmd);
   // A long command leaves room for the output and exit code after it.
   const shown = transcriptText(cmd, TRANSCRIPT_DETAIL_BYTES / 4);
   const detail = [
-    look || head.complete ? "" : `$ ${shown.text}${shown.truncated ? "…" : ""}`,
+    // A title that shortened a path leaves the command, with the whole path, in details.
+    (look ? !look.shortened : head.complete) ? "" : `$ ${shown.text}${shown.truncated ? "…" : ""}`,
     tail.text.trimEnd(),
     failed && exit !== null ? `Exit code ${exit}` : "",
   ]
@@ -1417,7 +1445,8 @@ function codexFileChange(item: Record<string, unknown>, entries: Entries): void 
     const { added, removed } = diffCounts(diff);
     const counts = [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ");
     const moved = str(change?.move_path);
-    const name = moved ? `${path} → ${moved}` : path;
+    const shown = titlePath(path, entries.cwd);
+    const name = moved ? `${shown} → ${titlePath(moved, entries.cwd)}` : shown;
     addStep(
       entries,
       verb,
@@ -1432,8 +1461,8 @@ function codexMcp(item: Record<string, unknown>, entries: Entries): void {
   const tool = `${toolName(item.server)}.${toolName(item.tool)}`;
   const args =
     typeof item.arguments === "string"
-      ? jsonArgumentsPreview(item.arguments)
-      : argumentsPreview(item.arguments);
+      ? jsonArgumentsPreview(item.arguments, entries.cwd)
+      : argumentsPreview(item.arguments, false, entries.cwd);
   const result = object(item.result);
   const error = str(item.error) ?? str(object(item.error)?.message);
   const failed = item.status === "failed" || result?.isError === true || error !== undefined;
@@ -1497,9 +1526,12 @@ function codexItem(item: Record<string, unknown>, entries: Entries): boolean {
       return true;
     case "Extension":
       return codexExtension(item, entries);
-    case "ImageView":
-      addStep(entries, "View image", str(item.path), undefined);
+    case "ImageView": {
+      const path = str(item.path);
+      const shown = titleOf(path, entries.cwd);
+      addStep(entries, "View image", shown, shown === path ? undefined : path);
       return true;
+    }
     case "SubAgentActivity":
       // Spawning shows as its call, and messages as their own records.
       if (item.kind === "completed")
@@ -1817,8 +1849,8 @@ function codex(
         entries,
         payload.name,
         payload.type === "function_call"
-          ? jsonArgumentsPreview(payload.arguments)
-          : argumentsPreview(payload.input),
+          ? jsonArgumentsPreview(payload.arguments, entries.cwd)
+          : argumentsPreview(payload.input, false, entries.cwd),
       );
       return { kind: "message" };
     } else if (
@@ -1893,7 +1925,7 @@ function geminiMessage(message: Record<string, unknown>, entries: Entries): void
     const args =
       typeof call.description === "string" && call.description.trim()
         ? preview(call.description)
-        : argumentsPreview(call.args);
+        : argumentsPreview(call.args, false, entries.cwd);
     addCall(entries, call.displayName ?? call.name, args);
     if (call.status === "scheduled" || call.status === "executing" || call.status === "validating")
       continue;
@@ -2014,6 +2046,7 @@ const CODEX_ITEM = outline(
     "agent_path",
     "user_facing_hint",
     "changes",
+    "cwd",
   ],
   {
     command: { items: LEAF },
@@ -2048,6 +2081,7 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
       "sessionId",
       "timestamp",
       "isSidechain",
+      "cwd",
       "agentId",
       "teamName",
       "isMeta",
@@ -2180,6 +2214,19 @@ export function transcriptOutline(agent: TranscriptAgent): TranscriptOutline {
   return OUTLINES[agent as keyof typeof OUTLINES];
 }
 
+/**
+ * The folder a record says its agent worked in: each Claude record's `cwd`, or the one a Codex
+ * command ran in. Codex's edits don't say, so their paths shorten from the left instead.
+ */
+function recordFolder(agent: TranscriptAgent, value: Record<string, unknown>): string | undefined {
+  if (agent === "claude") return str(value.cwd);
+  if (agent === "codex") return str(object(object(value.payload)?.item)?.cwd);
+  return undefined;
+}
+function titleOf(path: string | undefined, cwd: string | undefined): string | undefined {
+  return path === undefined ? undefined : titlePath(path, cwd);
+}
+
 /** Decode only bounded, completed JSONL lines. This is not branch selection or delivery authority. */
 export function decodeTranscriptRecord(
   agent: TranscriptAgent,
@@ -2201,6 +2248,7 @@ export function decodeTranscriptRecord(
       ? key(line.value.id)
       : null;
   const entries = new Entries(message ? `gemini:${message}` : line.start, outlined);
+  if (line.kind === "record") entries.cwd = recordFolder(agent, line.value);
   let decoded: Omit<TranscriptRecord, "start" | "end" | "entries">;
   if (line.kind === "skipped") {
     entries.add(

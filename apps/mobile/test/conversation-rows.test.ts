@@ -329,6 +329,44 @@ describe("reply Markdown as agents write it", () => {
     expect(markdownBlocks("~~~ js\ncode\n~~~")[0]).toMatchObject({ kind: "code", text: "code" });
   });
 
+  it("reads task list items as done or pending, not literal brackets", () => {
+    const [list] = markdownBlocks(
+      "- [x] 1. Add comment\n- [ ] 2. Run `ls`\n* [X] done\n- []  empty",
+    );
+    expect(list).toMatchObject({
+      kind: "list",
+      items: [
+        { marker: "•", task: "done", inline: [{ kind: "text", text: "1. Add comment" }] },
+        {
+          marker: "•",
+          task: "open",
+          inline: [{ kind: "text", text: "2. Run " }, { kind: "code" }],
+        },
+        { task: "done", inline: [{ text: "done" }] },
+        { task: "open", inline: [{ text: "empty" }] },
+      ],
+    });
+    // A numbered task keeps its number in the text, as the box takes the marker's place.
+    expect(markdownBlocks("1. [x] first\n2. [ ] second")[0]).toMatchObject({
+      items: [
+        { task: "done", inline: [{ text: "1. first" }] },
+        { task: "open", inline: [{ text: "2. second" }] },
+      ],
+    });
+    // Task lines without a bullet are a list too, even straight under a paragraph line.
+    expect(markdownBlocks("Plan:\n[x] 1. Add\n[ ] 2. Run")).toMatchObject([
+      { kind: "paragraph" },
+      { kind: "list", items: [{ task: "done" }, { task: "open" }] },
+    ]);
+    // Brackets that aren't a box stay text.
+    expect(markdownBlocks("- [link] here")[0]).toMatchObject({
+      items: [{ inline: [{ text: "[link] here" }] }],
+    });
+    expect(
+      (markdownBlocks("- plain")[0] as unknown as { items: object[] }).items[0],
+    ).not.toHaveProperty("task");
+  });
+
   it("reads a long fence-like line in linear time", () => {
     const line = `\`\`\`${"a".repeat(40_000)}\``;
     const start = performance.now();

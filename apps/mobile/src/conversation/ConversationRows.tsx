@@ -12,6 +12,7 @@ import {
   diffCounts,
   diffLineCounts,
   isDiff,
+  NOT_ANSWERED,
   type StepKind,
   sameChange,
   stepKind,
@@ -342,6 +343,9 @@ function Table({
 /** Headings a little larger than prose by level, all bold; levels past 3 stay prose-sized. */
 const HEADING_STEP = [0, 4, 2, 1] as const;
 
+/** A done task gets a check, a pending one an empty box, where a bullet would be. */
+const TASK_MARKER = { done: "✓", open: "☐" } as const;
+
 /** Rendered Markdown for agent replies; plain text is a paragraph like any other. */
 export function Markdown({ text: source }: { text: string }) {
   const { prose, proseMuted, paragraph } = useType();
@@ -390,7 +394,9 @@ export function Markdown({ text: source }: { text: string }) {
           );
         if (block.kind === "list") {
           // One marker column per list, wide enough for its longest marker, so items line up.
-          const widest = Math.max(...block.items.map((item) => item.marker.length));
+          const widest = Math.max(
+            ...block.items.map((item) => (item.task ? 1 : item.marker.length)),
+          );
           const markerWidth = Math.ceil(prose.fontSize * (0.62 * widest + 0.45));
           return (
             <View key={key} style={{ gap: Math.round(paragraph / 3) }}>
@@ -399,7 +405,15 @@ export function Markdown({ text: source }: { text: string }) {
                   key={item.key}
                   style={{ flexDirection: "row", paddingLeft: item.depth * indent }}
                 >
-                  <Text style={{ ...proseMuted, width: markerWidth }}>{item.marker}</Text>
+                  <Text
+                    style={{
+                      ...proseMuted,
+                      width: markerWidth,
+                      ...(item.task === "done" && { color: green }),
+                    }}
+                  >
+                    {item.task ? TASK_MARKER[item.task] : item.marker}
+                  </Text>
                   <Text selectable style={{ ...prose, flex: 1 }}>
                     <Inline parts={item.inline} />
                   </Text>
@@ -466,6 +480,8 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
     });
   };
   const colors = useContext(ChatColorsContext);
+  // A reply that opens with a list has its own marker on the first line; a second would double it.
+  const leadsWithList = useMemo(() => markdownBlocks(entry.text)[0]?.kind === "list", [entry.text]);
   return (
     <Pressable
       // Not a focus stop on either platform, so screen readers reach the links and code buttons
@@ -486,7 +502,11 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
           ...tint(colors.agent, "left"),
         }}
       >
-        <Line prose marker={copied ? "✓" : style.reply} color={copied ? green : style.replyColor}>
+        <Line
+          prose
+          marker={copied ? "✓" : leadsWithList ? "" : style.reply}
+          color={copied ? green : style.replyColor}
+        >
           <Markdown text={entry.text} />
           <Shortened entry={entry} />
         </Line>
@@ -676,7 +696,12 @@ function Step({
       >
         <View style={{ flexDirection: "row" }}>
           <StatusDot running={running} failed={step.failed} />
-          <Text numberOfLines={open ? undefined : 1} style={{ ...(quiet ? muted : text), flex: 1 }}>
+          {/* Cut in the middle: a path's file name and the step's state are at the end. */}
+          <Text
+            numberOfLines={open ? undefined : 1}
+            ellipsizeMode="middle"
+            style={{ ...(quiet ? muted : text), flex: 1 }}
+          >
             <StepTitle title={quiet && running ? ongoing(title) : title} kind={kind} />
             {step.failed ? <Text style={{ color: amber }}> (failed)</Text> : null}
           </Text>
@@ -816,7 +841,7 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
           marker={running ? style.working : style.step}
           color={running ? style.workingColor : row.failed ? amber : green}
         >
-          <Text numberOfLines={1} style={running ? small : text}>
+          <Text numberOfLines={1} ellipsizeMode="middle" style={running ? small : text}>
             {running ? (
               <StepTitle title={ongoing(latest.call!.text)} kind={stepKind(latest.call)} />
             ) : (
@@ -906,7 +931,12 @@ function Question({ entry, answer }: { entry: Readonly<ConversationWireEntry>; a
         <Text selectable style={{ ...prose, color: tokens.textMuted }}>
           {entry.text}
         </Text>
-        <Text testID="question-answer" selectable style={{ ...prose, color: colors.you }}>
+        <Text
+          testID="question-answer"
+          selectable
+          // A dismissed question reads as secondary, not in the colour of a real answer.
+          style={answer === NOT_ANSWERED ? note : { ...prose, color: colors.you }}
+        >
           {answer}
         </Text>
       </View>

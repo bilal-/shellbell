@@ -5,6 +5,9 @@ import { Toast } from "../src/ui/Toast";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.mock("react-native", () => ({ View: "View", Text: "Text" }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 30, bottom: 20, left: 0, right: 0 }),
+}));
 
 it("gives replacement messages a full reading interval and cancels timers on unmount", async () => {
   vi.useFakeTimers();
@@ -26,4 +29,16 @@ it("gives replacement messages a full reading interval and cancels timers on unm
     await act(async () => root.unmount());
     vi.useRealTimers();
   }
+});
+
+it("shows at the top, below the header, never over the composer or keyboard", async () => {
+  const root = createRoot();
+  await act(async () =>
+    root.render(createElement(Toast, { text: "Claude rang in another session", onDone() {} })),
+  );
+  const box = root.container.queryAll((n) => n.type === "View")[0]!;
+  expect(box.props.style).not.toHaveProperty("bottom");
+  // Below the status bar and the screen's header row.
+  expect(box.props.style.top).toBeGreaterThan(30);
+  await act(async () => root.unmount());
 });
