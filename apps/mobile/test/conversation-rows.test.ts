@@ -501,6 +501,23 @@ describe("terminal parity rows", () => {
     expect(rows[0]).toMatchObject({ kind: "work", title: "Thought, ran 1 command" });
   });
 
+  it("lets thinking with its own summary stand alone, as agy's terminal shows it", () => {
+    const rows = conversationRows([
+      call("Run command · ls"),
+      result(),
+      entry("group", "Thinking · 7.1s · Weighing the parser"),
+      call("Run command · npm test"),
+      result(),
+    ]);
+    expect(rows.map((row) => (row.kind === "work" ? row.steps.length : row.kind))).toEqual([
+      1, 1, 1,
+    ]);
+    expect(rows[1]).toMatchObject({ kind: "work", title: "Thought" });
+    // Plain `Thinking`, as Claude's records have it, still counts in its card.
+    const plain = conversationRows([call("Bash · ls"), result(), entry("group", "Thinking")]);
+    expect(plain).toHaveLength(1);
+  });
+
   it("counts a diff's added and removed lines", async () => {
     const { diffCounts } = await import("../src/conversation/conversation-rows");
     expect(diffCounts("Edit · a.ts · +2 −1")).toEqual({

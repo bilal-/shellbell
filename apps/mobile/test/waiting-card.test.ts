@@ -305,3 +305,29 @@ describe("the waiting card's controls for each kind of question", () => {
     expect(typing.at(-1)).toBe(false);
   });
 });
+
+describe("the waiting card on phones and tablets", () => {
+  it("keeps its contents in the chat's capped column, with no fixed phone widths", async () => {
+    const { tokens } = await import("../src/theme/tokens");
+    const card = await mount("claude-2.1.353-ask-multi.txt");
+    try {
+      // Edge to edge itself; its question and buttons centred and capped on a wide screen.
+      expect(card.byId("waiting-card")!.props.style).not.toHaveProperty("maxWidth");
+      expect(card.byId("waiting-column")!.props.style).toMatchObject({
+        width: "100%",
+        maxWidth: tokens.readingWidth,
+        alignSelf: "center",
+      });
+      const widths = card.root.container
+        .queryAll((n) => !!n.props.style && typeof n.props.style === "object")
+        .flatMap((n) =>
+          ["width", "minWidth"]
+            .map((key) => (n.props.style as Record<string, unknown>)[key])
+            .filter((v): v is number => typeof v === "number"),
+        );
+      expect(Math.max(0, ...widths)).toBeLessThanOrEqual(64);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+});

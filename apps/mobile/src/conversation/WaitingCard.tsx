@@ -299,7 +299,6 @@ export function WaitingCard({
       testID="waiting-card"
       accessibilityLiveRegion="polite"
       style={{
-        gap: 8,
         paddingHorizontal: 14,
         paddingVertical: 10,
         borderTopWidth: 1,
@@ -307,182 +306,188 @@ export function WaitingCard({
         backgroundColor: tokens.surface,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <BreathingDot color={WAITING_COLOR} />
-        <Text
-          accessibilityRole="header"
-          style={{ color: WAITING_COLOR, fontSize: 14, fontWeight: "600" }}
-        >
-          {title}
-        </Text>
-      </View>
-      {steps ? (
-        <Text testID="waiting-steps" style={{ color: tokens.textMuted, fontSize: 12 }}>
-          {steps.map((step, index) => (
-            <Text
-              key={step.label}
-              style={index === current ? { color: tokens.text, fontWeight: "700" } : undefined}
-            >
-              {`${index ? " · " : ""}${step.label}${step.done ? " ✔" : ""}`}
-            </Text>
-          ))}
-        </Text>
-      ) : null}
-      {dialog ? (
-        // The dialog and its choices scroll together, so Esc and Show terminal stay in reach.
-        <ScrollView
-          ref={scroller}
-          testID="waiting-dialog"
-          style={{ maxHeight: maxDialogHeight }}
-          onLayout={reveal}
-          onContentSizeChange={reveal}
-          nestedScrollEnabled
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ gap: 8 }}
-        >
-          {dialog.hiddenAbove ? (
-            <Text testID="waiting-cut" style={{ color: WAITING_COLOR, fontSize: 12 }}>
-              {`Only the end fits on the terminal: ${dialog.hiddenAbove} more ${
-                dialog.hiddenAbove === 1 ? "line is" : "lines are"
-              } above. The whole request is in the step above.`}
-            </Text>
-          ) : null}
-          {dialog.kind === "plan" ? (
-            <Text style={{ color: tokens.textMuted, fontSize: 12 }}>
-              {`${name ?? "The agent"}'s plan is in the chat above.`}
-            </Text>
-          ) : null}
-          {dialog.body.length ? (
-            <Text
-              selectable
-              style={
-                dialog.kind === "question"
-                  ? { color: tokens.text, fontSize: 15, fontWeight: "600" }
-                  : { color: tokens.text, fontSize: 13, fontFamily: FONT.regular }
-              }
-            >
-              {dialog.body.join("\n")}
-            </Text>
-          ) : null}
-          {field ? (
-            <View style={{ gap: 6 }}>
-              <TextInput
-                testID="answer-field"
-                autoFocus
-                value={draft}
-                onChangeText={setDraft}
-                onFocus={() => setFocused("field")}
-                onBlur={() => setFocused((now) => (now === "field" ? null : now))}
-                placeholder={
-                  field.kind === "amend"
-                    ? `What should ${name ?? "the agent"} do instead?`
-                    : dialog.kind === "plan"
-                      ? `What should ${name ?? "the agent"} change?`
-                      : "Your answer"
+      {/* Edge to edge, its contents in the chat's column: on a tablet, buttons don't stretch. */}
+      <View
+        testID="waiting-column"
+        style={{ gap: 8, width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <BreathingDot color={WAITING_COLOR} />
+          <Text
+            accessibilityRole="header"
+            style={{ color: WAITING_COLOR, fontSize: 14, fontWeight: "600" }}
+          >
+            {title}
+          </Text>
+        </View>
+        {steps ? (
+          <Text testID="waiting-steps" style={{ color: tokens.textMuted, fontSize: 12 }}>
+            {steps.map((step, index) => (
+              <Text
+                key={step.label}
+                style={index === current ? { color: tokens.text, fontWeight: "700" } : undefined}
+              >
+                {`${index ? " · " : ""}${step.label}${step.done ? " ✔" : ""}`}
+              </Text>
+            ))}
+          </Text>
+        ) : null}
+        {dialog ? (
+          // The dialog and its choices scroll together, so Esc and Show terminal stay in reach.
+          <ScrollView
+            ref={scroller}
+            testID="waiting-dialog"
+            style={{ maxHeight: maxDialogHeight }}
+            onLayout={reveal}
+            onContentSizeChange={reveal}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ gap: 8 }}
+          >
+            {dialog.hiddenAbove ? (
+              <Text testID="waiting-cut" style={{ color: WAITING_COLOR, fontSize: 12 }}>
+                {`Only the end fits on the terminal: ${dialog.hiddenAbove} more ${
+                  dialog.hiddenAbove === 1 ? "line is" : "lines are"
+                } above. The whole request is in the step above.`}
+              </Text>
+            ) : null}
+            {dialog.kind === "plan" ? (
+              <Text style={{ color: tokens.textMuted, fontSize: 12 }}>
+                {`${name ?? "The agent"}'s plan is in the chat above.`}
+              </Text>
+            ) : null}
+            {dialog.body.length ? (
+              <Text
+                selectable
+                style={
+                  dialog.kind === "question"
+                    ? { color: tokens.text, fontSize: 15, fontWeight: "600" }
+                    : { color: tokens.text, fontSize: 13, fontFamily: FONT.regular }
                 }
-                placeholderTextColor={tokens.textFaint}
-                multiline
-                maxLength={2000}
-                style={{
-                  minHeight: 44,
-                  maxHeight: 120,
-                  color: tokens.text,
-                  fontSize: 14,
-                  paddingHorizontal: 12,
-                  paddingVertical: 10,
-                  borderRadius: tokens.radius.sm,
-                  borderWidth: 1,
-                  borderColor: WAITING_COLOR,
-                  backgroundColor: tokens.surface2,
-                }}
-              />
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                {button(
-                  field.kind === "amend" ? "Send No" : "Send",
-                  field.kind === "amend" ? "Say No and send these words" : "Send your answer",
-                  () => onAnswer?.({ kind: field.kind, digit: field.digit, text: draft.trim() }),
-                  answerable && draft.trim().length > 0,
-                  "answer-send",
-                )}
-                {button("Back", "Back to the choices", () => setWriting(null))}
-              </View>
-            </View>
-          ) : (
-            <View style={{ gap: 6 }}>
-              {multi ? dialog.options.map(checkbox) : dialog.options.map(choiceButton)}
-              {multi && dialog.submit
-                ? button(
-                    dialog.submit,
-                    `${dialog.submit}: send the ticked choices`,
-                    () =>
-                      onAnswer?.({
-                        kind: "multi",
-                        // The row that takes words is ticked by typing them, or left as it is.
-                        digits: dialog.options
-                          .filter((o) => o.role !== "free-text" && chosen.has(o.digit))
-                          .map((o) => o.digit),
-                        ...(words.trim() ? { text: words.trim() } : {}),
-                      }),
-                    answerable,
-                    "answer-submit",
-                  )
-                : null}
-              {dialog.editing ? (
-                <Text testID="waiting-editing" style={{ color: tokens.textMuted, fontSize: 12 }}>
-                  {
-                    "You're typing an answer in the terminal. Finish it there, or press Esc to cancel."
+              >
+                {dialog.body.join("\n")}
+              </Text>
+            ) : null}
+            {field ? (
+              <View style={{ gap: 6 }}>
+                <TextInput
+                  testID="answer-field"
+                  autoFocus
+                  value={draft}
+                  onChangeText={setDraft}
+                  onFocus={() => setFocused("field")}
+                  onBlur={() => setFocused((now) => (now === "field" ? null : now))}
+                  placeholder={
+                    field.kind === "amend"
+                      ? `What should ${name ?? "the agent"} do instead?`
+                      : dialog.kind === "plan"
+                        ? `What should ${name ?? "the agent"} change?`
+                        : "Your answer"
                   }
-                </Text>
-              ) : null}
-              {dialog.amend && deny && !multi ? (
-                <Pressable
-                  testID="answer-amend"
-                  accessibilityRole="button"
-                  accessibilityLabel={`No, and tell ${name ?? "the agent"} what to do instead`}
-                  accessibilityState={{ disabled: !answerable }}
-                  disabled={!answerable}
-                  onPress={() => {
-                    setDraft("");
-                    setWriting({ id, digit: deny.digit, kind: "amend" });
-                  }}
-                  style={({ pressed }) => ({
+                  placeholderTextColor={tokens.textFaint}
+                  multiline
+                  maxLength={2000}
+                  style={{
                     minHeight: 44,
+                    maxHeight: 120,
+                    color: tokens.text,
+                    fontSize: 14,
                     paddingHorizontal: 12,
-                    justifyContent: "center",
+                    paddingVertical: 10,
                     borderRadius: tokens.radius.sm,
                     borderWidth: 1,
-                    borderStyle: "dashed",
-                    borderColor: DENY_COLOR,
-                    opacity: !answerable ? 0.45 : pressed ? 0.6 : 1,
-                  })}
-                >
-                  <Text style={{ color: DENY_COLOR, fontSize: 14, fontWeight: "600" }}>
-                    {`No, and tell ${name ?? "the agent"}…`}
+                    borderColor: WAITING_COLOR,
+                    backgroundColor: tokens.surface2,
+                  }}
+                />
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  {button(
+                    field.kind === "amend" ? "Send No" : "Send",
+                    field.kind === "amend" ? "Say No and send these words" : "Send your answer",
+                    () => onAnswer?.({ kind: field.kind, digit: field.digit, text: draft.trim() }),
+                    answerable && draft.trim().length > 0,
+                    "answer-send",
+                  )}
+                  {button("Back", "Back to the choices", () => setWriting(null))}
+                </View>
+              </View>
+            ) : (
+              <View style={{ gap: 6 }}>
+                {multi ? dialog.options.map(checkbox) : dialog.options.map(choiceButton)}
+                {multi && dialog.submit
+                  ? button(
+                      dialog.submit,
+                      `${dialog.submit}: send the ticked choices`,
+                      () =>
+                        onAnswer?.({
+                          kind: "multi",
+                          // The row that takes words is ticked by typing them, or left as it is.
+                          digits: dialog.options
+                            .filter((o) => o.role !== "free-text" && chosen.has(o.digit))
+                            .map((o) => o.digit),
+                          ...(words.trim() ? { text: words.trim() } : {}),
+                        }),
+                      answerable,
+                      "answer-submit",
+                    )
+                  : null}
+                {dialog.editing ? (
+                  <Text testID="waiting-editing" style={{ color: tokens.textMuted, fontSize: 12 }}>
+                    {
+                      "You're typing an answer in the terminal. Finish it there, or press Esc to cancel."
+                    }
                   </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          )}
-        </ScrollView>
-      ) : question || clipped ? (
-        <View style={{ gap: 6 }}>
-          {question ? (
-            <Text numberOfLines={3} style={{ color: tokens.text, fontSize: 14 }}>
-              {question}
-            </Text>
-          ) : null}
-          {clipped ? (
-            <Text testID="waiting-clipped" style={{ color: WAITING_COLOR, fontSize: 12 }}>
-              {
-                "Its choices don't all fit on the terminal, so they can't be shown here. Open the terminal to answer."
-              }
-            </Text>
-          ) : null}
+                ) : null}
+                {dialog.amend && deny && !multi ? (
+                  <Pressable
+                    testID="answer-amend"
+                    accessibilityRole="button"
+                    accessibilityLabel={`No, and tell ${name ?? "the agent"} what to do instead`}
+                    accessibilityState={{ disabled: !answerable }}
+                    disabled={!answerable}
+                    onPress={() => {
+                      setDraft("");
+                      setWriting({ id, digit: deny.digit, kind: "amend" });
+                    }}
+                    style={({ pressed }) => ({
+                      minHeight: 44,
+                      paddingHorizontal: 12,
+                      justifyContent: "center",
+                      borderRadius: tokens.radius.sm,
+                      borderWidth: 1,
+                      borderStyle: "dashed",
+                      borderColor: DENY_COLOR,
+                      opacity: !answerable ? 0.45 : pressed ? 0.6 : 1,
+                    })}
+                  >
+                    <Text style={{ color: DENY_COLOR, fontSize: 14, fontWeight: "600" }}>
+                      {`No, and tell ${name ?? "the agent"}…`}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            )}
+          </ScrollView>
+        ) : question || clipped ? (
+          <View style={{ gap: 6 }}>
+            {question ? (
+              <Text numberOfLines={3} style={{ color: tokens.text, fontSize: 14 }}>
+                {question}
+              </Text>
+            ) : null}
+            {clipped ? (
+              <Text testID="waiting-clipped" style={{ color: WAITING_COLOR, fontSize: 12 }}>
+                {
+                  "Its choices don't all fit on the terminal, so they can't be shown here. Open the terminal to answer."
+                }
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          {button("Esc", "Press Esc", onEscape, escapeReady)}
+          {button("Show terminal", "Show terminal", onShowTerminal)}
         </View>
-      ) : null}
-      <View style={{ flexDirection: "row", gap: 8 }}>
-        {button("Esc", "Press Esc", onEscape, escapeReady)}
-        {button("Show terminal", "Show terminal", onShowTerminal)}
       </View>
     </View>
   );

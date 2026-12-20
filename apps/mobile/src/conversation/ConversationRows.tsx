@@ -128,6 +128,11 @@ export const AgentStyleContext = createContext<AgentStyle>(agentStyle(undefined)
  * already has; `null` when there are none or a password prompt is on screen.
  */
 export const LiveTailContext = createContext<readonly string[] | null>(null);
+/**
+ * What each piece of background work is doing now, as the agent's own tray says, by its step's
+ * key: its inline line shows the same as its line in the Running now strip.
+ */
+export const RunningActivityContext = createContext<ReadonlyMap<string, string>>(new Map());
 
 /**
  * Whether the agent works now or is idle. A call still without a result runs while it works,
@@ -809,8 +814,11 @@ function Step({
   const more = !!(details || output);
   const kind = stepKind(step.call);
   // Work sent to the background says how it stands now, not what its start said.
+  const activity = useContext(RunningActivityContext).get(step.key);
   const outcome = step.job
-    ? `${JOB_OUTCOMES[step.job]}${state === "background" && time ? ` · ${time}` : ""}`
+    ? [JOB_OUTCOMES[step.job], state === "background" && activity, state === "background" && time]
+        .filter(Boolean)
+        .join(" · ")
     : step.call
       ? stepOutcome(step.result)
       : null;
@@ -1332,19 +1340,39 @@ function runningFor(item: RunningItem, now: number): string | null {
 }
 
 function RunningLine({ item, now }: { item: RunningItem; now: number }) {
-  const { small } = useType();
+  const { small, gutter } = useType();
   const style = useContext(AgentStyleContext);
   const time = runningFor(item, now);
-  const after = [item.activity, time].filter(Boolean).map((part) => ` · ${part}`);
+  // The title may take two lines and the whole width, its time kept at the right; what it does
+  // now goes under it, dimmer, as the agent's own tray shows it after the model.
   return (
-    <View testID="running-item" style={{ flexDirection: "row" }}>
-      <Text style={{ ...small, color: style.workingColor }}>◌ </Text>
-      <Text numberOfLines={1} ellipsizeMode="tail" style={{ ...small, flexShrink: 1 }}>
-        {item.title}
-      </Text>
-      {after.length ? (
-        <Text numberOfLines={1} style={{ ...small, color: tokens.textFaint, flexShrink: 0 }}>
-          {after.join("")}
+    <View testID="running-item" style={{ paddingVertical: 2 }}>
+      <View style={{ flexDirection: "row" }}>
+        <Text style={{ ...small, width: gutter, color: style.workingColor }}>◌</Text>
+        <Text
+          numberOfLines={2}
+          ellipsizeMode="tail"
+          style={{ ...small, color: tokens.text, flex: 1 }}
+        >
+          {item.title}
+        </Text>
+        {time ? (
+          <Text
+            numberOfLines={1}
+            style={{ ...small, color: tokens.textFaint, flexShrink: 0, paddingLeft: 8 }}
+          >
+            {time}
+          </Text>
+        ) : null}
+      </View>
+      {item.activity ? (
+        <Text
+          testID="running-activity"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          style={{ ...small, color: tokens.textMuted, paddingLeft: gutter }}
+        >
+          {item.activity}
         </Text>
       ) : null}
     </View>
@@ -1390,7 +1418,8 @@ export function RunningNow({ work, extra }: { work: readonly RunningItem[]; extr
     <View
       testID="background-work"
       accessibilityLiveRegion="polite"
-      style={{ paddingHorizontal: 12, paddingVertical: 4 }}
+      // Shrinks to the height its place allows; its list scrolls inside.
+      style={{ paddingHorizontal: 12, paddingVertical: 4, flexShrink: 1 }}
     >
       <Pressable
         testID="background-work-toggle"
@@ -1407,12 +1436,19 @@ export function RunningNow({ work, extra }: { work: readonly RunningItem[]; extr
         </Text>
       </Pressable>
       {open ? (
-        <View style={{ paddingLeft: 12 }}>
+        // A long list scrolls inside the strip, whose place under the chat is capped, so the
+        // chat above it stays in view.
+        <ScrollView
+          testID="background-work-list"
+          style={{ flexGrow: 0, flexShrink: 1 }}
+          contentContainerStyle={{ paddingLeft: 12 }}
+          nestedScrollEnabled
+        >
           {work.map((item) => (
             <RunningLine key={item.key} item={item} now={now} />
           ))}
           {unnamed}
-        </View>
+        </ScrollView>
       ) : null}
     </View>
   );
