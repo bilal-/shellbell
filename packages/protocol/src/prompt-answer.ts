@@ -47,14 +47,20 @@ const TAB = "\t";
 const SPACE = " ";
 const ESC = "\x1b";
 
-/** The owner's words on one line, without control characters, as one bracketed paste. */
+/** The owner's words on one line, without control characters. */
+function cleanAnswer(text: string): string {
+  return (
+    text
+      .replace(/[\r\n\t]+/g, " ")
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are removed
+      .replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+      .trim()
+  );
+}
+
+/** The owner's words as one bracketed paste, so no word is read as a key. */
 export function pastedAnswer(text: string): string {
-  const clean = text
-    .replace(/[\r\n\t]+/g, " ")
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are removed
-    .replace(/[\x00-\x1f\x7f-\x9f]/g, "")
-    .trim();
-  return `\x1b[200~${clean}\x1b[201~`;
+  return `\x1b[200~${cleanAnswer(text)}\x1b[201~`;
 }
 
 function option(dialog: PromptDialog, digit: string): DialogOption | undefined {
@@ -75,7 +81,7 @@ export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean 
       return (
         option(dialog, answer.digit)?.role === "free-text" &&
         dialog.submit === undefined &&
-        !!answer.text.trim()
+        !!cleanAnswer(answer.text)
       );
     case "amend": {
       const chosen = option(dialog, answer.digit)?.role;
@@ -83,7 +89,7 @@ export function answerFits(dialog: PromptDialog, answer: PromptAnswer): boolean 
         dialog.amend === true &&
         chosen === "deny" &&
         dialog.submit === undefined &&
-        !!answer.text.trim()
+        !!cleanAnswer(answer.text)
       );
     }
     case "multi":
@@ -213,7 +219,8 @@ export async function typeAnswer(
   }
 
   const target = index(answer.digit);
-  const words = answer.text.replace(/\s+/g, "").slice(0, 24);
+  const words = cleanAnswer(answer.text).replace(/\s+/g, "").slice(0, 24);
+  if (!words) throw fail("answer-does-not-fit");
   const before = await io.read();
   const seen = before ? count(screenText(before), words) : 0;
   await moveTo(target);
