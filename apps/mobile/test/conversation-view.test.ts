@@ -1298,12 +1298,20 @@ describe("running and background steps", () => {
       },
     ];
     const strip = () => root.container.queryAll((n) => n.props.testID === "background-work");
-    const lines = () =>
-      strip()[0]!
-        .queryAll((n) => n.type === "Text" && n.props.numberOfLines === 1)
-        .map((n) => flat(n));
     const flat = (n: { children: unknown[] }): string =>
       n.children.map((c) => (typeof c === "string" ? c : flat(c as never))).join("");
+    const lines = () =>
+      root.container.queryAll((n) => n.props.testID === "running-item").map((n) => flat(n));
+    const toggle = () =>
+      root.container.queryAll((n) => n.props.testID === "background-work-toggle")[0];
+    // One running item shows as its own line.
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, { snapshot: snapshot({ entries }), onLoadOlder: vi.fn() }),
+      ),
+    );
+    expect(lines()).toEqual(["◌ Subagent · researcher — Audit #1 · 6m 14s"]);
+    expect(toggle()).toBeUndefined();
     await act(async () =>
       root.render(
         createElement(ConversationView, {
@@ -1313,9 +1321,11 @@ describe("running and background steps", () => {
         }),
       ),
     );
+    // More than one: a count that opens into the list. The footer counts two more than named.
+    expect(flat(strip()[0]!)).toBe("◌ 3 running\u00a0[+]");
+    expect(toggle()!.props.accessibilityLabel).toBe("3 running in the background");
+    await act(async () => toggle()!.props.onPress());
     expect(lines()).toEqual(["◌ Subagent · researcher — Audit #1 · 6m 14s"]);
-    // The agent's footer counts two more than its records name.
-    expect(strip()[0]!.props.accessibilityLabel).toBe("3 running in the background");
     expect(flat(strip()[0]!)).toContain("2 more running in the background");
     // A finished command never stays in the strip.
     await act(async () =>
@@ -1327,6 +1337,68 @@ describe("running and background steps", () => {
       ),
     );
     expect(strip()).toHaveLength(0);
+    await act(async () => root.unmount());
+  });
+
+  it("lists every subagent and schedule agy's tray shows, with what each does now", async () => {
+    const { readRunningTray } = await import("../src/conversation/agentStatus");
+    const root = createRoot();
+    const at = Date.now() - 90_000;
+    const entries = [
+      {
+        id: id(1),
+        kind: "tool-call" as const,
+        text: "Subagent · Data Integrity Red Teamer (data-integrity-red-teamer) — Audit #160…",
+        at,
+      },
+      {
+        id: id(2),
+        kind: "tool-result" as const,
+        text: "Running in the background",
+        job: "child-1",
+        jobState: "started" as const,
+      },
+    ];
+    const screen = [
+      "✦ Both pods are running.",
+      "",
+      "● Agent(data-integrity-red-teamer: Audit #160 …) · Gemini Neon  Running command · 6m14s",
+      "● Agent(surveillance-funding-investigator: Draft SURV-09) · Gemini Neon  Reading files",
+      "● [12:23:26] cron (every 20 minutes) running",
+      "● [12:40:02] cron (hourly) running",
+      "● Gemini Neon · medium │ 41% │ ~/money-talks main",
+    ];
+    const render = (rows: string[]) =>
+      act(async () =>
+        root.render(
+          createElement(ConversationView, {
+            snapshot: snapshot({ entries }),
+            onLoadOlder: vi.fn(),
+            agent: "agy",
+            screenRunning: readRunningTray("agy", rows),
+          }),
+        ),
+      );
+    const flat = (n: { children: unknown[] }): string =>
+      n.children.map((c) => (typeof c === "string" ? c : flat(c as never))).join("");
+    const lines = () =>
+      root.container.queryAll((n) => n.props.testID === "running-item").map((n) => flat(n));
+    const toggle = () =>
+      root.container.queryAll((n) => n.props.testID === "background-work-toggle")[0];
+    await render(screen);
+    expect(flat(toggle()!)).toBe("◌ 4 running\u00a0[+]");
+    expect(lines()).toEqual([]);
+    await act(async () => toggle()!.props.onPress());
+    expect(lines()).toEqual([
+      // The recorded call keeps its own title and start, with the tray's activity.
+      "◌ Subagent · Data Integrity Red Teamer (data-integrity-red-teamer) — Audit #160… · Running command · 1m 30s",
+      "◌ Subagent · surveillance-funding-investigator — Draft SURV-09 · Reading files",
+      "◌ Schedule · cron (every 20 minutes)",
+      "◌ Schedule · cron (hourly)",
+    ]);
+    // A schedule cancelled leaves the tray, and the strip with it.
+    await render(screen.filter((line) => !line.includes("hourly")));
+    expect(lines()).toHaveLength(3);
     await act(async () => root.unmount());
   });
 });

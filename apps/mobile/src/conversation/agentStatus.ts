@@ -136,3 +136,78 @@ export function readBackgroundCount(
   }
   return null;
 }
+
+/** One piece of background work the agent's own terminal tray lists as running now. */
+export interface TrayItem {
+  /** What it is, named as Chat names the call that started it, such as `Subagent · role — task`. */
+  readonly title: string;
+  /** What it is doing now, when the tray says, such as `Running command`. */
+  readonly activity?: string;
+  /** How long it has run, when the tray says. */
+  readonly seconds?: number;
+  /** A key to find the call that started it among Chat's rows: its role or schedule, folded. */
+  readonly match: string;
+}
+
+/** Letters and digits only, lower-case: `Data Integrity Red-Teamer` and `data-integrity-red-teamer` alike. */
+export function foldName(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** How far up from the bottom the tray may reach; it grows with every running item. */
+const TRAY_ROWS = 24;
+/** agy: `● [12:23:26] cron (every 20 minutes) running`. */
+const AGY_CRON = /^●\s+\[\d{1,2}:\d{2}(?::\d{2})?\]\s+(cron \([^()]{1,60}\))\s+running$/;
+/** agy: `● Agent(role: Title …) · Gemini Neon  Running command · 6m14s`; the model is required. */
+const AGY_AGENT = /^●\s+Agent\(([^()]{1,120})\)\s+·\s+([^·\s][^·]{0,40}?)(?:\s{2,}(\S.{0,120}))?$/;
+/** A trailing elapsed time on an activity: `Running command · 6m14s`. */
+const TRAILING_TIME = /^(.*?)\s*·\s*((?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s)$/;
+
+function readAgyTray(line: string): TrayItem | null {
+  const cron = AGY_CRON.exec(line);
+  if (cron) return { title: `Schedule · ${cron[1]!}`, match: foldName(cron[1]!) };
+  const agent = AGY_AGENT.exec(line);
+  if (!agent) return null;
+  const inside = agent[1]!.trim();
+  const colon = inside.indexOf(":");
+  const role = (colon < 0 ? inside : inside.slice(0, colon)).trim();
+  const task = colon < 0 ? "" : inside.slice(colon + 1).trim();
+  if (!role) return null;
+  let activity = agent[3]?.trim() || undefined;
+  let time: number | null = null;
+  const timed = activity ? TRAILING_TIME.exec(activity) : null;
+  if (timed) {
+    time = seconds(timed[2]!);
+    activity = timed[1]!.trim() || undefined;
+  } else if (activity && seconds(activity) !== null) {
+    time = seconds(activity);
+    activity = undefined;
+  }
+  return {
+    title: task ? `Subagent · ${role} — ${task}` : `Subagent · ${role}`,
+    ...(activity && { activity }),
+    ...(time !== null && { seconds: time }),
+    match: foldName(role),
+  };
+}
+
+const TRAYS: Readonly<Record<string, (line: string) => TrayItem | null>> = { agy: readAgyTray };
+
+/**
+ * What the agent's own terminal tray lists as running in the background, top to bottom: agy's
+ * subagents and schedules. Null when the agent has no tray this reads, or none is on screen.
+ */
+export function readRunningTray(
+  kind: string | undefined,
+  rows: readonly string[],
+): TrayItem[] | null {
+  const key = kind?.trim().toLowerCase() ?? "";
+  const read = Object.hasOwn(TRAYS, key) ? TRAYS[key] : undefined;
+  if (!read) return null;
+  const found: TrayItem[] = [];
+  for (let i = Math.max(0, rows.length - TRAY_ROWS); i < rows.length; i++) {
+    const item = read(rows[i]!.trim());
+    if (item) found.push(item);
+  }
+  return found.length ? found : null;
+}

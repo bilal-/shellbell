@@ -20,7 +20,11 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActivityBar } from "../../../../src/conversation/ActivityBar";
 import { turnHaptic } from "../../../../src/conversation/activity";
-import { readBackgroundCount } from "../../../../src/conversation/agentStatus";
+import {
+  readBackgroundCount,
+  readRunningTray,
+  type TrayItem,
+} from "../../../../src/conversation/agentStatus";
 import {
   ChatChecking,
   ChatNotice,
@@ -646,6 +650,15 @@ function SessionScreen() {
     step: runningStep,
   });
   const liveTail = showConversation && working && !privateScreen && tail.length ? tail : null;
+  // The agent's own tray of running work. Its identity holds while it reads the same, so the
+  // conversation doesn't re-render for every terminal frame.
+  const trayMemory = useRef<TrayItem[] | null>(null);
+  const tray =
+    showConversation && screenRows && !privateScreen
+      ? readRunningTray(agentKind, screenRows)
+      : null;
+  if (JSON.stringify(tray) !== JSON.stringify(trayMemory.current)) trayMemory.current = tray;
+  const screenRunning = trayMemory.current;
   // A light tap when the agent finishes its turn or starts waiting for you, in Chat on screen.
   const waitingNow = waiting !== null;
   const turn = useRef<{ working: boolean; waiting: boolean } | null>(null);
@@ -1077,6 +1090,7 @@ function SessionScreen() {
                         ? readBackgroundCount(agentKind, screenRows)
                         : null
                     }
+                    screenRunning={screenRunning}
                     agent={agentKind}
                     liveTail={liveTail}
                     onPickAnswer={composerHold === null ? pickAnswer : undefined}
