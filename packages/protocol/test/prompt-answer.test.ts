@@ -812,3 +812,89 @@ describe("Codex's No, and tell Codex what to do differently", () => {
     expect(promptDialog(codexScreen("codex-0.173-exec-curl-cancelled.txt"))).toBeNull();
   });
 });
+
+describe("answer findings from review, each on a synthetic screen", () => {
+  it("presses Enter on a (yes/no) line prompt that echoes the word a key at a time", async () => {
+    let typed = "";
+    let pending = "";
+    const keys: string[] = [];
+    let done: string | null = null;
+    const rows = () => [
+      "$ ssh build-01",
+      "The host's key is not known.",
+      `Continue connecting (yes/no)? ${typed}`,
+      ...(done === null ? [] : ["$ "]),
+    ];
+    const io = {
+      send: async (k: string) => {
+        keys.push(k);
+        if (k === "\r") done = typed;
+        else pending += k;
+      },
+      read: async () => {
+        // The terminal shows one more echoed key per read.
+        if (pending) {
+          typed += pending[0];
+          pending = pending.slice(1);
+        }
+        const r = rows();
+        return { ...textScreen(r), cursor: { x: 0, y: done === null ? 2 : 3 } };
+      },
+    };
+    const dialog = promptDialog(textScreen(rows()))!;
+    expect(dialog.reply).toEqual({ yes: "yes", no: "no" });
+    await typeAnswer(dialog, { kind: "choose", digit: "1" }, io, { pollMs: 1, echoMs: 5 });
+    expect(keys).toEqual(["yes", "\r"]);
+    expect(done).toBe("yes");
+  });
+
+  it("types nothing on a y/n prompt gone before the reply, where a shell now waits", async () => {
+    const fake = new FakeYesNo(false);
+    const dialog = fake.dialog();
+    const keys: string[] = [];
+    const io = {
+      send: async (k: string) => void keys.push(k),
+      read: async () => textScreen(["$ ./replace.sh", "answer: n", "$ "]),
+    };
+    await expect(
+      typeAnswer(dialog, { kind: "choose", digit: "1" }, io, { pollMs: 1, settleMs: 20 }),
+    ).rejects.toMatchObject({ typed: false, message: "prompt-changed" });
+    expect(keys).toEqual([]);
+  });
+
+  for (const hides of [true, false])
+    it(`says No with words that wrap the field ${hides ? "as the dialog hides one more row above" : "but presses no Enter once its rows change otherwise"}`, async () => {
+      const fake = new FakeTallPermission();
+      const words = "use one touch per file and keep every name exactly as listed";
+      const rows = Object.getOwnPropertyDescriptor(FakeTallPermission.prototype, "rows")!.get!;
+      Object.defineProperty(fake, "rows", {
+        get(this: FakeTallPermission) {
+          const drawn: string[] = rows.call(this);
+          if (this.answered || this.amending === null || this.amending.length <= 30) return drawn;
+          // The No row wraps: the terminal keeps the dialog's height by hiding one more row.
+          const at = drawn.findIndex((r) => r.startsWith(" ❯ 3. No, "));
+          const shown = drawn[at]!;
+          drawn.splice(at, 1, shown.slice(0, 36), `      ${shown.slice(36)}`);
+          drawn.shift();
+          if (hides) drawn[drawn.indexOf(" ↑ 26 more lines")] = " ↑ 27 more lines";
+          return drawn;
+        },
+      });
+      const typing = typeAnswer(
+        fake.dialog(),
+        { kind: "amend", digit: "3", text: words },
+        fake.io,
+        {
+          pollMs: 1,
+          settleMs: 100,
+        },
+      );
+      if (hides) {
+        await typing;
+        expect(fake.answered).toEqual({ option: 2, text: words });
+      } else {
+        await expect(typing).rejects.toMatchObject({ typed: true, message: "text-not-shown" });
+        expect(fake.keys).not.toContain("\r");
+      }
+    });
+});
