@@ -925,7 +925,16 @@ Herdr reports some Claude Code dialogs, such as a multi-select question, as
 (the same reader that answers it from Chat) as `blocked`, so it rings once as a
 question. After that it reads only on screen changes, at most twice a second,
 for 10 seconds after the agent stopped or while the dialog stays up; a working
-or quiet idle pane is never read.
+or quiet idle pane is never read. Herdr can also report a whole new turn as
+`done`, so with conversations on,
+[`question-watch.ts`](../../apps/agent/src/conversation/question-watch.ts)
+watches the transcript of each stopped Claude Code or Codex session (one file
+watch, one 64 KiB tail read per burst of appends). An append re-opens the
+10-second window; an AskUserQuestion, ExitPlanMode or `request_user_input` call
+with no answer yet keeps screen changes read until it is answered or the turn
+ends. Only a dialog on screen makes the agent waiting. A different question
+after the transcript showed a new turn rings again even though the terminal
+never reported work; redraws, tab changes and the same question do not.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond
