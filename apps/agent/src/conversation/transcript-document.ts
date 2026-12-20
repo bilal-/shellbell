@@ -212,6 +212,8 @@ export class TranscriptDocument {
   private precedingEnd = new Map<string, number>();
   /** Where Claude Code last sent its model a request in this read window, or -1. */
   private requested = -1;
+  /** When that request was sent, by its own timestamp, or null. */
+  private requestTime: number | null = null;
   /** The agent was last seen idle, not working; see `agentIdle`. */
   private idle = false;
   /** Folded-away links, to the ancestor their chain joins, so a later record naming one still links. */
@@ -260,6 +262,7 @@ export class TranscriptDocument {
     this.evicted = false;
     this.queue = [];
     this.requested = -1;
+    this.requestTime = null;
     this.previous = null;
     this.latest = null;
     this.entryFingerprints = new WeakMap();
@@ -268,16 +271,26 @@ export class TranscriptDocument {
     this.revision++;
   }
   /**
-   * Whether the agent is idle now, from a fresh read of its state. Claude Code writes nothing
-   * when Esc cancels a prompt before any reply; it puts the text back in its input instead. So
-   * a typed prompt with no reply, after which a request was sent, is hidden once the agent is
-   * idle, as the terminal shows it. A reply to it after all shows it again.
+   * Whether the agent is idle now, from a fresh read of its state taken after the records
+   * already appended. Claude Code writes nothing when Esc cancels a prompt before any reply; it
+   * puts the text back in its input instead. So a typed prompt with no reply, after which a
+   * request was sent, is hidden once the agent is idle, as the terminal shows it. A reply to it
+   * after all shows it again. A newer request forgets the idle state until it is told again, so
+   * a state read before that request never hides its prompt.
    */
   agentIdle(idle: boolean): void {
     if (idle === this.idle) return;
     this.idle = idle;
     this.latest = null;
     this.revision++;
+  }
+  /** When the newest model request in this window was sent, by its own timestamp, or null. */
+  get requestedAt(): number | null {
+    return this.requestTime;
+  }
+  /** The idle state last told and still standing; see `agentIdle`. */
+  get agentIsIdle(): boolean {
+    return this.idle;
   }
   append(records: readonly TranscriptRecord[]): void {
     if (this.closed || records.length > TRANSCRIPT_BATCH_LINES)
@@ -307,7 +320,11 @@ export class TranscriptDocument {
         const at = this.records.findIndex(({ record }) => record.message === value.rewind);
         this.drop(at < 0 ? 0 : at);
       }
-      if (value.request) this.requested = value.start;
+      if (value.request) {
+        this.requested = value.start;
+        this.requestTime = value.request.at;
+        this.idle = false;
+      }
       if (value.queue) {
         this.queue.push(value.queue);
         if (this.queue.length > QUEUE_OPERATIONS) this.queue.shift();
@@ -695,8 +712,17 @@ export class TranscriptDocument {
       return this.finish("unbound", [], history);
     const dropped = this.superseded(main);
     const before = !anchor && leaf ? this.cancelled(leaf, main) : null;
+    // The dropped prompt and what hangs from it stay branch evidence, though not shown: the
+    // phone may have it as its newest row, and losing it there would read as a rewind.
+    const hidden: NodeRecord[] = [];
     if (before) {
       dropped.add(leaf!);
+      for (let cursor: NodeRecord | undefined = leaf!; cursor && cursor !== before; ) {
+        if (hidden.includes(cursor)) break;
+        hidden.push(cursor);
+        dropped.add(cursor);
+        cursor = this.parentRecord(cursor.node, main);
+      }
       leaf = before;
     }
     if (anchor) leaf = anchor.nodeId ? (main.get(anchor.nodeId) ?? null) : null;
@@ -825,23 +851,26 @@ export class TranscriptDocument {
         nodes: Object.freeze(
           chain.map((record) => Object.freeze({ id: record.node.id, start: record.start })),
         ),
-        parallel: Object.freeze(
-          [...selected]
+        parallel: Object.freeze([
+          ...[...selected]
             .filter((id) => !onChain.has(id))
             .flatMap((id) => {
               const record = main.get(id);
               return record ? [Object.freeze({ id, start: record.start })] : [];
             }),
-        ),
+          ...hidden
+            .filter((record) => !selected.has(record.node.id))
+            .map((record) => Object.freeze({ id: record.node.id, start: record.start })),
+        ]),
       },
       groupEnds,
     );
   }
 
   /**
-   * When the newest message is a typed prompt Claude Code dropped (nothing answered it, a
-   * request was sent after it, and the agent is idle), the message before it, which then ends
-   * the conversation. Null otherwise, or when no earlier message is retained.
+   * When the newest message is a typed prompt Claude Code dropped (nothing answered it, nothing
+   * shows after it, a request was sent after it, and the agent is idle), the row before it,
+   * which then ends the conversation. Null otherwise, or when no earlier row is retained.
    */
   private cancelled(leaf: NodeRecord, main: ReadonlyMap<string, NodeRecord>): NodeRecord | null {
     if (
@@ -849,12 +878,16 @@ export class TranscriptDocument {
       leaf.node.role !== "user" ||
       !leaf.node.typed ||
       leaf.node.results.length ||
-      this.requested < leaf.start
+      this.requested < leaf.start ||
+      // A notice after it, such as an error or a command's output, shows in the terminal too.
+      this.trailingNotice(leaf, main) !== leaf
     )
       return null;
     const seen = new Set([leaf.node.id]);
     for (let cursor = this.parentRecord(leaf.node, main); cursor; ) {
-      if (cursor.node.mainMessage) return cursor;
+      // The nearest row shown before it, a message or a notice such as how long the last turn
+      // took, then ends the conversation; nothing shown is hidden with the prompt.
+      if (cursor.node.mainMessage || shownNotice(cursor)) return cursor;
       if (seen.has(cursor.node.id)) return null;
       seen.add(cursor.node.id);
       cursor = this.parentRecord(cursor.node, main);

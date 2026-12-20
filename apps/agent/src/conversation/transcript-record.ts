@@ -157,8 +157,11 @@ export interface TranscriptRecord {
   readonly rewind?: string;
   /** Gemini replaced its whole message list; earlier records no longer apply. */
   readonly resets?: boolean;
-  /** Claude Code sent a request to its model; nothing shows. */
-  readonly request?: true;
+  /**
+   * Claude Code sent a request to its model; nothing shows. When, in milliseconds since the
+   * epoch, from the record's own timestamp, or null if it has none.
+   */
+  readonly request?: { readonly at: number | null };
   /** Claude Code's queue of messages typed while it was busy. Never a conversation row. */
   readonly queue?: Readonly<TranscriptQueueOperation>;
 }
@@ -847,8 +850,20 @@ function claude(
     kind,
     ...(evidence && { node: evidence }),
     ...(queue && { queue }),
-    ...(value.type === "api-request" && { request: true as const }),
+    ...(value.type === "api-request" && { request: Object.freeze({ at: claudeTime(value) }) }),
   };
+}
+
+/** A record's own UTC timestamp in milliseconds, or null. */
+function claudeTime(value: Record<string, unknown>): number | null {
+  const stamp = value.timestamp;
+  if (
+    typeof stamp !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(stamp)
+  )
+    return null;
+  const at = Date.parse(stamp);
+  return Number.isFinite(at) ? at : null;
 }
 
 function codex(

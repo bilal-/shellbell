@@ -12,6 +12,8 @@ import {
   type TranscriptIdentity,
 } from "../src/conversation/transcript-file.js";
 import {
+  AGENT_IDLE_SETTLE_MS,
+  type AgentActivity,
   TRANSCRIPT_FOLLOW_MS,
   TRANSCRIPT_REACH_BYTES,
   TRANSCRIPT_WINDOW_BYTES,
@@ -1245,5 +1247,174 @@ describe("consent, cancellation and bounded resource admission", () => {
     expect(await follower.confirm(NaN)).toEqual({ status: "changed" });
     f.identity.mockRejectedValue(new Error("PRIVATE transcript location"));
     expect(await follower.poll()).toEqual({ status: "stopped", reason: "unbound" });
+  });
+});
+
+describe("a prompt Claude Code dropped on Esc", () => {
+  const typed = (uuid: string, parentUuid: string, text: string) => ({
+    ...message(uuid, parentUuid, text),
+    promptSource: "typed",
+  });
+  const reply = (uuid: string, parentUuid: string, text: string) => ({
+    type: "assistant",
+    uuid,
+    parentUuid,
+    sessionId: session,
+    message: { role: "assistant", id: `r-${uuid}`, content: [{ type: "text", text }] },
+  });
+  /** The request was sent at `at`, by the wall clock. */
+  const request = (at: number, id = "req") => ({
+    type: "api-request",
+    sessionId: session,
+    id,
+    timestamp: new Date(at).toISOString(),
+  });
+  const sent = Date.parse("2026-12-20T12:00:00.000Z");
+  /** A session whose newest message is a typed prompt with a request sent after it. */
+  async function cancelled(file?: string) {
+    const f = await fixture(
+      file ??
+        encode(
+          message("root", null, "Question"),
+          reply("a0", "root", "Answer"),
+          typed("A", "a0", "Fix it"),
+          request(sent),
+        ),
+    );
+    let now = sent + 100;
+    let state: AgentActivity | undefined;
+    const create = () => {
+      const follower = f.pool.create({ ...f.options, agentState: () => state, now: () => now })!;
+      followers.push(follower);
+      return follower;
+    };
+    let follower = create();
+    const texts = async () => {
+      const result = await snapshot(follower);
+      return result.snapshot.entries
+        .filter((entry) => !entry.id.startsWith("history:"))
+        .map((entry) => entry.text);
+    };
+    return {
+      f,
+      get follower() {
+        return follower;
+      },
+      texts,
+      get now() {
+        return now;
+      },
+      advance(ms: number) {
+        now += ms;
+      },
+      /** The terminal reports the agent turning idle or busy at `at`, now by default. */
+      report(idle: boolean | undefined, at = now) {
+        state = idle === undefined ? undefined : { idle, since: at };
+      },
+      /** A new reader for the same session, as after a refresh. */
+      reopen() {
+        follower.close();
+        follower = create();
+      },
+    };
+  }
+
+  it("hides it once the agent turns idle and stays so, with no file change, until a reply", async () => {
+    const c = await cancelled();
+    c.report(false, sent - 10);
+    // Working: the prompt shows.
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    c.advance(AGENT_IDLE_SETTLE_MS * 2);
+    expect(await c.follower.idle!()).toBe(true);
+    // Esc: the agent turns idle and Claude Code writes nothing. Not at once.
+    c.report(true);
+    expect(await c.follower.idle!()).toBe(true);
+    c.advance(AGENT_IDLE_SETTLE_MS - 1);
+    expect(await c.follower.idle!()).toBe(true);
+    c.advance(1);
+    // The settled state is due: the stream polls and the next projection hides it.
+    expect(await c.follower.idle!()).toBe(false);
+    const size = (await fs.stat(c.f.path)).size;
+    const hidden = await snapshot(c.follower);
+    expect(hidden.snapshot.entries.map((entry) => entry.text)).toEqual(["Question", "Answer"]);
+    expect((await fs.stat(c.f.path)).size).toBe(size);
+    // It stays branch evidence, so a phone showing it as its newest row sees no rewind.
+    expect(hidden.snapshot.branch).toMatchObject({
+      kind: "claude",
+      parallel: [expect.objectContaining({ id: "A" })],
+    });
+    expect(await c.follower.idle!()).toBe(true);
+    // Bookkeeping written afterwards, such as a title, doesn't bring it back.
+    await appendFile(c.f.path, encode({ type: "custom-title", sessionId: session, title: "x" }));
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    // Nor does a new reader, as after a refresh: the request's own time decides.
+    c.reopen();
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    // Working again: it shows at once.
+    c.report(false);
+    expect(await c.follower.idle!()).toBe(false);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    // Idle again, then a reply after all: shown, with its reply.
+    c.advance(1);
+    c.report(true);
+    c.advance(AGENT_IDLE_SETTLE_MS);
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    await appendFile(c.f.path, encode(reply("a1", "A", "Fixing")));
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it", "Fixing"]);
+  });
+
+  it("hides it when the agent turned idle before the reader first read the request", async () => {
+    const c = await cancelled();
+    // Esc a moment after sending, before any reader looked.
+    c.report(true, sent + 50);
+    c.advance(AGENT_IDLE_SETTLE_MS);
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+  });
+
+  it("never hides it while the agent's state is unknown", async () => {
+    const c = await cancelled();
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    for (let i = 0; i < 5; i++) {
+      c.advance(AGENT_IDLE_SETTLE_MS);
+      expect(await c.follower.idle!()).toBe(true);
+    }
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+  });
+
+  it("never hides it for a request with no timestamp", async () => {
+    const c = await cancelled(
+      encode(
+        message("root", null, "Question"),
+        reply("a0", "root", "Answer"),
+        typed("A", "a0", "Fix it"),
+        { type: "api-request", sessionId: session, id: "req" },
+      ),
+    );
+    c.report(true);
+    c.advance(AGENT_IDLE_SETTLE_MS * 3);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+  });
+
+  it("never hides a prompt on an idle state from before its request was sent", async () => {
+    const c = await cancelled();
+    // Idle since the last turn, and the terminal hasn't said otherwise yet.
+    c.report(true, sent - 5000);
+    for (let i = 0; i < 5; i++) {
+      c.advance(AGENT_IDLE_SETTLE_MS);
+      expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    }
+    // Turned idle after it: hidden once settled.
+    c.report(false);
+    c.advance(1);
+    c.report(true);
+    c.advance(AGENT_IDLE_SETTLE_MS);
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    // A new prompt and request: the same idle state is no evidence about it.
+    c.advance(1);
+    await appendFile(c.f.path, encode(typed("B", "a0", "Try again"), request(c.now, "req2")));
+    expect(await c.texts()).toEqual(["Question", "Answer", "Try again"]);
+    c.advance(AGENT_IDLE_SETTLE_MS * 3);
+    expect(await c.follower.idle!()).toBe(true);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Try again"]);
   });
 });

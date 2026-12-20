@@ -824,6 +824,26 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("removes a prompt dropped on Esc with a patch, without clearing the view", async () => {
+    const f = fixture(3);
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const branch = f.state.snapshot.branch;
+    if (branch?.kind !== "claude") throw new Error("no Claude branch");
+    const tip = branch.nodes.at(-1)!;
+    // The newest row is hidden; its node stays beside the chain.
+    f.state.snapshot = {
+      ...snapshot(2, 2),
+      branch: { kind: "claude", nodes: branch.nodes.slice(0, -1), parallel: [tip] },
+    };
+    await f.step();
+    await f.step();
+    expect(f.frames.some((m) => m.type === "conversation.clear")).toBe(false);
+    expect(f.batches().at(-1)).toMatchObject({ operation: "patch" });
+    f.source.close();
+  });
+
   it("describes a reordered loaded range as changed rather than skipped", async () => {
     const f = fixture(100);
     await f.step();
