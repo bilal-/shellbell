@@ -14,6 +14,7 @@ import { fakeCursor } from "./convert.js";
 import {
   exactPhysicalRows,
   type HerdrHistoryFacts,
+  keepShownRows,
   parseHistoryFacts,
   readRecentRows,
   TEXT_READ_RETRIES,
@@ -65,6 +66,8 @@ interface Frame {
   visible: Line[];
   /** The rows just above the visible ones, oldest first. */
   above: Line[];
+  /** Some of `above` are rows an earlier seed sent, not rows this frame read. */
+  kept?: boolean;
 }
 
 class Unsettled extends Error {}
@@ -326,6 +329,8 @@ export class HerdrVtSource
     if (!visible) throw new Unsettled();
     const count = above(before);
     let rows: Line[] = [];
+    let kept = false;
+    let shown: (() => void) | undefined;
     if (count > 0 && visible.length > 0) {
       const lines = Math.min(HERDR_READ_LINES, count + visible.length);
       // The screen keeps its ANSI rows; rows above it may come from a text read when Herdr's
@@ -349,15 +354,47 @@ export class HerdrVtSource
       // the remembered size, which the next stream still needs.
       if (this.ended || !recent || !sameRows(recent.rows.slice(-visible.length), visible))
         throw new Unsettled();
-      if (recent.hint && recent.textRows > 0) transcripts.set(pane.terminalId, recent.hint);
-      // A remembered size that brought nothing would cost every later open a wasted read.
-      else transcripts.delete(pane.terminalId);
       rows = recent.rows.slice(0, -visible.length);
+      // Herdr's render limit moves between reads, so a read that stopped short may hold fewer
+      // rows than the last seed sent of the same transcript. Never send the phone less of it:
+      // the rows sent before stay on top until a read brings as many (see keepShownRows).
+      const last = transcripts.shown(pane.terminalId);
+      if (
+        !recent.complete &&
+        last &&
+        last.cols === pane.cols &&
+        last.viewportRows === before.viewportRows &&
+        last.agent === pane.agent
+      ) {
+        const older = keepShownRows(last, { above: rows, visible }, count);
+        if (older && older.length > rows.length) {
+          rows = older;
+          kept = true;
+        }
+      }
+      const remembered = transcripts.get(pane.terminalId);
+      // A shorter size from a read that kept older rows is the moving limit, not a shrink.
+      const moved = kept && remembered && (!recent.hint || recent.hint.lines < remembered.lines);
+      if (!moved) {
+        if (recent.hint && recent.textRows > 0) transcripts.set(pane.terminalId, recent.hint);
+        // A remembered size that brought nothing would cost every later open a wasted read.
+        else transcripts.delete(pane.terminalId);
+      }
+      const sent = rows;
+      shown = () =>
+        transcripts.setShown(pane.terminalId, {
+          cols: pane.cols,
+          viewportRows: before.viewportRows,
+          agent: pane.agent,
+          above: sent,
+          visible,
+        });
     }
     const after = await this.facts(pane);
     if (!sameFacts(before, after)) throw new Unsettled();
     this.history.observe(pane, after);
-    return { facts: after, visible, above: rows };
+    shown?.();
+    return { facts: after, visible, above: rows, ...(kept ? { kept } : {}) };
   }
 
   private async seed(): Promise<void> {
@@ -391,11 +428,15 @@ export class HerdrVtSource
       idle: idle(pane.agentStatus),
       revision: frame.facts.revision,
     };
-    const nativeHistory = this.history.capture(
-      pane,
-      frame,
-      `${VT_CONTINUATION_PREAMBLE}${rows.join("\r\n")}${cursor}`,
-    );
+    // Kept rows were not read in this frame: no native history may be anchored on them.
+    let nativeHistory: VtSeed["nativeHistory"];
+    if (frame.kept) this.history.invalidate();
+    else
+      nativeHistory = this.history.capture(
+        pane,
+        frame,
+        `${VT_CONTINUATION_PREAMBLE}${rows.join("\r\n")}${cursor}`,
+      );
     this.emit("seed", {
       generation: this.generation,
       cols: pane.cols,
@@ -454,10 +495,13 @@ export class HerdrVtSource
             },
           });
           // Neither bound moved (the remembered size itself failed, say): stop spending reads.
+          // Nor lower the size: Herdr's render limit moves between reads, so a size that failed
+          // once may work again; only a seed, which can tell a real shrink, replaces it.
           if (
             !read?.hint ||
             read.textRows === 0 ||
-            (read.hint.lines <= from.lines && read.hint.fails >= from.fails)
+            read.hint.lines < from.lines ||
+            (read.hint.lines === from.lines && read.hint.fails >= from.fails)
           )
             return null;
           transcripts.set(pane.terminalId, read.hint);

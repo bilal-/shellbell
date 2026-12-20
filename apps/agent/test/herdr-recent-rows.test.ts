@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HerdrError } from "../src/backends/herdr/client.js";
 import {
   FIRST_TEXT_LINES,
+  keepShownRows,
   plainText,
   readRecentRows,
   TEXT_READ_RETRIES,
@@ -124,7 +125,7 @@ describe("readRecentRows", () => {
   it("keeps the ANSI rows when no smaller read brings rows above the screen", async () => {
     const h = herdr(["one", "two"], ["one", "two"]);
     const got = await readRecentRows(h.request, { ...read, lines: 1000 });
-    expect(got).toEqual({ rows: got!.rows, textRows: 0 });
+    expect(got).toEqual({ rows: got!.rows, textRows: 0, complete: false });
     expect(got!.rows.map(plainText)).toEqual(["one", "two"]);
     expect(h.lines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
   });
@@ -396,5 +397,60 @@ describe("readRecentRows", () => {
     const page = herdr(["one", "two"], transcript(older, ["one", "two"]));
     await readRecentRows(page.request, { ...read, lines: 150, expect: 302 });
     expect(page.lines).toEqual([150]);
+  });
+});
+
+describe("keepShownRows", () => {
+  const rows = (...text: string[]) => text.map((t) => ({ r: t ? [{ t }] : [] }));
+  const numbered = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => `row ${from + i}`);
+  const shown = { above: rows(...numbered(1, 300)), visible: rows("done", "> ") };
+  const text = (got: ReturnType<typeof keepShownRows>) => got?.map(plainText);
+
+  it("puts the rows sent before back on top of a shorter read of the same rows", () => {
+    const got = keepShownRows(
+      shown,
+      { above: rows(...numbered(61, 300)), visible: shown.visible },
+      1000,
+    );
+    expect(text(got)).toEqual(numbered(1, 300));
+  });
+
+  it("keeps them above new rows that follow the old ones", () => {
+    const next = { above: rows(...numbered(101, 300), "new 1", "new 2"), visible: rows("> ") };
+    expect(text(keepShownRows(shown, next, 1000))).toEqual([...numbered(1, 300), "new 1", "new 2"]);
+    // Never more than the seed asked for.
+    expect(text(keepShownRows(shown, next, 250))).toEqual(
+      [...numbered(1, 300), "new 1", "new 2"].slice(-250),
+    );
+  });
+
+  it("keeps them when the read brought nothing above an unchanged screen", () => {
+    expect(text(keepShownRows(shown, { above: [], visible: shown.visible }, 1000))).toEqual(
+      numbered(1, 300),
+    );
+    expect(keepShownRows(shown, { above: [], visible: rows("cleared", "> ") }, 1000)).toBeNull();
+  });
+
+  it("never keeps them after a /clear, a new session or rewritten rows", () => {
+    // A new, short transcript.
+    const cleared = { above: rows("Claude Code banner", "", "> /clear"), visible: rows("> ") };
+    expect(keepShownRows(shown, cleared, 1000)).toBeNull();
+    // A row in the middle changed: the old rows above it no longer line up.
+    const rewritten = numbered(61, 300);
+    rewritten[100] = "edited";
+    expect(
+      keepShownRows(shown, { above: rows(...rewritten), visible: shown.visible }, 1000),
+    ).toBeNull();
+    // Only blank rows in common.
+    const blank = { above: rows("a", "", ""), visible: rows("> ") };
+    const after = { above: rows("", ""), visible: rows("> ") };
+    expect(keepShownRows(blank, after, 1000)).toBeNull();
+    // Too few rows in common to be sure.
+    const tail = {
+      above: rows("row 299", "row 300", "x", "y", "z", "w", "v", "u", "t"),
+      visible: rows("> "),
+    };
+    expect(keepShownRows(shown, tail, 1000)).toBeNull();
   });
 });
