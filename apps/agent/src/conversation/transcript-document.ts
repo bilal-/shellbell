@@ -690,8 +690,15 @@ export class TranscriptDocument {
       for (const id of path) nearest.set(id, found);
       if (found && (!leaf || found.start > leaf.start)) leaf = found;
     }
-    const cancelled = !anchor && leaf ? this.cancelled(leaf, main) : null;
-    if (cancelled) leaf = this.parentRecord(cancelled.node, main) ?? null;
+    // Inherited ancestors may have older session IDs. The selected current main leaf must match.
+    if (!anchor && leaf && leaf.node.session !== this.expected)
+      return this.finish("unbound", [], history);
+    const dropped = this.superseded(main);
+    const before = !anchor && leaf ? this.cancelled(leaf, main) : null;
+    if (before) {
+      dropped.add(leaf!);
+      leaf = before;
+    }
     if (anchor) leaf = anchor.nodeId ? (main.get(anchor.nodeId) ?? null) : null;
     // The newest message picks the branch; the notices written after it on that branch, such
     // as how long its turn took, follow it. A notice never picks a branch itself.
@@ -704,8 +711,6 @@ export class TranscriptDocument {
         [],
         history,
       );
-    // Inherited ancestors may have older session IDs. The selected current main leaf must match.
-    if (!anchor && leaf.node.session !== this.expected) return this.finish("unbound", [], history);
     const chain: NodeRecord[] = [];
     const selected = new Set<string>();
     let cursor: NodeRecord | undefined = leaf;
@@ -730,7 +735,7 @@ export class TranscriptDocument {
     const { entries, after } = this.mainEntries(main, chain, selected);
     const emitted = new Set(entries.map((entry) => entry.id));
     for (const record of main.values())
-      if (record !== cancelled && record.entries.some((entry) => !emitted.has(entry.id)))
+      if (!dropped.has(record) && record.entries.some((entry) => !emitted.has(entry.id)))
         this.unplacedMain = Math.max(this.unplacedMain, record.start);
     const groups = new Map<string, { records: NodeRecord[]; anchor: string }>();
     type SideAnchor = { main: NodeRecord; root: NodeRecord };
@@ -834,18 +839,50 @@ export class TranscriptDocument {
   }
 
   /**
-   * The newest message, when it is a typed prompt Claude Code dropped: nothing answered it, a
-   * request was sent after it, and the agent is idle. Null when its parent isn't retained.
+   * When the newest message is a typed prompt Claude Code dropped (nothing answered it, a
+   * request was sent after it, and the agent is idle), the message before it, which then ends
+   * the conversation. Null otherwise, or when no earlier message is retained.
    */
   private cancelled(leaf: NodeRecord, main: ReadonlyMap<string, NodeRecord>): NodeRecord | null {
-    return this.idle &&
-      leaf.node.role === "user" &&
-      leaf.node.typed &&
-      !leaf.node.results.length &&
-      this.requested > leaf.start &&
-      this.parentRecord(leaf.node, main)
-      ? leaf
-      : null;
+    if (
+      !this.idle ||
+      leaf.node.role !== "user" ||
+      !leaf.node.typed ||
+      leaf.node.results.length ||
+      this.requested < leaf.start
+    )
+      return null;
+    const seen = new Set([leaf.node.id]);
+    for (let cursor = this.parentRecord(leaf.node, main); cursor; ) {
+      if (cursor.node.mainMessage) return cursor;
+      if (seen.has(cursor.node.id)) return null;
+      seen.add(cursor.node.id);
+      cursor = this.parentRecord(cursor.node, main);
+    }
+    return null;
+  }
+
+  /**
+   * Typed prompts sent again: Esc before any reply puts a prompt back in Claude Code's input,
+   * and the owner sends it again, edited or not, at the same place in the conversation. Every
+   * typed prompt with a later one at the same parent and turn position was dropped, so it is
+   * never waiting to be placed, in any window or page.
+   */
+  private superseded(main: ReadonlyMap<string, NodeRecord>): Set<NodeRecord> {
+    const newest = new Map<string, NodeRecord>();
+    const dropped = new Set<NodeRecord>();
+    for (const record of main.values()) {
+      const node = record.node;
+      if (node.role !== "user" || !node.typed || !node.position || !node.parent) continue;
+      const key = `${node.parent}\n${node.position}`;
+      const other = newest.get(key);
+      if (!other) newest.set(key, record);
+      else if (other.start < record.start) {
+        dropped.add(other);
+        newest.set(key, record);
+      } else dropped.add(record);
+    }
+    return dropped;
   }
 
   /** Recover parallel response blocks/results without following an abandoned response branch. */

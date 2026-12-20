@@ -121,6 +121,8 @@ export interface TranscriptNode {
   readonly timestamp: string | null;
   /** A prompt the owner typed, as Claude Code marks it; not a task's or another agent's. */
   readonly typed?: true;
+  /** Where a typed prompt falls in the conversation, as Claude Code numbers its prompts. */
+  readonly position?: string;
 }
 export interface TranscriptToolLink {
   readonly id: string;
@@ -584,6 +586,11 @@ function claudeUserText(entries: Entries, text: string): void {
  * a line that says so, never as the owner's. False when it holds nothing to show.
  */
 function claudeQueuedCommand(entries: Entries, value: Record<string, unknown>): boolean {
+  const before = entries.items.length;
+  queuedCommandRows(entries, value);
+  return entries.items.length > before;
+}
+function queuedCommandRows(entries: Entries, value: Record<string, unknown>): boolean {
   const command = object(value.attachment);
   if (command?.type !== "queued_command" || command.isMeta === true) return false;
   const prompt = command.prompt;
@@ -695,6 +702,11 @@ function claude(
   const role =
     value.type === "user" || value.type === "assistant" ? value.type : queued ? "user" : "other";
   if (queued) messageValid = true;
+  const turn = object(value.turnPosition);
+  const position =
+    Number.isSafeInteger(turn?.promptIndex) && Number.isSafeInteger(turn?.turnIndex)
+      ? `${turn!.promptIndex}:${turn!.turnIndex}`
+      : null;
   const node = (): Readonly<TranscriptNode> | undefined =>
     id
       ? Object.freeze({
@@ -719,6 +731,7 @@ function claude(
           results: Object.freeze(results),
           resultsOnly: resultsOnly && results.length > 0,
           ...(role === "user" && value.promptSource === "typed" && { typed: true as const }),
+          ...(role === "user" && position && { position }),
           timestamp:
             typeof value.timestamp === "string" &&
             value.timestamp.endsWith("Z") &&
@@ -1225,6 +1238,7 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
       "promptSource",
     ],
     {
+      turnPosition: outline(["promptIndex", "turnIndex"]),
       // A message taken into a running turn.
       attachment: outline(["type", "commandMode", "isMeta"], {
         prompt: TEXT_BLOCKS,

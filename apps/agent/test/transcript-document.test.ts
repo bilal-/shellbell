@@ -1513,3 +1513,95 @@ describe("Claude Code 2.1.353 bookkeeping", () => {
     ]);
   });
 });
+
+describe("Claude Code prompts dropped by Esc, in edge cases", () => {
+  const reply = (uuid: string, parent: string, text: string) =>
+    message(uuid, parent, null, "assistant", {
+      message: { role: "assistant", id: `response-${uuid}`, content: [{ type: "text", text }] },
+    });
+  const typed = (uuid: string, parent: string | null, text: string, extra = {}) =>
+    message(uuid, parent, text, "user", {
+      promptSource: "typed",
+      turnPosition: { promptIndex: 5, turnIndex: 5 },
+      ...extra,
+    });
+  const request = { type: "api-request", sessionId: session, id: "req" };
+  const rows = (document: TranscriptDocument) =>
+    document
+      .snapshot()
+      .entries.filter((entry) => !entry.id.startsWith("history:"))
+      .map((entry) => entry.text);
+
+  it("keeps every earlier row pageable after a cancelled prompt is sent again", () => {
+    const f = source();
+    const values: Record<string, unknown>[] = [message("m0", null, "Row 0")];
+    for (let i = 1; i < 90; i++)
+      values.push(
+        i % 2 ? reply(`m${i}`, `m${i - 1}`, `Row ${i}`) : message(`m${i}`, `m${i - 1}`, `Row ${i}`),
+      );
+    values.push(typed("A", "m89", "Draft"), request, typed("B", "m89", "Final"));
+    const records = values.map(f.decode);
+    for (let i = 0; i < records.length; i += 32) f.document.append(records.slice(i, i + 32));
+    const snapshot = f.document.snapshot();
+    expect(rows(f.document).at(-1)).toBe("Final");
+    expect(rows(f.document)).not.toContain("Draft");
+    // Rows before the dropped draft can still start an older page.
+    const row = snapshot.entries.find((entry) => entry.text === "Row 40")!;
+    expect(f.document.anchor(row.id)).not.toBeNull();
+  });
+
+  it("checks the session of the newest message, not of the one it falls back to", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question", "user", { sessionId: other }),
+      message("a0", "root", null, "assistant", {
+        sessionId: other,
+        message: { role: "assistant", id: "r0", content: [{ type: "text", text: "Answer" }] },
+      }),
+      typed("A", "a0", "Draft"),
+      request,
+    );
+    f.document.agentIdle(true);
+    expect(f.document.snapshot().state).toBe("ready");
+    expect(rows(f.document)).toEqual(["Question", "Answer"]);
+  });
+
+  it("falls back past hidden context to the notices after the message before it", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      reply("a0", "root", "Answer"),
+      { type: "attachment", uuid: "ctx", parentUuid: "a0", sessionId: session },
+      {
+        type: "system",
+        subtype: "turn_duration",
+        durationMs: 2000,
+        uuid: "dur",
+        parentUuid: "ctx",
+        sessionId: session,
+      },
+      typed("A", "dur", "Draft"),
+      request,
+    );
+    f.document.agentIdle(true);
+    expect(rows(f.document)).toEqual(["Question", "Answer", "Worked for 2s"]);
+    const answer = f.document.snapshot().entries.find((entry) => entry.text === "Answer")!;
+    expect(f.document.anchor(answer.id)).not.toBeNull();
+  });
+
+  it("never lets a queued command without a row pick the branch", () => {
+    const f = source();
+    f.append(message("root", null, "Question"), reply("a0", "root", "Answer"), {
+      type: "attachment",
+      uuid: "q",
+      parentUuid: "root",
+      sessionId: session,
+      attachment: {
+        type: "queued_command",
+        prompt: "<system-reminder>context</system-reminder>",
+        commandMode: "prompt",
+      },
+    });
+    expect(rows(f.document)).toEqual(["Question", "Answer"]);
+  });
+});
