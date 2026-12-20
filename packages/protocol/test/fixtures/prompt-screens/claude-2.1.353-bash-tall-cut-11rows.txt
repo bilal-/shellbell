@@ -1,0 +1,11 @@
+ │ touch out-40.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for touch out-01.txt, touch out-02.txt, touch out-03.txt, touch
+      out-04.txt, and touch out-05.txt commands in
+      /tmp/sb-fixture/project
+ ↓ 3. Yes, and switch to auto mode · auto mode handles these prompts for you
+ ↑ 44 more lines
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

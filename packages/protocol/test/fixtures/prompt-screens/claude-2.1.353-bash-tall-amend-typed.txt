@@ -1,0 +1,30 @@
+ │ touch out-22.txt
+ │ touch out-23.txt
+ │ touch out-24.txt
+ │ touch out-25.txt
+ │ touch out-26.txt
+ │ touch out-27.txt
+ │ touch out-28.txt
+ │ touch out-29.txt
+ │ touch out-30.txt
+ │ touch out-31.txt
+ │ touch out-32.txt
+ │ touch out-33.txt
+ │ touch out-34.txt
+ │ touch out-35.txt
+ │ touch out-36.txt
+ │ touch out-37.txt
+ │ touch out-38.txt
+ │ touch out-39.txt
+ │ touch out-40.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+   1. Yes
+   2. Yes, and don't ask again for touch out-01.txt, touch out-02.txt, touch out-03.txt, touch
+      out-04.txt, and touch out-05.txt commands in
+      /tmp/sb-fixture/project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+ ❯ 4. No, use one touch per file instead
+ ↑ 26 more lines
+ ctrl+x r to report unwanted prompt · esc to cancel
