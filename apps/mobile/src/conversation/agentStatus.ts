@@ -246,11 +246,11 @@ const AGY_CRON = /^●\s+\[\d{1,2}:\d{2}(?::\d{2})?\]\s+(cron \([^()]{1,60}\))\s
 /**
  * agy: `● Agent(role: Title …) · Gemini Neon  Running command · 6m14s`; the model is required. A
  * title can hold brackets of its own, cut open by the tray (`Civic Researcher (Dat...)`), so the
- * call ends at the first `) · ` rather than at a matching bracket. No `)` before it is followed by
- * a space, which keeps prose such as `Agent(x) started (y) · now` out.
+ * call ends at the first `) · `, and the model after it starts with a capital, which keeps prose
+ * such as `Agent(x) started (y) · now` out.
  */
 const AGY_AGENT =
-  /^●\s+Agent\(((?:[^)]|\)(?!\s)){1,160}?)\)\s+·\s+([^·\s][^·]{0,40}?)(?:\s{2,}(\S.{0,120}))?$/;
+  /^●\s+Agent\(((?:[^)]|\)(?!\s+·\s)){1,160}?)\)\s+·\s+([A-Z][^·]{0,40}?)(?:\s{2,}(\S.{0,120}))?$/;
 /** A trailing elapsed time on an activity: `Running command · 6m14s`. */
 const TRAILING_TIME = /^(.*?)\s*·\s*((?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s)$/;
 

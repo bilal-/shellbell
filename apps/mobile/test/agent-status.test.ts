@@ -280,6 +280,7 @@ describe("agy's tray of running work", () => {
       readRunningTray("agy", [
         "● Agent(civic-researcher: Civic Researcher (Dat...) · Gemini Neon  Initial numerical checks · 9m12s",
         "● Agent(fact-checker: Bulletproofing (round 2)) · Gemini Neon  Reading files",
+        "● Agent(fixer: Fix (a) bug) · Gemini Flash",
       ]),
     ).toEqual([
       {
@@ -293,12 +294,14 @@ describe("agy's tray of running work", () => {
         activity: "Reading files",
         match: "factchecker",
       },
+      { title: "Subagent · fixer — Fix (a) bug", match: "fixer" },
     ]);
     // Prose with brackets and a dot after them is still not a tray line.
     expect(
       readRunningTray("agy", [
         "● Agent(red-teamer) started (the audit) · now",
         "● Agent(red-teamer) finished · see the report",
+        "● Agent(build) · done",
       ]),
     ).toBeNull();
   });

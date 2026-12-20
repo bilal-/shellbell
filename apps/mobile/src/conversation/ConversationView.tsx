@@ -168,12 +168,19 @@ export const ConversationView = memo(function ConversationView({
     [rows, screenRunning],
   );
   // What each step still running in the background does now, for its inline line.
+  // Keyed by its text: the tray's timers change every second, and rows re-render only when an
+  // activity itself does.
+  const activityKey = running
+    .flatMap((item) => (item.activity ? [`${item.key}\u0000${item.activity}`] : []))
+    .join("\n");
   const activities = useMemo(
     () =>
       new Map(
-        running.flatMap((item) => (item.activity ? [[item.key, item.activity] as const] : [])),
+        activityKey
+          ? activityKey.split("\n").map((pair) => pair.split("\u0000", 2) as [string, string])
+          : [],
       ),
-    [running],
+    [activityKey],
   );
   // The strip's height, so the button to the latest rows sits above it rather than on it.
   const [stripHeight, setStripHeight] = useState(0);
