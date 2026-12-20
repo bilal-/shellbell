@@ -44,6 +44,29 @@ const screen = (name: string) =>
   textScreen(readFileSync(join(import.meta.dirname, "fixtures/prompt-screens", name), "utf8"));
 
 describe("an agent's whole dialog, for answering it", () => {
+  it("reads a multi-select while its free-text row is highlighted (footer says enter to confirm)", () => {
+    const dialog = promptDialog(screen("claude-2.1.353-ask-multi-freetext-highlighted.txt"))!;
+    expect(dialog.options.map((o) => [o.label, o.checked, o.role])).toEqual([
+      ["Apple", true, "choice"],
+      ["Banana", false, "choice"],
+      ["Cherry", true, "choice"],
+      ["Type something else", false, "free-text"],
+    ]);
+    expect(dialog.highlighted).toBe(3);
+    expect(dialog.submit).toBe("Submit");
+  });
+
+  it("doesn't read checkboxes without their menu's hint row", () => {
+    const text = readFileSync(
+      join(
+        import.meta.dirname,
+        "fixtures/prompt-screens/claude-2.1.353-ask-multi-freetext-highlighted.txt",
+      ),
+      "utf8",
+    ).replace(/enter to confirm[^\n]*/, "esc to cancel");
+    expect(promptDialog(textScreen(text))).toBeNull();
+  });
+
   it("reads Claude Code's Bash dialog from its rule to its last choice", () => {
     const dialog = promptDialog(screen("claude-2.1.332-bash.txt"))!;
     expect(dialog.body[0]).toBe("Bash command");

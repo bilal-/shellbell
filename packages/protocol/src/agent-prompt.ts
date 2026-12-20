@@ -396,8 +396,11 @@ export interface DialogOption {
 /** The choice of an agent's question tool that takes the owner's own words. */
 const FREE_TEXT = /^Type something\b/i;
 const AMEND_HINT = /\btab to amend\b/i;
-/** The hint under a checkbox menu: "space to toggle". */
-const TOGGLE_HINT = /\btoggle\b/i;
+/**
+ * The hint under a checkbox menu: "space to toggle", or, while its free-text row is highlighted,
+ * "enter to confirm" (Claude Code 2.1.353).
+ */
+const TOGGLE_HINT = /\btoggle\b|\benter to confirm\b/i;
 const PLAN_CHOICE = /\bkeep planning\b/i;
 
 function optionRole(label: string, index: number, freeText: boolean): OptionRole {

@@ -49,7 +49,12 @@ class FakeQuestion {
     });
     if (this.multi)
       rows.push(this.highlight === this.labels.length ? "     ❯ Next" : "       Next");
-    rows.push("  ↑/↓ to navigate · space to toggle · esc to cancel");
+    // As Claude Code 2.1.353 draws it: on the free-text row the hint is about typing.
+    rows.push(
+      this.labels[this.highlight]?.startsWith("Type something")
+        ? "  ↑/↓ to navigate · enter to confirm · ctrl+g to edit in VS Code · esc to cancel"
+        : "  ↑/↓ to navigate · space to toggle · esc to cancel",
+    );
     return rows;
   }
   screen = () => textScreen(this.rows);
