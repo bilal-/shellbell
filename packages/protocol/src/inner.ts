@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { DIALOG_MAX } from "./agent-prompt.js";
-import { ANSWER_TEXT_MAX } from "./prompt-answer.js";
 import { ProtocolError } from "./codec.js";
 import { ConversationMessageSchema } from "./conversation-wire.js";
 import { EventKindSchema } from "./ctrl.js";
 import { Bytes } from "./envelope.js";
 import { NamedKeySchema } from "./keys.js";
 import { NotificationFeaturesSchema, NotificationGenerationSchema } from "./notification.js";
+import { ANSWER_TEXT_MAX } from "./prompt-answer.js";
 import { SidSchema } from "./session-id.js";
 import { MAX_TERMINAL_MESSAGE_BYTES } from "./session-v2-route-wire.js";
 import { STREAM_LIMITS, StreamMessageSchema } from "./stream-wire.js";

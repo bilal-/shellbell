@@ -1,5 +1,4 @@
 export * from "./agent-prompt.js";
-export * from "./prompt-answer.js";
 export { decodeBoundedRecord, STREAM_CBOR_MAX_DEPTH } from "./bounded-cbor.js";
 export * from "./bytes.js";
 export { decodeCbor, encodeCbor, ProtocolError } from "./codec.js";
@@ -21,6 +20,7 @@ export {
 export * from "./notification.js";
 export * from "./notification-crypto.js";
 export * from "./pair-revocation-v2.js";
+export * from "./prompt-answer.js";
 export * from "./qr.js";
 export * from "./screen.js";
 export { directRoutePath } from "./session-v2-direct-attempt.js";

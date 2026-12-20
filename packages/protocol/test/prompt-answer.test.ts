@@ -63,8 +63,7 @@ class FakeQuestion {
       else if (keys === KEY_UP) this.highlight = Math.max(0, this.highlight - 1);
       else if (keys === " " && this.multi && this.highlight < this.labels.length && !free)
         this.checked[this.highlight] = !this.checked[this.highlight];
-      else if (keys.startsWith("\x1b[200~") && free)
-        this.typed += keys.slice(6, -6);
+      else if (keys.startsWith("\x1b[200~") && free) this.typed += keys.slice(6, -6);
       else if (keys === "\r")
         this.answered = this.multi
           ? { checked: [...this.checked] }
@@ -146,19 +145,10 @@ describe("a single choice answered from the phone", () => {
 
   it("types the owner's words into Type something else, then Enter", async () => {
     const fake = new FakeQuestion(FRUITS, false);
-    await typeAnswer(
-      fake.dialog(),
-      { kind: "text", digit: "4", text: "Mango\nplease" },
-      fake.io,
-      { pollMs: 1 },
-    );
-    expect(fake.keys).toEqual([
-      KEY_DOWN,
-      KEY_DOWN,
-      KEY_DOWN,
-      pastedAnswer("Mango please"),
-      "\r",
-    ]);
+    await typeAnswer(fake.dialog(), { kind: "text", digit: "4", text: "Mango\nplease" }, fake.io, {
+      pollMs: 1,
+    });
+    expect(fake.keys).toEqual([KEY_DOWN, KEY_DOWN, KEY_DOWN, pastedAnswer("Mango please"), "\r"]);
     expect(fake.answered).toEqual({ option: 3, text: "Mango please" });
   });
 

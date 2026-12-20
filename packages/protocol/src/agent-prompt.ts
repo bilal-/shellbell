@@ -369,7 +369,13 @@ export type PromptKind = "permission" | "question" | "plan" | "trust" | "menu";
  * How a choice is shown: the main Yes, a broader Yes ("and don't ask again"), a No, a No that
  * goes on to say what to do instead, a choice that takes the owner's own words, or a plain one.
  */
-export type OptionRole = "primary" | "allow-more" | "deny" | "deny-feedback" | "free-text" | "choice";
+export type OptionRole =
+  | "primary"
+  | "allow-more"
+  | "deny"
+  | "deny-feedback"
+  | "free-text"
+  | "choice";
 
 export interface DialogOption {
   /** Its digit as drawn. */
@@ -404,12 +410,7 @@ function optionRole(label: string, index: number, freeText: boolean): OptionRole
 function tabSteps(text: string): { label: string; done: boolean }[] | null {
   let tokens = text
     .split(/\s{2,}/)
-    .map((token) =>
-      token
-        .trim()
-        .replace(/^←\s*/, "")
-        .replace(/\s*→$/, ""),
-    )
+    .map((token) => token.trim().replace(/^←\s*/, "").replace(/\s*→$/, ""))
     .filter(Boolean);
   if (tokens[0] === "Ask") tokens = tokens.slice(1);
   if (tokens.length < 2 || tokens.at(-1)!.replace(/^[✔✓☒☐]\s*/u, "") !== "Submit") return null;
@@ -419,7 +420,6 @@ function tabSteps(text: string): { label: string; done: boolean }[] | null {
   }));
   return steps.every((step) => step.label && step.label.length <= 40) ? steps : null;
 }
-
 
 export function promptDialog(screen: PromptScreen | undefined): PromptDialog | null {
   if (!screen || screen.lines.length === 0) return null;
@@ -521,7 +521,8 @@ export function promptDialog(screen: PromptScreen | undefined): PromptDialog | n
       ? "question"
       : options.some((o) => PLAN_CHOICE.test(o.label))
         ? "plan"
-        : options.some((o) => /^Yes\b/i.test(o.label)) && options.some((o) => /^No\b/i.test(o.label))
+        : options.some((o) => /^Yes\b/i.test(o.label)) &&
+            options.some((o) => /^No\b/i.test(o.label))
           ? "permission"
           : "menu";
   return {

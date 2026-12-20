@@ -1,20 +1,42 @@
-import type { PromptDialog } from "@shellbell/protocol";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import type { DialogOption, PromptAnswer, PromptDialog } from "@shellbell/protocol";
+import { useState } from "react";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { agentName } from "../input/agentPrompt";
 import { FONT, tokens } from "../theme/tokens";
 import { BreathingDot } from "./motion";
 
 /** Amber, for "waiting for you", in the bar and this card alike. */
 export const WAITING_COLOR = tokens.terminal16[3];
+/** A Yes that lets the agent go ahead. */
+const ALLOW_COLOR = tokens.terminal16[2];
+/** A No, which stops what the agent asked to do. */
+const DENY_COLOR = tokens.terminal16[1];
 
 /** At most this tall, the dialog and its choices; the rest scrolls. */
-const DIALOG_MAX_HEIGHT = 320;
+const DIALOG_MAX_HEIGHT = 360;
+
+/** What the card shows of a dialog. */
+export type CardDialog = Pick<
+  PromptDialog,
+  "kind" | "body" | "options" | "highlighted" | "submit" | "steps" | "amend"
+>;
+
+/** The same question, wherever the terminal's highlight is or whichever boxes it ticked. */
+function questionOf(dialog: CardDialog): string {
+  return JSON.stringify([dialog.body, dialog.options.map((o) => o.label), dialog.steps]);
+}
+
+function ticked(dialog: CardDialog): Set<string> {
+  return new Set(dialog.options.filter((o) => o.checked).map((o) => o.digit));
+}
 
 /**
  * Pinned at the bottom of Chat while the agent waits for an answer. When Chat can read the whole
- * dialog (the command, file or question, and every choice), each choice is a button; the computer
- * types it only while that very dialog is still on its screen. Otherwise only Esc and the way to
- * the terminal.
+ * dialog, it shows the controls that kind of question takes: Yes and No for a permission, with
+ * "No, and tell …" where the agent takes words; choices with their descriptions; boxes to tick
+ * and the dialog's own Next; a field for a choice that takes the owner's words. The computer
+ * types an answer only while that very dialog is still on its screen. Otherwise only Esc and the
+ * way to the terminal.
  */
 export function WaitingCard({
   agent,
@@ -28,10 +50,10 @@ export function WaitingCard({
   agent: string | undefined;
   question: string | null;
   /** The whole dialog, when Chat can answer it. */
-  dialog?: Pick<PromptDialog, "body" | "options" | "highlighted"> | null;
+  dialog?: CardDialog | null;
   /** The choices take a tap: shown a moment already, and not answered from here yet. */
   answerable?: boolean;
-  onAnswer?: (choice: string) => void;
+  onAnswer?: (answer: PromptAnswer) => void;
   onEscape: () => void;
   onShowTerminal: () => void;
 }) {
@@ -40,13 +62,30 @@ export function WaitingCard({
   const escapeReady = dialog === null || answerable;
   const name = agentName(agent);
   const title = name ? `${name} is waiting for you` : "Waiting for you";
+  // The owner's own ticks, for this question; a new question starts from what the terminal shows.
+  const id = dialog ? questionOf(dialog) : "";
+  const [boxes, setBoxes] = useState<{ id: string; digits: Set<string> } | null>(null);
+  const chosen = boxes?.id === id ? boxes.digits : dialog ? ticked(dialog) : new Set<string>();
+  // A field for the owner's words: for a choice that takes them, or a No that says why.
+  const [writing, setWriting] = useState<{
+    id: string;
+    digit: string;
+    kind: "text" | "amend";
+  } | null>(null);
+  const [draft, setDraft] = useState("");
+  const field = writing?.id === id ? writing : null;
+  const deny = dialog?.options.find((o) => o.role === "deny");
+  const multi = dialog?.submit !== undefined;
+
   const button = (
     label: string,
     accessibilityLabel: string,
     onPress: () => void,
     enabled = true,
+    testID?: string,
   ) => (
     <Pressable
+      testID={testID}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled: !enabled }}
@@ -66,6 +105,120 @@ export function WaitingCard({
       <Text style={{ color: tokens.text, fontSize: 14, fontWeight: "600" }}>{label}</Text>
     </Pressable>
   );
+
+  const roleColor = (option: DialogOption) =>
+    option.role === "primary"
+      ? ALLOW_COLOR
+      : option.role === "deny" || option.role === "deny-feedback"
+        ? DENY_COLOR
+        : null;
+
+  const choiceButton = (option: DialogOption, index: number) => {
+    const color = roleColor(option);
+    const free = option.role === "free-text";
+    return (
+      <Pressable
+        key={option.digit}
+        testID={`answer-${option.digit}`}
+        accessibilityRole="button"
+        accessibilityLabel={`${option.label}${option.description ? `. ${option.description}` : ""}`}
+        accessibilityHint={free ? "Opens a field for your answer" : undefined}
+        accessibilityState={{ disabled: !answerable }}
+        disabled={!answerable}
+        onPress={() => {
+          if (free) {
+            setDraft("");
+            setWriting({ id, digit: option.digit, kind: "text" });
+          } else onAnswer?.({ kind: "choose", digit: option.digit });
+        }}
+        style={({ pressed }) => ({
+          minHeight: 44,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          borderRadius: tokens.radius.sm,
+          borderWidth: 1,
+          borderColor: color ?? (index === dialog?.highlighted ? WAITING_COLOR : tokens.border),
+          backgroundColor: option.role === "primary" ? `${ALLOW_COLOR}22` : tokens.surface2,
+          justifyContent: "center",
+          opacity: !answerable ? 0.45 : pressed ? 0.6 : 1,
+        })}
+      >
+        <Text
+          style={{
+            color:
+              option.role === "deny" || option.role === "deny-feedback" ? DENY_COLOR : tokens.text,
+            fontSize: 14,
+            fontWeight: "600",
+            fontStyle: free ? "italic" : "normal",
+          }}
+        >
+          {free ? `${option.label}…` : option.label}
+        </Text>
+        {option.description ? (
+          <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 2 }}>
+            {option.description}
+          </Text>
+        ) : null}
+      </Pressable>
+    );
+  };
+
+  const checkbox = (option: DialogOption) => {
+    if (option.role === "free-text")
+      return (
+        <Text key={option.digit} style={{ color: tokens.textMuted, fontSize: 12 }}>
+          {`${option.label}: answer in the terminal`}
+        </Text>
+      );
+    const on = chosen.has(option.digit);
+    return (
+      <Pressable
+        key={option.digit}
+        testID={`answer-${option.digit}`}
+        accessibilityRole="checkbox"
+        accessibilityLabel={option.label}
+        accessibilityState={{ checked: on, disabled: !answerable }}
+        disabled={!answerable}
+        onPress={() => {
+          const next = new Set(chosen);
+          if (on) next.delete(option.digit);
+          else next.add(option.digit);
+          setBoxes({ id, digits: next });
+        }}
+        style={({ pressed }) => ({
+          minHeight: 44,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          borderRadius: tokens.radius.sm,
+          borderWidth: 1,
+          borderColor: on ? WAITING_COLOR : tokens.border,
+          backgroundColor: tokens.surface2,
+          opacity: !answerable ? 0.45 : pressed ? 0.6 : 1,
+        })}
+      >
+        <Text style={{ color: on ? WAITING_COLOR : tokens.textMuted, fontSize: 18 }}>
+          {on ? "☑" : "☐"}
+        </Text>
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: tokens.text, fontSize: 14, fontWeight: "600" }}>
+            {option.label}
+          </Text>
+          {option.description ? (
+            <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 2 }}>
+              {option.description}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+    );
+  };
+
+  const steps = dialog?.steps;
+  const current = steps ? steps.findIndex((step) => !step.done) : -1;
+
   return (
     <View
       testID="waiting-card"
@@ -88,53 +241,119 @@ export function WaitingCard({
           {title}
         </Text>
       </View>
+      {steps ? (
+        <Text testID="waiting-steps" style={{ color: tokens.textMuted, fontSize: 12 }}>
+          {steps.map((step, index) => (
+            <Text
+              key={step.label}
+              style={index === current ? { color: tokens.text, fontWeight: "700" } : undefined}
+            >
+              {`${index ? " · " : ""}${step.label}${step.done ? " ✔" : ""}`}
+            </Text>
+          ))}
+        </Text>
+      ) : null}
       {dialog ? (
         // The dialog and its choices scroll together, so Esc and Show terminal stay in reach.
         <ScrollView
           testID="waiting-dialog"
           style={{ maxHeight: DIALOG_MAX_HEIGHT }}
           nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ gap: 8 }}
         >
           {dialog.body.length ? (
-            <Text selectable style={{ color: tokens.text, fontSize: 13, fontFamily: FONT.regular }}>
+            <Text
+              selectable
+              style={
+                dialog.kind === "question"
+                  ? { color: tokens.text, fontSize: 15, fontWeight: "600" }
+                  : { color: tokens.text, fontSize: 13, fontFamily: FONT.regular }
+              }
+            >
               {dialog.body.join("\n")}
             </Text>
           ) : null}
-          <View style={{ gap: 6 }}>
-            {dialog.options.map((option, index) => (
-              <Pressable
-                key={option.digit}
-                testID={`answer-${option.digit}`}
-                accessibilityRole="button"
-                accessibilityLabel={`${option.digit}. ${option.label}${option.description ? `. ${option.description}` : ""}`}
-                accessibilityState={{ disabled: !answerable }}
-                disabled={!answerable}
-                onPress={() => onAnswer?.(option.digit)}
-                style={({ pressed }) => ({
+          {field ? (
+            <View style={{ gap: 6 }}>
+              <TextInput
+                testID="answer-field"
+                autoFocus
+                value={draft}
+                onChangeText={setDraft}
+                placeholder={
+                  field.kind === "amend"
+                    ? `What should ${name ?? "the agent"} do instead?`
+                    : "Your answer"
+                }
+                placeholderTextColor={tokens.textFaint}
+                multiline
+                maxLength={2000}
+                style={{
                   minHeight: 44,
+                  maxHeight: 120,
+                  color: tokens.text,
+                  fontSize: 14,
                   paddingHorizontal: 12,
-                  paddingVertical: 8,
+                  paddingVertical: 10,
                   borderRadius: tokens.radius.sm,
                   borderWidth: 1,
-                  borderColor: index === dialog.highlighted ? WAITING_COLOR : tokens.border,
+                  borderColor: WAITING_COLOR,
                   backgroundColor: tokens.surface2,
-                  justifyContent: "center",
-                  opacity: !answerable ? 0.45 : pressed ? 0.6 : 1,
-                })}
-              >
-                <Text style={{ color: tokens.text, fontSize: 14 }}>
-                  <Text style={{ color: tokens.textMuted }}>{`${option.digit}  `}</Text>
-                  {option.label}
-                </Text>
-                {option.description ? (
-                  <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 2 }}>
-                    {option.description}
+                }}
+              />
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {button(
+                  field.kind === "amend" ? "Send No" : "Send",
+                  field.kind === "amend" ? "Say No and send these words" : "Send your answer",
+                  () => onAnswer?.({ kind: field.kind, digit: field.digit, text: draft.trim() }),
+                  answerable && draft.trim().length > 0,
+                  "answer-send",
+                )}
+                {button("Back", "Back to the choices", () => setWriting(null))}
+              </View>
+            </View>
+          ) : (
+            <View style={{ gap: 6 }}>
+              {multi ? dialog.options.map(checkbox) : dialog.options.map(choiceButton)}
+              {multi
+                ? button(
+                    dialog.submit!,
+                    `${dialog.submit}: send the ticked choices`,
+                    () => onAnswer?.({ kind: "multi", digits: [...chosen].sort() }),
+                    answerable,
+                    "answer-submit",
+                  )
+                : null}
+              {dialog.amend && deny && !multi ? (
+                <Pressable
+                  testID="answer-amend"
+                  accessibilityRole="button"
+                  accessibilityLabel={`No, and tell ${name ?? "the agent"} what to do instead`}
+                  accessibilityState={{ disabled: !answerable }}
+                  disabled={!answerable}
+                  onPress={() => {
+                    setDraft("");
+                    setWriting({ id, digit: deny.digit, kind: "amend" });
+                  }}
+                  style={({ pressed }) => ({
+                    minHeight: 44,
+                    paddingHorizontal: 12,
+                    justifyContent: "center",
+                    borderRadius: tokens.radius.sm,
+                    borderWidth: 1,
+                    borderStyle: "dashed",
+                    borderColor: DENY_COLOR,
+                    opacity: !answerable ? 0.45 : pressed ? 0.6 : 1,
+                  })}
+                >
+                  <Text style={{ color: DENY_COLOR, fontSize: 14, fontWeight: "600" }}>
+                    {`No, and tell ${name ?? "the agent"}…`}
                   </Text>
-                ) : null}
-              </Pressable>
-            ))}
-          </View>
+                </Pressable>
+              ) : null}
+            </View>
+          )}
         </ScrollView>
       ) : question ? (
         <Text numberOfLines={3} style={{ color: tokens.text, fontSize: 14 }}>

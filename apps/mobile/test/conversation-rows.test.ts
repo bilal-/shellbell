@@ -394,3 +394,43 @@ describe("step kinds and diffs", () => {
     expect(isDiff(undefined, "edit")).toBe(false);
   });
 });
+
+describe("questions on the agent's menu", () => {
+  const ask = (text: string) =>
+    entry("question", text, { reply: "menu", options: ["Red", "Blue"] });
+  it("show what the owner chose, from the question tool's result, not as a work row", () => {
+    const rows = conversationRows([
+      ask("Which colour do you prefer?"),
+      ask('Which "fruits"?'),
+      entry("tool-result", "Tool result", {
+        detail:
+          'User has answered your questions: "Which colour do you prefer?"="Red", "Which \\"fruits\\"?"="Apple, Cherry". You can now continue.',
+      }),
+      entry("assistant", "Red it is."),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["question", "question", "assistant"]);
+    expect(rows.map((row) => (row.kind === "question" ? row.answer : null))).toEqual([
+      "Red",
+      "Apple, Cherry",
+      null,
+    ]);
+  });
+
+  it("say so when the question was dismissed", () => {
+    const rows = conversationRows([ask("Which colour?"), result(true)]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "question", answer: "Not answered" });
+  });
+
+  it("stay unanswered while no result has come, and leave other results alone", () => {
+    const open = conversationRows([ask("Which colour?")]);
+    expect(open[0]).toMatchObject({ kind: "question" });
+    expect(open[0]).not.toHaveProperty("answer");
+    // A question Codex answers by the next message takes no tool result.
+    const rows = conversationRows([
+      entry("question", "Pick", { reply: "message", options: ["a"] }),
+      result(),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["question", "work"]);
+  });
+});

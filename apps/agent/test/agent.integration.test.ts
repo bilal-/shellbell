@@ -28,11 +28,11 @@ import {
   type InnerMessage,
   MAX_PAIRINGS,
   open,
+  type PromptAnswer,
   pairingAd,
   pairingKeyBindingMessage,
   parseCtrl,
   parseQr,
-  type PromptAnswer,
   type RoutableEnvelope,
   randomBytes,
   type ScreenSnapshot,
@@ -999,9 +999,10 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
       error: "prompt-changed",
     });
     // This terminal never ticks the box: the answer stops after Space, before any Enter.
-    expect(
-      await answer("multi", { kind: "multi", digits: ["1"] }, boxesSeen),
-    ).toMatchObject({ ok: false, error: "delivery-unknown" });
+    expect(await answer("multi", { kind: "multi", digits: ["1"] }, boxesSeen)).toMatchObject({
+      ok: false,
+      error: "delivery-unknown",
+    });
     expect(backend.sentText.slice(2).map((sent) => sent.text)).toEqual([" "]);
   } finally {
     backend.getScreenGate = null;

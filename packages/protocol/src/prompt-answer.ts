@@ -183,7 +183,10 @@ export async function typeAnswer(
       if (moves > start.options.length + 1) throw fail("highlight-stuck");
       const from = dialog.highlighted;
       await send(from < target ? KEY_DOWN : KEY_UP);
-      dialog = await until((d) => sameQuestion(start, d) && d.highlighted !== from, "highlight-stuck");
+      dialog = await until(
+        (d) => sameQuestion(start, d) && d.highlighted !== from,
+        "highlight-stuck",
+      );
     }
     return dialog;
   };

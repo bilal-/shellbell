@@ -11,9 +11,16 @@ export interface ConversationStep {
 }
 export type ConversationRow =
   | {
-      readonly kind: "user" | "assistant" | "notice" | "question";
+      readonly kind: "user" | "assistant" | "notice";
       readonly key: string;
       readonly entry: Entry;
+    }
+  | {
+      readonly kind: "question";
+      readonly key: string;
+      readonly entry: Entry;
+      /** What the owner chose, once the agent's menu was answered. */
+      readonly answer?: string;
     }
   | { readonly kind: "summary"; readonly key: string; readonly entry: Entry }
   | {
@@ -115,6 +122,34 @@ function failed(entry: Entry): boolean {
   return entry.kind === "tool-result" && entry.text === "Tool error";
 }
 
+/** Claude Code's AskUserQuestion result: `"<question>"="<answer>"` for each question. */
+const ANSWER_PAIR = /"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g;
+
+/**
+ * What the owner answered to each question on the agent's menu, from the result the agent
+ * recorded: the chosen words where the result names them, else that it was answered or not.
+ */
+export function menuAnswers(result: Entry, questions: readonly Entry[]): string[] {
+  if (failed(result)) return questions.map(() => "Not answered");
+  const said = new Map<string, string>();
+  for (const [, question, answer] of (result.detail ?? "").matchAll(ANSWER_PAIR))
+    said.set(question!.replace(/\\"/g, '"'), answer!.replace(/\\"/g, '"'));
+  return questions.map((q) => said.get(q.text) ?? "Answered");
+}
+
+type QuestionRow = Extract<ConversationRow, { kind: "question" }>;
+
+/** The newest rows when they are menu questions not yet answered: their indexes, else none. */
+function unansweredMenu(rows: readonly ConversationRow[]): number[] {
+  const found: number[] = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (row.kind !== "question" || row.entry.reply !== "menu" || row.answer !== undefined) break;
+    found.unshift(i);
+  }
+  return found;
+}
+
 /**
  * Oldest-first rows: messages stand alone, and each stretch of tool steps between them
  * becomes one work row. A work row is keyed by its first step, which doesn't change as live
@@ -168,6 +203,17 @@ export function conversationRows(
       if (entry.kind === "group" && entry.text === "Conversation summary") {
         flush();
         rows.push({ kind: "summary", key: entry.id, entry });
+      } else if (entry.kind === "tool-result" && !steps.length && unansweredMenu(rows).length) {
+        // The result of the agent's question tool says what the owner chose: it belongs on the
+        // question, not in a work row of its own.
+        const asked = unansweredMenu(rows);
+        const answers = menuAnswers(
+          entry,
+          asked.map((i) => (rows[i] as QuestionRow).entry),
+        );
+        asked.forEach((i, n) => {
+          rows[i] = { ...(rows[i] as QuestionRow), answer: answers[n]! };
+        });
       } else if (entry.kind === "tool-result") {
         // Results carry no call ID on the wire. Parallel calls are answered in order.
         const waiting = open.shift();
@@ -181,14 +227,15 @@ export function conversationRows(
       continue;
     }
     flush();
-    rows.push({
-      kind:
-        entry.kind === "user" || entry.kind === "assistant" || entry.kind === "question"
-          ? entry.kind
-          : "notice",
-      key: entry.id,
-      entry,
-    });
+    rows.push(
+      entry.kind === "question"
+        ? { kind: "question", key: entry.id, entry }
+        : {
+            kind: entry.kind === "user" || entry.kind === "assistant" ? entry.kind : "notice",
+            key: entry.id,
+            entry,
+          },
+    );
   }
   flush();
   return rows;

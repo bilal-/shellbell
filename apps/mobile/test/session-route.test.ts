@@ -724,6 +724,8 @@ describe("lean session header", () => {
       try {
         expect(card(m.root)).toBeDefined();
         expect(texts(m.root)).toContain("Do you want to proceed?");
+        // The header agrees with the card, whatever state the last event reported.
+        expect(headerWords(m.root)[1]).toBe("Chat · Codex · waiting for you");
       } finally {
         await m.close();
       }
@@ -791,7 +793,7 @@ describe("lean session header", () => {
       expect(sent.at(-1)).toMatchObject({
         type: "input.answer",
         sessionId: "tmux:a",
-        choice: "2",
+        answer: { kind: "choose", digit: "2" },
         expect: {
           prompt: " Bash command\n   rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
         },
@@ -810,7 +812,7 @@ describe("lean session header", () => {
       // Esc cancels only this dialog.
       reply = { ok: true };
       await act(async () => m.button("Press Esc")!.props.onPress());
-      expect(sent.at(-1)).toMatchObject({ type: "input.answer", choice: "esc" });
+      expect(sent.at(-1)).toMatchObject({ type: "input.answer", answer: { kind: "esc" } });
     } finally {
       await m.close();
       vi.useRealTimers();
