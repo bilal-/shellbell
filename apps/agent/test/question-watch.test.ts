@@ -1,6 +1,6 @@
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentState } from "../src/backends/types.js";
 import { openQuestion, QuestionWatch } from "../src/conversation/question-watch.js";
@@ -189,6 +189,27 @@ describe("QuestionWatch", () => {
     state("done");
     await vi.waitFor(() => expect(questions).toEqual(["toolu_1", null, "toolu_1"]));
     expect(references).toBe(proofs);
+  });
+
+  it("finds the transcript again when the file it found went away while the agent worked", async () => {
+    state("done");
+    await vi.waitFor(() => expect(references).toBeGreaterThan(0));
+    // Watching: the found file's growth is seen.
+    await new Promise((r) => setTimeout(r, 100));
+    appendFileSync(file, userText("second prompt"));
+    await vi.waitFor(() => expect(activity.length).toBeGreaterThan(0));
+    const proofs = references;
+    state("working");
+    // Moved while the watch was paused, so watching the old path fails at once.
+    const moved = join(dir, "moved", `${SESSION_ID}.jsonl`);
+    mkdirSync(dirname(moved));
+    renameSync(file, moved);
+    file = moved;
+    state("done");
+    await vi.waitFor(() => expect(references).toBeGreaterThan(proofs));
+    await new Promise((r) => setTimeout(r, 100));
+    appendFileSync(file, ask("toolu_1"));
+    await vi.waitFor(() => expect(questions).toEqual(["toolu_1"]));
   });
 
   it("watches nothing for other agents, or while conversations are off", async () => {
