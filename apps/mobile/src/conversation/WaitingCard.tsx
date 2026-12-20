@@ -136,10 +136,13 @@ export function WaitingCard({
   // Where the dialog's list is scrolled, how tall it shows and how tall it is: whether choices
   // are hidden below, so the card says so instead of cutting the last one to a sliver.
   // Only whether there is more redraws the card, not every scrolled pixel.
-  const scroll = useRef({ offset: 0, shown: 0, content: 0 });
+  // Kept with its question: a new one starts at the top of its list (its list is keyed by the
+  // question, so it remounts there), and the last one's scroll mustn't hide the hint.
+  const scroll = useRef({ id, offset: 0, shown: 0, content: 0 });
   const [hidden, setHidden] = useState(false);
-  const measured = (next: Partial<typeof scroll.current>) => {
-    scroll.current = { ...scroll.current, ...next };
+  const measured = (next: Partial<Omit<typeof scroll.current, "id">>) => {
+    const was = scroll.current.id === id ? scroll.current : { ...scroll.current, id, offset: 0 };
+    scroll.current = { ...was, ...next };
     const { offset, shown, content } = scroll.current;
     setHidden(moreBelow(offset, shown, content));
   };
@@ -399,6 +402,7 @@ export function WaitingCard({
           // The dialog and its choices scroll together, so Esc and Show terminal stay in reach.
           <View>
             <ScrollView
+              key={id}
               ref={scroller}
               testID="waiting-dialog"
               style={{ maxHeight: maxDialogHeight }}

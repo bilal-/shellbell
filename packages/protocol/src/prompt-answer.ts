@@ -172,6 +172,15 @@ function messagePrompt(screen: PromptScreen): boolean {
   return !!row && MESSAGE_PROMPT.test(row.text) && promptDialog(screen) === null;
 }
 
+/** The message prompt's text: the rows from where it began down to the cursor's row. */
+function promptRowsText(screen: PromptScreen, fromY: number): string {
+  const top = Math.max(0, Math.min(fromY, screen.cursor.y));
+  return screen.lines
+    .slice(top, screen.cursor.y + 1)
+    .map((line) => line.r.map((run) => run.t).join(""))
+    .join("");
+}
+
 function count(haystack: string, needle: string): number {
   let n = 0;
   for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) n++;
@@ -291,22 +300,29 @@ export async function typeAnswer(
     // The agent cancels, ends its turn and puts its message prompt back: the words wait for it,
     // so none lands on the dialog or anywhere else.
     const deadline = Date.now() + (timing.promptMs ?? Math.max(settleMs, 5000));
-    let seen = 0;
+    let promptY = -1;
     for (;;) {
       const screen = await io.read();
       if (screen && messagePrompt(screen)) {
-        seen = count(screenText(screen), words);
+        promptY = screen.cursor.y;
         break;
       }
       if (Date.now() >= deadline) throw fail("prompt-not-back");
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
     await send(pastedAnswer(answer.text));
-    // Enter only once all the words show in the message prompt, with no dialog come up since.
+    // Enter only once all the words show in the message prompt itself (its row down to the
+    // cursor, as long words wrap), with no dialog come up since. Text the agent prints elsewhere,
+    // such as "Conversation interrupted", can't stand in for a short answer like "no".
     const shown = Date.now() + settleMs;
     for (;;) {
       const screen = await io.read();
-      if (screen && promptDialog(screen) === null && count(screenText(screen), words) > seen) break;
+      if (
+        screen &&
+        promptDialog(screen) === null &&
+        promptRowsText(screen, promptY).replace(/\s+/g, "").includes(words)
+      )
+        break;
       if (Date.now() >= shown) throw fail("text-not-shown");
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }

@@ -744,6 +744,36 @@ describe("Codex's No, and tell Codex what to do differently", () => {
     expect(fake.keys).toEqual(["\x1b"]);
   });
 
+  it("doesn't press Enter when the words show only outside the message prompt", async () => {
+    const fake = new FakeCodex();
+    const read = fake.io.read;
+    const send = fake.io.send;
+    let pasted = false;
+    // The paste is lost, but the agent prints a line holding the same short word above the prompt.
+    fake.io.send = async (keys: string) => {
+      if (keys.startsWith("\x1b[200~")) {
+        pasted = true;
+        fake.keys.push(keys);
+        return;
+      }
+      await send(keys);
+    };
+    fake.io.read = async () => {
+      const screen = await read();
+      if (!pasted || !screen) return screen;
+      const lines = [...screen.lines];
+      lines.splice(screen.cursor.y - 1, 0, { r: [{ t: "• no changes were made" }] });
+      return { ...screen, lines, cursor: { ...screen.cursor, y: screen.cursor.y + 1 } };
+    };
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "no" }, fake.io, {
+        pollMs: 1,
+        settleMs: 30,
+      }),
+    ).rejects.toMatchObject({ message: "text-not-shown" });
+    expect(fake.keys).not.toContain("\r");
+  });
+
   it("presses nothing when the dialog changed before Esc", async () => {
     const fake = new FakeCodex();
     const start = fake.dialog();
