@@ -462,6 +462,27 @@ describe("native phone history delivery and presentation", () => {
     expect(lines(h.shown).slice(0, 4)).toEqual(["old0", "old1", "old2", "old3"]);
     expect(h.mobile.snapshot.historyStatus).toBe("end");
   });
+  it("shows the phone history limit instead of loading a page the next checkpoint would drop", async () => {
+    const h = harness();
+    h.seed();
+    await h.settle();
+    // Redraws that never scroll: a full received tail leaves no checkpoint room for older rows.
+    const chunk = bytes(`\x1b[H${"x".repeat(16)}`.repeat(20 * 1024));
+    let offset = 0;
+    for (let i = 0; i < 7; i++) {
+      h.offer({ kind: "vt", generation: 1, offset }, chunk);
+      offset += chunk.length;
+    }
+    await h.settle();
+    expect(h.log.receivedOffset).toBe(offset);
+    h.page(h.request());
+    h.tick(600);
+    await h.settle();
+    expect(h.log.pendingPrepend).toBeNull();
+    expect(h.log.nativeHistoryStopped).toBe(true);
+    expect(h.mobile.snapshot.historyStatus).toBe("truncated");
+    expect(lines(h.shown)[0]).toBe("new4");
+  });
   it("stops on an expired capture and refreshes only after explicit intent", async () => {
     const h = harness();
     h.seed();

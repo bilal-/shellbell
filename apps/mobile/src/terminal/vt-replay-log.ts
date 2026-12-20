@@ -198,14 +198,20 @@ export class VtReplayLog {
       this.rendered < 0
     )
       return "invalid";
-    if (normalRows + page.lines.length > TERMINAL_BUFFER_LIMIT) return "full";
+    // The next checkpoint also adds its divider row to the same 10,000-row buffer.
+    if (normalRows + page.lines.length + 1 > TERMINAL_BUFFER_LIMIT) return "full";
     const encoded = encodeNativeHistoryPage(page.lines, this.cols);
     if (!encoded) return "invalid";
     const separator = retained.rows > 0 ? 2 : 0;
     const size = encoded.data.length + separator + retained.data.length;
+    // Paged rows share the xterm buffer with the seed and received tail, and the next
+    // discontinuity checkpoints all of them into one VT_HISTORY_BYTES history. Admitting
+    // more would make that checkpoint evict exactly the oldest, just-loaded rows. Raw bytes
+    // only approximate serialized size, so keep the arriving-output reserve as a margin.
     // Count the incoming encoded page as well as old+new checkpoints at peak allocation.
     if (
-      size > VT_HISTORY_BYTES ||
+      size + this.seedBytes.byteLength + this.tailBytes + VT_NATIVE_TAIL_RESERVE_BYTES >
+        VT_HISTORY_BYTES ||
       this.bytes + size + encoded.data.length + VT_NATIVE_TAIL_RESERVE_BYTES > VT_CHECKPOINT_BYTES
     )
       return "full";
