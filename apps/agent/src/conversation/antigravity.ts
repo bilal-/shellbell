@@ -18,9 +18,14 @@ export const ANTIGRAVITY_STEP = {
   /** Bookkeeping that never shows a row. */
   checkpoint: 23,
 } as const;
-/** Step statuses Antigravity writes: done, invalid arguments, cancelled, failed or denied. */
+/**
+ * Step statuses Antigravity writes: done, invalid arguments, compacted, cancelled, failed or
+ * denied. A long conversation's older steps are compacted: still done, but with the tool's
+ * output, the reply's thinking and its announced calls left out.
+ */
+const COMPACTED = 5;
 const CANCELLED = 6;
-const FINAL = new Set([3, 4, CANCELLED, 7, 9]);
+const FINAL = new Set([3, 4, COMPACTED, CANCELLED, 7, 9]);
 
 const TEXT_BYTES = 16 * 1024;
 const DETAIL_BYTES = 8 * 1024;
@@ -101,6 +106,36 @@ function text(bytes: Uint8Array, path: readonly number[]): string | null {
   } catch {
     return null;
   }
+}
+
+/** A message's own text: field 19.2, or in newer versions its parts' text, each in 19.3.1. */
+function userText(payload: Uint8Array): string | null {
+  const whole = text(payload, [19, 2]);
+  if (whole?.trim()) return whole;
+  const parts: string[] = [];
+  for (const part of messages(payload, [19, 3])) {
+    const value = text(part, [1]);
+    if (value) parts.push(value);
+  }
+  return parts.length ? parts.join("") : null;
+}
+
+/** A protobuf Duration (seconds 1, nanos 2) at `path`, as `7.1s` or `1m 5s`; null if none. */
+function duration(payload: Uint8Array, path: readonly number[]): string | null {
+  const [value] = messages(payload, path);
+  if (!value) return null;
+  let seconds = 0;
+  for (const field of protobufFields(value, path.length) ?? [])
+    if (field.wire === 0 && field.number === 1) seconds += field.value;
+    else if (field.wire === 0 && field.number === 2 && field.value < 1e9)
+      seconds += field.value / 1e9;
+  if (!(seconds > 0) || seconds > 366 * 24 * 3600) return null;
+  if (seconds < 60) return `${Math.max(0.1, Math.round(seconds * 10) / 10)}s`;
+  const whole = Math.round(seconds);
+  const minutes = Math.floor(whole / 60);
+  return minutes < 60
+    ? `${minutes}m ${whole % 60}s`
+    : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 /** A number field of the message at `path`, or null. */
@@ -498,11 +533,18 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
     const model = modelChange(payload);
     if (model) add("status", `Model changed to ${model}`);
   } else if (step.type === ANTIGRAVITY_STEP.user) {
-    const value = text(payload, [19, 2]);
+    const value = userText(payload);
     if (value?.trim()) add("user", value);
     else add("unsupported", UNKNOWN);
   } else if (step.type === ANTIGRAVITY_STEP.reply) {
-    // Field 20.3 is the model's private reasoning and is never shown.
+    // Field 20.3 is the short summary of its thinking the agent's own screen shows as
+    // `Thought for 7.1s (…)`, and 20.11 how long it thought; collapsed, like Claude's thinking.
+    const thought = text(payload, [20, 3])?.trim();
+    if (thought) {
+      const seconds = duration(payload, [20, 11]);
+      const title = ["Thinking", seconds, line(thought)].filter(Boolean).join(" · ");
+      add("group", title, thought, { collapsed: true });
+    }
     const reply = text(payload, [20, 1]);
     if (reply?.trim()) add("assistant", reply);
     for (const call of messages(payload, [20, 7])) calls.push(toolName(text(call, [2]) ?? ""));
@@ -546,7 +588,8 @@ export function parseAntigravityStep(step: AntigravityStep): ParsedStep {
           1,
           "tool-result",
           exited ? `Exited with code ${code}` : (ended?.text ?? "Tool result"),
-          ended ? output : editOutput(own, args, view, output),
+          // A compacted step keeps how it ended but not its output.
+          (ended ? output : editOutput(own, args, view, output)) || undefined,
           {
             collapsed: true,
             tail: failed,

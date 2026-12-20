@@ -632,6 +632,44 @@ describe("questions on the agent's menu", () => {
   });
 });
 
+describe("step title cuts", () => {
+  it("splits a file's title into tool, folders and name", async () => {
+    const { titleCut } = await import("../src/conversation/conversation-rows");
+    expect(titleCut("Read file · src/votes/legislators_237yr.py", "read")).toEqual({
+      kind: "path",
+      tool: "Read file",
+      folder: "src/votes/",
+      file: "legislators_237yr.py",
+    });
+    expect(titleCut("Edit file · /abs/dir/a.ts · +3 −1", "edit")).toEqual({
+      kind: "path",
+      tool: "Edit file",
+      folder: "/abs/dir/",
+      file: "a.ts",
+    });
+  });
+
+  it("keeps the start of anything else, a command on two lines", async () => {
+    const { titleCut } = await import("../src/conversation/conversation-rows");
+    // A command with a path in it is still a command.
+    expect(titleCut('Run command · git ls-files "src/*lda_bill*"', "run")).toEqual({
+      kind: "text",
+      lines: 2,
+    });
+    // No folder, a folder alone, a trailing slash, a summary that isn't one path, other kinds.
+    for (const [title, kind] of [
+      ["Read · f22.ts", "read"],
+      ["Read · /", "read"],
+      ["List · src/", "read"],
+      ["Read file · Read the parser · src/a.ts", "read"],
+      ["Read", "read"],
+      ["Search · src/a/b", "search"],
+      ["Thinking · 7.1s · Weighing src/a.ts", "other"],
+    ] as const)
+      expect(titleCut(title, kind)).toEqual({ kind: "text", lines: 1 });
+  });
+});
+
 describe("running, background and missing results", () => {
   const work = (rows: ReturnType<typeof conversationRows>, index = 0) => {
     const row = rows.filter((r) => r.kind === "work")[index];

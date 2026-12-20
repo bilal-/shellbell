@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { agentHarness } from "../agents/registry";
 import { tokens } from "../theme/tokens";
 import { ACTIVITY_FRESH_MS, activityBar } from "./activity";
-import { readAgentStatus } from "./agentStatus";
+import { footerLine, readAgentFooter, readAgentStatus } from "./agentStatus";
 import { BreathingDot } from "./motion";
 
 /** Rows from the bottom of the screen that count as its activity. */
@@ -54,6 +54,7 @@ export function ActivityBar({
   const rows = screenRows?.slice(-ACTIVITY_ROWS) ?? null;
   const screen = rows ? rows.join("\n") : null;
   const status = rows && !secret ? readAgentStatus(agentKind, rows) : null;
+  const info = rows && !secret ? footerLine(readAgentFooter(agentKind, rows)) : null;
   const statusKey = status ? JSON.stringify(status) : null;
   const track = useRef<Track | null>(null);
   if (track.current === null) {
@@ -90,6 +91,7 @@ export function ActivityBar({
     waiting,
     secret,
     status,
+    info,
     statusAt: t.statusAt,
     lastActivityAt: t.lastActivityAt,
     runningSince: t.runningSince,
@@ -97,7 +99,9 @@ export function ActivityBar({
   });
   if (!bar || bar.kind === "waiting") return null;
   const color = agentHarness(agentKind)?.color ?? tokens.textMuted;
-  const words = [bar.label, bar.elapsed, bar.detail, bar.problem].filter(Boolean).join(" · ");
+  const words = [bar.label, bar.elapsed, bar.detail, bar.problem, bar.info]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <View
       testID="activity-bar"
@@ -135,6 +139,16 @@ export function ActivityBar({
             </Text>
           ) : null}
         </View>
+        {/* The agent's own footer: model, how much context is used, the branch. */}
+        {bar.info ? (
+          <Text
+            testID="activity-info"
+            numberOfLines={1}
+            style={{ color: tokens.textMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}
+          >
+            {bar.info}
+          </Text>
+        ) : null}
         {/* An API error the agent is retrying, as its own screen shows under the spinner. */}
         {bar.problem ? (
           <Text

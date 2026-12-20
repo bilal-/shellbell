@@ -313,6 +313,38 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("says it caught up even when the read that caught up changed no row", async () => {
+    const f = fixture(3);
+    const caught = { value: false };
+    vi.mocked(f.follower.poll).mockImplementation(async () => ({
+      status: "snapshot",
+      snapshot: f.state.snapshot,
+      discontinuity: 0,
+      caughtUp: caught.value,
+    }));
+    const ready = () =>
+      f.frames.filter(
+        (m): m is Extract<ConversationMessage, { type: "conversation.status" }> =>
+          m.type === "conversation.status" && m.state === "ready",
+      );
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    await f.step();
+    expect(ready().at(-1)?.caughtUp).toBe(false);
+    const batches = f.batches().length;
+    caught.value = true;
+    for (let i = 0; i < 12; i++) await f.step();
+    // Same rows, so no batch; the status alone tells the phone to stop saying Catching up.
+    expect(f.batches()).toHaveLength(batches);
+    expect(ready().at(-1)?.caughtUp).toBe(true);
+    const sent = ready().length;
+    for (let i = 0; i < 12; i++) await f.step();
+    // Nothing changed again: no more statuses.
+    expect(ready()).toHaveLength(sent);
+    f.source.close();
+  });
+
   it("still says it is caught up after an older page while the transcript stays put", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };

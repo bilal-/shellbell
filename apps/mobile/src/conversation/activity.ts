@@ -15,6 +15,8 @@ export type ActivityBarState =
       readonly detail: string | null;
       /** Something going wrong while it works, such as an API error it is retrying. */
       readonly problem?: string;
+      /** The agent's own footer: model, context used, branch. */
+      readonly info?: string;
     };
 
 export interface ActivityInput {
@@ -24,6 +26,8 @@ export interface ActivityInput {
   /** A password prompt is on screen: nothing read from the screen is shown. */
   readonly secret: boolean;
   readonly status: AgentStatus | null;
+  /** The agent's footer as one line (model, context, branch), read from the same screen. */
+  readonly info?: string | null;
   /** Phone time when `status` was last read with a new value. */
   readonly statusAt: number | null;
   /** Phone time when the screen or the computer's `activeAt` last changed. */
@@ -57,6 +61,7 @@ export function activityBar(input: ActivityInput): ActivityBarState | null {
       elapsed: ticked,
       detail: input.status.detail,
       ...(input.status.problem && { problem: input.status.problem }),
+      ...(input.info && { info: input.info }),
     };
   }
   if (input.sessionState !== "running") return null;
@@ -65,6 +70,7 @@ export function activityBar(input: ActivityInput): ActivityBarState | null {
     label: `${agentName(input.agentKind) ?? "The agent"} is working`,
     elapsed: since,
     detail: null,
+    ...(input.info && { info: input.info }),
   };
 }
 

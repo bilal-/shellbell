@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  footerLine,
   formatElapsed,
+  readAgentFooter,
   readAgentStatus,
   readBackgroundCount,
 } from "../src/conversation/agentStatus";
@@ -108,6 +110,75 @@ describe("Codex's status line", () => {
   it("needs the interrupt hint", () => {
     expect(readAgentStatus("codex", ["• Working (8s)"])).toBeNull();
     expect(readAgentStatus("codex", ["• Ran cargo fmt"])).toBeNull();
+  });
+});
+
+/** A synthetic Antigravity screen while it works: its live line, box, tray of agents, footer. */
+const RULE = "─".repeat(60);
+const AGY_WORKING = [
+  "○ Thought for 7.1s (Checking which tests cover the parser…)",
+  "● Bash(npm test)",
+  "● Invoke 1 subagent (ctrl+o to expand)",
+  "⣻  Delegating...",
+  "└ Run: npm test (up to 5m) to check the parser change.",
+  RULE,
+  ">",
+  RULE,
+  "  ● helper(Role: review the parser) · Gemini Flash  Reading file · 5s",
+  "  ● [12:23:26] cron (7,22,37,52 * * * *) running",
+  RULE,
+  "◐ Gemini 3 Pro · High │ ━━━━── 74% 375k/1M │ ~/src/app ⎇ main *3 │ someone@example.com · Pro │ ⚡2",
+];
+
+describe("Antigravity's live line and footer", () => {
+  it("reads the live line above its box, with the session's timer", () => {
+    expect(readAgentStatus("agy", AGY_WORKING)).toEqual({
+      label: "Delegating…",
+      seconds: null,
+      detail: null,
+    });
+    // Right above the box, and every spinner frame.
+    for (const glyph of ["⠋", "⣽", "⢿"])
+      expect(
+        readAgentStatus("agy", [`${glyph}  Prioritizing amendments…`, RULE, ">", RULE]),
+      ).toEqual({ label: "Prioritizing amendments…", seconds: null, detail: null });
+  });
+
+  it("leaves a spinner-like line that isn't right above the box alone", () => {
+    // In the transcript, with prose under it.
+    expect(
+      readAgentStatus("agy", ["⣻  Delegating...", "Some prose the agent wrote.", RULE, ">", RULE]),
+    ).toBeNull();
+    // No box at all, no ellipsis, too long, or another agent's screen.
+    expect(readAgentStatus("agy", ["⣻  Delegating..."])).toBeNull();
+    expect(readAgentStatus("agy", ["⣻  Delegating", RULE])).toBeNull();
+    expect(readAgentStatus("agy", [`⣻  ${"x".repeat(60)}...`, RULE])).toBeNull();
+    expect(readAgentStatus("claude", AGY_WORKING)).toBeNull();
+    expect(readAgentStatus("agy", ["✻ Cogitating… (12s · esc to interrupt)", RULE])).toBeNull();
+  });
+
+  it("reads the model, context and branch from its footer, and nothing else", () => {
+    const footer = readAgentFooter("agy", AGY_WORKING);
+    expect(footer).toEqual({
+      model: "Gemini 3 Pro · High",
+      context: "74% (375k/1M)",
+      branch: "main",
+    });
+    expect(footerLine(footer)).toBe("Gemini 3 Pro · High · 74% context (375k/1M) · ⎇ main");
+    expect(JSON.stringify(footer)).not.toContain("example.com");
+    // A footer without a branch still reads.
+    expect(footerLine(readAgentFooter("agy", ["○ Gemini Flash │ ━── 9% 90k/1M │ ~/x"]))).toBe(
+      "Gemini Flash · 9% context (90k/1M)",
+    );
+  });
+
+  it("reads no footer from a table row, an older screen line or another agent", () => {
+    expect(readAgentFooter("agy", ["│ name │ 74% 375k/1M │ main │"])).toBeNull();
+    expect(readAgentFooter("agy", ["◐ Gemini │ no gauge here │ ⎇ main"])).toBeNull();
+    // Only the last few rows can be the footer.
+    expect(readAgentFooter("agy", [AGY_WORKING.at(-1)!, "a", "b", "c", "d"])).toBeNull();
+    expect(readAgentFooter("claude", AGY_WORKING)).toBeNull();
+    expect(footerLine(null)).toBeNull();
   });
 });
 

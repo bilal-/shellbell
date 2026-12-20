@@ -140,6 +140,40 @@ export function diffCounts(
   };
 }
 
+/**
+ * How a step's title is cut to fit its line. A file's title keeps the tool name and the file
+ * name whole and shortens only the folders between; anything else keeps its start, as a
+ * command's start says what it runs, and a command may take two lines.
+ */
+export type TitleCut =
+  | {
+      readonly kind: "path";
+      /** The tool name, such as `Read file`. */
+      readonly tool: string;
+      /** The folders, ending in `/`, which give way first. */
+      readonly folder: string;
+      /** The file name, and anything after it but an edit's counts. */
+      readonly file: string;
+    }
+  | { readonly kind: "text"; readonly lines: 1 | 2 };
+
+export function titleCut(title: string, kind: StepKind): TitleCut {
+  const body = diffCounts(title)?.title ?? title;
+  const split = body.indexOf(" · ");
+  if ((kind === "read" || kind === "edit") && split > 0) {
+    const path = body.slice(split + 3);
+    const slash = path.lastIndexOf("/");
+    if (!path.includes(" · ") && slash > 0 && slash < path.length - 1)
+      return {
+        kind: "path",
+        tool: body.slice(0, split),
+        folder: path.slice(0, slash + 1),
+        file: path.slice(slash + 1),
+      };
+  }
+  return { kind: "text", lines: kind === "run" ? 2 : 1 };
+}
+
 /** How many lines a diff adds and removes, leaving its `---`/`+++` headers out. */
 export function diffLineCounts(text: string): { added: number; removed: number } {
   let added = 0;
