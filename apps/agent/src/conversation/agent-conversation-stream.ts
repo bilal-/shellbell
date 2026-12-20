@@ -704,11 +704,13 @@ export class AgentConversationStream {
   }
 
   /**
-   * What the phone was last told beside the rows: the queue and the rows' chat. Asked on every
-   * turn, idle ones included, so it only reads the chat status.
+   * What the phone was last told beside the rows: the queue, the rows' chat and whether it is
+   * caught up. Asked on every turn, idle ones included, so it only reads the chat status. A
+   * change to any of them is sent even when no row changes, so "Catching up" can't stick after
+   * a read that found nothing new to show.
    */
   private queuedKey(chat = this.options.chat?.known()): string {
-    return JSON.stringify([this.snapshot?.queued ?? [], chat ?? null]);
+    return JSON.stringify([this.snapshot?.queued ?? [], chat ?? null, this.caughtUp]);
   }
 
   /** A ready status, with the messages seen queued in this generation's latest snapshot. */
@@ -807,7 +809,8 @@ export class AgentConversationStream {
     const update = this.update();
     if (!update) {
       this.branch = this.snapshot.branch;
-      // Only the queue changed: a ready status carries it, under the same proof.
+      // Only the queue, chat or catch-up state changed: a ready status carries it, under the
+      // same proof.
       if (this.queuedKey() !== this.queuedSent) this.queueControl(this.readyStatus());
       return;
     }

@@ -261,7 +261,10 @@ class Follower implements TranscriptFollower {
         // A commit is like lines appended to a transcript: the rows already read stay what the
         // proven source showed, and the next read patches whatever changed. Calling them stale
         // would clear the phone whenever a reply's acknowledgement is slow while the agent works.
-        return { status: "confirmed", caughtUp: !changed };
+        // Each read takes the newest steps whole, so a commit not yet read is never a backlog
+        // to catch up on: a busy agent commits every moment, and the phone would keep saying
+        // "Catching up" for it.
+        return { status: "confirmed", caughtUp: true };
       }
       if (
         !Number.isSafeInteger(revision) ||
