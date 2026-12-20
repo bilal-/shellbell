@@ -287,15 +287,16 @@ export function runningNow(
       ...(item.at === undefined && entry!.seconds !== undefined && { seconds: entry!.seconds }),
     };
   });
-  unmatched.forEach((entry, index) =>
+  unmatched.forEach((entry, index) => {
+    // Steady while other lines come and go: its name, and which of that name it is.
+    const nth = unmatched.slice(0, index).filter((other) => other.match === entry.match).length;
     items.push({
-      // Steady while other lines come and go: its name, and which of that name it is.
-      key: `tray:${entry.match}:${unmatched.slice(0, index).filter((other) => other.match === entry.match).length}`,
+      key: `tray:${entry.match}:${nth}`,
       title: entry.title,
       ...(entry.activity && { activity: entry.activity }),
       ...(entry.seconds !== undefined && { seconds: entry.seconds }),
-    }),
-  );
+    });
+  });
   return items;
 }
 
