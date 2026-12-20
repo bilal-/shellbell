@@ -59,6 +59,7 @@ import {
   type HerdrHistoryFacts,
   parseHistoryFacts,
   readRecentRows,
+  type TranscriptHint,
 } from "./history.js";
 import { herdrAttachShown, readHerdrHostApps } from "./host-apps.js";
 import { herdrKeyForBytes } from "./keys.js";
@@ -675,6 +676,8 @@ export class HerdrBackend implements TerminalBackend {
 
   /** The conversation each pane's `agy` process last held a presence lock for. */
   private readonly antigravityHeld = new Map<string, { process: string; session: string }>();
+  /** Idle agent transcript sizes Herdr last read in full; see `HerdrVtSourceOptions`. */
+  private readonly transcripts = new Map<string, TranscriptHint>();
 
   private setConversationReference(
     pane: Pane,
@@ -1272,6 +1275,7 @@ export class HerdrBackend implements TerminalBackend {
         );
       },
       log: this.opts.log,
+      transcripts: this.transcripts,
     });
   }
 
