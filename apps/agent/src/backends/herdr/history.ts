@@ -143,6 +143,9 @@ export function alignRecentRows(
   return from >= 0 ? { from, lines: [...lines] } : null;
 }
 
+/** Extra text reads `readRecentRows` may make to find how many transcript rows Herdr will give. */
+export const TEXT_READ_RETRIES = 8;
+
 /**
  * Herdr 0.9.5 can stop an ANSI `recent` read at the screen while a `text` read of the same
  * range returns the rows above it. Probed on an idle Claude Code pane (alternate screen,
@@ -154,6 +157,16 @@ export function alignRecentRows(
  * rows match every ANSI row's text exactly, so a text row can never land on the wrong line; a
  * mismatch is `null` (the caller retries later), never a guess. A refused or malformed text
  * read leaves the ANSI rows standing alone, as before.
+ *
+ * A text read that asks for more rows than the transcript holds usually gets only the screen
+ * back (`truncated: false`): on that pane, with about 350 transcript rows, `--lines 345` gave
+ * 345 rows (`truncated: true`) and `--lines 350` or `1000` gave the 48 screen rows. Seeds ask
+ * for 1000, so they lost the whole transcript. A text read that brings nothing above the ANSI
+ * rows is therefore retried with fewer lines, halving the range between the largest size known
+ * to work and the smallest known to fail, at most `TEXT_READ_RETRIES` times; the largest read
+ * that brings rows above the screen wins. From 1000 lines that ends within about 4 rows of the
+ * transcript's top, so only its oldest few rows (the agent's banner) can be missed. Each read
+ * costs Herdr a transcript render (about 0.5-0.9 s there), hence the bound.
  */
 export async function readRecentRows(
   request: <T>(method: string, params: Record<string, unknown>) => Promise<T>,
@@ -170,9 +183,11 @@ export async function readRecentRows(
     ansi?: unknown;
   },
 ): Promise<{ rows: Line[]; textRows: number } | null> {
-  const params = { pane_id: read.paneId, source: "recent", lines: read.lines };
+  const params = { pane_id: read.paneId, source: "recent" };
   const value =
-    "ansi" in read ? read.ansi : await request("pane.read", { ...params, format: "ansi" });
+    "ansi" in read
+      ? read.ansi
+      : await request("pane.read", { ...params, lines: read.lines, format: "ansi" });
   const ansi = exactPhysicalRows(value, {
     paneId: read.paneId,
     source: "recent",
@@ -181,30 +196,64 @@ export async function readRecentRows(
     minRows: Math.min(read.anchorRows, read.lines),
   });
   if (!ansi) return null;
+  const alone = { rows: ansi, textRows: 0 };
   if (ansi.length >= Math.min(read.lines, read.expect ?? read.lines) || ansi.length === 0)
-    return { rows: ansi, textRows: 0 };
-  let textValue: unknown;
-  try {
-    textValue = await request("pane.read", { ...params, format: "text" });
-  } catch (err) {
-    // A Herdr without text reads: the ANSI rows alone are still sound. Any other failure
-    // (a busy agent, a gone pane) reaches the caller as the ANSI read's would.
-    if (!(err instanceof HerdrError) || !UNSUPPORTED_CODES.has(err.code)) throw err;
-    return { rows: ansi, textRows: 0 };
+    return alone;
+
+  /**
+   * Rows above the ANSI ones from a text read of `lines` rows. `"none"`: Herdr gave no rows above
+   * them; `"alone"`: no usable text read at all, so the ANSI rows stand alone.
+   */
+  const textRead = async (
+    lines: number,
+  ): Promise<{ rows: Line[]; truncated: boolean } | "none" | "alone" | null> => {
+    let textValue: unknown;
+    try {
+      textValue = await request("pane.read", { ...params, lines, format: "text" });
+    } catch (err) {
+      // A Herdr without text reads: the ANSI rows alone are still sound. Any other failure
+      // (a busy agent, a gone pane) reaches the caller as the ANSI read's would.
+      if (!(err instanceof HerdrError) || !UNSUPPORTED_CODES.has(err.code)) throw err;
+      return "alone";
+    }
+    const text = plainRows(textValue, { paneId: read.paneId, rows: lines, cols: read.cols });
+    // Not a plain text read of this range: nothing to add, and nothing wrong with the ANSI rows.
+    if (!text) return "alone";
+    // Ghostty leaves trailing blank rows off; a text read may keep the screen's blank tail. Blank
+    // rows are alike, so dropping the extra ones (no more than the screen could have trimmed)
+    // cannot shift a row with content.
+    const extra = trailingBlank(text.rows) - trailingBlank(ansi);
+    const drop = Math.max(0, Math.min(extra, read.viewportRows - read.anchorRows));
+    if (drop > 0) text.rows.splice(text.rows.length - drop);
+    if (text.rows.length <= ansi.length) return "none";
+    const older = text.rows.length - ansi.length;
+    if (ansi.some((row, i) => plainText(row) !== plainText(text.rows[older + i]!))) return null;
+    return { rows: [...text.rows.slice(0, older), ...ansi], truncated: text.truncated };
+  };
+
+  let best = await textRead(read.lines);
+  if (best === null) return null;
+  if (best === "alone") return alone;
+  if (best === "none") {
+    // Herdr fell back to the screen; find the largest read it still answers in full.
+    let works = ansi.length;
+    let fails = read.lines;
+    for (let retry = 0; retry < TEXT_READ_RETRIES && fails - works > 1; retry++) {
+      const lines = Math.floor((works + fails) / 2);
+      const got = await textRead(lines);
+      if (got === null) return null;
+      if (got === "alone") return alone;
+      if (got === "none") fails = lines;
+      else {
+        best = got;
+        // Herdr returned everything it has; no larger read can add a row.
+        if (!got.truncated) break;
+        works = lines;
+      }
+    }
+    if (best === "none") return alone;
   }
-  const text = plainRows(textValue, { paneId: read.paneId, rows: read.lines, cols: read.cols });
-  // Not a plain text read of this range: nothing to add, and nothing wrong with the ANSI rows.
-  if (!text) return { rows: ansi, textRows: 0 };
-  // Ghostty leaves trailing blank rows off; a text read may keep the screen's blank tail. Blank
-  // rows are alike, so dropping the extra ones (no more than the screen could have trimmed)
-  // cannot shift a row with content.
-  const extra = trailingBlank(text) - trailingBlank(ansi);
-  const drop = Math.max(0, Math.min(extra, read.viewportRows - read.anchorRows));
-  if (drop > 0) text.splice(text.length - drop);
-  if (text.length <= ansi.length) return { rows: ansi, textRows: 0 };
-  const older = text.length - ansi.length;
-  if (ansi.some((row, i) => plainText(row) !== plainText(text[older + i]!))) return null;
-  return { rows: [...text.slice(0, older), ...ansi], textRows: older };
+  return { rows: best.rows, textRows: best.rows.length - ansi.length };
 }
 
 function trailingBlank(rows: readonly Line[]): number {
@@ -225,7 +274,7 @@ export function plainText(line: Line): string {
 function plainRows(
   value: unknown,
   expected: { paneId: string; rows: number; cols: number },
-): Line[] | null {
+): { rows: Line[]; truncated: boolean } | null {
   if (!isRecord(value) || value.type !== "pane_read" || !isRecord(value.read)) return null;
   const read = value.read;
   if (
@@ -235,12 +284,13 @@ function plainRows(
     typeof read.text !== "string"
   )
     return null;
-  if (read.text === "") return [];
+  const truncated = read.truncated === true;
+  if (read.text === "") return { rows: [], truncated };
   const rows = read.text.split("\n").map((row) => (row.endsWith("\r") ? row.slice(0, -1) : row));
   if (rows.length > 1 && rows.at(-1) === "") rows.pop();
   // biome-ignore lint/suspicious/noControlCharactersInRegex: a text row must hold none.
   if (rows.length > expected.rows || rows.some((row) => /[\x00-\x1f\x7f]/.test(row))) return null;
   // With no ESC in a row, parsing yields its characters unstyled (wide ones measured).
   const lines = rows.map(parseSgrLine);
-  return lines.some((line) => lineCells(line) > expected.cols) ? null : lines;
+  return lines.some((line) => lineCells(line) > expected.cols) ? null : { rows: lines, truncated };
 }

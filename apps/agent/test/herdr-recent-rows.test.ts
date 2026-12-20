@@ -1,26 +1,46 @@
 import { describe, expect, it } from "vitest";
 import { HerdrError } from "../src/backends/herdr/client.js";
-import { plainText, readRecentRows } from "../src/backends/herdr/history.js";
+import { plainText, readRecentRows, TEXT_READ_RETRIES } from "../src/backends/herdr/history.js";
 
 /** One recent read in each format, as Herdr 0.9.5 answers them for an idle agent transcript. */
-function herdr(ansi: string[], text: string[] | Error) {
+function herdr(
+  ansi: string[],
+  text: string[] | Error | ((lines: number) => { rows: string[]; truncated: boolean } | Error),
+) {
   const formats: string[] = [];
+  const lines: number[] = [];
   const request = async <T>(_method: string, params: Record<string, unknown>): Promise<T> => {
     formats.push(params.format as string);
-    if (params.format === "text" && text instanceof Error) throw text;
-    const rows = params.format === "text" ? (text as string[]) : ansi;
+    let rows = ansi;
+    let truncated = false;
+    if (params.format === "text") {
+      lines.push(params.lines as number);
+      const got = typeof text === "function" ? text(params.lines as number) : text;
+      if (got instanceof Error) throw got;
+      if (Array.isArray(got)) rows = got;
+      else ({ rows, truncated } = got);
+    }
     return {
       type: "pane_read",
       read: {
         pane_id: "p1",
         source: "recent",
         format: params.format,
-        truncated: false,
+        truncated,
         text: rows.join("\n") + (params.format === "text" ? "\n" : ""),
       },
     } as T;
   };
-  return { request, formats };
+  return { request, formats, lines };
+}
+
+/** Herdr 0.9.5's text read of a transcript: only the screen once `lines` passes its top. */
+function transcript(rows: string[], screen: string[]) {
+  const all = [...rows, ...screen];
+  return (lines: number) =>
+    lines > all.length
+      ? { rows: screen, truncated: false }
+      : { rows: all.slice(-lines), truncated: lines < all.length };
 }
 
 const read = { paneId: "p1", cols: 20, viewportRows: 4, lines: 10, anchorRows: 2 };
@@ -70,5 +90,45 @@ describe("readRecentRows", () => {
     const known = herdr(["a", "b", "c"], ["never"]);
     await readRecentRows(known.request, { ...read, expect: 3 });
     expect([...full.formats, ...known.formats]).toEqual(["ansi", "ansi"]);
+  });
+
+  it("reads fewer lines when Herdr answers a read past the transcript's top with the screen", async () => {
+    const older = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`);
+    const h = herdr(["one", "two"], transcript(older, ["one", "two"]));
+    const got = await readRecentRows(h.request, { ...read, lines: 1000 });
+    expect(h.lines[0]).toBe(1000);
+    expect(h.lines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
+    expect(h.lines.slice(1).every((lines) => lines < 1000)).toBe(true);
+    const rows = got!.rows.map(plainText);
+    expect(rows.slice(-2)).toEqual(["one", "two"]);
+    expect(rows.slice(0, -2)).toEqual(older.slice(older.length - got!.textRows));
+    expect(got!.textRows).toBeGreaterThan(older.length - 4);
+  });
+
+  it("stops at once when a smaller read returns the whole transcript", async () => {
+    // Herdr sometimes answers a read past the top with every row it has (truncated false).
+    const h = herdr(["b"], (lines) =>
+      lines === 10 ? { rows: ["b"], truncated: false } : { rows: ["a", "b"], truncated: false },
+    );
+    const got = await readRecentRows(h.request, { ...read, anchorRows: 1 });
+    expect(got?.rows.map(plainText)).toEqual(["a", "b"]);
+    expect(h.lines).toEqual([10, 5]);
+  });
+
+  it("keeps the ANSI rows when no smaller read brings rows above the screen", async () => {
+    const h = herdr(["one", "two"], ["one", "two"]);
+    const got = await readRecentRows(h.request, { ...read, lines: 1000 });
+    expect(got).toEqual({ rows: got!.rows, textRows: 0 });
+    expect(got!.rows.map(plainText)).toEqual(["one", "two"]);
+    expect(h.lines.length).toBe(1 + TEXT_READ_RETRIES);
+  });
+
+  it("refuses a smaller read that no longer ends in the screen's rows", async () => {
+    const h = herdr(["one", "two"], (lines) =>
+      lines >= 100
+        ? { rows: ["one", "two"], truncated: false }
+        : { rows: ["x", "one", "moved"], truncated: true },
+    );
+    expect(await readRecentRows(h.request, { ...read, lines: 1000 })).toBeNull();
   });
 });

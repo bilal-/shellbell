@@ -1,6 +1,7 @@
 import xterm from "@xterm/headless";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HerdrError } from "../src/backends/herdr/client.js";
+import { TEXT_READ_RETRIES } from "../src/backends/herdr/history.js";
 import { HerdrVtSource } from "../src/backends/herdr/vt-source.js";
 import type { AgentState, VtSeed, VtSourceEnd } from "../src/backends/types.js";
 import { createLogger } from "../src/log.js";
@@ -26,6 +27,10 @@ class FakePane {
   formats: string[] = [];
   /** Herdr 0.9.5: an ANSI recent read of an agent transcript stops at the screen. */
   ansiRecentScreenOnly = false;
+  /** Herdr 0.9.5: a text recent read asking for more rows than exist returns only the screen. */
+  textRecentScreenOnlyPastEnd = false;
+  /** Rows of each text recent read asked for, in order. */
+  textLines: number[] = [];
   /** Rewrites a text read's rows, to break its alignment with the screen. */
   textRows: ((rows: string[]) => string[]) | undefined;
   constructor(
@@ -75,12 +80,18 @@ class FakePane {
       this.agent && (this.agentStatus === "idle" || this.agentStatus === "done")
         ? this.transcript
         : this.history;
+    const all = [...above, ...visible];
+    const lines = params.lines as number;
+    const text = source === "recent" && params.format === "text";
+    if (text) this.textLines.push(lines);
     let rows =
       source === "visible" ||
       source === "detection" ||
-      (source === "recent" && params.format === "ansi" && this.ansiRecentScreenOnly)
+      (source === "recent" && params.format === "ansi" && this.ansiRecentScreenOnly) ||
+      (text && this.textRecentScreenOnlyPastEnd && lines > all.length)
         ? visible
-        : [...above, ...visible].slice(-(params.lines as number));
+        : all.slice(-lines);
+    const truncated = source === "recent" && rows.length < all.length && rows.length === lines;
     if (source === "recent" && params.format === "text" && this.textRows)
       rows = this.textRows(rows);
     return {
@@ -91,7 +102,7 @@ class FakePane {
         format: source === "detection" ? "text" : (params.format as string),
         // Like Herdr, a text read ends in a newline; an ANSI read does not.
         text: rows.join("\n") + (params.format === "text" ? "\n" : ""),
-        truncated: false,
+        truncated,
       },
     } as T;
   }
@@ -426,6 +437,38 @@ describe("HerdrVtSource", () => {
     await source.start(300);
     expect(await phone.lines()).toEqual([...pane.transcript, "T1 done", ">"]);
     expect(pane.formats).toEqual(["ansi", "text"]);
+  });
+
+  it("seeds a whole idle transcript when Herdr answers a read past its top with only the screen", async () => {
+    // Live w1P:p1 (Herdr 0.9.5, idle Claude Code, ~350 transcript rows): `--lines 345` gave 345
+    // rows, `--lines 350` and `1000` gave only the 48 screen rows, so seeds showed one screen.
+    const pane = new FakePane(20, 48);
+    pane.agent = true;
+    pane.agentStatus = "done";
+    pane.ansiRecentScreenOnly = true;
+    pane.textRecentScreenOnlyPastEnd = true;
+    pane.transcript = [
+      "Claude Code banner",
+      "",
+      "  ~/project",
+      "",
+      ...Array.from({ length: 150 }, (_, i) => `T1-LINE ${i + 1}`),
+      ...Array.from({ length: 160 }, (_, i) => `later ${i + 1}`),
+    ];
+    pane.screen = ["T1 done", "> ", ...Array<string>(46).fill("")];
+    source = pane.source();
+    const phone = new Phone(source);
+    // The agent's VT stream starts its source with 2,000 history lines.
+    await source.start(2000);
+    const lines = await phone.lines();
+    // The search for Herdr's largest full read stops within a few rows of the top: at most
+    // the banner's rows are missed, never a numbered line.
+    const missed = pane.transcript.length + 2 - lines.length;
+    expect(missed).toBeGreaterThanOrEqual(0);
+    expect(missed).toBeLessThan(4);
+    expect(lines).toEqual([...pane.transcript.slice(missed), "T1 done", ">"]);
+    expect(pane.textLines[0]).toBe(1000);
+    expect(pane.textLines.length).toBeLessThanOrEqual(1 + TEXT_READ_RETRIES);
   });
 
   it("never seeds text rows that do not end in the screen's rows", async () => {
