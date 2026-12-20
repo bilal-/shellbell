@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import {
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
+  answerFits,
   blockedPrompt,
   bytesForKey,
   CONVERSATION_FEATURE,
@@ -16,6 +17,9 @@ import {
   type NativeDirectFactory,
   NOTIFICATION_FEATURE,
   type PairRevocationV2,
+  type PromptAnswer,
+  PromptAnswerError,
+  type PromptDialog,
   pairRevocationIdV2,
   promptDialog,
   promptEvidence,
@@ -24,6 +28,7 @@ import {
   type SessionInfo,
   type TerminalSetup,
   toBase64Url,
+  typeAnswer,
   verifyPairRevocationV2,
   WEB_FEATURE,
   type WebMessage,
@@ -1025,15 +1030,33 @@ export class Agent {
             fromChat(msg.sessionId, msg.expect),
           );
           return okAck(msg.reqId);
-        case "input.answer":
-          this.log.info("input", { kind: "answer" });
-          await reg.sendText(
+        case "input.answer": {
+          this.log.info("input", { kind: "answer", answer: msg.answer.kind });
+          // The dialog the check has just read, which the keys are worked out from.
+          let start: PromptDialog | null = null;
+          await reg.sendSteps(
             msg.sessionId,
-            msg.choice === "esc" ? bytesForKey("esc") : msg.choice,
+            "text" in msg.answer ? msg.answer.text : "",
+            async (send) => {
+              try {
+                await typeAnswer(start!, msg.answer, {
+                  send,
+                  read: () => this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS),
+                });
+              } catch (err) {
+                if (!(err instanceof PromptAnswerError)) throw err;
+                this.log.warn("answer stopped", { why: err.message, typed: err.typed });
+                // Keys already typed: what the agent made of them is unknown.
+                throw new TerminalInputError(err.typed ? "delivery-unknown" : "prompt-changed");
+              }
+            },
             canInput,
-            () => this.checkAnswer(msg.sessionId, msg.expect, msg.choice),
+            async () => {
+              start = await this.checkAnswer(msg.sessionId, msg.expect, msg.answer);
+            },
           );
           return okAck(msg.reqId);
+        }
         case "input.mouse":
           await reg.clickMouse(msg.sessionId, msg, canInput);
           return okAck(msg.reqId);
@@ -1212,8 +1235,8 @@ export class Agent {
   private async checkAnswer(
     sessionId: string,
     expect: { chat: string; prompt: string },
-    choice: string,
-  ): Promise<void> {
+    answer: PromptAnswer,
+  ): Promise<PromptDialog> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CHAT_INPUT_PROOF_MS);
     let checked: Awaited<ReturnType<ChatStatus["check"]>>;
@@ -1242,14 +1265,14 @@ export class Agent {
     }
     if (recent?.key === dialog.key && now - recent.at < ANSWERED_MS)
       throw new TerminalInputError("prompt-changed");
-    if (choice !== "esc" && !dialog.options.some((option) => option.digit === choice))
-      throw new TerminalInputError("prompt-changed");
+    if (!answerFits(dialog, answer)) throw new TerminalInputError("prompt-changed");
     // Nothing awaits between here and typing the answer.
     this.answered.set(sessionId, { key: dialog.key, at: now });
     // Forgotten when the window ends: it holds the dialog's words.
     setTimeout(() => {
       if (this.answered.get(sessionId)?.at === now) this.answered.delete(sessionId);
     }, ANSWERED_MS).unref();
+    return dialog;
   }
 
   /** One screen read within `ms`, or null when it fails or takes longer. */

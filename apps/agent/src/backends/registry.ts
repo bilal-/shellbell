@@ -864,6 +864,28 @@ export class BackendRegistry implements TerminalOperations {
       beforeInput,
     );
   }
+  /**
+   * Several keys typed as one input, such as an answer that moves a menu's highlight and reads
+   * the screen between keys: nothing else is typed into the session until `operation` ends.
+   */
+  async sendSteps(
+    id: string,
+    /** What the steps will type, about: it counts against the input queue's budget. */
+    typed: string,
+    operation: (send: (text: string) => Promise<void>) => Promise<void>,
+    canExecute?: () => boolean,
+    beforeInput?: InputCheck,
+  ): Promise<void> {
+    const { backend, native } = this.target(id);
+    return this.enqueueInput(
+      id,
+      backend,
+      typed,
+      () => operation((text) => backend.sendText(native, text)),
+      canExecute,
+      beforeInput,
+    );
+  }
   async clickMouse(
     id: string,
     click: TerminalMouseClick,
