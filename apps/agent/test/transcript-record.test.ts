@@ -1131,8 +1131,9 @@ describe("Codex 0.17x script steps", () => {
     const failed = output("Script failed\nTypeError: x is not a function");
     expect(failed.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool error" });
     expect(failed.script).toEqual({ call: "call_1", output: true, failed: true });
-    // A plain tool's output is not a script's.
+    // A plain tool's output is not a script's, and a script that yielded goes on.
     expect(output("hello").script).toBeUndefined();
+    expect(output("Script running with cell ID 3").script).toBeUndefined();
   });
 
   it("shows a command it ran with its output, and marks a failed one", () => {
@@ -1308,10 +1309,16 @@ describe("Codex 0.17x script steps", () => {
         failed: true,
       }),
     ]);
+    // Other errors can hold request details; only the fact shows.
     const unnamed = decode("codex", {
       type: "event_msg",
-      payload: { type: "task_complete", duration_ms: 433, error: {} },
+      payload: {
+        type: "task_complete",
+        duration_ms: 433,
+        error: { message: "PRIVATE request body", codex_error_info: "other" },
+      },
     });
+    expect(JSON.stringify(unnamed)).not.toContain("PRIVATE");
     expect(unnamed.entries).toEqual([
       expect.objectContaining({
         kind: "status",
@@ -1352,6 +1359,48 @@ describe("Codex 0.17x script steps", () => {
       kind: "status",
       text: "Code review finished",
     });
+  });
+
+  it("reads odd or oversized records without mistaking them", () => {
+    const hostile = { toString: 0, valueOf: 0 };
+    const odd = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "x"],
+      parsed_cmd: [{ type: hostile }, { type: "constructor" }],
+      status: "completed",
+    });
+    expect(odd.entries[0]?.text).toBe("Shell · x");
+    const many = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "cat a; rm b"],
+      parsed_cmd: [
+        ...Array.from({ length: 64 }, () => ({ type: "read", name: "a" })),
+        { type: "unknown", cmd: "rm b" },
+      ],
+      status: "completed",
+    });
+    expect(many.entries[0]?.text).toBe("Shell · cat a; rm b");
+    const plan = codex({
+      type: "function_call",
+      name: "update_plan",
+      arguments: JSON.stringify({ plan: [{ step: "a", status: "constructor" }] }),
+    });
+    expect(plan.entries[0]?.detail).toBe("□ a");
+    expect(
+      codex({ type: "custom_tool_call", name: "exec", input: "await tools.constructor(1)" })
+        .entries[0]?.text,
+    ).toBe("constructor");
+    // A long failed command keeps its output and exit code.
+    const long = command(`echo ${"x".repeat(9000)}`, { exit_code: 1, aggregated_output: "boom" });
+    expect(long.entries[0]?.detail).toMatch(/boom\n\nExit code 1$/);
+    const mcp = item({
+      type: "McpToolCall",
+      server: "s",
+      tool: "t",
+      status: "completed",
+      result: { content: [{ type: "text", text: "y".repeat(2000) }] },
+    });
+    expect(mcp.entries[0]).toMatchObject({ truncated: true });
   });
 
   it("ignores items that repeat records shown elsewhere", () => {

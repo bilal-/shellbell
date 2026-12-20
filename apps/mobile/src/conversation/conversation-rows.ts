@@ -144,10 +144,20 @@ export function conversationRows(
   const used = new Set<string>();
   const rows: ConversationRow[] = [];
   let steps: ConversationStep[] = [];
-  /** Calls still waiting for a result, as indexes into `steps`; null for a plan's call. */
-  let open: (number | null)[] = [];
+  /** Calls still waiting for a result, as indexes into `steps`. */
+  let open: number[] = [];
   const flush = () => {
-    if (!steps.length) return;
+    // A plan is a step for pairing its result, then shows on its own after the work around
+    // it, as the terminal does. One its tool rejected stays a failed step.
+    const plans = steps.filter((step) => step.call?.style === "checklist" && !step.failed);
+    steps = steps.filter((step) => !plans.includes(step));
+    const plan = plans.at(-1)?.call;
+    const done = () => {
+      if (plan) rows.push({ kind: "checklist", key: plan.id, entry: plan });
+      steps = [];
+      open = [];
+    };
+    if (!steps.length) return done();
     const candidates = [
       ...steps.flatMap((step) =>
         [step.call, step.result].map((part) => part && earlier.get(part.id)),
@@ -169,23 +179,16 @@ export function conversationRows(
       title: workTitle(steps),
       failed: steps.filter((step) => step.failed).length,
     });
-    steps = [];
-    open = [];
+    done();
   };
   for (const entry of entries) {
     if (WORK.has(entry.kind)) {
       if (entry.kind === "group" && entry.text === "Conversation summary") {
         flush();
         rows.push({ kind: "summary", key: entry.id, entry });
-      } else if (entry.style === "checklist") {
-        // A plan shows on its own, as the terminal does; its call's result says nothing more.
-        flush();
-        rows.push({ kind: "checklist", key: entry.id, entry });
-        if (entry.kind === "tool-call") open.push(null);
       } else if (entry.kind === "tool-result") {
         // Results carry no call ID on the wire. Parallel calls are answered in order.
         const waiting = open.shift();
-        if (waiting === null) continue;
         if (waiting !== undefined)
           steps[waiting] = { ...steps[waiting]!, result: entry, failed: failed(entry) };
         else steps.push({ key: entry.id, call: null, result: entry, failed: failed(entry) });

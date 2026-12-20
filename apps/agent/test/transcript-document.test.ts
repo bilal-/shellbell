@@ -1687,7 +1687,7 @@ describe("Codex scripts", () => {
     expect(rows().slice(1)).toEqual([["group", "Shell · ls"]]);
   });
 
-  it("keeps parallel scripts apart and keeps a script that ran no step", () => {
+  it("keeps overlapping scripts, whose steps can't be told apart, and one that ran no step", () => {
     const { append, texts } = source("codex");
     append(
       header,
@@ -1700,15 +1700,50 @@ describe("Codex scripts", () => {
       script("call_3", "c"),
       output("call_3"),
     );
-    expect(texts()).toEqual(["Shell · a", "Shell · b", "Shell · c", "Tool result"]);
+    expect(texts()).toEqual([
+      "Shell · a",
+      "Shell · b",
+      "Shell · a",
+      "Tool result",
+      "Shell · b",
+      "Tool result",
+      "Shell · c",
+      "Tool result",
+    ]);
+    const next = source("codex");
+    next.append(header, script("call_1", "a"), ran("a"), output("call_1"));
+    next.append(script("call_2", "b"), ran("b"), output("call_2"));
+    expect(next.texts()).toEqual(["Shell · a", "Shell · b"]);
   });
 
-  it("keeps a failed script's error after the steps it ran", () => {
+  it("keeps a failed script with its error, so the error answers that call", () => {
     const { append, document } = source("codex");
     append(header, script("call_1", "a"), ran("a"), output("call_1", "Script failed"));
     expect(document.snapshot().entries.map((entry) => [entry.kind, entry.text])).toEqual([
+      ["tool-call", "Shell · a"],
       ["group", "Shell · a"],
       ["tool-result", "Tool error"],
+    ]);
+  });
+
+  it("hides a script on an older page when its steps follow it there", () => {
+    const { append, document } = source("codex");
+    append(header, codex("Run it"), script("call_1", "a"), ran("a"));
+    const step = document.snapshot().entries.at(-1)!;
+    const anchor = document.anchor(step.id);
+    append(output("call_1"), codex("Next"));
+    expect(anchor).not.toBeNull();
+    const page = new TranscriptDocument("codex", session);
+    let offset = 0;
+    const records = [header, codex("Run it"), script("call_1", "a"), ran("a")].map((value) => {
+      const start = offset;
+      offset += Buffer.byteLength(JSON.stringify(value)) + 1;
+      return decodeTranscriptRecord("codex", { kind: "record", start, end: offset, value });
+    });
+    page.append(records);
+    expect(page.snapshot(anchor!).entries.map((entry) => entry.text)).toEqual([
+      "Run it",
+      "Shell · a",
     ]);
   });
 });

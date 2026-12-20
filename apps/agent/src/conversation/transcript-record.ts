@@ -882,6 +882,10 @@ function claudeTime(value: Record<string, unknown>): number | null {
 function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
+/** A table's own entry for a string key; never an inherited one such as `constructor`. */
+function lookup<T>(table: Readonly<Record<string, T>>, name: unknown): T | undefined {
+  return typeof name === "string" && Object.hasOwn(table, name) ? table[name] : undefined;
+}
 /** One step shown as finished one-line work, with what the terminal shows under it. */
 function addStep(
   entries: Entries,
@@ -927,7 +931,7 @@ function scriptCall(input: string): ArgumentsPreview & { tool: string } {
   // A script that calls no tool reads as its own first line.
   if (!name) return { ...preview(input), tool: "exec" };
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
-  const tool = mcp ? `${mcp[1]}.${mcp[2]}` : (SCRIPT_TOOLS[name] ?? name);
+  const tool = mcp ? `${mcp[1]}.${mcp[2]}` : (lookup(SCRIPT_TOOLS, name) ?? name);
   let summary: string | undefined;
   if (name === "exec_command") {
     const quoted = SCRIPT_COMMAND.exec(source)?.[1];
@@ -943,11 +947,12 @@ const PARSED_VERBS: Record<string, string> = { read: "Read", search: "Search", l
  * b.ts`, `Search foo in src`, `List src`. Null when any part may change something.
  */
 function explored(parsed: unknown): { verb: string; summary: string } | null {
-  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  // A list too long to check whole may hide a command that changes something.
+  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_BLOCKS) return null;
   const parts: { verb: string; text: string }[] = [];
-  for (const item of parsed.slice(0, MAX_BLOCKS)) {
+  for (const item of parsed) {
     const part = object(item);
-    const verb = PARSED_VERBS[String(part?.type)];
+    const verb = lookup(PARSED_VERBS, part?.type);
     if (!part || !verb) return null;
     const path = str(part.path);
     const label =
@@ -982,8 +987,10 @@ function codexCommand(item: Record<string, unknown>, entries: Entries): void {
   const tail = transcriptTail(output, failed ? TRANSCRIPT_DETAIL_BYTES / 2 : RESULT_BYTES);
   const look = explored(item.parsed_cmd);
   const head = preview(cmd);
+  // A long command leaves room for the output and exit code after it.
+  const shown = transcriptText(cmd, TRANSCRIPT_DETAIL_BYTES / 4);
   const detail = [
-    look || head.complete ? "" : `$ ${head.text}`,
+    look || head.complete ? "" : `$ ${shown.text}${shown.truncated ? "…" : ""}`,
     tail.text.trimEnd(),
     failed && exit !== null ? `Exit code ${exit}` : "",
   ]
@@ -1052,14 +1059,16 @@ function codexMcp(item: Record<string, unknown>, entries: Entries): void {
   const result = object(item.result);
   const error = str(item.error) ?? str(object(item.error)?.message);
   const failed = item.status === "failed" || result?.isError === true || error !== undefined;
-  const output = error ?? resultText(result?.content ?? "", RESULT_BYTES, failed)?.text ?? "";
+  const output = error
+    ? { text: error, clipped: false }
+    : (resultText(result?.content ?? "", RESULT_BYTES, failed) ?? { text: "", clipped: false });
+  const shown = !!args.summary && !args.complete;
   entries.add(
     "group",
     args.summary ? `${tool} · ${args.summary}` : tool,
-    [args.summary && !args.complete ? args.text : "", output].filter(Boolean).join("\n\n") ||
-      undefined,
+    [shown ? args.text : "", output.text].filter(Boolean).join("\n\n") || undefined,
     true,
-    false,
+    output.clipped || (shown && args.clipped),
     failed ? { failed: true } : undefined,
   );
 }
@@ -1131,6 +1140,12 @@ function codexItem(item: Record<string, unknown>, entries: Entries): boolean {
   }
 }
 
+/** Turn errors whose message Codex writes for the owner, such as when to try again. */
+const CODEX_TURN_ERRORS: Readonly<Record<string, true>> = {
+  usage_limit_exceeded: true,
+  server_overloaded: true,
+};
+
 /** `update_plan`'s steps, each led by the terminal's ✔, ◐ or □. */
 const PLAN_MARKS: Record<string, string> = { completed: "✔", in_progress: "◐", pending: "□" };
 function planChecklist(value: unknown): string | null {
@@ -1140,7 +1155,7 @@ function planChecklist(value: unknown): string | null {
     .slice(0, MAX_BLOCKS)
     .map(object)
     .filter((step) => step !== null && typeof step.step === "string")
-    .map((step) => `${PLAN_MARKS[String(step!.status)] ?? "□"} ${step!.step}`);
+    .map((step) => `${lookup(PLAN_MARKS, step!.status) ?? "□"} ${step!.step}`);
   const explanation = str(args.explanation)?.trim();
   return [explanation, steps.join("\n")].filter(Boolean).join("\n\n");
 }
@@ -1153,7 +1168,7 @@ const AGENT_TOOLS: Record<string, { tool: string; field: string }> = {
 };
 function agentCall(name: string, value: unknown): ArgumentsPreview | null {
   const args = object(value);
-  const field = AGENT_TOOLS[name]?.field;
+  const field = lookup(AGENT_TOOLS, name)?.field;
   if (!args || !field) return null;
   const message = transcriptText(str(args.message) ?? "", TRANSCRIPT_DETAIL_BYTES);
   const target = str(args[field]);
@@ -1243,7 +1258,11 @@ function codex(
       if (error) {
         // A turn that ended in an error, such as a usage limit, shows that, as the terminal
         // does, not how long it took.
-        const message = str(error.message)?.trim();
+        // Only errors Codex words for the owner are shown in full; others can hold request
+        // details, so the phone gets only the fact, as for error events.
+        const message = lookup(CODEX_TURN_ERRORS, error.codex_error_info)
+          ? str(error.message)?.trim()
+          : undefined;
         entries.add("status", message || "The turn ended with an error", undefined, false, false, {
           failed: true,
         });
@@ -1403,7 +1422,7 @@ function codex(
       }
       const agent = agentCall(name, args);
       if (agent) {
-        addCall(entries, AGENT_TOOLS[name]!.tool, agent);
+        addCall(entries, lookup(AGENT_TOOLS, name)!.tool, agent);
         return { kind: "message" };
       }
       if (
@@ -1431,7 +1450,8 @@ function codex(
       // A script's output starts `Script completed`, `Script failed` or `Script running`.
       const first = resultText(payload.output, 32)?.text ?? "";
       const call = key(payload.call_id);
-      const script = /^Script (completed|failed|running)\b/.exec(first)?.[1];
+      // A script that yields (`Script running`) goes on, so only an ended one is marked.
+      const script = /^Script (completed|failed)\b/.exec(first)?.[1];
       const failed = script === "failed";
       addResult(entries, payload.output, failed);
       return {

@@ -712,16 +712,16 @@ it("shows the newest plan as a checklist, an error notice, and a failed step's d
     },
     { id: id(6), kind: "status", text: "You've hit your usage limit.", failed: true },
   ]);
-  expect(rows.map((row) => row.kind)).toEqual(["checklist", "work", "notice"]);
+  expect(rows.map((row) => row.kind)).toEqual(["work", "checklist", "notice"]);
   const root = createRoot();
   const texts = () =>
     root.container
       .queryAll((n) => n.type === "Text")
       .map((n) => n.children.filter((c) => typeof c === "string").join(""));
-  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
+  await act(async () => root.render(createElement(Row, { row: rows[1]!, live: false })));
   expect(root.container.queryAll((n) => n.props.testID === "plan-checklist")).toHaveLength(1);
   expect(texts()).toEqual(["Updated Plan", "Almost done", "✔", "Read", "◐", "Fix"]);
-  await act(async () => root.render(createElement(Row, { row: rows[1]!, live: false })));
+  await act(async () => root.render(createElement(Row, { row: rows[0]!, live: false })));
   const step = root.container.queryAll(
     (n) => n.props.accessibilityLabel === "Edit · a.ts (+1 −1), failed",
   )[0]!;

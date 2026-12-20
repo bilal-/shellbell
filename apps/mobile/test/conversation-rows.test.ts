@@ -431,24 +431,30 @@ describe("Codex script steps", () => {
     expect(rows[0]).toMatchObject({ title: "Ran 1 subagent, messaged 1 agent" });
   });
 
-  it("shows only the newest plan, as its own row, and its result pairs with nothing else", () => {
+  it("shows only the newest plan, after the work around it, its result paired with it", () => {
     const plan = (detail: string) =>
       entry("tool-call", "Updated Plan", { detail, style: "checklist" });
     const rows = conversationRows([
       plan("◐ Read\n□ Fix"),
       result(),
+      entry("assistant", "Reading"),
       call("Bash · make"),
-      result(),
       plan("✔ Read\n◐ Fix"),
+      entry("tool-result", "Tool result", { detail: "make output" }),
       entry("tool-result", "Tool result", { detail: "Plan updated" }),
+      // A plan its tool rejected stays a failed step and never replaces the last one.
+      plan("✔ Read\n? Bad"),
+      result(true),
       entry("assistant", "Done"),
     ]);
-    expect(rows.map((row) => row.kind)).toEqual(["work", "checklist", "assistant"]);
-    expect(rows[1]).toMatchObject({ entry: { detail: "✔ Read\n◐ Fix" } });
-    if (rows[0]?.kind !== "work") throw new Error("no work row");
-    expect(rows[0].steps.map((item) => [item.call?.text, item.result?.detail])).toEqual([
-      ["Bash · make", "output"],
+    expect(rows.map((row) => row.kind)).toEqual(["assistant", "work", "checklist", "assistant"]);
+    expect(rows[2]).toMatchObject({ entry: { detail: "✔ Read\n◐ Fix" } });
+    if (rows[1]?.kind !== "work") throw new Error("no work row");
+    expect(rows[1].steps.map((item) => [item.call?.text, item.result?.detail])).toEqual([
+      ["Bash · make", "make output"],
+      ["Updated Plan", "output"],
     ]);
+    expect(rows[1].failed).toBe(1);
   });
 
   it("marks an error notice", () => {

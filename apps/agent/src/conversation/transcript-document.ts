@@ -91,29 +91,33 @@ function listedMessages(record: TranscriptRecord): TranscriptRecord[] {
   return first ? [Object.freeze({ ...first, resets: true }), ...rest] : [record];
 }
 /**
- * Codex 0.17x scripts whose steps show in their place: once a script has ended, its call and
- * output are hidden when it ran steps, as the terminal shows only those. A failed script keeps
- * its error. A script still running stays, so the phone shows what is running; it is hidden
- * only once it ends, when the steps after it already follow it on the phone.
+ * Codex 0.17x scripts whose steps show in their place, as the terminal shows only those. A
+ * script that ran steps is hidden once it ends: its call and output both, so neither is left to
+ * pair with another call on the phone. A running script stays, so the phone shows what is
+ * running; hiding it only once it ends means the steps after it already follow it on the phone.
+ * A failed script stays with its error. When scripts overlap, a step can't be told apart as one
+ * script's, so overlapping scripts stay too. A page of older history, which never grows, hides a
+ * script followed by its steps even if it ends past the page.
  */
-function finishedScripts(records: readonly Stored[]): Set<TranscriptRecord> {
+function finishedScripts(records: readonly Stored[], page: boolean): Set<TranscriptRecord> {
   const hidden = new Set<TranscriptRecord>();
   for (let i = 0; i < records.length; i++) {
-    const output = records[i]!.record;
-    if (!output.script?.output) continue;
+    const call = records[i]!.record;
+    if (!call.script || call.script.output) continue;
     let ran = false;
-    let call = -1;
-    for (let j = i - 1; j >= 0; j--) {
+    let end: TranscriptRecord | null = null;
+    let alone = true;
+    for (let j = i + 1; j < records.length && alone; j++) {
       const record = records[j]!.record;
-      if (record.script && !record.script.output && record.script.call === output.script.call) {
-        call = j;
-        break;
-      }
       if (record.step) ran = true;
+      else if (record.script?.call === call.script.call && record.script.output) {
+        end = record;
+        break;
+      } else if (record.script) alone = false;
     }
-    if (!ran) continue;
-    if (call >= 0) hidden.add(records[call]!.record);
-    if (!output.script.failed) hidden.add(output);
+    if (!alone || !ran || end?.script?.failed || (!end && !page)) continue;
+    hidden.add(call);
+    if (end) hidden.add(end);
   }
   return hidden;
 }
@@ -682,7 +686,7 @@ export class TranscriptDocument {
           [],
           history,
         );
-      const replaced = finishedScripts(this.records);
+      const replaced = finishedScripts(this.records, !!anchor);
       return this.finish(
         "ready",
         this.records.flatMap(({ record }) =>
