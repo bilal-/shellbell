@@ -16,6 +16,10 @@ export type ConversationRow =
       readonly entry: Entry;
     }
   | { readonly kind: "summary"; readonly key: string; readonly entry: Entry }
+  /** The agent's proposed plan, as a card. */
+  | { readonly kind: "plan"; readonly key: string; readonly entry: Entry }
+  /** The newest checklist, after the work row that holds the call that set it. */
+  | { readonly kind: "checklist"; readonly key: string; readonly entry: Entry }
   | {
       readonly kind: "work";
       readonly key: string;
@@ -60,6 +64,7 @@ const VERBS: readonly [RegExp, string, string][] = [
   [/^(task|agent|subagent activity|related work)$/, "ran 1 subagent", "ran # subagents"],
   [/^background task\b/, "ran 1 background task", "ran # background tasks"],
   [/^(todowrite|update plan|taskcreate|taskupdate)$/, "updated the plan", "updated the plan"],
+  [/^thinking$/, "thought", "thought"],
 ];
 
 /** The kinds of tool step Chat colours: running commands, reading, editing, searching, the web. */
@@ -84,6 +89,28 @@ export function isDiff(text: string | undefined, kind: StepKind): boolean {
   const changed = lines.some((line) => /^[+-](?![+-]{2} )/.test(line));
   if (!changed) return false;
   return kind === "edit" || lines.some((line) => /^(?:@@ |--- |\+\+\+ )/.test(line));
+}
+
+/**
+ * An edit's `+n −m` at the end of its title, as the computer writes it, split off so it can be
+ * coloured; null when the title has none.
+ */
+export function diffCounts(
+  title: string,
+): { title: string; added: number; removed?: number } | null {
+  const match = / · \+(\d+)(?: −(\d+))?$/.exec(title);
+  if (!match) return null;
+  return {
+    title: title.slice(0, match.index),
+    added: Number(match[1]),
+    ...(match[2] !== undefined && { removed: Number(match[2]) }),
+  };
+}
+
+/** A result's own line, such as how a subagent ended; null for the plain result and error. */
+export function stepOutcome(entry: Entry | null): string | null {
+  if (entry?.kind !== "tool-result") return null;
+  return entry.text === "Tool result" || entry.text === "Tool error" ? null : entry.text;
 }
 
 /** A tool call still waiting for its result; one-line work steps never get one. */
@@ -112,7 +139,7 @@ export function workTitle(steps: readonly ConversationStep[]): string {
 }
 
 function failed(entry: Entry): boolean {
-  return entry.kind === "tool-result" && entry.text === "Tool error";
+  return entry.kind === "tool-result" && (entry.error === true || entry.text === "Tool error");
 }
 
 /**
@@ -134,6 +161,10 @@ export function conversationRows(
         for (const part of [step.call, step.result]) if (part) earlier.set(part.id, row.key);
   const used = new Set<string>();
   const rows: ConversationRow[] = [];
+  // Only the newest checklist shows as a card; earlier ones stay in their steps.
+  let checklist: Entry | undefined;
+  for (let i = entries.length - 1; i >= 0 && !checklist; i--)
+    if (entries[i]!.kind === "tool-call" && entries[i]!.items?.length) checklist = entries[i];
   let steps: ConversationStep[] = [];
   /** Calls still waiting for a result, as indexes into `steps`. */
   let open: number[] = [];
@@ -160,6 +191,8 @@ export function conversationRows(
       title: workTitle(steps),
       failed: steps.filter((step) => step.failed).length,
     });
+    if (checklist && steps.some((step) => step.call === checklist))
+      rows.push({ kind: "checklist", key: "checklist", entry: checklist });
     steps = [];
     open = [];
   };
@@ -183,7 +216,10 @@ export function conversationRows(
     flush();
     rows.push({
       kind:
-        entry.kind === "user" || entry.kind === "assistant" || entry.kind === "question"
+        entry.kind === "user" ||
+        entry.kind === "assistant" ||
+        entry.kind === "question" ||
+        entry.kind === "plan"
           ? entry.kind
           : "notice",
       key: entry.id,

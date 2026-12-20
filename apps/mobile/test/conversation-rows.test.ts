@@ -394,3 +394,67 @@ describe("step kinds and diffs", () => {
     expect(isDiff(undefined, "edit")).toBe(false);
   });
 });
+
+describe("terminal parity rows", () => {
+  const todo = (done: number, total: number) =>
+    entry("tool-call", `TodoWrite · ${done} of ${total} done`, {
+      items: Array.from({ length: total }, (_, i) => ({
+        text: `Item ${i}`,
+        state: i < done ? ("done" as const) : ("pending" as const),
+      })),
+    });
+
+  it("shows the newest checklist once, after the work that set it, keeping its step paired", () => {
+    const first = todo(0, 2);
+    const rows = conversationRows([
+      first,
+      result(),
+      entry("assistant", "Working on it"),
+      call("Bash · ls"),
+      todo(1, 2),
+      result(),
+      result(),
+      entry("assistant", "Done"),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "work",
+      "assistant",
+      "work",
+      "checklist",
+      "assistant",
+    ]);
+    const checklist = rows[3]!;
+    expect(checklist.kind === "checklist" && checklist.entry.text).toBe("TodoWrite · 1 of 2 done");
+    // The list's own step still has its result, so nothing shows as running.
+    const work = rows[2]!;
+    expect(work.kind === "work" && work.steps.every((step) => step.result)).toBe(true);
+    expect(rows[0]!.kind === "work" && rows[0]!.steps[0]!.call).toBe(first);
+  });
+
+  it("shows a plan as its own row and errors as failed notices or steps", () => {
+    const rows = conversationRows([
+      entry("plan", "# Plan"),
+      entry("status", "API Error: 529", { error: true }),
+      call("Bash · x"),
+      entry("tool-result", "Tool error", { error: true }),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["plan", "notice", "work"]);
+    expect(rows[2]).toMatchObject({ failed: 1 });
+  });
+
+  it("names thinking steps", () => {
+    const rows = conversationRows([entry("group", "Thinking"), call("Bash · ls"), result()]);
+    expect(rows[0]).toMatchObject({ kind: "work", title: "Thought, ran 1 command" });
+  });
+
+  it("counts a diff's added and removed lines", async () => {
+    const { diffCounts } = await import("../src/conversation/conversation-rows");
+    expect(diffCounts("Edit · a.ts · +2 −1")).toEqual({
+      title: "Edit · a.ts",
+      added: 2,
+      removed: 1,
+    });
+    expect(diffCounts("Write · a.ts · +12")).toEqual({ title: "Write · a.ts", added: 12 });
+    expect(diffCounts("Bash · echo +1")).toBeNull();
+  });
+});
