@@ -417,7 +417,7 @@ describe("negotiated phone continuation", () => {
     expect(old.isDisposed).toBe(true);
     const current = h.log;
     // The kept old rows arrive from the renderer when the seed completes.
-    expect(current.stitch).toBe(true);
+    expect(current.stitch).toBe("idle");
     expect(current.history).toBeNull();
     expect(h.mobile.snapshot.output?.replacement).toBeUndefined();
     expect(current.beginHistory({ bytes: 3, rows: 1, dropped: false, gap: true })).toBe(true);

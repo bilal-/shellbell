@@ -3,8 +3,8 @@ import type { VtHistoryHeader } from "./vt-replay-log";
 
 export { VT_MESSAGE_BYTES } from "./vt-limits";
 export type VtCheckpointCommand =
-  /** `stitch`: keep old rows above a Herdr idle replacement, committed when its seed completes. */
-  | { kind: "capture"; cols: number; rows: number; stitch?: true }
+  /** `stitch`: keep old rows above an overlapping idle/reconnect seed, committed when it completes. */
+  | { kind: "capture"; cols: number; rows: number; stitch?: "idle" | "reconnect" }
   | {
       kind: "restore";
       cols: number;

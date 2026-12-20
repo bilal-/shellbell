@@ -91,6 +91,12 @@ describe("Herdr idle stitch matching", () => {
     });
   });
 
+  it("drops the old screen rows when nothing matches", () => {
+    const old = [...numbered("history", 0, 6), ...numbered("screen", 0, 4)];
+    expect(planStitch(old, numbered("new", 0, 10), 6)).toEqual({ to: 6, gap: true, match: null });
+    expect(planStitch(old, numbered("new", 0, 10), 0)).toEqual({ to: 0, gap: false, match: null });
+  });
+
   it("maps a reading row through the kept prefix and into the replacement", () => {
     const plan = { to: 30, gap: false, match: { at: 32, offset: 2 } };
     expect(stitchedRow(4, plan, 5, 25)).toBe(0);
@@ -111,6 +117,19 @@ describe("stitched history budgets", () => {
     await restoreVtHistory(term, result.history, 40, 4);
     expect(normal(term)).toEqual([...numbered("old", 0, 12), STITCH_GAP_LABEL.slice(0, 40)]);
     expect(term.buffer.normal.getLine(12)!.getCell(0)!.isDim()).toBeTruthy();
+  });
+
+  it("puts the divider right after the kept rows, before the dropped old screen", async () => {
+    const { term, serializer } = terminal();
+    const old = history([...numbered("old", 0, 6), "", "", ...numbered("screen", 0, 3), ""]);
+    const plan = { to: 8, gap: true, match: null };
+    const result = await stitchVtHistory(term, serializer, old, plan, 40, 4, 1 << 20, 100, "[gap]");
+    expect(result.history.rows).toBe(9);
+    await restoreVtHistory(term, result.history, 40, 4);
+    const rows = Array.from({ length: 9 }, (_, i) =>
+      term.buffer.normal.getLine(i)!.translateToString(true),
+    );
+    expect(rows).toEqual([...numbered("old", 0, 6), "", "", "[gap]"]);
   });
 
   it("drops the oldest kept rows first to fit the row budget", async () => {

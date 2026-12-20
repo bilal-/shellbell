@@ -396,7 +396,7 @@ export class TerminalVtBridge {
             kind: "capture",
             cols: source.cols,
             rows: source.rows,
-            ...(source.stitch ? { stitch: true } : {}),
+            ...(source.stitch ? { stitch: source.stitch } : {}),
           },
         });
       } else {

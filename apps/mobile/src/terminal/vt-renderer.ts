@@ -9,7 +9,13 @@ import {
 } from "./vt-checkpoint";
 import { TERMINAL_BUFFER_LIMIT } from "./vt-limits";
 import type { VtHistoryHeader } from "./vt-replay-log";
-import { planStitch, stitchedRow, stitchVtHistory } from "./vt-stitch";
+import {
+  planStitch,
+  RECONNECT_GAP_LABEL,
+  STITCH_GAP_LABEL,
+  stitchedRow,
+  stitchVtHistory,
+} from "./vt-stitch";
 import {
   decodeVtBytes,
   encodeVtBytes,
@@ -53,10 +59,13 @@ interface RestoreStage {
   nativePage?: { rows: number; proof: string };
   nativeSeed?: true;
 }
-/** Old phone rows held while a Herdr idle replacement seed is parsed on its own. */
+/** Old phone rows held while a Herdr idle or reconnect seed is parsed on its own. */
 interface StitchStage {
   readonly old: { data: Uint8Array; rows: number; dropped: boolean };
   readonly texts: readonly string[];
+  /** First old row that was on the old screen; a gap keeps only the rows above it. */
+  readonly screen: number;
+  readonly label: string;
   readonly reading?: number;
   readonly seed: Uint8Array[];
   seedBytes: number;
@@ -275,7 +284,9 @@ export class VtRenderer {
         if (
           !geometry(command.cols, command.rows) ||
           bytes.length !== 0 ||
-          (command.stitch !== undefined && command.stitch !== true)
+          (command.stitch !== undefined &&
+            command.stitch !== "idle" &&
+            command.stitch !== "reconnect")
         )
           throw new RenderFailure("invalid-transfer");
         if (this.mode !== "live") throw new RenderFailure("checkpoint-missing");
@@ -290,6 +301,7 @@ export class VtRenderer {
         this.mode = "seed";
         this.stage = null;
         this.beforeRebuild();
+        const stitch = command.stitch ? { screen: 0 } : undefined;
         const history = await checkpointVtHistory(
           this.term,
           this.serializer,
@@ -297,12 +309,12 @@ export class VtRenderer {
           command.rows,
           VT_HISTORY_BYTES,
           readingPosition,
-          !command.stitch,
+          stitch,
         );
         if (!active()) return;
-        if (command.stitch) {
-          // Hold the old rows; the replacement seed is parsed alone so its rows can be
-          // compared, then the stitched history is committed when the seed completes.
+        if (stitch) {
+          // Hold the old rows; the new seed is parsed alone so its rows can be compared,
+          // then the stitched history is committed when the seed completes.
           const texts: string[] = [];
           for (let row = 0; row < history.rows; row++)
             texts.push(this.term.buffer.normal.getLine(row)?.translateToString(true) ?? "");
@@ -311,6 +323,8 @@ export class VtRenderer {
           this.stitch = {
             old: history,
             texts,
+            screen: stitch.screen,
+            label: command.stitch === "idle" ? STITCH_GAP_LABEL : RECONNECT_GAP_LABEL,
             ...(readingPosition ? { reading: readingPosition.row } : {}),
             seed: [],
             seedBytes: 0,
@@ -567,7 +581,7 @@ export class VtRenderer {
     const replacement: string[] = [];
     for (let row = 0; row < normal.baseY + this.term.rows; row++)
       replacement.push(normal.getLine(row)?.translateToString(true) ?? "");
-    const plan = planStitch(stitch.texts, replacement);
+    const plan = planStitch(stitch.texts, replacement, stitch.screen);
     const { cols, rows } = this.term;
     const { history, start } = await stitchVtHistory(
       this.term,
@@ -579,6 +593,7 @@ export class VtRenderer {
       Math.max(0, VT_HISTORY_BYTES - stitch.seedBytes),
       // Leave one row for a later checkpoint's divider in the shared 10,000-row buffer.
       Math.max(0, TERMINAL_BUFFER_LIMIT - 1 - replacementRows),
+      stitch.label,
     );
     if (!active()) return;
     await restoreVtHistory(this.term, history, cols, rows);

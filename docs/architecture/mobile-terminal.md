@@ -77,15 +77,20 @@ the new screen-only seed. The scope must match the same focused computer/session
 a new view cannot capture another view's buffer.
 
 A Herdr idle seed carries only the transcript Herdr can read (about 1,000-2,000
-rows), so the phone stitches it below its own older rows instead of discarding
-them. The renderer captures the old normal-buffer history without a divider and
+rows), and a reconnect seed only the current screen, so the phone stitches either
+below its own older rows instead of discarding them or marking a gap. The renderer
+captures the old normal-buffer rows, including the old screen, without a divider and
 parses the seed alone. It then compares plain row text (trimmed right): the seed's
 first nonblank rows must match at least 8 consecutive old rows carrying at least 16
 non-space characters, and the newest matching position wins. Old rows strictly
 above that position stay, followed by the full seed, so nothing appears twice.
-Without a confident match (the transcript outgrew the window, or a resize changed
-wrapping) all old rows stay above a dim "Earlier rows from this phone · some rows
-may be missing" divider, and the phone shows a notice; it never guesses a join.
+Without a confident match (the transcript outgrew the window, the screen is mostly
+blank, or a resize changed wrapping) the old screen is dropped and the old history
+stays above a dim divider: "Earlier rows from this phone · some rows may be
+missing" for Herdr idle, which also shows a notice, and the usual gap/overlap
+divider for a reconnect. It never guesses a join. A clean Herdr idle stitch shows
+no notice and no **Refresh history** row; a gap shows one line, with its notice
+beside **Refresh history** rather than stacked above it.
 The kept rows plus the seed fit 2.5 MiB and 10,000 rows, dropping the oldest kept
 rows first. The renderer rebuilds kept history then seed exactly as a reload would,
 and commits the kept rows as that source's history when the seed completes, so a

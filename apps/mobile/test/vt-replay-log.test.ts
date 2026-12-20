@@ -40,7 +40,7 @@ describe("native VT replay log", () => {
       { ...meta, disposition: "replace", reason: "herdr-idle", ...proof },
       new Uint8Array([65]),
     );
-    expect(stitched.stitch).toBe(true);
+    expect(stitched.stitch).toBe("idle");
     expect(stitched.nativeSeed).toBe(false);
     expect(stitched.history).toBeNull();
     stitched.verifyNativeHistory(true, 1);
@@ -52,7 +52,7 @@ describe("native VT replay log", () => {
       { ...meta, disposition: "replace", reason: "refresh", ...proof },
       new Uint8Array([65]),
     );
-    expect(refresh.stitch).toBe(false);
+    expect(refresh.stitch).toBeNull();
     expect(refresh.nativeSeed).toBe(true);
     expect(refresh.history).toEqual({ data: new Uint8Array(), rows: 0, dropped: false });
     const gap = new VtReplayLog(
@@ -60,6 +60,12 @@ describe("native VT replay log", () => {
       new Uint8Array([65]),
     );
     expect(gap.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(false);
+    const reconnect = new VtReplayLog(
+      { ...meta, disposition: "discontinuity", reason: "reconnect" },
+      new Uint8Array([65]),
+    );
+    expect(reconnect.stitch).toBe("reconnect");
+    expect(reconnect.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(true);
   });
 
   it("separates bounded receipt from checkpointed parser progress", () => {

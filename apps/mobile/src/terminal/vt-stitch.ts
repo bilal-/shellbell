@@ -3,19 +3,21 @@ import {
   type HistorySerializer,
   restoreVtHistory,
   type VtHistoryCheckpoint,
-  writeDivider,
 } from "./vt-checkpoint";
 
 /**
  * A Herdr idle replacement carries only the transcript Herdr could read (about 1,000-2,000
- * rows). The phone keeps its own older rows above it: it finds where the replacement begins
- * inside its old history and drops only the overlapping rows, so nothing is shown twice.
+ * rows), and a reconnect seed only the current screen. The phone keeps its own older rows
+ * above either: it finds where the new seed begins inside its old rows (history plus the old
+ * screen) and drops only the overlapping rows, so nothing is shown twice. Without a
+ * confident match the old screen is dropped and a divider marks the unverified join.
  */
 export const STITCH_MIN_ROWS = 8;
 export const STITCH_MIN_CHARS = 16;
 /** Mostly blank leading rows may extend the probe; this bounds the comparison work. */
 const STITCH_MAX_ROWS = 256;
 export const STITCH_GAP_LABEL = "[Earlier rows from this phone · some rows may be missing]";
+export const RECONNECT_GAP_LABEL = "[History may have a gap or overlap]";
 
 export interface StitchMatch {
   /** Old history row where the replacement's first nonblank row begins. */
@@ -67,9 +69,17 @@ export function findStitch(
   return null;
 }
 
-export function planStitch(old: readonly string[], replacement: readonly string[]): StitchPlan {
+/** `screen`: first old row that was on the old screen rather than in its history. */
+export function planStitch(
+  old: readonly string[],
+  replacement: readonly string[],
+  screen = old.length,
+): StitchPlan {
   const match = findStitch(old, replacement);
-  if (!match) return { to: old.length, gap: old.length > 0, match: null };
+  if (!match) {
+    const to = Math.min(screen, old.length);
+    return { to, gap: to > 0, match: null };
+  }
   // The replacement's own leading blank rows stand in for the old blank rows right above it.
   let to = match.at;
   for (let skipped = 0; skipped < match.offset && to > 0 && blank(old[to - 1]!); skipped++) to--;
@@ -88,8 +98,8 @@ const encoder = new TextEncoder();
 /**
  * Rebuild the kept old rows (plus the gap divider) as one canonical history checkpoint. The
  * newest kept rows win: the oldest are dropped first until the bytes and rows fit the budgets
- * left over by the replacement. Leaves `term` holding that old history; the caller restores
- * the returned checkpoint and replays the replacement seed after it.
+ * left over by the replacement. Leaves `term` holding the old rows; the caller restores the
+ * returned checkpoint and replays the replacement seed after it.
  */
 export async function stitchVtHistory(
   term: CheckpointTerminal,
@@ -100,6 +110,7 @@ export async function stitchVtHistory(
   rows: number,
   budget: number,
   rowBudget: number,
+  label = STITCH_GAP_LABEL,
 ): Promise<{ history: VtHistoryCheckpoint; start: number }> {
   const extra = plan.gap ? 1 : 0;
   const to = plan.to;
@@ -109,16 +120,24 @@ export async function stitchVtHistory(
   });
   if (to === 0 || to > old.rows || rowBudget <= extra || budget <= 0) return nothing(to);
   await restoreVtHistory(term, old, cols, rows);
-  if (plan.gap) await writeDivider(term, STITCH_GAP_LABEL, cols, rows);
-  const end = plan.gap ? old.rows : to - 1;
-  const serialize = (start: number) =>
-    encoder.encode(
+  // Serialized rows end on their last row; the divider is one more dim row after them.
+  const divider = plan.gap
+    ? encoder.encode(`\x1b[0m\r\n\x1b[2m${label.slice(0, cols)}\x1b[0m`)
+    : null;
+  const serialize = (start: number) => {
+    const rows = encoder.encode(
       serializer.serialize({
-        range: { start, end },
+        range: { start, end: to - 1 },
         excludeModes: true,
         excludeAltBuffer: true,
       }),
     );
+    if (!divider) return rows;
+    const joined = new Uint8Array(rows.byteLength + divider.byteLength);
+    joined.set(rows);
+    joined.set(divider, rows.byteLength);
+    return joined;
+  };
   let start = Math.max(0, to - (rowBudget - extra));
   let data: Uint8Array = serialize(start);
   if (data.byteLength > budget) {

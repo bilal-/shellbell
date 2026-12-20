@@ -64,11 +64,11 @@ export class VtReplayLog {
   readonly rows: number;
   readonly meta: Readonly<VtSeed>;
   /**
-   * A Herdr idle replacement keeps the phone's older rows above it. Like a discontinuity the
-   * renderer captures them, but it commits them only after matching the parsed seed. Idle
-   * frames carry no native paging proof for the stitched buffer, so older paging stays off.
+   * A Herdr idle replacement or a reconnect seed keeps the phone's older rows above it. Like
+   * a discontinuity the renderer captures them, but commits them only after matching the
+   * parsed seed. The joined buffer carries no native paging proof, so older paging stays off.
    */
-  readonly stitch: boolean;
+  readonly stitch: "idle" | "reconnect" | null;
   /** The seed's native history proof applies only when nothing precedes it but proven rows. */
   readonly nativeSeed: boolean;
   private seedBytes: Uint8Array;
@@ -101,7 +101,12 @@ export class VtReplayLog {
     this.cols = meta.cols;
     this.rows = meta.rows;
     this.seedBytes = new Uint8Array(seed);
-    this.stitch = meta.disposition === "replace" && meta.reason === "herdr-idle";
+    this.stitch =
+      meta.disposition === "replace" && meta.reason === "herdr-idle"
+        ? "idle"
+        : meta.disposition === "discontinuity" && meta.reason === "reconnect"
+          ? "reconnect"
+          : null;
     this.nativeSeed =
       meta.historyProof !== undefined && meta.disposition !== "discontinuity" && !this.stitch;
     this.nativeBefore = this.nativeSeed ? (meta.historyBefore ?? null) : null;

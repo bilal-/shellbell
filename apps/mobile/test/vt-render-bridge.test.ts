@@ -3,6 +3,7 @@ import {
   type StreamMessage,
   StreamSender,
   type StreamTransferMeta,
+  VT_CONTINUATION_PREAMBLE,
 } from "@shellbell/protocol";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
@@ -578,6 +579,17 @@ describe("negotiated native/WebView bridge", () => {
     expect(h.failures).toEqual([]);
   });
 
+  it("matches a Herdr transcript that overlaps the old screen rows", async () => {
+    const h = harness();
+    const old = source(numbered("agent", 0, 60).join("\r\n"));
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.bridge.present(idle(numbered("agent", 52, 70).join("\r\n")));
+    await h.drain();
+    expect(filled(h.term)).toEqual(numbered("agent", 0, 70));
+  });
+
   it("stitches at the newest copy of a repeated block", async () => {
     const h = harness();
     const block = numbered("same", 0, 8);
@@ -684,6 +696,64 @@ describe("negotiated native/WebView bridge", () => {
     expect(replacement.nativeSeed).toBe(false);
     expect(replacement.olderBefore).toBeNull();
     expect(filled(h.term)).toEqual(numbered("agent", 0, 80));
+  });
+
+  const tall = { rows: 12 };
+  const reconnect = (screen: readonly string[], patch: Partial<VtSeed> = {}) =>
+    source(`${VT_CONTINUATION_PREAMBLE}${screen.join("\r\n")}`, {
+      generation: 2,
+      disposition: "discontinuity",
+      reason: "reconnect",
+      ...tall,
+      ...patch,
+    });
+
+  it("joins a reconnect screen that repeats the old screen without a divider", async () => {
+    const h = harness();
+    const old = source(numbered("shell", 0, 40).join("\r\n"), tall);
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    const next = reconnect(numbered("shell", 28, 40));
+    h.bridge.present(next);
+    await h.drain();
+    expect(filled(h.term)).toEqual(numbered("shell", 0, 40));
+    expect(next.history).toMatchObject({ rows: 28, dropped: false });
+    expect(next.history?.gap).toBeUndefined();
+    const before = lines(h.term);
+    h.reload("doc-b");
+    await h.drain();
+    expect(lines(h.term)).toEqual(before);
+    expect(h.failures).toEqual([]);
+  });
+
+  it("keeps old screen rows that scrolled away during a reconnect", async () => {
+    const h = harness();
+    const old = source(numbered("shell", 0, 40).join("\r\n"), tall);
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    h.bridge.present(reconnect(numbered("shell", 31, 43)));
+    await h.drain();
+    expect(filled(h.term)).toEqual(numbered("shell", 0, 43));
+  });
+
+  it("keeps the divider on a reconnect whose screen cannot be matched", async () => {
+    const h = harness();
+    const old = source(numbered("shell", 0, 40).join("\r\n"), tall);
+    h.bridge.present(old);
+    await h.drain();
+    old.dispose();
+    const next = reconnect(["$ clear", "$ "]);
+    h.bridge.present(next);
+    await h.drain();
+    expect(filled(h.term)).toEqual([
+      ...numbered("shell", 0, 28),
+      "[History may have a gap or overlap]",
+      "$ clear",
+      "$ ",
+    ]);
+    expect(next.history).toMatchObject({ rows: 29, gap: true });
   });
 
   it("still wipes the phone rows on an explicit history refresh", async () => {

@@ -27,7 +27,9 @@ export class RetainedTerminal {
    * labelled only when no overlap was found and its rows sit below a gap divider.
    */
   get notice(): TerminalReplacement | undefined {
-    return this.current?.history?.gap ? "herdr-idle" : this.replaced;
+    return this.current?.stitch === "idle" && this.current.history?.gap
+      ? "herdr-idle"
+      : this.replaced;
   }
   set notice(value: TerminalReplacement | undefined) {
     this.replaced = value;

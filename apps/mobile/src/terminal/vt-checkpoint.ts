@@ -34,6 +34,8 @@ const encoder = new TextEncoder();
 // xterm stores LNM and DEC cursor blink as options, which RIS does not reset.
 const reset = encoder.encode("\x18\x1bc\x1b[20l\x1b[?12l");
 const framing = encoder.encode(VT_CONTINUATION_PREAMBLE);
+// The framing's parser cancel and mode resets, without its erase: normal screen, full margins.
+const stitchFraming = encoder.encode("\x18\x1b[?1049l\x1b[!p\x1b[20l\x1b[0m");
 
 /** Clear parser and terminal state when changing between raw and snapshot rendering. */
 export async function resetVtTerminal(term: CheckpointTerminal): Promise<void> {
@@ -65,7 +67,7 @@ function tabStops(cols: number): Uint8Array {
 }
 
 /** One dim label row pushed into history; the cursor returns home on an empty screen. */
-export async function writeDivider(
+async function writeDivider(
   term: CheckpointTerminal,
   text: string,
   cols: number,
@@ -128,11 +130,22 @@ export async function checkpointVtHistory(
   rows: number,
   budget = VT_HISTORY_BYTES,
   readingPosition?: { row: number },
-  divider = true,
+  stitch?: { screen: number },
 ): Promise<VtHistoryCheckpoint> {
   geometry(cols, rows);
   if (!Number.isSafeInteger(budget) || budget < 0 || budget > VT_HISTORY_BYTES)
     throw new Error("Invalid terminal history budget");
+  let screen: ReturnType<CheckpointTerminal["registerMarker"]>;
+  if (stitch) {
+    // A stitch compares the old screen too: scroll it into history (when that evicts
+    // nothing) before the framing erases it, and report where it starts.
+    stitch.screen = term.buffer.normal.baseY;
+    await writeVt(term, stitchFraming);
+    if (term.buffer.normal.baseY + term.rows <= TERMINAL_BUFFER_LIMIT) {
+      await writeVt(term, encoder.encode(`\x1b[${term.rows};1H${"\n".repeat(term.rows)}`));
+      screen = term.registerMarker(-term.rows - term.buffer.normal.cursorY);
+    }
+  }
   await writeVt(term, framing);
   const anchor = readingPosition
     ? term.registerMarker(readingPosition.row - term.buffer.normal.baseY)
@@ -148,7 +161,7 @@ export async function checkpointVtHistory(
     if (pulled > 0)
       await writeVt(term, encoder.encode(`\x1b[${rows};1H${"\n".repeat(pulled)}\x1b[2J\x1b[H`));
     await writeVt(term, tabStops(cols));
-    if (divider) await writeDivider(term, "[History may have a gap or overlap]", cols, rows);
+    if (!stitch) await writeDivider(term, "[History may have a gap or overlap]", cols, rows);
     const available = term.buffer.normal.baseY;
     const serialize = (keep: number, newer = 0): Uint8Array =>
       keep === 0
@@ -199,10 +212,14 @@ export async function checkpointVtHistory(
     if (readingPosition)
       readingPosition.row =
         anchor && !anchor.isDisposed ? Math.max(0, anchor.line - (available - keep)) : 0;
+    if (stitch)
+      stitch.screen =
+        screen && !screen.isDisposed ? Math.max(0, screen.line - (available - keep)) : keep;
     await restoreVtHistory(term, history, cols, rows);
     return history;
   } finally {
     first?.dispose();
     anchor?.dispose();
+    screen?.dispose();
   }
 }
