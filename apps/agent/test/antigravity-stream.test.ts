@@ -287,7 +287,7 @@ describe("A long Antigravity conversation", () => {
   });
   it("stays caught up while the agent commits steps the next read hasn't taken yet", async () => {
     const { path, options } = setup({ turns: 1, rounds: 2, output: 10 });
-    const follower = new TranscriptFollowers().create(options);
+    const follower = new TranscriptFollowers().create(options)!;
     const first = await follower.poll();
     expect(first).toMatchObject({ status: "snapshot", caughtUp: true });
     if (first.status !== "snapshot") throw new Error("no snapshot");
