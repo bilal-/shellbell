@@ -9,6 +9,7 @@ import {
   toBase64Url,
 } from "@shellbell/protocol";
 import type { BackendRegistry } from "../backends/registry.js";
+import type { AgentState } from "../backends/types.js";
 import type { ServiceViewLease } from "../service-view-coordinator.js";
 import { AgentConversationStream } from "./agent-conversation-stream.js";
 import { claudeFolders } from "./claude-dirs.js";
@@ -57,6 +58,8 @@ export class ConversationCoordinator {
   private readonly followers: Pick<TranscriptFollowers, "create" | "close">;
   private readonly locator: Pick<TranscriptLocator, "locate">;
   private readonly entries = new Set<Entry>();
+  /** Each session's agent state, as its terminal last reported it, such as Herdr's. */
+  private readonly agentStates = new Map<string, AgentState>();
   private readonly off: () => void;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private working: object | null = null;
@@ -79,6 +82,12 @@ export class ConversationCoordinator {
         enabled: () => !this.closed && this.options.enabled(),
       });
     this.off = options.backend.on((event) => {
+      if (event.type === "agent-state") {
+        if (event.state === "unknown") this.agentStates.delete(event.sessionId);
+        else this.agentStates.set(event.sessionId, event.state);
+        return;
+      }
+      if (event.type === "session-removed") this.agentStates.delete(event.sessionId);
       if (event.type === "conversation-settled") {
         for (const entry of this.entries) entry.source?.retry();
         return;
@@ -161,6 +170,8 @@ export class ConversationCoordinator {
               follower = this.followers.create({
                 enabled,
                 roots: this.roots,
+                agentIdle: () => this.agentIdle(sessionId),
+                ...(this.options.now && { now: this.options.now }),
                 identity: createTranscriptIdentityProbe({
                   enabled,
                   locator: this.locator,
@@ -229,6 +240,11 @@ export class ConversationCoordinator {
     this.followers.close();
   }
 
+  /** True idle, false working or waiting, undefined when the terminal reports no state. */
+  private agentIdle(sessionId: string): boolean | undefined {
+    const state = this.agentStates.get(sessionId);
+    return state === undefined ? undefined : state === "idle" || state === "done";
+  }
   private current(entry: Entry): boolean {
     return !this.closed && this.entries.has(entry) && entry.current();
   }

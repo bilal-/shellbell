@@ -4,9 +4,9 @@ import type { BackendRegistry } from "../src/backends/registry.js";
 import type { BackendEvent } from "../src/backends/types.js";
 import { CONVERSATION_RETRY_MS } from "../src/conversation/agent-conversation-stream.js";
 import { ConversationCoordinator } from "../src/conversation/conversation-coordinator.js";
-import type { TranscriptFileOptions } from "../src/conversation/transcript-file.js";
 import type {
   TranscriptFollower,
+  TranscriptFollowOptions,
   TranscriptPoll,
 } from "../src/conversation/transcript-follower.js";
 
@@ -15,7 +15,7 @@ function fixture() {
   const state = { enabled: true };
   let handler!: (event: BackendEvent) => void;
   const off = vi.fn();
-  const readers: Array<{ follower: TranscriptFollower; options: TranscriptFileOptions }> = [];
+  const readers: Array<{ follower: TranscriptFollower; options: TranscriptFollowOptions }> = [];
   /** Polls answered before the default snapshot, in order. */
   const polls: TranscriptPoll[] = [];
   const snapshot = (): TranscriptPoll => ({
@@ -32,7 +32,7 @@ function fixture() {
     },
   });
   const followers = {
-    create: vi.fn((options: TranscriptFileOptions) => {
+    create: vi.fn((options: TranscriptFollowOptions) => {
       const follower: TranscriptFollower = {
         poll: vi.fn(async () => polls.shift() ?? snapshot()),
         confirm: vi.fn(async () => ({ status: "confirmed" as const, caughtUp: true })),
@@ -124,6 +124,36 @@ describe("shared Conversation coordinator", () => {
       expect(b.frames.some((message) => message.type === "conversation.batch")).toBe(true);
       b.lease.focus("herdr:b");
       expect(f.readers[0]!.follower.close).not.toHaveBeenCalled();
+    } finally {
+      f.coordinator.close();
+    }
+  });
+
+  it("gives each reader its session's agent state as the terminal last reported it", async () => {
+    const f = fixture();
+    const a = f.route("a");
+    const b = f.route("b");
+    try {
+      a.subscribe();
+      b.subscribe();
+      await vi.advanceTimersByTimeAsync(600);
+      const idle = (name: "a" | "b") => f.readers[name === "a" ? 0 : 1]!.options.agentIdle!();
+      // Nothing reported, as from tmux or iTerm2: unknown, which never hides anything.
+      expect(idle("a")).toBeUndefined();
+      const at = Date.now();
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "working", at });
+      expect(idle("a")).toBe(false);
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "idle", at });
+      expect(idle("a")).toBe(true);
+      expect(idle("b")).toBeUndefined();
+      f.event({ type: "agent-state", sessionId: "herdr:b", state: "done", at });
+      expect(idle("b")).toBe(true);
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "blocked", at });
+      expect(idle("a")).toBe(false);
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "unknown", at });
+      expect(idle("a")).toBeUndefined();
+      f.event({ type: "session-removed", sessionId: "herdr:b" });
+      expect(idle("b")).toBeUndefined();
     } finally {
       f.coordinator.close();
     }
@@ -418,7 +448,7 @@ describe("a chat's own id on its rows", () => {
       now: () => Date.now(),
       followers: {
         // Like a real reader: its first poll proves ownership through the identity port.
-        create: (options: TranscriptFileOptions) => ({
+        create: (options: TranscriptFollowOptions) => ({
           poll: async (): Promise<TranscriptPoll> => {
             await options.identity(new AbortController().signal);
             return {
