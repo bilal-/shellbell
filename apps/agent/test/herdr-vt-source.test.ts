@@ -775,6 +775,43 @@ describe("HerdrVtSource", () => {
       expect(transcripts.get("t1")!.lines).toBeGreaterThanOrEqual(seeded.lines);
     });
 
+    it("remembers rows a poll scrolled into history, not just the last poll's rows", async () => {
+      // A pane whose ANSI read stops at the screen, so its rows above come from text reads.
+      const pane = new FakePane(20, 48);
+      pane.ansiRecentScreenOnly = true;
+      pane.textRecentScreenOnlyPastEnd = true;
+      pane.history = numbered(330, "H");
+      pane.screen = ["prompt", "> ", ...Array<string>(46).fill("")];
+      pane.textLimit = 345;
+      const transcripts = new TranscriptReads();
+      source = pane.source(transcripts);
+      const phone = new Phone(source);
+      await source.start(2000);
+      expect((await phone.lines()).length).toBe(332);
+      // Five rows scroll off the screen; the poll sends them to the phone's history.
+      pane.history.push(...numbered(5, "S"));
+      pane.screen = ["prompt 2", "> ", ...Array<string>(46).fill("")];
+      await until(async () => (await phone.lines()).includes("prompt 2"));
+      // Then the limit drops and a refresh's search ends short of the top.
+      pane.textLimit = 250;
+      pane.textReadMs = 900;
+      pane.clock = 0;
+      await source.reseed(2000);
+      expect(await phone.lines()).toEqual([...pane.history, "prompt 2", ">"]);
+    });
+
+    it("forgets the rows it sent once a seed sends none above the screen", async () => {
+      const pane = idlePane(numbered(330));
+      const transcripts = new TranscriptReads();
+      pane.textLimit = 345;
+      await open(pane, transcripts);
+      expect(transcripts.shown("t1")).toBeDefined();
+      // A working agent's seed has no rows above its screen.
+      pane.agentStatus = "working";
+      await open(pane, transcripts);
+      expect(transcripts.shown("t1")).toBeUndefined();
+    });
+
     it("still shrinks after a real /clear", async () => {
       const pane = idlePane(numbered(330));
       const transcripts = new TranscriptReads();

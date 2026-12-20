@@ -1892,6 +1892,11 @@ export class HerdrBackend implements TerminalBackend {
       case "workspace_renamed":
       case "workspace_moved":
       case "workspace_reordered":
+        // A closed pane, or a new agent in it: no remembered transcript size or rows apply.
+        if (kind === "pane_closed" || kind === "pane_exited" || kind === "pane_agent_detected") {
+          const pane = this.paneByPaneId(str(data.pane_id));
+          if (pane) this.transcripts.forget(pane.terminalId);
+        }
         // Lifecycle hints can replace identities or move geometry before the snapshot arrives.
         this.historyEpochs.clear();
         this.scheduleSync("snapshot");

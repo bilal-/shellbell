@@ -216,6 +216,14 @@ export class TranscriptReads {
   set(key: string, hint: TranscriptHint): void {
     remember(this.hints, key, hint, this.limit);
   }
+  /** A terminal's pane closed or a new agent started in it: nothing it read still applies. */
+  forget(key: string): void {
+    this.hints.delete(key);
+    this.shownRows.delete(key);
+  }
+  forgetShown(key: string): void {
+    this.shownRows.delete(key);
+  }
   shown(key: string): ShownRows | undefined {
     return this.shownRows.get(key);
   }
@@ -494,9 +502,9 @@ const KEEP_OVERLAP = 8;
  * before (see `readRecentRows`'s `complete`): Herdr 0.9.5's render limit moves between reads
  * (live, from 318 to 345 rows of one transcript), so an unchanged transcript can read shorter
  * than last time. When the new rows begin with the bottom of the rows shown before (at least
- * `KEEP_OVERLAP` of them, or all of the new ones, not all blank) the transcript only kept them
- * or added rows below them, so the older shown rows go back on top. When the screen is the
- * same and the read brought no rows above it, nothing changed, so the old rows stand.
+ * `KEEP_OVERLAP` of them, not all blank) the transcript only kept them or added rows below
+ * them, so the older shown rows go back on top. A read of fewer rows needs the same screen
+ * as before too, and with no rows at all a screen of at least `KEEP_OVERLAP` content rows.
  * Anything else (a `/clear`, a new session, rewritten rows) is `null`: the new read stands.
  * At most `max` rows come back.
  */
@@ -506,19 +514,28 @@ export function keepShownRows(
   max: number,
 ): Line[] | null {
   const old = previous.above.map(plainText);
-  if (next.above.length === 0) {
-    const same =
-      next.visible.length === previous.visible.length &&
-      next.visible.some((row) => plainText(row) !== "") &&
-      next.visible.every((row, i) => plainText(row) === plainText(previous.visible[i]!));
-    return same && old.length > 0 ? previous.above.slice(-max) : null;
-  }
   const now = next.above.map(plainText);
-  const need = Math.min(KEEP_OVERLAP, now.length);
+  if (now.length < KEEP_OVERLAP) {
+    // Too few rows to line up on their own (a border or a prompt row repeats across sessions):
+    // only an unchanged screen with the same rows over it, or with no rows read over it and
+    // enough content of its own, says nothing changed.
+    const screen = next.visible.map(plainText);
+    const content = screen.filter((row) => row !== "").length;
+    const same =
+      screen.length === previous.visible.length &&
+      content > 0 &&
+      screen.every((row, i) => row === plainText(previous.visible[i]!)) &&
+      now.length < old.length &&
+      now.every((row, i) => row === old[old.length - now.length + i]) &&
+      (now.some((row) => row !== "") || content >= KEEP_OVERLAP);
+    return same
+      ? [...previous.above.slice(0, old.length - now.length), ...next.above].slice(-max)
+      : null;
+  }
   // The largest overlap first: the fewest rows taken for new.
   for (let from = 1; from < old.length; from++) {
     const overlap = old.length - from;
-    if (overlap < need) break;
+    if (overlap < KEEP_OVERLAP) break;
     if (overlap > now.length) continue;
     let same = true;
     let content = false;

@@ -309,6 +309,8 @@ export class HerdrVtSource
     pane: HerdrVtPane,
     above: (facts: HerdrHistoryFacts) => number,
     recheck = false,
+    /** A seed: what it sends replaces the phone's rows, so it keeps and records them. */
+    seed = false,
   ): Promise<Frame> {
     const started = (this.opts.now ?? Date.now)();
     const before = await this.facts(pane);
@@ -330,12 +332,15 @@ export class HerdrVtSource
     const count = above(before);
     let rows: Line[] = [];
     let kept = false;
-    let shown: (() => void) | undefined;
+    const transcripts = this.opts.transcripts ?? new TranscriptReads();
+    // A seed with no rows above its screen sends the phone none: no earlier rows still apply.
+    let shown: (() => void) | undefined = seed
+      ? () => transcripts.forgetShown(pane.terminalId)
+      : undefined;
     if (count > 0 && visible.length > 0) {
       const lines = Math.min(HERDR_READ_LINES, count + visible.length);
       // The screen keeps its ANSI rows; rows above it may come from a text read when Herdr's
       // ANSI read stops short (see readRecentRows). Either way they end in the screen's rows.
-      const transcripts = this.opts.transcripts ?? new TranscriptReads();
       const now = this.opts.now ?? Date.now;
       const deadline = started + SEED_READ_BUDGET_MS;
       const recent = await transcripts.exclusive(pane.terminalId, () =>
@@ -360,6 +365,7 @@ export class HerdrVtSource
       // the rows sent before stay on top until a read brings as many (see keepShownRows).
       const last = transcripts.shown(pane.terminalId);
       if (
+        seed &&
         !recent.complete &&
         last &&
         last.cols === pane.cols &&
@@ -375,20 +381,22 @@ export class HerdrVtSource
       const remembered = transcripts.get(pane.terminalId);
       // A shorter size from a read that kept older rows is the moving limit, not a shrink.
       const moved = kept && remembered && (!recent.hint || recent.hint.lines < remembered.lines);
-      if (!moved) {
+      // A poll reads only the rows that just scrolled off: that says nothing of the size.
+      if (seed && !moved) {
         if (recent.hint && recent.textRows > 0) transcripts.set(pane.terminalId, recent.hint);
         // A remembered size that brought nothing would cost every later open a wasted read.
         else transcripts.delete(pane.terminalId);
       }
       const sent = rows;
-      shown = () =>
-        transcripts.setShown(pane.terminalId, {
-          cols: pane.cols,
-          viewportRows: before.viewportRows,
-          agent: pane.agent,
-          above: sent,
-          visible,
-        });
+      if (seed)
+        shown = () =>
+          transcripts.setShown(pane.terminalId, {
+            cols: pane.cols,
+            viewportRows: before.viewportRows,
+            agent: pane.agent,
+            above: sent,
+            visible,
+          });
     }
     const after = await this.facts(pane);
     if (!sameFacts(before, after)) throw new Unsettled();
@@ -408,6 +416,7 @@ export class HerdrVtSource
           this.historyLines,
         ),
       this.recheck,
+      true,
     );
     this.recheck = false;
     const screen = screenRows(frame.visible, frame.facts.viewportRows);
@@ -563,6 +572,23 @@ export class HerdrVtSource
       }
     }
     if (data || cursor !== shown.cursor) data += cursor;
+    // The phone's rows now end in the ones that scrolled off and this screen: remember them
+    // all, so a later seed that reads short puts back every row the phone had.
+    const transcripts = this.opts.transcripts;
+    const last = transcripts?.shown(pane.terminalId);
+    if (transcripts && last) {
+      if (
+        last.cols === pane.cols &&
+        last.viewportRows === frame.facts.viewportRows &&
+        last.agent === pane.agent
+      )
+        transcripts.setShown(pane.terminalId, {
+          ...last,
+          above: [...last.above, ...scrolled].slice(-this.historyLines),
+          visible: frame.visible,
+        });
+      else transcripts.forgetShown(pane.terminalId);
+    }
     shown.history = frame.facts.history;
     shown.revision = frame.facts.revision;
     shown.screen = screen;

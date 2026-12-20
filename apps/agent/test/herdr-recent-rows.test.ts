@@ -425,11 +425,27 @@ describe("keepShownRows", () => {
     );
   });
 
-  it("keeps them when the read brought nothing above an unchanged screen", () => {
-    expect(text(keepShownRows(shown, { above: [], visible: shown.visible }, 1000))).toEqual(
+  it("keeps them when the read brought nothing above an unchanged screen of content", () => {
+    const screen = rows(...Array.from({ length: 10 }, (_, i) => `screen ${i + 1}`));
+    const full = { above: shown.above, visible: screen };
+    expect(text(keepShownRows(full, { above: [], visible: screen }, 1000))).toEqual(
       numbered(1, 300),
     );
-    expect(keepShownRows(shown, { above: [], visible: rows("cleared", "> ") }, 1000)).toBeNull();
+    expect(keepShownRows(full, { above: [], visible: rows("cleared", "> ") }, 1000)).toBeNull();
+    // A screen of a few rows (an empty prompt box, say) can look the same in a new session.
+    expect(keepShownRows(shown, { above: [], visible: shown.visible }, 1000)).toBeNull();
+  });
+
+  it("never re-attaches old rows on a short read that shares only a border row", () => {
+    // Prompt borders and separators repeat across sessions: one row in common proves nothing.
+    const old = { above: rows(...numbered(1, 300), "────"), visible: rows("done", "> ") };
+    const cleared = { above: rows("────"), visible: rows("new session", "> ") };
+    expect(keepShownRows(old, cleared, 1000)).toBeNull();
+    const two = { above: rows("row 300", "────"), visible: rows("new session", "> ") };
+    expect(keepShownRows(old, two, 1000)).toBeNull();
+    // The same short rows over the same screen: nothing changed, so the old rows stand.
+    const same = { above: rows("row 300", "────"), visible: old.visible };
+    expect(text(keepShownRows(old, same, 1000))).toEqual([...numbered(1, 300), "────"]);
   });
 
   it("never keeps them after a /clear, a new session or rewritten rows", () => {
