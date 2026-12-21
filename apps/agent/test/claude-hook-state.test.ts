@@ -1301,4 +1301,23 @@ describe("ClaudeHookStates: review r2", () => {
     await h.settle();
     expect(h.delivered.filter((e) => e.renew)).toHaveLength(1);
   });
+
+  it("a pane that really moved on as its conversation changed stops following the session soon (review of r2 3)", async () => {
+    const h = harness();
+    report(MAIN, "done", h.now(), { event: "Stop" });
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("done");
+    // Claude suspended to the shell as a tab opens: the first lookup, made while Herdr rebuilds
+    // its stream, proves nothing; the next one, a moment later, finds no Claude.
+    h.advance(3000);
+    h.proven[PANE] = null;
+    h.states.onConversationChanged(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("done");
+    h.advance(2500);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBeNull();
+  });
 });

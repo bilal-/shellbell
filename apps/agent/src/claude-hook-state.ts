@@ -205,6 +205,8 @@ interface Proof {
   retryAt?: number;
   /** The terminal said the pane's conversation may have changed: proved again at once. */
   changed?: boolean;
+  /** The lookup just after such a change proved nothing: the next one, once due, is believed. */
+  soon?: boolean;
 }
 interface Shown {
   state: AgentState;
@@ -378,7 +380,7 @@ export class ClaudeHookStates {
       claude: proof.claude,
       at: proof.at,
       pending: false,
-      misses: proof.misses,
+      misses: 0,
       changed: true,
     });
     this.resolve(sessionId);
@@ -485,13 +487,14 @@ export class ClaudeHookStates {
       // Sooner when the newest report names another session than the one proven: a new session,
       // `/clear`, `/resume`, or someone else's, such as a nested `claude -p`. A pane proven to
       // run none is tried again, less and less often, while a live report names it.
-      const due = proof.changed
-        ? 0
-        : proof.claude
-          ? proof.at +
-            (newest.session !== proof.claude && newest.time > proof.at ? PROVE_GAP_MS : PROVEN_MS)
-          : proof.at +
-            Math.min(UNPROVEN_GAP_MS * 2 ** Math.max(0, proof.misses - 1), UNPROVEN_MAX_MS);
+      const due =
+        proof.changed || proof.soon
+          ? 0
+          : proof.claude
+            ? proof.at +
+              (newest.session !== proof.claude && newest.time > proof.at ? PROVE_GAP_MS : PROVEN_MS)
+            : proof.at +
+              Math.min(UNPROVEN_GAP_MS * 2 ** Math.max(0, proof.misses - 1), UNPROVEN_MAX_MS);
       const now = this.now();
       if (now >= due) this.prove(sessionId);
       else this.recheck(sessionId, due - now);
@@ -534,6 +537,7 @@ export class ClaudeHookStates {
           signal.aborted ||
           (reference === null && (was?.changed || this.midTurn(sessionId, was?.claude)));
         if (unsure && was?.claude && this.now() - was.at < KEPT_MS) {
+          if (was.changed) proof.soon = true;
           proof.at = was.at;
           proof.retryAt = this.now() + PROVE_GAP_MS;
           this.resolve(sessionId);
