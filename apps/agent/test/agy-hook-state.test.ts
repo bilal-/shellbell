@@ -1376,6 +1376,52 @@ describe("with the dialog watch and the event engine", () => {
     h.stop();
   }, 20_000);
 
+  it("rings a turn of another conversation that ends before the pane is proved to run it", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    h.hook(MAIN, "PreInvocation");
+    for (let ms = 0; ms <= 30_000; ms += 1000) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    // Just after the pane was proved again: Esc, then another conversation resumed, whose short
+    // turn ends within the 2 s before the pane is proved again.
+    h.runs(OTHER);
+    h.at(30_300);
+    h.hook(OTHER, "PreInvocation");
+    await h.settle();
+    h.at(31_800);
+    h.hook(OTHER, "Stop", true);
+    await h.settle();
+    for (let ms = 32_000; ms <= 35_000; ms += 500) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  });
+
+  it("rings a turn that ended on the quiet rule when a subagent it killed lapses later", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    const steps = new Map<number, () => void>([
+      [0, () => h.hook(MAIN, "PreInvocation")],
+      [2000, () => (h.hook(SUB, "PreInvocation"), h.hook(SUB2, "PreInvocation"))],
+      // The main loop kills the first subagent (no Stop), and the turn ends with the main loop's
+      // last Stop saying pending and the other subagent's fully idle one a second later.
+      [30_000, () => h.hook(MAIN, "Stop", false)],
+      [31_000, () => h.hook(SUB2, "Stop", true)],
+    ]);
+    for (let ms = 0; ms <= 70_000; ms += 1000) {
+      h.at(ms);
+      steps.get(ms)?.();
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
   it("rings the turn after a cancelled one that ends on the quiet rule, with no terminal", async () => {
     const h = engineHarness({ screen: IDLE_BOX });
     h.hook(MAIN, "PreInvocation");

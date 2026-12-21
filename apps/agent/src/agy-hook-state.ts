@@ -309,6 +309,8 @@ export class AgyHookStates {
   private readonly shown = new Map<string, AgyHookVerdict | null>();
   /** The main conversation the verdict last made known was for, per session. */
   private readonly shownRoot = new Map<string, string | null>();
+  /** When the verdict made known last turned busy, per session. */
+  private readonly busySince = new Map<string, number>();
   /** Sessions with no terminal state of their own that this made `done`. */
   private readonly spoken = new Set<string>();
   private readonly timers = new Map<
@@ -411,6 +413,7 @@ export class AgyHookStates {
     this.proofs.delete(sessionId);
     this.shown.delete(sessionId);
     this.shownRoot.delete(sessionId);
+    this.busySince.delete(sessionId);
     this.spoken.delete(sessionId);
     this.completions.delete(sessionId);
     const held = this.timers.get(sessionId);
@@ -597,7 +600,7 @@ export class AgyHookStates {
    * Whether the work the hook last said went on ended with no Stop, as Esc leaves it: the main
    * conversation's own start of work, or, while the main loop waited on them, a subagent's that
    * was still pending when the main loop stopped. A main loop's Stop saying work is pending with
-   * every subagent stopped fully idle is no such thing: that turn really ended.
+   * every other subagent stopped fully idle, one after it, is no such thing: that turn ended.
    */
   private lapsedStart(sessionId: string): boolean {
     const main = this.mainRecord(sessionId);
@@ -609,12 +612,27 @@ export class AgyHookStates {
     const mine = this.records.filter(
       (record) => record.root === main.root && onPane(record, markers) && this.alive(record.pid),
     );
-    return currentTurn(mine, this.done.get(main.root) ?? -1).some(
+    const turn = currentTurn(mine, this.done.get(main.root) ?? -1);
+    const now = this.now();
+    // The rest ended the turn on the quiet rule, as when the main loop killed a subagent, which
+    // runs no hook either: a real end.
+    if (agyQuietUntil(turn, limits, now) <= now) return false;
+    return turn.some(
       (record) =>
         record.conversation !== record.root &&
         !(record.event === "Stop" && record.idle) &&
         agyBusyUntil(record, limits) > main.time,
     );
+  }
+
+  /**
+   * Whether the session's proven main conversation last stopped fully idle at or after `since`:
+   * a turn of its own ended then, which rings, rather than one from before.
+   */
+  private finishedSince(sessionId: string, since: number): boolean {
+    const main = this.mainRecord(sessionId);
+    if (!main) return false;
+    return (main.event === "Stop" && main.idle ? main.time : main.doneAt) >= since;
   }
 
   /** Whether the hook says a turn of this root is going on in the session's pane. */
@@ -663,6 +681,7 @@ export class AgyHookStates {
     const was = this.shown.get(sessionId) ?? null;
     const wasRoot = this.shownRoot.get(sessionId);
     const root = this.proofs.get(sessionId)?.root ?? null;
+    const at = this.now();
     if (next === null) {
       this.shown.delete(sessionId);
       this.shownRoot.delete(sessionId);
@@ -670,7 +689,7 @@ export class AgyHookStates {
       this.shown.set(sessionId, next);
       this.shownRoot.set(sessionId, root);
     }
-    const at = this.now();
+    if (next === "busy" && was !== "busy") this.busySince.set(sessionId, at);
     // Counted every time, so a count seen once never rings later.
     const finished = next !== null && this.finished(sessionId);
     const main = this.mainRecord(sessionId);
@@ -706,7 +725,9 @@ export class AgyHookStates {
         next !== null &&
         next !== "busy" &&
         this.spoken.has(sessionId) &&
-        (wasRoot !== root || (next === "unknown" && this.lapsedStart(sessionId)))
+        (wasRoot !== root
+          ? !this.finishedSince(sessionId, this.busySince.get(sessionId) ?? 0)
+          : next === "unknown" && this.lapsedStart(sessionId))
       ) {
         this.o.deliver({
           type: "agent-state",
