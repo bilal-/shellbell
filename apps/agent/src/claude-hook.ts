@@ -71,7 +71,7 @@ export function claudeHookLauncher(node: string, script: string, stateDir: strin
 /**
  * The launcher for any agent's state hook (`about` says what it does, as `#` comment lines): it
  * runs the hook with the given Node, its parent still the agent, and quietly does nothing once
- * that Node or the state folder is gone.
+ * that Node, the state folder or the hook itself is gone.
  */
 export function hookLauncher(
   about: string,
@@ -83,8 +83,9 @@ export function hookLauncher(
 # Installed by Shellbell. ${about}
 node=${quote(node)}
 dir=${quote(stateDir)}
-[ -x "$node" ] && [ -d "$dir" ] || exit 0
-NODE_OPTIONS= NODE_PATH= exec "$node" ${quote(script)} "$dir"
+script=${quote(script)}
+[ -x "$node" ] && [ -d "$dir" ] && [ -f "$script" ] || exit 0
+NODE_OPTIONS= NODE_PATH= exec "$node" "$script" "$dir"
 `;
 }
 

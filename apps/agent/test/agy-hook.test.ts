@@ -1,11 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agyStateDir } from "../src/agy-hook.js";
 import { parseAgyHookRecord } from "../src/agy-hook-state.js";
-import { installAgyIntegration } from "../src/agy-integration.js";
+import { installAgyIntegration, uninstallAgyIntegration } from "../src/agy-integration.js";
 
 /**
  * Shellbell's Antigravity hook, installed into a throwaway hooks file and run as Antigravity runs
@@ -17,13 +25,15 @@ const MAIN = "0b6f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e";
 const SUB = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 
 let dir: string;
+let helperDir: string;
+let hooks: string;
 let state: string;
 let commands: Record<string, string>;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "sb-agy-hook-"));
-  const helperDir = join(dir, "helper");
-  const hooks = join(dir, "gemini", "config", "hooks.json");
+  helperDir = join(dir, "helper");
+  hooks = join(dir, "gemini", "config", "hooks.json");
   installAgyIntegration({ hooks, helperDir });
   state = agyStateDir(helperDir);
   const entry = JSON.parse(readFileSync(hooks, "utf8")).shellbell as Record<
@@ -172,5 +182,43 @@ describe("Antigravity hook", () => {
     expect(files()).toEqual([]);
     rmSync(state, { recursive: true });
     run(stop());
+  });
+});
+
+describe("Antigravity hook removal", () => {
+  const script = () => join(helperDir, "agy-state-hook.cjs");
+  const launcher = () => join(helperDir, "agy-state-hook.sh");
+
+  it("must not fire: a launcher whose hook script is gone exits quietly", () => {
+    rmSync(script());
+    run(stop());
+    run(pre(), "PreInvocation");
+  });
+
+  it("keeps the shared hook while the hooks file still runs it under another name", () => {
+    const text = readFileSync(hooks, "utf8").replace('"shellbell"', '"shellbell-agy"');
+    writeFileSync(hooks, text);
+    uninstallAgyIntegration({ hooks, helperDir });
+    expect(existsSync(script())).toBe(true);
+    expect(existsSync(launcher())).toBe(true);
+    run(stop());
+    expect(record()).toMatchObject({ event: "Stop", idle: true });
+  });
+
+  it("keeps the shared hook while another hooks file still runs it", () => {
+    const second = join(dir, "other-home", ".gemini", "config", "hooks.json");
+    installAgyIntegration({ hooks: second, helperDir });
+    uninstallAgyIntegration({ hooks, helperDir });
+    expect(readFileSync(hooks, "utf8")).not.toContain("agy-state-hook");
+    expect(existsSync(script())).toBe(true);
+    run(stop());
+    expect(record()).toMatchObject({ event: "Stop" });
+    uninstallAgyIntegration({ hooks: second, helperDir });
+    expect(readdirSync(helperDir)).toEqual([]);
+  });
+
+  it("removes everything once no hooks file runs it", () => {
+    uninstallAgyIntegration({ hooks, helperDir });
+    expect(readdirSync(helperDir)).toEqual([]);
   });
 });
