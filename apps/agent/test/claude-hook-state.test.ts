@@ -973,4 +973,47 @@ describe("ClaudeHookStates: review r2", () => {
     await h.settle();
     expect(h.states_()).toEqual(["working", "blocked", "blocked", "working", "blocked"]);
   });
+
+  it("a pane with no terminal state goes back to unknown when Claude exits after a question closed (r2 4a)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "working"]);
+    // Claude exits before any other hook runs: its file goes with it.
+    rmSync(join(dir, `${MAIN}.state`));
+    h.advance(1000);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "working", "unknown"]);
+  });
+
+  it("a question closed on screen shows the turn, not Herdr's done from before it (r2 4b)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    // Herdr called the last turn done and stays done through the new one.
+    h.backend("done");
+    h.advance(1000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working", "blocked", "working"]);
+    // Herdr reporting after the question, though, is believed.
+    h.advance(1000);
+    h.backend("idle");
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working", "blocked", "working", "idle"]);
+  });
 });

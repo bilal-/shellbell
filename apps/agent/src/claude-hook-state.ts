@@ -518,11 +518,11 @@ export class ClaudeHookStates {
     const newer = backend && backend.at > hook.time && backend.state !== state ? backend : null;
     if (state === "blocked") {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
+      // The turn behind it shows, still the hook's word, unless the terminal reported since.
       if ((this.dismissed.get(sessionId) ?? -1) >= hook.since)
-        return {
-          state: backend && backend.state !== "blocked" ? backend.state : hook.turn,
-          hook: false,
-        };
+        return newer && newer.state !== "blocked"
+          ? { state: newer.state, hook: false }
+          : { state: hook.turn, hook: true };
       // A terminal that reports the dialog itself will report its end too. Otherwise the screen
       // says whether it's still up: a question once seen on it is gone when it no longer shows.
       // Herdr reporting the dialog counts as having seen it.
