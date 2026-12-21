@@ -756,7 +756,8 @@ public enum ControllerPhase: Equatable, Sendable {
     status = value
     lastRefresh = now()
     statusUnreadable = false
-    launchRetryNeedsStatus = false
+    // A read still queued is the one the retry waits for: this one began before it asked.
+    if !pendingReads.contains("status") { launchRetryNeedsStatus = false }
     if Self.serving(value) {
       serviceKeepsStopping = false
     } else if wasServing, !stoppedOnPurpose, !manualStopRequested, quitCompletion == nil,

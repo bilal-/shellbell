@@ -595,6 +595,31 @@ import XCTest
     c.finish(.success(desktopSnapshot(running: false)))
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
   }
+  /// The read after the pause failing is the retry's read failing: never a start on the one
+  /// before the pause.
+  func testLaunchRetryAfterBusyWhoseOwnReadFailsReadsAgain() {
+    for failure in [BridgeFailure.timeout, .busy] {
+      let c = FixtureConnection()
+      var scheduled: [@MainActor () -> Void] = []
+      let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+      m.launchDesktopIfConsented()
+      m.connect()
+      c.finish(.success(desktopSnapshot(running: false)))
+      c.finish(.failure(.busy))
+      scheduled.removeFirst()()
+      c.finish(.success(desktopSnapshot(running: false)))
+      XCTAssertEqual(c.commands.last?.0, "status")
+      c.finish(.failure(failure))
+      XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1, "\(failure)")
+      while !scheduled.isEmpty {
+        scheduled.removeFirst()()
+        while c.pending != nil, c.commands.last?.0 == "status" {
+          c.finish(.success(desktopSnapshot(running: false)))
+        }
+      }
+      XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2, "\(failure)")
+    }
+  }
   /// Stopping the service in the pause after a busy refusal cancels the launch's retry.
   func testServiceStopDuringABusyLaunchPauseCancelsTheRetry() {
     let c = FixtureConnection()
