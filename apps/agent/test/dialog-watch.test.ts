@@ -45,7 +45,7 @@ const COMPOSER = [
 
 const SESSION = "herdr:term_a";
 
-function harness(initial: string | null) {
+function harness(initial: string | null, o: { hookBusy?: () => boolean | null } = {}) {
   let text = initial;
   let reads = 0;
   const engine = new EventEngine({
@@ -67,6 +67,7 @@ function harness(initial: string | null) {
     },
     watchMs: 10_000,
     gapMs: 500,
+    ...(o.hookBusy && { hookBusy: o.hookBusy }),
   });
   const state = (s: AgentState, agent?: string) => {
     const e: AgentStateEvent = {
@@ -183,6 +184,28 @@ describe("an agent waiting on a dialog its terminal reports as done", () => {
     h.redraw();
     await vi.advanceTimersByTimeAsync(600);
     expect(h.reads()).toBe(2);
+  });
+});
+
+describe("a dialog shown while the agent's hooks say it works", () => {
+  it("must not fire: a failed read keeps the dialog waiting, not working", async () => {
+    // Antigravity mid-turn (its hook says busy) asks a question its terminal reports as done.
+    const h = harness(MULTI, { hookBusy: () => true });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    // A redraw whose read fails, then the same dialog read again.
+    h.show(null);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    h.show(MULTI);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    expect(h.delivered).not.toContain("working");
   });
 });
 

@@ -376,8 +376,10 @@ export class DialogWatch {
   ): void {
     const now = this.now();
     const was = s.busy;
-    // The hooks' word is fresh each time: work they report counts as work just seen.
-    const hook = read?.question != null ? null : (this.o.hookBusy?.(sessionId) ?? null);
+    // The hooks' word is fresh each time: work they report counts as work just seen. A dialog
+    // shown, read now or kept through a failed read, is waiting whatever they say.
+    const hook =
+      (read ? read.question : s.dialog) != null ? null : (this.o.hookBusy?.(sessionId) ?? null);
     if (hook === true) {
       if (read) s.shown = read.text;
       s.workAt = now;
