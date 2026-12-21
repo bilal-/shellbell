@@ -307,6 +307,8 @@ export class AgyHookStates {
   private readonly proofs = new Map<string, Proof>();
   /** The verdict last made known per session; null when the hook had nothing to say. */
   private readonly shown = new Map<string, AgyHookVerdict | null>();
+  /** The main conversation the verdict last made known was for, per session. */
+  private readonly shownRoot = new Map<string, string | null>();
   /** Sessions with no terminal state of their own that this made `done`. */
   private readonly spoken = new Set<string>();
   private readonly timers = new Map<
@@ -408,6 +410,7 @@ export class AgyHookStates {
     this.backend.delete(sessionId);
     this.proofs.delete(sessionId);
     this.shown.delete(sessionId);
+    this.shownRoot.delete(sessionId);
     this.spoken.delete(sessionId);
     this.completions.delete(sessionId);
     const held = this.timers.get(sessionId);
@@ -649,8 +652,15 @@ export class AgyHookStates {
     if (this.stopped) return;
     const next = this.verdict(sessionId);
     const was = this.shown.get(sessionId) ?? null;
-    if (next === null) this.shown.delete(sessionId);
-    else this.shown.set(sessionId, next);
+    const wasRoot = this.shownRoot.get(sessionId);
+    const root = this.proofs.get(sessionId)?.root ?? null;
+    if (next === null) {
+      this.shown.delete(sessionId);
+      this.shownRoot.delete(sessionId);
+    } else {
+      this.shown.set(sessionId, next);
+      this.shownRoot.set(sessionId, root);
+    }
     const at = this.now();
     // Counted every time, so a count seen once never rings later.
     const finished = next !== null && this.finished(sessionId);
@@ -679,12 +689,15 @@ export class AgyHookStates {
     }
     if (!this.backend.has(sessionId)) {
       // A start of work that lapsed with no Stop after it: Esc, which runs no hook. With no
-      // terminal to say so, the turn ends quietly, without the finish ring a real end gets.
+      // terminal to say so, the turn ends quietly, without the finish ring a real end gets. So
+      // does one the pane left for another conversation, such as one resumed after Esc: what
+      // that one's hook says is of another turn.
       if (
         was === "busy" &&
-        next === "unknown" &&
+        next !== null &&
+        next !== "busy" &&
         this.spoken.has(sessionId) &&
-        this.lapsedStart(sessionId)
+        (wasRoot !== root || (next === "unknown" && this.lapsedStart(sessionId)))
       ) {
         this.o.deliver({
           type: "agent-state",

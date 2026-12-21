@@ -807,6 +807,7 @@ describe("with the dialog watch and the event engine", () => {
     });
     let states: AgyHookStates | null = null;
     let unreadable = false;
+    let conversation = MAIN;
     const watch = new DialogWatch({
       read: async () => (unreadable ? null : (screen() as never)),
       deliver: (e) => engine.onBackendEvent(e),
@@ -819,7 +820,7 @@ describe("with the dialog watch and the event engine", () => {
       dir,
       sessions: () => [PANE],
       markers: () => ({ herdr: "w1:p1" }),
-      reference: async () => ({ agent: "agy", kind: "id", value: MAIN, owner: "o" }),
+      reference: async () => ({ agent: "agy", kind: "id", value: conversation, owner: "o" }),
       changed: (id) => watch.onHookChanged(id),
       deliver: (e) => watch.onAgentState(e),
       now: () => base + clock,
@@ -838,6 +839,10 @@ describe("with the dialog watch and the event engine", () => {
       at: (ms: number) => {
         clock = ms;
       },
+      /** The main conversation the pane runs from now on, as a lookup proves it. */
+      runs: (next: string) => {
+        conversation = next;
+      },
       /** Whether reads of the pane's screen fail from now on. */
       unreadable: (fails: boolean) => {
         unreadable = fails;
@@ -847,8 +852,12 @@ describe("with the dialog watch and the event engine", () => {
         rows = next;
       },
       /** The hook writes a conversation's file now. */
-      hook: (conversation: string, event: "PreInvocation" | "Stop", idle = false) =>
-        report(conversation, event, base + clock, { idle }),
+      hook: (
+        conversation: string,
+        event: "PreInvocation" | "Stop",
+        idle = false,
+        root = conversation === SUB || conversation === SUB2 ? MAIN : conversation,
+      ) => report(conversation, event, base + clock, { idle, root }),
       settle: async () => {
         states!.refresh();
         await flush();
@@ -1245,6 +1254,46 @@ describe("with the dialog watch and the event engine", () => {
     }
     expect(h.engine.stateOf(PANE)).toBe("finished");
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("must not fire: a turn cancelled with Esc, then another conversation resumed, ends without a ring", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    // An earlier conversation in this pane ran a turn to its end.
+    h.runs(OTHER);
+    h.hook(OTHER, "PreInvocation");
+    await h.settle();
+    h.at(5000);
+    h.hook(OTHER, "Stop", true);
+    for (let ms = 5500; ms <= 8000; ms += 500) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    // A new conversation's turn, cancelled with Esc at 15 s; the earlier one is resumed at 20 s.
+    h.runs(MAIN);
+    h.at(10_000);
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    for (let ms = 10_500; ms <= 80_000; ms += 500) {
+      h.at(ms);
+      if (ms === 20_000) h.runs(OTHER);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    // The resumed conversation's next turn rings at its end.
+    h.hook(OTHER, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(95_000);
+    h.hook(OTHER, "Stop", true);
+    for (let ms = 95_500; ms <= 98_000; ms += 500) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished", "agent-finished"]);
     h.stop();
   }, 20_000);
 
