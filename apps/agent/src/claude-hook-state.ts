@@ -242,6 +242,8 @@ const PROVE_MS = 5000;
 const KEPT_MS = 60_000;
 /** How long a process's start time, once read, stands. */
 const STARTED_MS = 20_000;
+/** How many questions each pane remembers having shown. */
+const ASKED = 16;
 
 /**
  * Claude Code's state from its own hooks, ahead of what the terminal reads off the screen.
@@ -311,8 +313,11 @@ export class ClaudeHookStates {
    * the hook first spoke for it.
    */
   private readonly firstSeen = new Map<string, number>();
-  /** The question each pane last showed from the hook, which rang or was taken as history. */
-  private readonly asked = new Map<string, { session: string; since: number }>();
+  /**
+   * The questions each pane last showed from the hook, which rang or were taken as history, as
+   * `session:since`, newest last.
+   */
+  private readonly asked = new Map<string, string[]>();
   /** The finished turns each pane's session had counted when last seen. */
   private readonly completions = new Map<string, { session: string; done: number }>();
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -735,15 +740,16 @@ export class ClaudeHookStates {
     // A new question in place of one shown, such as the next call's permission read together
     // with the last one's answer: still waiting, but it rings. So does one read straight after a
     // turn that stopped, or after another session in the pane, with no work read in between.
-    const last = this.asked.get(sessionId);
+    // A question shown before, such as an older one open under a newer one that closed, doesn't.
+    const shownBefore = this.asked.get(sessionId) ?? [];
+    const key = record && `${record.session}:${record.since}`;
     const renew =
       next.state === "blocked" &&
-      record !== undefined &&
-      (was?.state === "blocked"
-        ? was.record !== undefined && record.since !== was.record.since
-        : last !== undefined && (last.session !== record.session || last.since !== record.since));
-    if (next.state === "blocked" && record)
-      this.asked.set(sessionId, { session: record.session, since: record.since });
+      key !== undefined &&
+      !shownBefore.includes(key) &&
+      (was?.state === "blocked" ? was.record !== undefined : shownBefore.length > 0);
+    if (next.state === "blocked" && key !== undefined && !shownBefore.includes(key))
+      this.asked.set(sessionId, [...shownBefore, key].slice(-ASKED));
     if (!finished && !renew && was && was.state === next.state) return;
     this.o.deliver({
       type: "agent-state",

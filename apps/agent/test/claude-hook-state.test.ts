@@ -1281,4 +1281,24 @@ describe("ClaudeHookStates: review r2", () => {
     expect(h.states.hookState(PANE)).toBe("blocked");
     expect(h.states_().at(-1)).toBe("blocked");
   });
+
+  it("must not fire: a question that rang, shown again under a newer one, doesn't ring again (review of r2 7a)", async () => {
+    const h = harness();
+    h.backend("blocked");
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(1000);
+    const first = h.now();
+    report(MAIN, "blocked", first, { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(500);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.delivered.filter((e) => e.renew)).toHaveLength(1);
+    // The second one's call ends first: the file shows the first again, already rung.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest", since: first });
+    await h.settle();
+    expect(h.delivered.filter((e) => e.renew)).toHaveLength(1);
+  });
 });
