@@ -595,6 +595,28 @@ import XCTest
     c.finish(.success(desktopSnapshot(running: false)))
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
   }
+  /// Stopping the service in the pause after a busy refusal cancels the launch's retry.
+  func testServiceStopDuringABusyLaunchPauseCancelsTheRetry() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.busy))
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertNil(c.pending)
+    m.stop()
+    XCTAssertEqual(c.commands.last?.0, "service.stop")
+    c.finish(.success(desktopSnapshot(running: false)))
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+    }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
+  }
   func testOrdinaryLaunchNeverWaitsOnARunningService() {
     let c = FixtureConnection()
     var scheduled = 0

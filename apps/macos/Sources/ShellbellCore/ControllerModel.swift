@@ -848,6 +848,10 @@ public enum ControllerPhase: Equatable, Sendable {
       stoppedOnPurpose = true
     }
     if ["ownership.convert", "service.stop", "service.remove"].contains(command) {
+      // The owner's own choice: a launch start waiting to be tried again no longer is.
+      launchHandled = true
+      launchRequested = false
+      cancelLaunchRetry()
       powerEpoch &+= 1
       powerResumeBusy = false
       powerPaused = false
