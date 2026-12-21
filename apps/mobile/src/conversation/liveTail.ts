@@ -52,8 +52,6 @@ function chrome(line: string): boolean {
     /esc to (?:interrupt|cancel)/i.test(line) ||
     /^\?\s+for shortcuts/i.test(line) ||
     TIMER_LINE.test(line) ||
-    KEY_HINT.test(line) ||
-    COMMAND_ECHO.test(line) ||
     AGENT_TRAY.test(line) ||
     FOOTER.test(line)
   );
@@ -93,7 +91,8 @@ export function tailLine(raw: string, agent: TailAgent = {}, next?: string): str
   if (!trimmed || chrome(trimmed)) return null;
   let line = trimmed;
   if (agent.claude) {
-    if (CALL_HEADER.test(trimmed)) return null;
+    if (CALL_HEADER.test(trimmed) || KEY_HINT.test(trimmed) || COMMAND_ECHO.test(trimmed))
+      return null;
     if (MARK.test(trimmed) && TOOL_RESULT.test(next?.replace(EDGE, "").trim() ?? "")) return null;
     if (!/^\s/u.test(unboxed)) line = TIMED_ACTIVITY.exec(trimmed)?.[1] ?? trimmed;
   }
@@ -114,7 +113,7 @@ function screenLines(rows: readonly string[], agent: TailAgent): string[] {
 /**
  * Lines on `after` that weren't on `before`: what the terminal just printed. A row redrawn with
  * the same words, such as a ticking timer, and lines moved up as the output scrolls aren't news;
- * a line printed again while an earlier copy is still on screen is.
+ * a line printed again, even as an earlier copy scrolls away, is.
  */
 export function changedLines(
   before: readonly string[] | null,
@@ -122,10 +121,22 @@ export function changedLines(
   agent: TailAgent = {},
 ): string[] {
   if (!before) return [];
+  const old = screenLines(before, agent);
+  const now = screenLines(after, agent);
+  // Output that only grew or scrolled: the new screen starts with the end of the old one, in
+  // order, and what follows it is new.
+  for (let shift = 0; shift < old.length; shift++) {
+    const kept = old.length - shift;
+    if (kept > now.length) continue;
+    let same = true;
+    for (let i = 0; i < kept && same; i++) same = old[shift + i] === now[i];
+    if (same) return now.slice(kept);
+  }
+  // Rows redrawn in place: a line is new when the screen shows it more often than before.
   const seen = new Map<string, number>();
-  for (const line of screenLines(before, agent)) seen.set(line, (seen.get(line) ?? 0) + 1);
+  for (const line of old) seen.set(line, (seen.get(line) ?? 0) + 1);
   const changed: string[] = [];
-  for (const line of screenLines(after, agent)) {
+  for (const line of now) {
     const left = seen.get(line) ?? 0;
     if (left > 0) seen.set(line, left - 1);
     else changed.push(line);
@@ -191,14 +202,15 @@ export function advanceTail(
     if (memory.tail.length) memory.tail = [];
   }
   if (!input.working && memory.tail.length) memory.tail = [];
-  if (input.rows && input.rows !== memory.source) {
+  // Private rows are remembered even when they were read before the screen turned private.
+  if (input.rows && (input.rows !== memory.source || input.private)) {
     const rows = input.display ? input.display(input.rows) : input.rows;
     if (input.private) {
-      // Each row as any agent's tail could show it, so a filter that differs can't let one by.
-      const lines = input.rows.flatMap((raw, index) => [
-        tailLine(raw),
-        tailLine(raw, input, input.rows?.[index + 1]),
-      ]);
+      // Each row as given and as the agent's tail reads it, plain or with its own filters, so a
+      // filter that changes a row, such as cutting a key hint, can't let it by later.
+      const lines = [input.rows, rows].flatMap((screen) =>
+        screen.flatMap((raw, index) => [tailLine(raw), tailLine(raw, input, screen[index + 1])]),
+      );
       for (const line of lines) {
         if (!line) continue;
         // Newest last: a full memory forgets the line seen longest ago, never the one on screen.

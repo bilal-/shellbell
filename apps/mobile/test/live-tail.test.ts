@@ -149,10 +149,19 @@ describe("running step's live tail", () => {
     ]);
   });
 
+  it("shows a repeat printed as the output scrolls", () => {
+    expect(
+      changedLines(
+        ["Connecting", "Connected", "Disconnected"],
+        ["Connected", "Disconnected", "Connecting"],
+      ),
+    ).toEqual(["Connecting"]);
+  });
+
   it("keeps other agents' output whole, and Claude's own message and tool output too", () => {
-    const lines = ["⏺ The migration failed", "Integration tests · 12s"];
-    expect(changedLines(["", ""], lines)).toEqual(lines);
-    expect(changedLines(["", ""], lines, { claude: true })).toEqual([
+    const lines = ["⏺ The migration failed", "Integration tests · 12s", "$ test (3s)"];
+    expect(changedLines(["", "", ""], lines)).toEqual(lines);
+    expect(changedLines(["", "", ""], lines, { claude: true })).toEqual([
       "⏺ The migration failed",
       "Integration tests",
     ]);

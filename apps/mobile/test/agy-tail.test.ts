@@ -97,6 +97,9 @@ describe("Antigravity's live tail", () => {
       "● Edited 1 file (a.ts)",
     ]);
     expect(agyTail(["○ Searching (todo)", "● Searched (todo)"])).toEqual(["● Searched (todo)"]);
+    // Must not fire: a plain line printed again is the newest state, kept with the one between.
+    const retry = ["Connecting", "Disconnected", "Connecting"];
+    expect(agyTail(retry)).toBe(retry);
   });
 
   it("never shows a spinner's detail seen while the screen was private", () => {
@@ -124,6 +127,37 @@ describe("Antigravity's live tail", () => {
       ...BOX_AND_TRAY,
     ];
     expect(agyTail(at(after, false))).toEqual(["○ Running (make)"]);
+  });
+
+  it("never shows a private tool row once its key hint is cut, or when privacy began on its screen", () => {
+    const memory = newTailMemory();
+    const at = (rows: string[], hidden: boolean) =>
+      advanceTail(memory, {
+        rows,
+        private: hidden,
+        working: true,
+        step: "c",
+        display: agyTailRows,
+      });
+    at(screen(["", ""]), false);
+    at(screen(["○ Running (echo s3cret) (ctrl+o to expand)", ""]), true);
+    at(screen(["", ""]), true);
+    expect(at(screen(["", "○ Running (echo s3cret) (ctrl+o to expand)"]), false)).toEqual([]);
+    // Private from a screen already read: the same rows, now private.
+    const fresh = newTailMemory();
+    const rows = screen(["", "", "x"]);
+    advanceTail(fresh, { rows: screen(["", "", ""]), private: false, working: true, step: "c" });
+    advanceTail(fresh, { rows, private: false, working: false, step: "c" });
+    advanceTail(fresh, { rows, private: true, working: true, step: "c" });
+    advanceTail(fresh, { rows: screen(["", "", ""]), private: true, working: true, step: "c" });
+    expect(
+      advanceTail(fresh, {
+        rows: screen(["x", "", "y"]),
+        private: false,
+        working: true,
+        step: "c",
+      }),
+    ).toEqual(["y"]);
   });
 
   it("keeps rows in place and leaves rows that aren't the spinner alone", () => {

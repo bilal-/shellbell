@@ -65,15 +65,16 @@ function sameOperation(earlier: string, later: string): boolean {
 }
 
 /**
- * The same line, or an earlier tool row redrawn as the same operation goes on; a cut subject
- * matches the whole one it starts. Plain lines that share a bracket, `Expected (42)` and
- * `Received (42)`, are two lines.
+ * An earlier tool row redrawn as the same operation goes on, or drawn again the same; a cut
+ * subject matches the whole one it starts. Plain lines are output, each kept: two that share a
+ * bracket, `Expected (42)` and `Received (42)`, or one printed again.
  */
 function sameJob(a: string, b: string): boolean {
-  if (a === b) return true;
   const x = subject(a);
   const y = subject(b);
-  if (!x || !y || !sameOperation(x.verb, y.verb)) return false;
+  if (!x || !y) return false;
+  if (a === b) return true;
+  if (!sameOperation(x.verb, y.verb)) return false;
   return (
     x.text === y.text ||
     (x.cut && y.text.startsWith(x.text)) ||
