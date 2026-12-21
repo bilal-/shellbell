@@ -96,8 +96,8 @@ NODE_OPTIONS= NODE_PATH= exec "$node" "$script" "$dir" >/dev/null 2>&1
  * for the model), and it always exits successfully.
  *
  * It parses its whole input as JSON and reads only top-level fields, never what a prompt, a tool's
- * input or output, or Claude's reply holds. Input over 16 MiB is not read at all, so a cut-off
- * `Stop` can never pass for a finished turn. It keeps the state, the event's name, the Claude
+ * input or output, or Claude's reply holds. Input over 16 MiB is read to its end but not used,
+ * so a cut-off `Stop` can never pass for a finished turn. It keeps the state, the event's name, the Claude
  * process (its parent), the pane markers from its environment, tool names, and the opaque IDs of
  * the tool calls still running, so a question closes only with the call that asked it.
  *
@@ -146,14 +146,14 @@ function finish(complete) {
   quit();
 }
 if (typeof dir !== "string" || !path.isAbsolute(dir)) quit();
+// Input over the cap is still read to its end, and dropped, so Claude never writes into a pipe
+// the hook closed.
 process.stdin.on("data", (chunk) => {
   size += chunk.length;
-  if (size > CAP) {
-    process.stdin.destroy();
-    finish(false);
-  } else chunks.push(chunk);
+  if (size > CAP) chunks.length = 0;
+  else chunks.push(chunk);
 });
-process.stdin.on("end", () => finish(true));
+process.stdin.on("end", () => finish(size <= CAP));
 process.stdin.on("error", () => finish(false));
 
 function name(value) {

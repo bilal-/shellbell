@@ -989,7 +989,8 @@ still running after `agents remove claude` skip it quietly), which `exec`s the N
 `claude-state-hook.cjs` (so its parent is Claude itself) and exits quietly if that
 Node or the state folder is gone; the service rewrites the launchers with its own
 Node when it starts. The hook parses its whole input as JSON and reads only
-top-level fields; input over 16 MiB is not read at all, so a cut-off Stop never
+top-level fields; input over 16 MiB is read to its end (so Claude never writes into a
+closed pipe) but not used, so a cut-off Stop never
 reports `done`. It prints nothing and always exits 0, in about 25 ms (35 ms for a
 3 MB input).
 

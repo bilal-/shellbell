@@ -558,4 +558,21 @@ describe("Claude Code state hook: review r2", () => {
       stderr: "",
     });
   });
+
+  it("reads an input over its limit to the end, so Claude never writes into a closed pipe (r2 12)", () => {
+    fire("UserPromptSubmit", { prompt: "go" });
+    const result = run(
+      {
+        ...base(),
+        hook_event_name: "Stop",
+        last_assistant_message: "x".repeat(17 * 1024 * 1024),
+        background_tasks: [],
+      },
+      { event: "Stop" },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    // And never uses it: a cut-off Stop doesn't finish the turn.
+    expect(stateOf()).toBe("working");
+  });
 });
