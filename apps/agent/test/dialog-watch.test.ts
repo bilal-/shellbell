@@ -231,6 +231,58 @@ describe("a dialog answered at the computer while the agent's hooks say it works
   });
 });
 
+describe("a dialog answered at the computer, then a failed read", () => {
+  it("reads again when the hooks already say the turn finished", async () => {
+    let busy: boolean | null = true;
+    const h = harness(MULTI, { hookBusy: () => busy });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    // Answered, and the agent finished before the read the hooks' change prompted; it fails.
+    busy = false;
+    h.show(null);
+    h.watch.onHookChanged(SESSION);
+    await vi.advanceTimersByTimeAsync(600);
+    // The idle composer can be read again, but nothing redraws to say so.
+    h.show(COMPOSER);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+  });
+
+  it("reads again after the terminal's own stop, whose read failed", async () => {
+    const h = harness(MULTI, { hookBusy: () => true });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    // Answered; the main loop stops to wait on a subagent and the read with that stop fails.
+    h.show(null);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.show(COMPOSER);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+  });
+
+  it("must not fire: with no hooks a failed read keeps the dialog and reads no more", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.show(null);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    const reads = h.reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads()).toBe(reads);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+  });
+});
+
 describe("screens that must not show an agent as waiting", () => {
   const cases: [string, string][] = [
     ["a numbered checklist in a reply", fixture("claude-2.1.353-reply-checklist.txt")],

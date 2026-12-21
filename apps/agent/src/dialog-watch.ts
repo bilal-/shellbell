@@ -172,7 +172,8 @@ export class DialogWatch {
             : event,
       );
       if (s.again) this.schedule(event.sessionId, s);
-      else if (s.busy) this.schedule(event.sessionId, s, this.busyPollMs);
+      else if (s.busy || this.retries(event.sessionId, s, read))
+        this.schedule(event.sessionId, s, this.busyPollMs);
     });
   }
 
@@ -363,12 +364,17 @@ export class DialogWatch {
           this.o.deliver(event(s.busy ? "working" : state));
       }
       if (s.again) this.schedule(sessionId, s);
-      else if (s.busy) this.schedule(sessionId, s, this.busyPollMs);
-      // A dialog kept through a failed read while the hooks say the agent works, as when it was
-      // answered at the computer: read again, as a redraw may never come to prompt it.
-      else if (!read && s.dialog !== null && this.o.hookBusy?.(sessionId) === true)
+      else if (s.busy || this.retries(sessionId, s, read))
         this.schedule(sessionId, s, this.busyPollMs);
     });
+  }
+
+  /**
+   * A dialog kept through a failed read while the agent's hooks say whether it works, as when it
+   * was answered at the computer: read again, as a redraw may never come to prompt it.
+   */
+  private retries(sessionId: string, s: Watched, read: unknown): boolean {
+    return !read && s.dialog !== null && this.o.hookBusy?.(sessionId) != null;
   }
 
   /**
