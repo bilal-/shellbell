@@ -451,41 +451,50 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     quitCoordinator.quit(
       releasePower: { self.power.prepareToQuit($0) }, stopService: { self.model.quit($0) }
     ) { [weak self] outcome in
-      DispatchQueue.main.async {
-        guard let self else {
-          sender.reply(toApplicationShouldTerminate: false)
-          return
-        }
-        self.terminating = false
-        // A check that can't be confirmed asks, instead of keeping the app open with no way out,
-        // and says what is still uncertain. Remote access ends with this app's controllers,
-        // which quitting ends. The power helper keeps trying to restore sleep settings after this
-        // app leaves, but that can still fail, so it isn't promised.
-        let quit =
-          outcome.complete
-          || Self.confirm(
-            "Quit Shellbell anyway?", detail: outcome.uncertainty, action: "Quit Anyway")
-        if quit {
-          PowerPreferences.endSession(
-            self.power.preferences, defaults: .standard, build: Self.build, now: Date())
-        }
-        sender.reply(toApplicationShouldTerminate: quit)
-        if !quit {
-          // An update waiting for this quit must not happen later, when nobody expects it.
-          MacAppInstaller.quitCancelled()
-          // A successful service quit closes its bridge. Reopen only the control
-          // bridge, never remote access, so a power-recovery retry can still quit.
-          if outcome.serviceStopped {
-            self.replaceConnection(launchDesktop: false)
-          } else if outcome.powerRestored {
-            self.power.resume()
+      // A run-loop block, not the main dispatch queue: "Quit Shellbell anyway?" is modal, and
+      // run from a main-queue block it holds that queue until answered, so the power helper's
+      // reply and every main-queue timer wait behind it (seen on build 94: a release the helper
+      // finished at once was never heard, nor its 10 s timeout, while the question was up).
+      RunLoop.main.perform {
+        MainActor.assumeIsolated {
+          guard let self else {
+            sender.reply(toApplicationShouldTerminate: false)
+            return
           }
-          self.show("Settings")
-          self.model.refresh()
+          self.finishTermination(sender, outcome)
         }
       }
     }
     return .terminateLater
+  }
+  private func finishTermination(_ sender: NSApplication, _ outcome: PowerQuitOutcome) {
+    terminating = false
+    // A check that can't be confirmed asks, instead of keeping the app open with no way out,
+    // and says what is still uncertain. Remote access ends with this app's controllers,
+    // which quitting ends. The power helper keeps trying to restore sleep settings after this
+    // app leaves, but that can still fail, so it isn't promised.
+    let quit =
+      outcome.complete
+      || Self.confirm(
+        "Quit Shellbell anyway?", detail: outcome.uncertainty, action: "Quit Anyway")
+    if quit {
+      PowerPreferences.endSession(
+        power.preferences, defaults: .standard, build: Self.build, now: Date())
+    }
+    sender.reply(toApplicationShouldTerminate: quit)
+    if !quit {
+      // An update waiting for this quit must not happen later, when nobody expects it.
+      MacAppInstaller.quitCancelled()
+      // A successful service quit closes its bridge. Reopen only the control
+      // bridge, never remote access, so a power-recovery retry can still quit.
+      if outcome.serviceStopped {
+        replaceConnection(launchDesktop: false)
+      } else if outcome.powerRestored {
+        power.resume()
+      }
+      show("Settings")
+      model.refresh()
+    }
   }
   static func confirm(_ title: String, detail: String, action: String) -> Bool {
     let alert = NSAlert()

@@ -1,4 +1,4 @@
-public struct PowerQuitOutcome {
+public struct PowerQuitOutcome: Sendable {
   public let powerRestored: Bool
   public let serviceStopped: Bool
   public var complete: Bool { powerRestored && serviceStopped }
