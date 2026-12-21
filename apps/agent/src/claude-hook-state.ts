@@ -701,7 +701,8 @@ export class ClaudeHookStates {
       this.o.deliver(event);
       return;
     }
-    const agent = this.backend.get(sessionId)?.agent ?? "claude";
+    // The hook's own states are Claude's, even in a pane whose terminal last reported another agent.
+    const agent = next.hook ? "claude" : (this.backend.get(sessionId)?.agent ?? "claude");
     // The first state a pane gets is taken as history and never rings. A question asked since
     // Shellbell first saw the pane, such as before its conversation could be proved in a terminal
     // with no agent state of its own, is new: it comes after the turn that asked it. Only the

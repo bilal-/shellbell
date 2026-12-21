@@ -1230,4 +1230,19 @@ describe("ClaudeHookStates: review r2", () => {
     expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
     expect(h.states.hookState(PANE)).toBe("idle");
   });
+
+  it("names the hook's own states Claude's, whatever agent the pane ran before (r2 7b)", async () => {
+    const h = harness();
+    h.states.onBackendState({
+      type: "agent-state",
+      sessionId: PANE,
+      state: "idle",
+      agent: "agy",
+      at: h.now(),
+    });
+    h.advance(1000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    expect(h.delivered.at(-1)).toMatchObject({ state: "working", agent: "claude" });
+  });
 });
