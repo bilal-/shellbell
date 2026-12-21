@@ -1,5 +1,13 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -574,5 +582,30 @@ describe("Claude Code state hook: review r2", () => {
     expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
     // And never uses it: a cut-off Stop doesn't finish the turn.
     expect(stateOf()).toBe("working");
+  });
+
+  it("a turn's end waits out a slow background hook rather than be overwritten by it (r2 6b)", async () => {
+    fire("UserPromptSubmit", { prompt: "go" });
+    const before = readFileSync(join(state, `${SESSION}.state`), "utf8");
+    // A background hook holds the lock for 700 ms (a busy machine) and then writes the state it
+    // read before the Stop.
+    const lock = join(state, `${SESSION}.lock`);
+    mkdirSync(lock);
+    clock += 1;
+    const stop = spawn("sh", ["-c", commands.Stop!], {
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HERDR_PANE_ID: "w1:p2",
+        SHELLBELL_TEST_HOOK_TIME: String(clock),
+      },
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const exited = new Promise((resolve) => stop.on("exit", resolve));
+    stop.stdin.end(JSON.stringify({ ...base(), hook_event_name: "Stop", background_tasks: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    writeFileSync(join(state, `${SESSION}.state`), before);
+    rmSync(lock, { recursive: true });
+    await exited;
+    expect(current()).toMatchObject({ state: "done", done: 1 });
   });
 });

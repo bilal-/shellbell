@@ -181,7 +181,9 @@ function run(text) {
     running: event === "Stop" ? running(input.background_tasks) : false,
   };
   const file = path.join(dir, session + ".state");
-  const unlock = lock(path.join(dir, session + ".lock"), SYNC.includes(event) ? 300 : 2000);
+  // Claude waits on a turn's events, for at most 5 s; a write made without the lock can be
+  // overwritten by the holder's, so even they wait a while.
+  const unlock = lock(path.join(dir, session + ".lock"), 2000);
   try {
     if (event === "SessionEnd") {
       try {
