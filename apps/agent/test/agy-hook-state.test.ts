@@ -649,6 +649,51 @@ describe("AgyHookStates", () => {
     expect(h.states.busy(PANE)).toBe(true);
   });
 
+  it("must not fire: Herdr's conversation change mid-turn, read while it can't say, keeps the turn", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    h.backend("working");
+    await h.settle();
+    h.advance(1000);
+    report(SUB, "PreInvocation", h.now());
+    report(MAIN, "Stop", h.now());
+    h.backend("done");
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // Another tab opens: Herdr tells every pane its conversation may have changed, and names
+    // none until it settles.
+    h.advance(5000);
+    h.proven[PANE] = null;
+    h.states.onConversationChanged(PANE);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(1000);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // Settled: the same conversation, found again.
+    h.proven[PANE] = MAIN;
+    h.advance(1500);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    const proofs = h.proofs();
+    h.advance(10_000);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    expect(h.proofs()).toBe(proofs);
+  });
+
+  it("believes a conversation change that names another conversation at once", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    h.backend("working");
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.proven[PANE] = OTHER;
+    h.states.onConversationChanged(PANE);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
+  });
+
   it("a pane with no terminal state of its own is made done, and unknown when the hook goes", async () => {
     let alive = true;
     const h = harness({ alive: () => alive });

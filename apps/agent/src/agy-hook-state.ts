@@ -230,6 +230,8 @@ interface Proof {
   pending: boolean;
   /** After a lookup that failed, not tried again before this. */
   retryAt?: number;
+  /** The terminal said the pane's conversation may have changed: proved again at once. */
+  changed?: boolean;
 }
 
 const GRACE_MS = 3000;
@@ -353,7 +355,12 @@ export class AgyHookStates {
 
   /** The pane may run another conversation now: prove it again before believing a hook. */
   onConversationChanged(sessionId: string): void {
-    if (this.stopped || !this.proofs.delete(sessionId)) return;
+    const proof = this.proofs.get(sessionId);
+    if (this.stopped || !proof) return;
+    // Herdr says this of every pane whenever any tab opens or closes, and names no conversation
+    // until it settles: what was proven stands, to its usual expiry, until a lookup says
+    // otherwise. A new proof also drops one still in flight, which may predate the change.
+    this.proofs.set(sessionId, { root: proof.root, at: proof.at, pending: false, changed: true });
     this.resolve(sessionId);
   }
 
@@ -419,7 +426,8 @@ export class AgyHookStates {
     else if (
       !proof ||
       (!proof.pending &&
-        (now - proof.at >= (proof.root ? this.proofMs : UNPROVEN_MS) ||
+        (proof.changed ||
+          now - proof.at >= (proof.root ? this.proofMs : UNPROVEN_MS) ||
           (newest.root !== proof.root &&
             // A report since the proof, or one just before a proof that found none, made as
             // Antigravity started and perhaps before it could be found.
@@ -466,10 +474,12 @@ export class AgyHookStates {
   }
 
   private prove(sessionId: string): void {
+    const last = this.proofs.get(sessionId);
     const proof: Proof = {
-      root: this.proofs.get(sessionId)?.root ?? null,
-      at: this.proofs.get(sessionId)?.at ?? 0,
+      root: last?.root ?? null,
+      at: last?.at ?? 0,
       pending: true,
+      ...(last?.changed && { changed: true }),
     };
     this.proofs.set(sessionId, proof);
     const abort = new AbortController();
@@ -506,6 +516,7 @@ export class AgyHookStates {
         proof.at = this.now();
         proof.pending = false;
         delete proof.retryAt;
+        delete proof.changed;
         this.resolve(sessionId);
       });
   }
