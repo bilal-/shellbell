@@ -71,7 +71,8 @@ export function claudeHookLauncher(node: string, script: string, stateDir: strin
 /**
  * The launcher for any agent's state hook (`about` says what it does, as `#` comment lines): it
  * runs the hook with the given Node, its parent still the agent, and quietly does nothing once
- * that Node, the state folder or the hook itself is gone.
+ * that Node, the hook script or the state folder is gone. Nothing it runs can print: a hook's
+ * output can reach the agent.
  */
 export function hookLauncher(
   about: string,
@@ -84,8 +85,8 @@ export function hookLauncher(
 node=${quote(node)}
 dir=${quote(stateDir)}
 script=${quote(script)}
-[ -x "$node" ] && [ -d "$dir" ] && [ -f "$script" ] || exit 0
-NODE_OPTIONS= NODE_PATH= exec "$node" "$script" "$dir"
+[ -x "$node" ] && [ -f "$script" ] && [ -d "$dir" ] || exit 0
+NODE_OPTIONS= NODE_PATH= exec "$node" "$script" "$dir" >/dev/null 2>&1
 `;
 }
 
@@ -108,7 +109,10 @@ NODE_OPTIONS= NODE_PATH= exec "$node" "$script" "$dir"
 export const CLAUDE_HOOK_SCRIPT = String.raw`"use strict";
 // Installed by Shellbell. Tells Shellbell when Claude Code works, asks you something or finishes.
 // Remove it with: shellbell agents remove claude
-const time = Number(process.env.SHELLBELL_TEST_HOOK_TIME) || Date.now();
+// When this process started, not when Node got round to running this: a background hook that
+// started before a turn ended can't land after it.
+const time =
+  Number(process.env.SHELLBELL_TEST_HOOK_TIME) || Math.floor(performance.timeOrigin) || Date.now();
 const fs = require("fs");
 const path = require("path");
 const FORMAT = "shellbell-claude-state 2";
@@ -177,14 +181,17 @@ function run(text) {
     running: event === "Stop" ? running(input.background_tasks) : false,
   };
   const file = path.join(dir, session + ".state");
-  if (event === "SessionEnd") {
-    try {
-      fs.unlinkSync(file);
-    } catch {}
-    return;
-  }
   const unlock = lock(path.join(dir, session + ".lock"), SYNC.includes(event) ? 300 : 2000);
   try {
+    if (event === "SessionEnd") {
+      try {
+        fs.unlinkSync(file);
+      } catch {}
+      return;
+    }
+    // A background event never starts a session's file: one landing after its session ended,
+    // such as at /clear, would bring the old session back over the new one.
+    if (!SYNC.includes(event) && !fs.existsSync(file)) return;
     const state = read(file);
     if (!fold(state, e)) return;
     write(file, state);
@@ -361,14 +368,21 @@ function fold(state, e) {
     case "PostToolUseFailure":
     case "PermissionDenied":
       // Never carries a stopped turn on: a call's end comes before the turn's, and one that lands
-      // after it is from the turn that stopped.
+      // after it is from the turn that stopped, whose calls and questions are already closed.
+      if (e.time < state.closed) return false;
       end(state, e);
       return true;
     case "Notification":
       if (e.time < state.closed) return false;
       if (e.kind === "permission_prompt" || e.kind === "elicitation_dialog") {
-        // A reminder of a question already open is not a new one.
-        if (state.asks.length) return false;
+        // A reminder of a question already open is not a new one. A form is new while only
+        // permission questions are open: an approved call's stays open while the call runs.
+        if (
+          e.kind === "permission_prompt"
+            ? state.asks.length
+            : state.asks.some((open) => open.event !== "PermissionRequest")
+        )
+          return false;
         ask(state, { at: e.time, by: e.agent, tool: null, event: e.event, ids: [] });
         return true;
       }
