@@ -1,5 +1,13 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -461,5 +469,143 @@ describe("Claude Code state hook", () => {
     fire("UserPromptSubmit", { prompt: "go" });
     // `sh -c` here stands for Claude: with `exec` all the way down, the hook's parent is it.
     expect(current()?.pid).toBe(process.pid);
+  });
+});
+
+describe("Claude Code state hook: review r2", () => {
+  it("a permission prompt notice folded before its PermissionRequest is the same question (r2 10a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 7_000_000 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "p1" }, { at: 7_000_500 });
+    // Both run in the background as the dialog shows; the notice's hook takes the lock first.
+    fire("Notification", { notification_type: "permission_prompt" }, { at: 7_001_005 });
+    expect(current()).toMatchObject({ state: "blocked", since: 7_001_005 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 7_001_000 });
+    // Still the one question already shown: no new `since`, so it doesn't ring twice.
+    expect(current()).toMatchObject({ state: "blocked", event: "PermissionRequest" });
+    expect(current()!.since).toBe(7_001_005);
+    // And it closes with its call, as a PermissionRequest's question does.
+    fire("PostToolUse", { tool_name: "Bash", tool_use_id: "p1" }, { at: 7_030_000 });
+    expect(stateOf()).toBe("working");
+  });
+
+  it("must not fire: a notice and a permission far apart stay two questions (r2 10a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 7_100_000 });
+    fire("Notification", { notification_type: "elicitation_dialog" }, { at: 7_100_100 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "p2" }, { at: 7_100_200 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 7_100_300 });
+    // A form is not a permission prompt: the permission is a new question.
+    expect(current()).toMatchObject({ state: "blocked", since: 7_100_300 });
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 7_200_000 });
+    fire("Notification", { notification_type: "permission_prompt" }, { at: 7_200_100 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "p3" }, { at: 7_209_000 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 7_210_000 });
+    expect(current()).toMatchObject({ state: "blocked", since: 7_210_000 });
+  });
+
+  it("Stop with a subagent still running keeps that subagent's question (r2 5a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 8_000_000 });
+    fire(
+      "PreToolUse",
+      { tool_name: "Bash", tool_use_id: "s1", agent_id: "sub1" },
+      { at: 8_001_000 },
+    );
+    fire("PermissionRequest", { tool_name: "Bash", agent_id: "sub1" }, { at: 8_001_010 });
+    expect(stateOf()).toBe("blocked");
+    const running = [{ id: "sub1", type: "subagent", status: "running" }];
+    fire("Stop", { background_tasks: running }, { at: 8_001_200 });
+    expect(current()).toMatchObject({ state: "blocked", since: 8_001_010 });
+    fire(
+      "PostToolUse",
+      { tool_name: "Bash", tool_use_id: "s1", agent_id: "sub1" },
+      { at: 8_009_000 },
+    );
+    expect(current()).toMatchObject({ state: "working", event: "Stop" });
+    // A subagent's question whose hook started before the Stop but landed after it still counts.
+    fire(
+      "PreToolUse",
+      { tool_name: "Edit", tool_use_id: "s2", agent_id: "sub1" },
+      { at: 8_009_100 },
+    );
+    fire("Stop", { background_tasks: running }, { at: 8_009_300 });
+    fire("PermissionRequest", { tool_name: "Edit", agent_id: "sub1" }, { at: 8_009_200 });
+    expect(current()).toMatchObject({ state: "blocked", since: 8_009_200 });
+    fire(
+      "PostToolUse",
+      { tool_name: "Edit", tool_use_id: "s2", agent_id: "sub1" },
+      { at: 8_010_000 },
+    );
+    expect(stateOf()).toBe("working");
+  });
+
+  it("must not fire: the main session's late question doesn't reopen a Stop with subagents running (r2 5a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 8_100_000 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "m1" }, { at: 8_100_100 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 8_100_200 });
+    const running = [{ id: "sub1", type: "subagent", status: "running" }];
+    fire("Stop", { background_tasks: running }, { at: 8_100_900 });
+    expect(current()).toMatchObject({ state: "working", event: "Stop" });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 8_100_800 });
+    fire("Notification", { notification_type: "permission_prompt" }, { at: 8_100_850 });
+    expect(current()).toMatchObject({ state: "working", event: "Stop" });
+  });
+
+  it("must not fire: a SubagentStop that names no subagent closes nothing of the main session (r2 5b)", () => {
+    fire("UserPromptSubmit", { prompt: "go" });
+    pre("m1");
+    fire("PermissionRequest", { tool_name: "Bash" });
+    fire("SubagentStop", { agent_type: "Explore" });
+    expect(stateOf()).toBe("blocked");
+  });
+
+  it("does nothing, and prints nothing, once its launcher is gone (r2 8)", () => {
+    const launcher = /exec sh '([^']+)'/.exec(commands.Stop!)![1]!;
+    rmSync(launcher);
+    expect(run({ ...base(), hook_event_name: "UserPromptSubmit" })).toMatchObject({
+      status: 0,
+      stdout: "",
+      stderr: "",
+    });
+  });
+
+  it("reads an input over its limit to the end, so Claude never writes into a closed pipe (r2 12)", () => {
+    fire("UserPromptSubmit", { prompt: "go" });
+    const result = run(
+      {
+        ...base(),
+        hook_event_name: "Stop",
+        last_assistant_message: "x".repeat(17 * 1024 * 1024),
+        background_tasks: [],
+      },
+      { event: "Stop" },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    // And never uses it: a cut-off Stop doesn't finish the turn.
+    expect(stateOf()).toBe("working");
+  });
+
+  it("a turn's end waits out a slow background hook rather than be overwritten by it (r2 6b)", async () => {
+    fire("UserPromptSubmit", { prompt: "go" });
+    const before = readFileSync(join(state, `${SESSION}.state`), "utf8");
+    // A background hook holds the lock for 700 ms (a busy machine) and then writes the state it
+    // read before the Stop.
+    const lock = join(state, `${SESSION}.lock`);
+    mkdirSync(lock);
+    clock += 1;
+    const stop = spawn("sh", ["-c", commands.Stop!], {
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HERDR_PANE_ID: "w1:p2",
+        SHELLBELL_TEST_HOOK_TIME: String(clock),
+      },
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const exited = new Promise((resolve) => stop.on("exit", resolve));
+    stop.stdin.end(JSON.stringify({ ...base(), hook_event_name: "Stop", background_tasks: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    writeFileSync(join(state, `${SESSION}.state`), before);
+    rmSync(lock, { recursive: true });
+    await exited;
+    expect(current()).toMatchObject({ state: "done", done: 1 });
   });
 });

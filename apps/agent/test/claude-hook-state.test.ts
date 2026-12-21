@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -41,6 +49,7 @@ function report(
     since = at,
     done = 0,
     tmux = "",
+    turnAt,
   }: {
     pane?: string;
     pid?: number;
@@ -48,10 +57,21 @@ function report(
     since?: number;
     done?: number;
     tmux?: string;
+    /** When the turn the file shows started, by the hook's clock. */
+    turnAt?: number;
   } = {},
 ) {
   const path = join(dir, `${session}.state`);
-  const record = { state, event, since, by: null, tool: null, done, pid };
+  const record = {
+    state,
+    event,
+    since,
+    by: null,
+    tool: null,
+    done,
+    pid,
+    ...(turnAt !== undefined && { turn: { state: "working", event: "-", at: turnAt } }),
+  };
   writeFileSync(
     path,
     `${CLAUDE_HOOK_FORMAT}\n${JSON.stringify({ ...record, tmux_pane: tmux, iterm: "", herdr_pane: pane })}\n`,
@@ -153,6 +173,7 @@ describe("parseClaudeHookRecord", () => {
       turn: "working",
       pid: 42,
       time: 5,
+      turnAt: 0,
       tmuxPane: "%3",
       iterm: "abcd-ef",
       herdr: "w1:p1",
@@ -766,16 +787,20 @@ describe("with the event engine, in a terminal with no agent state", () => {
     report(MAIN, "blocked", h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
     await settle();
     expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
-    // A re-proof finds no session for a moment, then finds it again: the same question.
+    // Re-proofs find no session for long enough to drop it (a moment mid-turn proves nothing),
+    // then find it again: the same question.
     proven = null;
     h.advance(21_000);
-    await settle();
-    await settle();
+    for (let i = 0; i < 30 && engine.stateOf(TMUX) === "blocked"; i++) {
+      h.advance(2500);
+      await settle();
+    }
     expect(engine.stateOf(TMUX)).not.toBe("blocked");
     proven = MAIN;
-    h.advance(3000);
-    await settle();
-    await settle();
+    for (let i = 0; i < 30 && engine.stateOf(TMUX) !== "blocked"; i++) {
+      h.advance(2500);
+      await settle();
+    }
     expect(engine.stateOf(TMUX)).toBe("blocked");
     expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
     states.stop();
@@ -936,5 +961,363 @@ describe("with the dialog watch and the event engine", () => {
     expect(engine.stateOf(PANE)).toBe("finished");
     states.stop();
     watch.stop();
+  });
+});
+
+describe("ClaudeHookStates: review r2", () => {
+  it("an older question still open under one the screen showed gone doesn't ring again (r2 1)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    // Two subagents ask at once; Claude shows their dialogs one after the other.
+    h.advance(1000);
+    const first = h.now();
+    report(MAIN, "blocked", first, { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(500);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked"]);
+    // The owner approves both; the first one's call goes on running, so its question stays open.
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked", "working"]);
+    // The second call ends: the file shows the first question again, which the screen showed gone.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest", since: first });
+    await h.settle();
+    h.advance(20_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked", "working"]);
+    // A question asked after the screen showed none is a new one.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked", "working", "blocked"]);
+  });
+
+  it("a pane with no terminal state goes back to unknown when Claude exits after a question closed (r2 4a)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "working"]);
+    // Claude exits before any other hook runs: its file goes with it.
+    rmSync(join(dir, `${MAIN}.state`));
+    h.advance(1000);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "working", "unknown"]);
+  });
+
+  it("a question closed on screen shows the turn, not Herdr's done from before it (r2 4b)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    // Herdr called the last turn done and stays done through the new one.
+    h.backend("done");
+    h.advance(1000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working", "blocked", "working"]);
+    // Herdr reporting after the question, though, is believed.
+    h.advance(1000);
+    h.backend("idle");
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working", "blocked", "working", "idle"]);
+  });
+
+  it("must not fire: Herdr rebuilding its stream mid-turn doesn't hand the pane to its stale done (r2 3a)", async () => {
+    const h = harness();
+    h.backend("done");
+    h.advance(1000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working"]);
+    // Any tab opening or closing: Herdr says every pane's conversation may have changed, and
+    // names none until it settles.
+    h.advance(5000);
+    h.proven[PANE] = null;
+    h.states.onConversationChanged(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("working");
+    // Settled: proved again.
+    h.proven[PANE] = MAIN;
+    h.advance(2500);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working"]);
+    expect(h.states.hookState(PANE)).toBe("working");
+  });
+
+  it("keeps the proven session through a lookup that answers none mid-turn, for a while (r2 3b)", async () => {
+    const TMUX = "tmux:%1";
+    const h = harness({
+      sessions: [TMUX],
+      markers: { [TMUX]: { tmuxPane: "%1" } },
+      proven: { [TMUX]: MAIN },
+    });
+    report(MAIN, "working", h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+    await h.settle();
+    // The registry answers a lookup that timed out (`ps` too slow) with none.
+    h.proven[TMUX] = null;
+    h.advance(20_000);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("working");
+    expect(h.states_()).toEqual([`${TMUX} working`]);
+    // Must not fire: a pane that keeps proving none, such as Claude suspended mid-turn, stops
+    // following the session in the end.
+    for (let i = 0; i < 40; i++) {
+      h.advance(2500);
+      await h.settle();
+    }
+    expect(h.states.hookState(TMUX)).toBeNull();
+    expect(h.states_()).toEqual([`${TMUX} working`, `${TMUX} unknown`]);
+  });
+
+  it("rings for a new question read straight after a stopped turn or another session (r2 7a)", async () => {
+    const h = harness();
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => h.now(),
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    let proven = MAIN;
+    const TMUX = "tmux:%1";
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [TMUX],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: proven, owner: "o" }),
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    const at = (session: string, state: ClaudeHookState, event: string) => {
+      h.advance(1000);
+      report(session, state, h.now(), { pane: "", tmux: "%1", event });
+    };
+    at(MAIN, "working", "UserPromptSubmit");
+    await settle();
+    at(MAIN, "blocked", "PermissionRequest");
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    // Esc: the turn stops. The next turn's question is read before its work ever was.
+    at(MAIN, "idle", "Interrupt");
+    await settle();
+    at(MAIN, "blocked", "PermissionRequest");
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked"]);
+    // Must not fire: the same question read again rings no more.
+    h.advance(1000);
+    await settle();
+    expect(rings).toHaveLength(2);
+    // Claude exits; another session in the same pane asks first thing.
+    rmSync(join(dir, `${MAIN}.state`));
+    h.advance(1000);
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("unknown");
+    proven = NESTED;
+    at(NESTED, "blocked", "PermissionRequest");
+    await settle();
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked", "agent-blocked"]);
+    states.stop();
+  });
+
+  it("must not fire: a dialog still drawn as Claude says it was interrupted doesn't make it wait (r2 9)", async () => {
+    const h = harness();
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => h.now(),
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    // Esc lands, the hook runs, and the screen is read before Claude redraws without the dialog.
+    const dialog = readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+      ),
+      "utf8",
+    ).split("\n");
+    let last = dialog.length - 1;
+    while (last > 0 && !dialog[last]!.trim()) last--;
+    const screen = {
+      cursor: { x: 0, y: last },
+      lines: dialog.map((t) => ({ r: t ? [{ t }] : [] })),
+    };
+    const watch = new DialogWatch({
+      read: async () => screen as never,
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+    });
+    const TMUX = "tmux:%1";
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [TMUX],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => watch.onAgentState(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    report(MAIN, "working", h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+    await settle();
+    h.advance(2000);
+    report(MAIN, "blocked", h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("blocked");
+    h.advance(2000);
+    report(MAIN, "idle", h.now(), { pane: "", tmux: "%1", event: "Interrupt" });
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("finished");
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    states.stop();
+    watch.stop();
+  });
+
+  it("must not fire: a late hook of a session the process left doesn't remove the session it runs now (r2 6a)", async () => {
+    const h = harness({ proven: { [PANE]: NESTED } });
+    const left = h.now() - 10_000;
+    report(MAIN, "working", left, { turnAt: left });
+    // /clear: the new session starts...
+    report(NESTED, "idle", h.now() - 1000, { event: "SessionStart", turnAt: h.now() - 1000 });
+    // ...then a background hook of the old one, started before it, lands after and writes.
+    report(MAIN, "working", h.now(), { event: "PostToolUse", turnAt: left });
+    await h.settle();
+    expect(existsSync(join(dir, `${NESTED}.state`))).toBe(true);
+    expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
+    expect(h.states.hookState(PANE)).toBe("idle");
+  });
+
+  it("names the hook's own states Claude's, whatever agent the pane ran before (r2 7b)", async () => {
+    const h = harness();
+    h.states.onBackendState({
+      type: "agent-state",
+      sessionId: PANE,
+      state: "idle",
+      agent: "agy",
+      at: h.now(),
+    });
+    h.advance(1000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    expect(h.delivered.at(-1)).toMatchObject({ state: "working", agent: "claude" });
+  });
+
+  it("must not fire: a screen with no dialog never closes a form, or another session's question (review of r2 1)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    // A subagent's MCP form is open; another subagent's permission shows over it and is answered.
+    h.advance(1000);
+    const form = h.now();
+    report(MAIN, "blocked", form, { event: "Notification" });
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    // The permission's call ends: the form, which Shellbell can't read off the screen, is still up.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "Notification", since: form });
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    expect(h.states_().at(-1)).toBe("blocked");
+    // Another session's question, read after this one's was shown gone, stands too.
+    h.advance(1000);
+    h.proven[PANE] = NESTED;
+    report(NESTED, "blocked", form, { event: "PermissionRequest", pid: 101 });
+    rmSync(join(dir, `${MAIN}.state`));
+    h.states.onConversationChanged(PANE);
+    shown = null;
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    expect(h.states_().at(-1)).toBe("blocked");
+  });
+
+  it("must not fire: a question that rang, shown again under a newer one, doesn't ring again (review of r2 7a)", async () => {
+    const h = harness();
+    h.backend("blocked");
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(1000);
+    const first = h.now();
+    report(MAIN, "blocked", first, { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(500);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.delivered.filter((e) => e.renew)).toHaveLength(1);
+    // The second one's call ends first: the file shows the first again, already rung.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest", since: first });
+    await h.settle();
+    expect(h.delivered.filter((e) => e.renew)).toHaveLength(1);
+  });
+
+  it("a pane that really moved on as its conversation changed stops following the session soon (review of r2 3)", async () => {
+    const h = harness();
+    report(MAIN, "done", h.now(), { event: "Stop" });
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("done");
+    // Claude suspended to the shell as a tab opens: the first lookup, made while Herdr rebuilds
+    // its stream, proves nothing; the next one, a moment later, finds no Claude.
+    h.advance(3000);
+    h.proven[PANE] = null;
+    h.states.onConversationChanged(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("done");
+    h.advance(2500);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBeNull();
   });
 });

@@ -984,11 +984,13 @@ throwaway logging runs). Tool events (PreToolUse, PermissionRequest,
 PermissionDenied, PostToolUse(Failure), Notification, SubagentStop) run with
 `async: true`, so Claude never waits on them; the events that start, stop or end a
 turn run in order with a 5 second timeout. The settings name a per-profile launcher,
-`exec sh '…/claude-state-hook-<hash>.sh'`, which `exec`s the Node that set it up on
+`[ ! -f L ] || exec sh L` for `L` = `…/claude-state-hook-<hash>.sh` (so Claude sessions
+still running after `agents remove claude` skip it quietly), which `exec`s the Node that set it up on
 `claude-state-hook.cjs` (so its parent is Claude itself) and exits quietly if that
 Node or the state folder is gone; the service rewrites the launchers with its own
 Node when it starts. The hook parses its whole input as JSON and reads only
-top-level fields; input over 16 MiB is not read at all, so a cut-off Stop never
+top-level fields; input over 16 MiB is read to its end (so Claude never writes into a
+closed pipe) but not used, so a cut-off Stop never
 reports `done`. It prints nothing and always exits 0, in about 25 ms (35 ms for a
 3 MB input).
 
@@ -1026,13 +1028,18 @@ it isn't stale: `working` stands 10 minutes and `blocked` 30 minutes without a
 further hook event. A proof stands 20 seconds, then the pane is proved again, so a
 Claude suspended to the shell stops counting; a pane proved to run no session, or
 whose proof failed, is tried again after 2, 4, 8… seconds, at most once a minute,
-while a live file names it. Then the hook's state is delivered instead of the
+while a live file names it. A lookup that fails, times out, or finds none while the
+session's file says a turn is going on (or just after the terminal said the pane's
+conversation may have changed, which Herdr says of every pane when any tab opens or
+closes) keeps the last proof, at its old time, for up to a minute. Then the hook's state is delivered instead of the
 terminal's, and the screen is read only for a dialog's options. A turn the file
 counts as finished that the reader never saw as `done` (a queued prompt started the
 next one within one read) is delivered as `done`, straight past the dialog watch,
 before the new state, so it still rings; every `done` from the hook carries
 `finished`, so no screen read can hold it back, a new question in place of one shown
-carries `renew`, and an interrupted turn's `idle` carries `quiet` and doesn't ring. A terminal report that Claude stopped, made after the
+carries `renew` (as does a question read straight after a stopped turn or another
+session), and an interrupted turn's `idle` carries `quiet` and `finished`: it doesn't
+ring, and a dialog still drawn as Claude tears it down doesn't hold it back. A terminal report that Claude stopped, made after the
 hook's last event, wins once the hook has been silent for 3 seconds; a terminal
 calling a done or idle Claude working, or done while Claude said it stopped with
 subagents running, wins only after 5 silent minutes, as Claude starts every turn with

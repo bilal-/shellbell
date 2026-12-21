@@ -96,8 +96,8 @@ NODE_OPTIONS= NODE_PATH= exec "$node" "$script" "$dir" >/dev/null 2>&1
  * for the model), and it always exits successfully.
  *
  * It parses its whole input as JSON and reads only top-level fields, never what a prompt, a tool's
- * input or output, or Claude's reply holds. Input over 16 MiB is not read at all, so a cut-off
- * `Stop` can never pass for a finished turn. It keeps the state, the event's name, the Claude
+ * input or output, or Claude's reply holds. Input over 16 MiB is read to its end but not used,
+ * so a cut-off `Stop` can never pass for a finished turn. It keeps the state, the event's name, the Claude
  * process (its parent), the pane markers from its environment, tool names, and the opaque IDs of
  * the tool calls still running, so a question closes only with the call that asked it.
  *
@@ -146,14 +146,14 @@ function finish(complete) {
   quit();
 }
 if (typeof dir !== "string" || !path.isAbsolute(dir)) quit();
+// Input over the cap is still read to its end, and dropped, so Claude never writes into a pipe
+// the hook closed.
 process.stdin.on("data", (chunk) => {
   size += chunk.length;
-  if (size > CAP) {
-    process.stdin.destroy();
-    finish(false);
-  } else chunks.push(chunk);
+  if (size > CAP) chunks.length = 0;
+  else chunks.push(chunk);
 });
-process.stdin.on("end", () => finish(true));
+process.stdin.on("end", () => finish(size <= CAP));
 process.stdin.on("error", () => finish(false));
 
 function name(value) {
@@ -181,7 +181,9 @@ function run(text) {
     running: event === "Stop" ? running(input.background_tasks) : false,
   };
   const file = path.join(dir, session + ".state");
-  const unlock = lock(path.join(dir, session + ".lock"), SYNC.includes(event) ? 300 : 2000);
+  // Claude waits on a turn's events, for at most 5 s; a write made without the lock can be
+  // overwritten by the holder's, so even they wait a while.
+  const unlock = lock(path.join(dir, session + ".lock"), 2000);
   try {
     if (event === "SessionEnd") {
       try {
@@ -243,6 +245,7 @@ function fresh() {
   return {
     turn: { state: "idle", event: "-", at: 0 },
     closed: 0,
+    stopped: 0,
     done: 0,
     asks: [],
     calls: [],
@@ -259,6 +262,7 @@ function read(file) {
     const state = fresh();
     if (saved.turn && typeof saved.turn.at === "number") state.turn = saved.turn;
     if (typeof saved.closed === "number") state.closed = saved.closed;
+    if (typeof saved.stopped === "number") state.stopped = saved.stopped;
     if (typeof saved.done === "number") state.done = saved.done;
     for (const key of ["asks", "calls", "ended"])
       if (Array.isArray(saved[key])) state[key] = saved[key];
@@ -272,6 +276,14 @@ function setTurn(state, value, e) {
   if (e.time < state.turn.at) return false;
   state.turn = { state: value, event: e.event, at: e.time };
   return true;
+}
+
+/**
+ * Whether an event comes from before the turn it would change ended: the last start, end or stop
+ * of a turn, or, for the main session, the last Stop that left subagents running.
+ */
+function stale(state, e) {
+  return e.time < state.closed || (e.agent === null && e.time < state.stopped);
 }
 
 /** Ends the questions and calls of a turn that started, stopped or ended. */
@@ -318,8 +330,16 @@ function fold(state, e) {
       if (!main) return false;
       const value = e.running ? "working" : "done";
       if (!setTurn(state, value, e)) return false;
+      if (e.running) {
+        // Subagents still running in the background go on asking: only the main session's
+        // questions and calls end here.
+        state.stopped = Math.max(state.stopped, e.time);
+        state.asks = state.asks.filter((open) => open.by !== null);
+        state.calls = state.calls.filter((call) => call.agent !== null);
+        return true;
+      }
       close(state, e);
-      if (value === "done") state.done++;
+      state.done++;
       return true;
     }
     case "Interrupt":
@@ -328,7 +348,7 @@ function fold(state, e) {
       close(state, e);
       return true;
     case "PreToolUse": {
-      if (e.time < state.closed || !e.id || state.ended.includes(e.id)) return false;
+      if (stale(state, e) || !e.id || state.ended.includes(e.id)) return false;
       if (!state.calls.some((call) => call.id === e.id))
         state.calls = [...state.calls, { id: e.id, agent: e.agent, tool: e.tool }].slice(-CALLS);
       if (e.tool && QUESTION_TOOLS.includes(e.tool))
@@ -348,7 +368,7 @@ function fold(state, e) {
       return true;
     }
     case "PermissionRequest": {
-      if (e.time < state.closed) return false;
+      if (stale(state, e)) return false;
       const ids = state.calls
         .filter((call) => call.agent === e.agent && call.tool === e.tool)
         .map((call) => call.id);
@@ -356,7 +376,16 @@ function fold(state, e) {
         (open) => open.event === e.event && open.by === e.agent && open.tool === e.tool,
       );
       if (!same) {
-        ask(state, { at: e.time, by: e.agent, tool: e.tool, event: e.event, ids });
+        // Its dialog's permission_prompt notice, folded first: the same question, already shown
+        // since the notice, which now closes with its calls.
+        const notice = state.asks.find(
+          (open) =>
+            open.event === "Notification" &&
+            open.kind === "permission_prompt" &&
+            Math.abs(e.time - open.at) <= ATTACH_MS,
+        );
+        if (notice) Object.assign(notice, { by: e.agent, tool: e.tool, event: e.event, ids });
+        else ask(state, { at: e.time, by: e.agent, tool: e.tool, event: e.event, ids });
         return true;
       }
       for (const id of ids) if (!same.ids.includes(id)) same.ids.push(id);
@@ -369,11 +398,11 @@ function fold(state, e) {
     case "PermissionDenied":
       // Never carries a stopped turn on: a call's end comes before the turn's, and one that lands
       // after it is from the turn that stopped, whose calls and questions are already closed.
-      if (e.time < state.closed) return false;
+      if (stale(state, e)) return false;
       end(state, e);
       return true;
     case "Notification":
-      if (e.time < state.closed) return false;
+      if (stale(state, e)) return false;
       if (e.kind === "permission_prompt" || e.kind === "elicitation_dialog") {
         // A reminder of a question already open is not a new one. A form is new while only
         // permission questions are open: an approved call's stays open while the call runs.
@@ -383,14 +412,16 @@ function fold(state, e) {
             : state.asks.some((open) => open.event !== "PermissionRequest")
         )
           return false;
-        ask(state, { at: e.time, by: e.agent, tool: null, event: e.event, ids: [] });
+        ask(state, { at: e.time, by: e.agent, tool: null, event: e.event, kind: e.kind, ids: [] });
         return true;
       }
       if (e.kind === "idle_prompt" && main && !state.asks.length && e.time > state.turn.at)
         return setTurn(state, "idle", e);
       return false;
     case "SubagentStop": {
-      // A subagent that ended asks nothing any more.
+      // A subagent that ended asks nothing any more. One that names none can't end the main
+      // session's questions.
+      if (main) return false;
       const before = state.asks.length + state.calls.length;
       state.asks = state.asks.filter((open) => open.by !== e.agent);
       state.calls = state.calls.filter((call) => call.agent !== e.agent);
@@ -428,6 +459,7 @@ function write(file, state) {
     herdr_pane: marker(process.env.HERDR_PANE_ID),
     turn: state.turn,
     closed: state.closed,
+    stopped: state.stopped,
     asks: state.asks,
     calls: state.calls,
     ended: state.ended,

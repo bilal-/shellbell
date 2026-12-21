@@ -71,9 +71,13 @@ const manifestPath = (p: ClaudeIntegrationPaths) => join(p.helperDir, MANIFEST);
 /**
  * Claude Code runs a hook's command with `sh -c`; `exec` (here and in the launcher) makes the
  * hook's parent Claude itself, whichever shell that is, so the hook can name it by its parent.
+ * A launcher already removed, as Claude sessions started before `shellbell agents remove claude`
+ * still run their hooks, is skipped quietly rather than failing each hook.
  */
-const command = (p: ClaudeIntegrationPaths) =>
-  `exec sh '${launcherPath(p).replaceAll("'", `'\\''`)}'`;
+const command = (p: ClaudeIntegrationPaths) => {
+  const launcher = `'${launcherPath(p).replaceAll("'", `'\\''`)}'`;
+  return `[ ! -f ${launcher} ] || exec sh ${launcher}`;
+};
 
 type Hook = { type: "command"; command: string; async?: true; timeout?: number };
 /** Shellbell's hook for one event: tool events run in the background, the rest in order. */

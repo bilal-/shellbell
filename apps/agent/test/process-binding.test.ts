@@ -183,4 +183,34 @@ describe("binding a terminal to its agent's conversation by process", () => {
       expect(await f.bind(tty)).toBeNull();
     expect(f.calls).toEqual([]);
   });
+
+  it("marks a conversation Claude Code moved to the background as such (r2 11)", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "shellbell-bind-")));
+    dirs.push(root);
+    const claudeDir = join(root, "claude");
+    mkdirSync(join(claudeDir, "sessions"), { recursive: true });
+    const JOB = "8a3cbb43-2f7a-4f7e-9d2b-6f0c2c1f9e10";
+    const save = (pid: number, value: Record<string, unknown>) =>
+      writeFileSync(join(claudeDir, "sessions", `${pid}.json`), JSON.stringify(value));
+    save(4100, {
+      pid: 4100,
+      procStart: START,
+      sessionId: CLAUDE_ID,
+      kind: "interactive",
+      parkedJobId: "job-one",
+    });
+    save(5100, { pid: 5100, procStart: START, sessionId: JOB, kind: "bg", jobId: "job-one" });
+    const found = await processConversationReference("/dev/ttys003", new AbortController().signal, {
+      run: async (file, args) =>
+        file !== "ps"
+          ? ""
+          : args.includes("-t")
+            ? ` 4100 S+   ${START}     claude\n`
+            : `4100 ${START}\n5100 ${START}\n`,
+      claudeDirs: [claudeDir],
+      platform: "darwin",
+    });
+    // Chat follows the job, as in Herdr; the pane's own agent state is not the job's.
+    expect(found).toMatchObject({ agent: "claude", value: JOB, background: true });
+  });
 });
