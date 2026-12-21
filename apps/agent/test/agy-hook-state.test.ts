@@ -736,14 +736,14 @@ describe("with the dialog watch and the event engine", () => {
     const rings: Ring[] = [];
     engine.on("ring", (r) => rings.push(r));
     // An input box with nothing drawn around it: the screen alone would call it idle.
-    const rows = o.screen ?? ["> "];
-    const composer = {
+    let rows = o.screen ?? ["> "];
+    const screen = () => ({
       cursor: { x: 0, y: rows.length - 1 },
       lines: rows.map((t) => ({ r: [{ t }] })),
-    };
+    });
     let states: AgyHookStates | null = null;
     const watch = new DialogWatch({
-      read: async () => composer as never,
+      read: async () => screen() as never,
       deliver: (e) => engine.onBackendEvent(e),
       now: () => clock,
       gapMs: o.gapMs ?? 0,
@@ -772,6 +772,10 @@ describe("with the dialog watch and the event engine", () => {
       /** The time, in milliseconds from the start, that the hook and the engine see. */
       at: (ms: number) => {
         clock = ms;
+      },
+      /** What the pane's screen shows from now on. */
+      show: (next: string[]) => {
+        rows = next;
       },
       /** The hook writes a conversation's file now. */
       hook: (conversation: string, event: "PreInvocation" | "Stop", idle = false) =>
@@ -980,6 +984,55 @@ describe("with the dialog watch and the event engine", () => {
     expect(h.rings).toEqual([]);
     h.stop();
   });
+
+  it("rings the turn after a cancelled one that ends on the quiet rule, with no terminal", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    for (let ms = 1000; ms <= AGY_BUSY_MS + 2000; ms += 1000) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.rings).toEqual([]);
+    // The next turn: its last subagent stops fully idle a second after the main loop.
+    const steps = new Map<number, () => void>([
+      [63_000, () => h.hook(MAIN, "PreInvocation")],
+      [65_000, () => (h.hook(SUB, "PreInvocation"), h.hook(MAIN, "Stop", false))],
+      [75_000, () => h.hook(MAIN, "Stop", false)],
+      [76_000, () => h.hook(SUB, "Stop", true)],
+    ]);
+    for (let ms = 62_500; ms <= 85_000; ms += 500) {
+      h.at(ms);
+      steps.get(ms)?.();
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("rings a single step longer than the start window whose screen shows the work", async () => {
+    const RULE = "─".repeat(40);
+    const h = engineHarness({ screen: ["⣻  Running command... 1s", RULE, "> ", RULE] });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    for (let ms = 1000; ms <= 90_000; ms += 1000) {
+      h.at(ms);
+      // The command's timer ticks on screen.
+      h.show([`⣻  Running command... ${ms / 1000}s`, RULE, "> ", RULE]);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.show(IDLE_BOX);
+    h.hook(MAIN, "Stop", true);
+    for (let ms = 90_500; ms <= 95_000; ms += 500) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
 
   it("a turn whose main loop's last Stop said pending, with no terminal, still rings when it lapses", async () => {
     const h = engineHarness({ screen: IDLE_BOX });

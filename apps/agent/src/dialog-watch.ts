@@ -413,6 +413,8 @@ export class DialogWatch {
       s.busy = false;
       s.ending = false;
     }
+    // Work again after a quiet stop, such as the turn after a cancelled one: its end rings.
+    if (s.busy && !was) s.quiet = false;
   }
 
   /**
