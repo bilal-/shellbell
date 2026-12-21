@@ -289,7 +289,11 @@ export class ClaudeHookStates {
   >();
   /** A question the terminal itself reported, by when it was asked. */
   private readonly saw = new Map<string, number>();
-  /** A question the screen showed gone, by when it was asked. */
+  /**
+   * A question the screen showed gone, by when it was asked. Claude shows one dialog at a time,
+   * so a screen with none shows every question asked until then gone, such as an approved one
+   * whose call still runs while a later one is answered.
+   */
   private readonly dismissed = new Map<string, number>();
   /**
    * When each pane was first considered, to tell a question asked since from an old one, until
@@ -514,7 +518,7 @@ export class ClaudeHookStates {
     const newer = backend && backend.at > hook.time && backend.state !== state ? backend : null;
     if (state === "blocked") {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
-      if (this.dismissed.get(sessionId) === hook.since)
+      if ((this.dismissed.get(sessionId) ?? -1) >= hook.since)
         return {
           state: backend && backend.state !== "blocked" ? backend.state : hook.turn,
           hook: false,
@@ -587,7 +591,8 @@ export class ClaudeHookStates {
         check.reading = false;
         check.shown = shown;
         if (shown) check.seen = true;
-        if (shown === false && check.seen) this.dismissed.set(sessionId, hook.since);
+        if (shown === false && check.seen)
+          this.dismissed.set(sessionId, Math.max(this.dismissed.get(sessionId) ?? 0, hook.since));
         this.resolve(sessionId);
       });
   }

@@ -938,3 +938,39 @@ describe("with the dialog watch and the event engine", () => {
     watch.stop();
   });
 });
+
+describe("ClaudeHookStates: review r2", () => {
+  it("an older question still open under one the screen showed gone doesn't ring again (r2 1)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    // Two subagents ask at once; Claude shows their dialogs one after the other.
+    h.advance(1000);
+    const first = h.now();
+    report(MAIN, "blocked", first, { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(500);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked"]);
+    // The owner approves both; the first one's call goes on running, so its question stays open.
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked", "working"]);
+    // The second call ends: the file shows the first question again, which the screen showed gone.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest", since: first });
+    await h.settle();
+    h.advance(20_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked", "working"]);
+    // A question asked after the screen showed none is a new one.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "blocked", "working", "blocked"]);
+  });
+});
