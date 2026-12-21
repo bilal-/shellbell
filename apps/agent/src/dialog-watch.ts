@@ -1,5 +1,5 @@
 import { dialogQuestion, type PromptScreen, promptDialog } from "@shellbell/protocol";
-import { agentBusy } from "./agent-busy.js";
+import { agentActivity } from "./agent-busy.js";
 import type { AgentState, BackendEvent } from "./backends/types.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
@@ -16,6 +16,10 @@ export interface DialogWatchOptions {
   armMs?: number;
   /** The least time between two reads of one session's screen. */
   gapMs?: number;
+  /** How often a screen showing work going on is read while its terminal reports it stopped. */
+  busyPollMs?: number;
+  /** How long a screen showing work, unchanged, still counts as work. */
+  busyStaleMs?: number;
 }
 
 interface Watched {
@@ -30,6 +34,13 @@ interface Watched {
    * when the screen was last read while its terminal reported it stopped: shown as working.
    */
   busy: boolean;
+  /** The screen's text when it last changed, and when that was, to tell a frozen tray. */
+  shown: string;
+  shownAt: number;
+  /** One read found the work ended; a second, `gapMs` later, confirms it before the stop. */
+  ending: boolean;
+  /** When the timer pending in `timer` fires. */
+  timerAt: number;
   /** Until when screen changes are read after the agent stopped. */
   watchUntil: number;
   /**
@@ -59,6 +70,8 @@ interface Watched {
 const WATCH_MS = 10_000;
 const ARM_MS = 15 * 60_000;
 const GAP_MS = 500;
+const BUSY_POLL_MS = 5_000;
+const BUSY_STALE_MS = 3 * 60_000;
 
 /**
  * Herdr reports some of Claude Code's dialogs, such as a multi-select AskUserQuestion, as done
@@ -75,7 +88,12 @@ const GAP_MS = 500;
  *
  * The same reads keep an agent working whose own screen shows work still going on while its
  * terminal reports it stopped (`agentBusy`: Antigravity's running subagents): its screen changes
- * are read until that work ends, and only then does the stop reach the session's state.
+ * are read until that work ends, and only then does the stop reach the session's state. A quiet
+ * pane sends no redraws, so while that work shows the screen is also read every `busyPollMs`,
+ * which retries a read that failed. The stop then waits for evidence it is real: a frame that
+ * can't say, such as one half drawn, keeps the work; the screen must show the agent idle on two
+ * reads `gapMs` apart; and a screen unchanged for `busyStaleMs` no longer counts as work, as a
+ * hung tray would otherwise hold the session working for ever.
  */
 export class DialogWatch {
   private readonly sessions = new Map<string, Watched>();
@@ -83,6 +101,8 @@ export class DialogWatch {
   private readonly watchMs: number;
   private readonly armMs: number;
   private readonly gapMs: number;
+  private readonly busyPollMs: number;
+  private readonly busyStaleMs: number;
   private stopped = false;
 
   constructor(private readonly o: DialogWatchOptions) {
@@ -90,6 +110,8 @@ export class DialogWatch {
     this.watchMs = o.watchMs ?? WATCH_MS;
     this.armMs = o.armMs ?? ARM_MS;
     this.gapMs = o.gapMs ?? GAP_MS;
+    this.busyPollMs = o.busyPollMs ?? BUSY_POLL_MS;
+    this.busyStaleMs = o.busyStaleMs ?? BUSY_STALE_MS;
   }
 
   /** Whether the session shows as waiting only because of a dialog on its screen. */
@@ -104,6 +126,7 @@ export class DialogWatch {
     s.backend = event.state;
     if (event.agent !== undefined) s.agent = event.agent;
     this.cancel(s);
+    s.ending = false;
     if (event.state !== "idle" && event.state !== "done") {
       s.dialog = null;
       s.busy = false;
@@ -130,7 +153,7 @@ export class DialogWatch {
       // report.
       if (read) {
         s.dialog = read.question;
-        s.busy = read.busy;
+        s.busy = this.working(s, read) === "busy";
       } else s.dialog = shown;
       this.o.deliver(
         s.dialog !== null
@@ -140,6 +163,7 @@ export class DialogWatch {
             : event,
       );
       if (s.again) this.schedule(event.sessionId, s);
+      else if (s.busy) this.schedule(event.sessionId, s, this.busyPollMs);
     });
   }
 
@@ -233,6 +257,10 @@ export class DialogWatch {
         seq: 0,
         dialog: null,
         busy: false,
+        shown: "",
+        shownAt: 0,
+        ending: false,
+        timerAt: 0,
         watchUntil: 0,
         armedUntil: 0,
         call: null,
@@ -256,14 +284,20 @@ export class DialogWatch {
     s.again = false;
   }
 
-  /** One trailing read per gap, however many redraws land in it. */
-  private schedule(sessionId: string, s: Watched): void {
+  /**
+   * One trailing read per gap, however many redraws land in it; a sooner read replaces a later
+   * one pending, such as the poll while work shows.
+   */
+  private schedule(sessionId: string, s: Watched, ms = this.gapMs): void {
     s.again = false;
-    if (s.timer) return;
+    const at = this.now() + ms;
+    if (s.timer && s.timerAt <= at) return;
+    if (s.timer) clearTimeout(s.timer);
+    s.timerAt = at;
     s.timer = setTimeout(() => {
       s.timer = null;
       this.recheck(sessionId, s);
-    }, this.gapMs);
+    }, ms);
     s.timer.unref?.();
   }
 
@@ -276,11 +310,26 @@ export class DialogWatch {
       s.reading = false;
       const was = s.dialog;
       const busy = s.busy;
-      // A failed read changes nothing; a later redraw reads again.
+      // A failed read changes nothing; a later redraw reads again, or, while work shows, the poll.
       if (read) {
         const question = read.question;
         s.dialog = question;
-        s.busy = read.busy;
+        const work = this.working(s, read);
+        // Work shown before ends only on two reads in a row, a gap apart, that show the agent
+        // idle; a frame that can't say, such as one caught half drawn, keeps it.
+        if (question === null && busy && work !== "busy") {
+          if (work === "unknown") s.ending = false;
+          else if (s.ending) {
+            s.busy = false;
+            s.ending = false;
+          } else {
+            s.ending = true;
+            s.again = true;
+          }
+        } else {
+          s.busy = work === "busy";
+          s.ending = false;
+        }
         const state = s.backend;
         const event = (next: AgentState): AgentStateEvent => ({
           type: "agent-state",
@@ -306,7 +355,24 @@ export class DialogWatch {
           this.o.deliver(event(s.busy ? "working" : state));
       }
       if (s.again) this.schedule(sessionId, s);
+      else if (s.busy) this.schedule(sessionId, s, this.busyPollMs);
     });
+  }
+
+  /**
+   * What the screen read says of the agent's work, `unknown` when it can't say. Work on a screen
+   * that hasn't changed for `busyStaleMs` is no longer work.
+   */
+  private working(
+    s: Watched,
+    read: { busy: "busy" | "idle" | "unknown"; text: string },
+  ): "busy" | "idle" | "unknown" {
+    const now = this.now();
+    if (read.text !== s.shown) {
+      s.shown = read.text;
+      s.shownAt = now;
+    }
+    return read.busy === "busy" && now - s.shownAt >= this.busyStaleMs ? "idle" : read.busy;
   }
 
   /**
@@ -316,14 +382,17 @@ export class DialogWatch {
   private async check(
     sessionId: string,
     agent: string | undefined,
-  ): Promise<{ question: string | null; busy: boolean } | undefined> {
+  ): Promise<
+    { question: string | null; busy: "busy" | "idle" | "unknown"; text: string } | undefined
+  > {
     try {
       const screen = await this.o.read(sessionId);
       if (!screen) return undefined;
       const dialog = promptDialog(screen);
       return {
         question: dialog ? dialogQuestion(dialog) : null,
-        busy: !dialog && agentBusy(agent, screen),
+        busy: dialog ? "idle" : agentActivity(agent, screen),
+        text: screen.lines.map((line) => line.r.map((run) => run.t).join("")).join("\n"),
       };
     } catch {
       return undefined;
