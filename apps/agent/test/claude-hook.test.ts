@@ -463,3 +463,34 @@ describe("Claude Code state hook", () => {
     expect(current()?.pid).toBe(process.pid);
   });
 });
+
+describe("Claude Code state hook: review r2", () => {
+  it("a permission prompt notice folded before its PermissionRequest is the same question (r2 10a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 7_000_000 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "p1" }, { at: 7_000_500 });
+    // Both run in the background as the dialog shows; the notice's hook takes the lock first.
+    fire("Notification", { notification_type: "permission_prompt" }, { at: 7_001_005 });
+    expect(current()).toMatchObject({ state: "blocked", since: 7_001_005 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 7_001_000 });
+    // Still the one question already shown: no new `since`, so it doesn't ring twice.
+    expect(current()).toMatchObject({ state: "blocked", event: "PermissionRequest" });
+    expect(current()!.since).toBe(7_001_005);
+    // And it closes with its call, as a PermissionRequest's question does.
+    fire("PostToolUse", { tool_name: "Bash", tool_use_id: "p1" }, { at: 7_030_000 });
+    expect(stateOf()).toBe("working");
+  });
+
+  it("must not fire: a notice and a permission far apart stay two questions (r2 10a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 7_100_000 });
+    fire("Notification", { notification_type: "elicitation_dialog" }, { at: 7_100_100 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "p2" }, { at: 7_100_200 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 7_100_300 });
+    // A form is not a permission prompt: the permission is a new question.
+    expect(current()).toMatchObject({ state: "blocked", since: 7_100_300 });
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 7_200_000 });
+    fire("Notification", { notification_type: "permission_prompt" }, { at: 7_200_100 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "p3" }, { at: 7_209_000 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 7_210_000 });
+    expect(current()).toMatchObject({ state: "blocked", since: 7_210_000 });
+  });
+});

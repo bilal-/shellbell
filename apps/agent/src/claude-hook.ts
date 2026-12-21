@@ -356,7 +356,16 @@ function fold(state, e) {
         (open) => open.event === e.event && open.by === e.agent && open.tool === e.tool,
       );
       if (!same) {
-        ask(state, { at: e.time, by: e.agent, tool: e.tool, event: e.event, ids });
+        // Its dialog's permission_prompt notice, folded first: the same question, already shown
+        // since the notice, which now closes with its calls.
+        const notice = state.asks.find(
+          (open) =>
+            open.event === "Notification" &&
+            open.kind === "permission_prompt" &&
+            Math.abs(e.time - open.at) <= ATTACH_MS,
+        );
+        if (notice) Object.assign(notice, { by: e.agent, tool: e.tool, event: e.event, ids });
+        else ask(state, { at: e.time, by: e.agent, tool: e.tool, event: e.event, ids });
         return true;
       }
       for (const id of ids) if (!same.ids.includes(id)) same.ids.push(id);
@@ -383,7 +392,7 @@ function fold(state, e) {
             : state.asks.some((open) => open.event !== "PermissionRequest")
         )
           return false;
-        ask(state, { at: e.time, by: e.agent, tool: null, event: e.event, ids: [] });
+        ask(state, { at: e.time, by: e.agent, tool: null, event: e.event, kind: e.kind, ids: [] });
         return true;
       }
       if (e.kind === "idle_prompt" && main && !state.asks.length && e.time > state.turn.at)
