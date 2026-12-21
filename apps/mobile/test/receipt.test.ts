@@ -193,6 +193,41 @@ describe("where Sent shows", () => {
     expect(receiptPlace(sent, chat({ graceOver: true }))).toEqual({ held: false, under: null });
   });
 
+  it("matches a long message's queued start, which the computer cuts without a mark", () => {
+    const long = "x".repeat(600);
+    expect(
+      receiptHeld(
+        sent && { ...sent, message: { ...message, text: long } },
+        chat({
+          queued: [{ text: "x".repeat(500) }],
+          graceOver: true,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps a closing … of the owner's own as part of a whole message", () => {
+    expect(sameMessage("wait…", "wait")).toBe(false);
+    expect(sameMessage("wait…", "wait…")).toBe(true);
+  });
+
+  it("finds its own copy, after the ones queued before it, as they land", () => {
+    const behind = settleReceipt(
+      sendingReceipt("r1", { ...message, queued: 1 }),
+      receiptFromOutcome("r1", { ok: true }, "claude"),
+    );
+    const first = { id: "e2", kind: "user", text: "hello there" };
+    // The earlier copy lands while the phone's is still queued: not this one's.
+    expect(
+      receiptPlace(behind, chat({ entries: [older, first], queued: [{ text: "hello there" }] })),
+    ).toEqual({ held: true, under: null });
+    const mine = { id: "e3", kind: "user", text: "hello there" };
+    expect(receiptPlace(behind, chat({ entries: [older, first, mine] }))).toEqual({
+      held: false,
+      under: "e3",
+    });
+  });
+
   it("keeps no text of a secret send", () => {
     expect(sentMessage("hunter2", { secret: true, after: "e1", busy: true, queued: [] })).toBe(
       undefined,

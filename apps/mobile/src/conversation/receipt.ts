@@ -1,4 +1,4 @@
-import type { ConversationQueued } from "@shellbell/protocol";
+import { CONVERSATION_LIMITS, type ConversationQueued } from "@shellbell/protocol";
 import { agentName } from "../input/agentPrompt";
 import { INPUT_DELIVERY_UNKNOWN } from "../input/fireInput";
 
@@ -41,7 +41,7 @@ export function sentMessage(
   },
 ): SentMessage | undefined {
   if (context.secret) return undefined;
-  const queued = context.queued?.filter((item) => !!item.text && sameMessage(text, item.text));
+  const queued = context.queued?.filter((item) => sameQueued(text, item));
   return { text, after: context.after, busy: context.busy, queued: queued?.length ?? 0 };
 }
 
@@ -130,19 +130,24 @@ export function settleReceipt(current: SendReceipt | null, next: SendReceipt): S
 }
 
 const spaced = (text: string) => text.replace(/\s+/g, " ").trim();
-const folded = (text: string) => spaced(text).replace(/…$/, "").trimEnd();
 /**
  * The same message: the same words, or the start the computer kept of a long one, when it says
- * it cut it (`cut`, or a closing `…`). A whole message that only starts the same, such as a
- * longer follow-up typed on the computer, is another message.
+ * it cut it (`cut`, or a closing `…` it added). A whole message that only starts the same, such
+ * as a longer follow-up typed on the computer, is another message.
  */
 export function sameMessage(sent: string, seen: string, cut = false): boolean {
-  const a = folded(sent);
-  const b = folded(seen);
+  const a = spaced(sent);
+  const b = spaced(seen);
   if (!a || !b) return false;
   if (a === b) return true;
-  const shortened = cut || spaced(seen).endsWith("…");
-  return shortened && b.length >= 40 && a.length > b.length && a.startsWith(b);
+  const start = b.endsWith("…") ? b.slice(0, -1).trimEnd() : cut ? b : null;
+  return start !== null && start.length >= 40 && a.length > start.length && a.startsWith(start);
+}
+
+/** A queued message as the computer shows it: a long one cut at its limit, with no mark. */
+function sameQueued(sent: string, item: Readonly<ConversationQueued>): boolean {
+  if (!item.text) return false;
+  return sameMessage(sent, item.text, [...item.text].length >= CONVERSATION_LIMITS.queuedChars);
 }
 
 export interface ReceiptChat {
@@ -177,13 +182,13 @@ export function receiptPlace(
   // Without its anchor on this page, only the latest rows can be it, and only maybe.
   const known = message.after === null || anchor >= 0;
   const recent = known ? chat.entries.slice(anchor + 1) : chat.entries.slice(-5);
-  const landed = recent.find(
+  // Copies queued before it land first: its own is the one after them.
+  const landed = recent.filter(
     (entry) => entry.kind === "user" && sameMessage(message.text, entry.text, entry.truncated),
-  );
+  )[message.queued ?? 0];
   if (landed) return { held: false, under: known ? landed.id : null };
   if (chat.waitOver) return shown;
-  const copies =
-    chat.queued?.filter((item) => !!item.text && sameMessage(message.text, item.text)).length ?? 0;
+  const copies = chat.queued?.filter((item) => sameQueued(message.text, item)).length ?? 0;
   if (copies > (message.queued ?? 0)) return { held: true, under: null };
   if ((copies > 0 || message.busy) && !chat.graceOver) return { held: true, under: null };
   return shown;

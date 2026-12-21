@@ -575,25 +575,29 @@ function SessionScreen() {
         waitOver: waitOver !== null && waitOver === confirmedId,
       });
   const receiptWaits = receiptAt.held;
-  // Under its own message when newer ones followed it into the chat, not under theirs.
+  // Under its own message once it is in the chat, even with newer ones after it or the owner
+  // scrolled up to older ones.
   const conversationShown =
     !!conversation &&
     shows !== "start" &&
     shows !== "unavailable-banner" &&
     !staleRows &&
     (shows === "conversation" || conversation.snapshot.entries.length > 0);
-  const receiptUnder =
-    conversationShown &&
-    receiptAt.under !== null &&
-    receiptAt.under !== conversation?.snapshot.entries.at(-1)?.id
-      ? receiptAt.under
-      : null;
-  const receiptView =
-    receipt && !receiptWaits ? (
-      <ReceiptView key={receipt.id} receipt={receipt} onDismiss={() => updateReceipt(() => null)} />
-    ) : null;
+  const receiptUnder = conversationShown ? receiptAt.under : null;
+  // Kept while the receipt stays the same, so the conversation showing it isn't drawn again for
+  // every terminal frame.
+  const receiptView = useMemo(
+    () =>
+      receipt && !receiptWaits ? (
+        <ReceiptView key={receipt.id} receipt={receipt} onDismiss={() => setReceipt(null)} />
+      ) : null,
+    [receipt, receiptWaits],
+  );
+  // A first message's receipt fades once the first page shows it, or after the longest wait.
   const sentId =
-    receipt?.state === "sent" && !awaitingFirstPage && !receiptWaits ? receipt.id : null;
+    receipt?.state === "sent" && (!awaitingFirstPage || waitOver === confirmedId) && !receiptWaits
+      ? receipt.id
+      : null;
   useEffect(() => {
     if (sentId === null) return;
     const timer = setTimeout(
