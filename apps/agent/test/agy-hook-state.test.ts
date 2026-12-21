@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_HOOK_FORMAT } from "../src/agy-hook.js";
 import {
+  AGY_BUSY_MS,
+  AGY_PENDING_MS,
   type AgyHookRecord,
   AgyHookStates,
   agyHookVerdict,
@@ -158,6 +160,8 @@ describe("parseAgyHookRecord", () => {
 });
 
 describe("agyHookVerdict", () => {
+  const PENDING = AGY_PENDING_MS;
+
   it("must not fire: the main loop's Stop while a subagent still runs is busy", () => {
     expect(
       agyHookVerdict([record(SUB, "PreInvocation", 10), record(MAIN, "Stop", 20, false)]),
@@ -170,11 +174,11 @@ describe("agyHookVerdict", () => {
     );
   });
 
-  it("is idle once all stopped and the newest Stop says fully idle", () => {
+  it("is idle once every conversation stopped fully idle, the main's Stop the newest", () => {
     expect(
       agyHookVerdict([
         record(SUB, "Stop", 10, true),
-        record(SUB2, "Stop", 12, false),
+        record(SUB2, "Stop", 12, true),
         record(MAIN, "Stop", 20, true),
       ]),
     ).toBe("idle");
@@ -185,30 +189,77 @@ describe("agyHookVerdict", () => {
     );
   });
 
-  it("leaves it to the screen when all stopped but the newest Stop isn't fully idle", () => {
-    // Seen live: the subagent's fully idle Stop 90 ms before the main's, which said not idle.
-    expect(agyHookVerdict([record(SUB, "Stop", 10, true), record(MAIN, "Stop", 20, false)])).toBe(
-      "unknown",
-    );
+  it("is busy while all stopped but one said work is still pending, for a while", () => {
+    // Seen live with two subagents: each one's command still runs in the background, and the
+    // main loop waits on them; every one resumed later.
+    const records = [
+      record(MAIN, "Stop", 9_100, false),
+      record(SUB2, "Stop", 22_800, false),
+      record(SUB, "Stop", 24_800, false),
+    ];
+    expect(agyHookVerdict(records)).toBe("busy");
+    expect(agyHookVerdict(records, { now: 24_800 + PENDING - 1 })).toBe("busy");
+    // Mixed: one subagent stopped fully idle, the main loop and the other still pending.
+    expect(
+      agyHookVerdict([
+        record(SUB, "Stop", 24_800, false),
+        record(SUB2, "Stop", 33_000, true),
+        record(MAIN, "Stop", 33_000, false),
+      ]),
+    ).toBe("busy");
+  });
+
+  it("must not fire: a pending Stop older than the window leaves it to the screen", () => {
+    // Seen live: the subagent's fully idle Stop 90 ms before the main's, which said not idle
+    // though nothing ran after it.
+    const records = [record(SUB, "Stop", 10, true), record(MAIN, "Stop", 100, false)];
+    expect(agyHookVerdict(records)).toBe("busy");
+    expect(agyHookVerdict(records, { now: 100 + PENDING - 1 })).toBe("busy");
+    expect(agyHookVerdict(records, { now: 100 + PENDING })).toBe("unknown");
+    // However many conversations said so, none holds it past its own window.
+    expect(
+      agyHookVerdict(
+        [
+          record(SUB, "Stop", 50, false),
+          record(SUB2, "Stop", 80, false),
+          record(MAIN, "Stop", 100),
+        ],
+        { now: 100 + PENDING },
+      ),
+    ).toBe("unknown");
     expect(agyHookVerdict([])).toBe("unknown");
   });
 
   it("must not fire: a subagent's fully idle Stop never idles the turn by itself", () => {
     // The main loop parked (not fully idle) waiting on its subagent, which then stops fully
-    // idle: the main loop may still wake to use its result, so the screen decides.
-    expect(agyHookVerdict([record(MAIN, "Stop", 10, false), record(SUB, "Stop", 20, true)])).toBe(
-      "unknown",
+    // idle: the main loop may still wake to use its result.
+    const records = [record(MAIN, "Stop", 10, false), record(SUB, "Stop", 20, true)];
+    expect(agyHookVerdict(records)).toBe("busy");
+    expect(agyHookVerdict(records, { now: 10 + PENDING })).toBe("unknown");
+    // Even when the main loop's own last Stop said fully idle, before the subagent's.
+    const later = [record(MAIN, "Stop", 10, true), record(SUB, "Stop", 20, true)];
+    expect(agyHookVerdict(later)).toBe("unknown");
+    expect(agyHookVerdict(later, { now: 10_000_000 })).toBe("unknown");
+  });
+
+  it("must not fire: a subagent starting after the main's fully idle Stop is busy", () => {
+    expect(agyHookVerdict([record(MAIN, "Stop", 20, true), record(SUB, "PreInvocation", 25)])).toBe(
+      "busy",
     );
+    // Once that start is stale, still never idle: the subagent never said it was done.
+    expect(
+      agyHookVerdict([record(MAIN, "Stop", 20, true), record(SUB, "PreInvocation", 25)], {
+        now: 25 + AGY_BUSY_MS,
+      }),
+    ).toBe("unknown");
   });
 
   it("must not fire: a subagent left over from a finished turn doesn't hold a later one busy", () => {
     // The main conversation's file said fully idle at 10, and has since been written again.
-    expect(
-      agyHookVerdict([record(SUB, "PreInvocation", 5), record(MAIN, "Stop", 30, false)], 10),
-    ).toBe("unknown");
-    expect(agyHookVerdict([record(SUB, "PreInvocation", 5), record(MAIN, "Stop", 30, false)])).toBe(
-      "busy",
-    );
+    const records = [record(SUB, "PreInvocation", 5), record(MAIN, "Stop", 30, false)];
+    const late = { now: 30 + PENDING, busyMs: 10 * PENDING };
+    expect(agyHookVerdict(records, { ...late, done: 10 })).toBe("unknown");
+    expect(agyHookVerdict(records, late)).toBe("busy");
   });
 
   it("must not fire: never idle without the main conversation's own file, or on a tie", () => {
@@ -221,6 +272,15 @@ describe("agyHookVerdict", () => {
     expect(agyHookVerdict([record(SUB, "PreInvocation", 20), record(MAIN, "Stop", 20, true)])).toBe(
       "busy",
     );
+    // Or stopping with work pending.
+    expect(agyHookVerdict([record(SUB, "Stop", 20, false), record(MAIN, "Stop", 20, true)])).toBe(
+      "busy",
+    );
+    expect(
+      agyHookVerdict([record(SUB, "Stop", 20, true), record(MAIN, "Stop", 20, true)], {
+        now: 10_000_000,
+      }),
+    ).toBe("idle");
   });
 });
 
@@ -286,7 +346,7 @@ describe("AgyHookStates", () => {
     expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
   });
 
-  it("must not fire: a later Stop doesn't renew work that started too long ago", async () => {
+  it("must not fire: a Stop that says work is pending holds it busy no longer than its window", async () => {
     const h = harness();
     // A subagent interrupted with Esc never reports its end.
     report(SUB, "PreInvocation", h.now());
@@ -294,7 +354,54 @@ describe("AgyHookStates", () => {
     report(MAIN, "Stop", h.now(), { idle: false });
     await h.settle();
     expect(h.states.busy(PANE)).toBe(true);
+    // The subagent's start is stale; the main loop's pending Stop still stands, but only for
+    // its own window, which no later Stop of its own renews without a start in between.
     h.advance(10_000);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(AGY_PENDING_MS - 10_001);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(1);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
+  });
+
+  it("must not fire: Herdr's idle that just follows the main loop's pending Stop isn't an Esc", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    h.backend("working");
+    await h.settle();
+    // The main loop waits on its subagent; Herdr calls the pane idle on that Stop.
+    h.advance(1000);
+    report(SUB, "PreInvocation", h.now() - 500);
+    report(MAIN, "Stop", h.now(), { idle: false });
+    h.advance(50);
+    h.backend("idle");
+    h.advance(5000);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // An idle reported well after that Stop, with no hook since, is an Esc.
+    h.advance(1000);
+    h.backend("idle");
+    h.advance(2900);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(100);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
+  });
+
+  it("believes an Esc that just follows the main loop's fully idle Stop, with a subagent since", async () => {
+    const h = harness();
+    report(MAIN, "Stop", h.now(), { idle: true });
+    h.advance(500);
+    report(SUB, "PreInvocation", h.now());
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(500);
+    h.backend("idle");
+    h.advance(3000);
     await h.settle();
     expect(h.states.busy(PANE)).toBeNull();
   });
@@ -313,6 +420,10 @@ describe("AgyHookStates", () => {
     expect(h.states.busy(PANE)).toBe(true);
     h.advance(1000);
     report(MAIN, "Stop", h.now(), { idle: false });
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // Its own pending Stop stands its window; the left-over subagent adds nothing to it.
+    h.advance(AGY_PENDING_MS);
     await h.settle();
     expect(h.states.busy(PANE)).toBeNull();
   });
@@ -458,8 +569,9 @@ describe("AgyHookStates", () => {
 });
 
 describe("with the dialog watch and the event engine", () => {
-  it("stays working through Herdr's early stop while a subagent runs, and rings once at the end", async () => {
-    let now = 1_000_000;
+  /** The hook, the dialog watch and the event engine wired as the agent wires them. */
+  function engineHarness() {
+    const base = 1_000_000;
     let clock = 0;
     const engine = new EventEngine({
       notifyMinCommandMs: 1000,
@@ -487,52 +599,158 @@ describe("with the dialog watch and the event engine", () => {
       reference: async () => ({ agent: "agy", kind: "id", value: MAIN, owner: "o" }),
       changed: (id) => watch.onHookChanged(id),
       deliver: (e) => watch.onAgentState(e),
-      now: () => now,
+      now: () => base + clock,
       alive: () => true,
       pollMs: 0,
       watch: false,
     });
-    const settle = async () => {
-      states!.refresh();
+    const flush = async () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      states!.refresh();
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => setTimeout(resolve, 3));
     };
-    const terminal = (state: AgentState) => {
-      const event: AgentStateEvent = { type: "agent-state", sessionId: PANE, state, at: clock };
-      states!.onBackendState(event);
-      watch.onAgentState(event);
+    return {
+      engine,
+      rings,
+      /** The time, in milliseconds from the start, that the hook and the engine see. */
+      at: (ms: number) => {
+        clock = ms;
+      },
+      /** The hook writes a conversation's file now. */
+      hook: (conversation: string, event: "PreInvocation" | "Stop", idle = false) =>
+        report(conversation, event, base + clock, { idle }),
+      settle: async () => {
+        states!.refresh();
+        await flush();
+        states!.refresh();
+        await flush();
+      },
+      terminal: (state: AgentState) => {
+        const event: AgentStateEvent = { type: "agent-state", sessionId: PANE, state, at: clock };
+        states!.onBackendState(event);
+        watch.onAgentState(event);
+      },
+      stop: () => {
+        states!.stop();
+        watch.stop();
+      },
     };
-    terminal("idle");
-    await settle();
-    report(MAIN, "PreInvocation", now);
-    terminal("working");
-    await settle();
-    expect(engine.stateOf(PANE)).toBe("running");
+  }
+
+  it("stays working through Herdr's early stop while a subagent runs, and rings once at the end", async () => {
+    const h = engineHarness();
+    h.terminal("idle");
+    await h.settle();
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
     // The main loop stops early; Herdr calls the pane done while the subagent still works.
-    clock = 10_000;
-    now += 10_000;
-    report(SUB, "PreInvocation", now - 200);
-    report(MAIN, "Stop", now);
-    terminal("done");
-    await settle();
-    expect(engine.stateOf(PANE)).toBe("running");
-    clock = 20_000;
-    now += 10_000;
-    report(SUB, "Stop", now, { idle: true });
-    report(MAIN, "PreInvocation", now + 10);
-    await settle();
-    expect(engine.stateOf(PANE)).toBe("running");
-    expect(rings).toEqual([]);
-    clock = 30_000;
-    now += 10_000;
-    report(MAIN, "Stop", now, { idle: true });
-    await settle();
-    expect(engine.stateOf(PANE)).toBe("finished");
-    expect(rings.map((r) => r.reason)).toEqual(["agent-finished"]);
-    states.stop();
-    watch.stop();
+    h.at(9800);
+    h.hook(SUB, "PreInvocation");
+    h.at(10_000);
+    h.hook(MAIN, "Stop");
+    h.terminal("done");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(20_000);
+    h.hook(SUB, "Stop", true);
+    h.at(20_010);
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    expect(h.rings).toEqual([]);
+    h.at(30_000);
+    h.hook(MAIN, "Stop", true);
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  });
+
+  it("replays a live turn with two subagents: working throughout, one ring at the end", async () => {
+    // agy build 91, two parallel subagents running `sleep 15` and `sleep 30`; seconds from the
+    // prompt. Herdr reports working when the main loop starts and done whenever it stops, even
+    // with work pending.
+    const SUB_A = SUB;
+    const SUB_B = SUB2;
+    type Step = [conversation: string, event: "PreInvocation" | "Stop", idle?: boolean];
+    const timeline: [number, Step[]][] = [
+      [500, [[MAIN, "PreInvocation"]]],
+      [
+        5600,
+        [
+          [SUB_A, "PreInvocation"],
+          [SUB_B, "PreInvocation"],
+          [MAIN, "PreInvocation"],
+        ],
+      ],
+      // The main loop waits on its subagents.
+      [9100, [[MAIN, "Stop", false]]],
+      [20_200, [[SUB_B, "PreInvocation"]]],
+      [20_700, [[SUB_A, "PreInvocation"]]],
+      // Each subagent's command still runs in the background: from 24.8 s every conversation's
+      // last event is a Stop, none fully idle.
+      [22_800, [[SUB_B, "Stop", false]]],
+      [24_800, [[SUB_A, "Stop", false]]],
+      [25_400, [[SUB_B, "PreInvocation"]]],
+      [
+        30_000,
+        [
+          [SUB_B, "PreInvocation"],
+          [MAIN, "PreInvocation"],
+        ],
+      ],
+      // Subagent A still runs `sleep 30`.
+      [
+        33_000,
+        [
+          [SUB_B, "Stop", true],
+          [MAIN, "Stop", false],
+        ],
+      ],
+      [41_100, [[SUB_A, "PreInvocation"]]],
+      [
+        45_600,
+        [
+          [SUB_A, "PreInvocation"],
+          [MAIN, "PreInvocation"],
+        ],
+      ],
+      [47_700, [[SUB_A, "Stop", true]]],
+      // The real end.
+      [49_700, [[MAIN, "Stop", true]]],
+    ];
+    const h = engineHarness();
+    h.terminal("idle");
+    await h.settle();
+    const events = new Map(timeline);
+    let started = false;
+    for (let ms = 500; ms <= 49_700; ms += 100) {
+      h.at(ms);
+      const steps = events.get(ms) ?? [];
+      for (const [conversation, event, idle] of steps) h.hook(conversation, event, idle);
+      // Herdr's report lands a moment after the hook's file.
+      const main = steps.find(([conversation]) => conversation === MAIN);
+      if (main) {
+        h.at(ms + 50);
+        h.terminal(main[1] === "Stop" ? "done" : "working");
+      }
+      await h.settle();
+      if (ms === 500) started = true;
+      if (started && ms < 49_700) {
+        expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "running" });
+        expect(h.rings).toEqual([]);
+      }
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    // Nothing more rings while it stays finished.
+    for (const ms of [55_000, 80_000, 120_000]) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings).toHaveLength(1);
+    h.stop();
   });
 });

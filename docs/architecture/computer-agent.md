@@ -1067,21 +1067,30 @@ conversation's hooks run one at a time and each has its own file, so it needs no
 
 [`agy-hook-state.ts`](../../apps/agent/src/agy-hook-state.ts) groups the files by
 root. The main loop stops (not fully idle) while subagents it started still run, and a
-subagent can stop while a command it backgrounded runs, so no single Stop means done,
-and a subagent's Stop can say fully idle while the main loop still has work (seen
-live). So the root is idle only when its newest event is the main conversation's own
-Stop that says fully idle (Antigravity's word that nothing else runs; of two events in
-the same millisecond the one saying less counts as newer), busy while any of its
-conversations' last event isn't Stop, and otherwise unknown, for the screen to decide.
-A subagent's file older than the main conversation's last fully idle Stop belongs to a
-finished turn and is left out. A file counts for a pane only when its markers name the
-pane, the pane's Antigravity conversation, proved natively as for Chat and checked
-again every 30 seconds (a proof not renewed within 5 seconds of that stops counting),
-is its root (so a nested `agy` or another window's conversation changes nothing), and
-its Antigravity process still runs. Antigravity runs no hook on Esc or on quitting, so
-a busy root stands only for a minute after the last start of work (PreInvocation) and
-for 3 seconds after a later terminal report that the agent stopped; an idle root whose
-terminal reported it working after the hook's last event leaves it to the screen.
+subagent stops (not fully idle) while a command it backgrounded runs; each resumes later,
+so such a Stop means work is still pending. A subagent's Stop can say fully idle while
+the main loop still has work, and at a turn's true end every conversation's last Stop
+said fully idle (all seen live). So a root is busy while any of its conversations' last
+event is a start of work (PreInvocation) under a minute old, or a Stop saying work is
+pending under 45 seconds old; idle once every last event is a fully idle Stop and the
+main conversation's own is no older than any (a subagent's alone never idles the turn,
+and one in the same millisecond as the main's must be a fully idle Stop too); and
+otherwise unknown, for the screen to decide. Live runs resumed within 21 seconds of a
+pending Stop (the main loop waiting on subagents 14 to 21 seconds, a subagent on its
+backgrounded command up to 16), so 45 seconds is about twice the longest; once in four
+runs the main loop's last Stop said not idle though nothing ran after it, which leaves
+it to the screen after those 45 seconds. A subagent's file older than the main
+conversation's last fully idle Stop belongs to a finished turn and is left out. A file
+counts for a pane only when its markers name the pane, the pane's Antigravity
+conversation, proved natively as for Chat and checked again every 30 seconds (a proof
+not renewed within 5 seconds of that stops counting), is its root (so a nested `agy` or
+another window's conversation changes nothing), and its Antigravity process still runs.
+Antigravity runs no hook on Esc or on quitting, so each event holds a root busy only for
+its own minute or 45 seconds, and a busy root stands only 3 seconds after a later
+terminal report that the agent stopped, unless that report came within 3 seconds of the
+main conversation's own Stop saying work is pending: Herdr reports the pane idle whenever the main loop stops,
+even with work pending. An idle root whose terminal reported it working after the hook's
+last event leaves it to the screen.
 Files of exited processes go, and past 256 the oldest stopped ones; a file the hook
 rewrote since it was read is never removed. The folder reading is shared with Claude
 Code's (`hook-state-folder.ts`).
