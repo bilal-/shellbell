@@ -65,11 +65,13 @@ import {
   localRefusal,
   RECEIPT_LAND_GRACE_MS,
   RECEIPT_SENT_FADE_MS,
+  RECEIPT_WAIT_MAX_MS,
   receiptFromOutcome,
-  receiptHeld,
+  receiptPlace,
   refusalText,
   type SendReceipt,
   sendingReceipt,
+  sentMessage,
   settleReceipt,
 } from "../../../../src/conversation/receipt";
 import { dialogMaxHeight, WaitingCard } from "../../../../src/conversation/WaitingCard";
@@ -330,7 +332,11 @@ function SessionScreen() {
    * refusal is a toast. After 10 s without an ack the outcome is unknown, the draft stays, and a
    * late ack still updates the receipt.
    */
-  const submitTerminalLine = async (text: string, reqId: string): Promise<ComposedInputResult> => {
+  const submitTerminalLine = async (
+    text: string,
+    reqId: string,
+    options?: { secret: true },
+  ): Promise<ComposedInputResult> => {
     const inChat = showConversation;
     const agent = agentKind;
     const report = (next: SendReceipt) => {
@@ -339,11 +345,13 @@ function SessionScreen() {
     };
     const expectChat = inChat ? inputChat : undefined;
     // What was sent, so "Sent" can wait to show under it rather than under an older message.
-    const message = {
-      text,
+    // Nothing of a secret's: its receipt says only how the send went.
+    const message = sentMessage(text, {
+      secret: options?.secret,
       after: conversation?.snapshot.entries.at(-1)?.id ?? null,
       busy: session?.state === "running",
-    };
+      queued: conversation?.snapshot.queued,
+    });
     if (inChat) updateReceipt(() => sendingReceipt(reqId, message));
     // Chat sends only into the conversation it shows; without a found chat there is none to name.
     if (inChat && !expectChat) {
@@ -547,21 +555,49 @@ function SessionScreen() {
   // an older message meanwhile; a busy agent's, after a short wait for it to show either way.
   const confirmedId = receipt?.state === "sent" ? receipt.id : null;
   const [graceOver, setGraceOver] = useState<string | null>(null);
+  const [waitOver, setWaitOver] = useState<string | null>(null);
   useEffect(() => {
     if (confirmedId === null) return;
-    const timer = setTimeout(() => setGraceOver(confirmedId), RECEIPT_LAND_GRACE_MS);
-    return () => clearTimeout(timer);
+    const grace = setTimeout(() => setGraceOver(confirmedId), RECEIPT_LAND_GRACE_MS);
+    const most = setTimeout(() => setWaitOver(confirmedId), RECEIPT_WAIT_MAX_MS);
+    return () => {
+      clearTimeout(grace);
+      clearTimeout(most);
+    };
   }, [confirmedId]);
   // A new agent's first message shows only on its receipt until the first page arrives.
-  const receiptWaits =
-    !awaitingFirstPage &&
-    receiptHeld(receipt, {
-      queued: conversation?.snapshot.queued,
-      entries: conversation?.snapshot.entries ?? [],
-      graceOver: graceOver !== null && graceOver === confirmedId,
-    });
+  const receiptAt = awaitingFirstPage
+    ? { held: false, under: null }
+    : receiptPlace(receipt, {
+        queued: conversation?.snapshot.queued,
+        entries: conversation?.snapshot.entries ?? [],
+        graceOver: graceOver !== null && graceOver === confirmedId,
+        waitOver: waitOver !== null && waitOver === confirmedId,
+      });
+  const receiptWaits = receiptAt.held;
+  // Under its own message once it is in the chat, even with newer ones after it or the owner
+  // scrolled up to older ones.
+  const conversationShown =
+    !!conversation &&
+    shows !== "start" &&
+    shows !== "unavailable-banner" &&
+    !staleRows &&
+    (shows === "conversation" || conversation.snapshot.entries.length > 0);
+  const receiptUnder = conversationShown ? receiptAt.under : null;
+  // Kept while the receipt stays the same, so the conversation showing it isn't drawn again for
+  // every terminal frame.
+  const receiptView = useMemo(
+    () =>
+      receipt && !receiptWaits ? (
+        <ReceiptView key={receipt.id} receipt={receipt} onDismiss={() => setReceipt(null)} />
+      ) : null,
+    [receipt, receiptWaits],
+  );
+  // A first message's receipt fades once the first page shows it, or after the longest wait.
   const sentId =
-    receipt?.state === "sent" && !awaitingFirstPage && !receiptWaits ? receipt.id : null;
+    receipt?.state === "sent" && (!awaitingFirstPage || waitOver === confirmedId) && !receiptWaits
+      ? receipt.id
+      : null;
   useEffect(() => {
     if (sentId === null) return;
     const timer = setTimeout(
@@ -676,15 +712,13 @@ function SessionScreen() {
   const privateScreen = facts.secret || secretActive || secretHold.current !== null;
   // Antigravity's spinner and key hints aren't output, and its tool rows redraw as they go.
   const agy = agentKind === "agy";
-  const tailRows = useMemo(
-    () => (agy && screenRows ? agyTailRows(screenRows) : screenRows),
-    [agy, screenRows],
-  );
   const rawTail = advanceTail(tailMemory.current, {
-    rows: tailRows,
+    rows: screenRows,
     private: privateScreen,
     working,
     step: runningStep,
+    display: agy ? agyTailRows : undefined,
+    claude: agentKind === "claude",
   });
   const tail = useMemo(() => (agy ? agyTail(rawTail) : rawTail), [agy, rawTail]);
   const liveTail = showConversation && working && !privateScreen && tail.length ? tail : null;
@@ -1113,9 +1147,7 @@ function SessionScreen() {
                       agent={readOnlyRows.agent}
                     />
                   ) : null
-                ) : conversation &&
-                  !staleRows &&
-                  (shows === "conversation" || conversation.snapshot.entries.length > 0) ? (
+                ) : conversation && conversationShown ? (
                   <ConversationView
                     key={conversation.subscriptionId}
                     snapshot={conversation.snapshot}
@@ -1133,6 +1165,8 @@ function SessionScreen() {
                     liveTail={liveTail}
                     onPickAnswer={composerHold === null ? pickAnswer : undefined}
                     waitingCard={waiting !== null}
+                    receipt={receiptUnder !== null ? receiptView : null}
+                    receiptUnder={receiptUnder}
                   />
                 ) : dimmedRows ? (
                   <>
@@ -1157,13 +1191,7 @@ function SessionScreen() {
                   <ChatOpening agent={agentKind} />
                 )}
               </View>
-              {receipt && !receiptWaits ? (
-                <ReceiptView
-                  key={receipt.id}
-                  receipt={receipt}
-                  onDismiss={() => updateReceipt(() => null)}
-                />
-              ) : null}
+              {receiptUnder === null ? receiptView : null}
               {agentKind ? (
                 <ActivityBar
                   agentKind={agentKind}

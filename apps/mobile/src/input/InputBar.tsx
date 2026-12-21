@@ -89,7 +89,12 @@ export function InputBar({
   availableHeight?: number | null;
   terminalControls?: TerminalControls;
   hardwareKeyboard?: boolean;
-  onSubmitLine?: (line: string, reqId: string) => Promise<ComposedInputResult>;
+  /** `secret`: typed in Secret input, so its text must not be kept anywhere after sending. */
+  onSubmitLine?: (
+    line: string,
+    reqId: string,
+    options?: { secret: true },
+  ) => Promise<ComposedInputResult>;
   /** Exact terminal bytes, without the xterm round trip. */
   onTerminalInput?: (data: string) => boolean;
   /** The host's report that a full-screen program is running; `undefined` when unknown. */
@@ -241,7 +246,7 @@ export function InputBar({
     const c = conn();
     return Boolean(c && fire({ type: "input.text", reqId: c.newReqId(), sessionId, text: data }));
   };
-  const sendLine = async (line: string, remember = true): Promise<boolean> => {
+  const sendLine = async (line: string, remember = true, secret = false): Promise<boolean> => {
     if (submission.current) return false;
     if (held) {
       toast(`${holdReason} Your draft is still here.`);
@@ -268,7 +273,7 @@ export function InputBar({
     setSubmitting(true);
     try {
       const outcome = onSubmitLine
-        ? await onSubmitLine(line, reqId)
+        ? await (secret ? onSubmitLine(line, reqId, { secret: true }) : onSubmitLine(line, reqId))
         : terminalControls
           ? null
           : await fire({ type: "input.line", reqId, sessionId, text: line });
@@ -347,7 +352,7 @@ export function InputBar({
     const line = secret;
     if (!line) return;
     onSecretSent?.();
-    const sent = await sendLine(line, false);
+    const sent = await sendLine(line, false, true);
     onSecretSent?.();
     if (!sent) return;
     setSecret("");

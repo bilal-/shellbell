@@ -88,7 +88,8 @@ function useMinuteClock(running: boolean): number {
 /**
  * The Agents order, held still while the list is on screen so a tap lands on the row it was
  * aimed at: new agents join at the end and ended ones leave (see `settleOrder`). It re-sorts
- * when the list comes into view, on pull-to-refresh, and when `resetKey` (the filter) changes.
+ * when the list comes into view, on pull-to-refresh, and when `resetKey` (the filter, and which
+ * tab shows) changes.
  */
 function useSettledOrder(
   ids: readonly string[],
@@ -344,9 +345,10 @@ function ComputerSessions() {
   );
   const waiting = waitingCount(conn?.sessions ?? [], reportsStates);
   const setView = (next: SessionListView) => useUiStore.getState().setSessionView(fp ?? "", next);
+  // Switching tabs leaves the route focused, so Agents re-sorts as it comes into view here.
   const { order: agentOrder, resort: resortAgents } = useSettledOrder(
     agents.map((s) => s.id),
-    filter ? `${filter.kind}:${filter.value}` : "",
+    `${view === "agents"}|${filter ? `${filter.kind}:${filter.value}` : ""}`,
   );
   const orderKey = agentOrder.join("\n");
   // Ages and dimming move with the clock, not only when the computer sends something.

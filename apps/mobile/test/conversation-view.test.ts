@@ -1772,3 +1772,27 @@ it("names Claude and Codex in what the owner told them instead, not 'the agent'"
   expect(caption(root)).toBe("You, told the agent instead: Keep it");
   await act(async () => root.unmount());
 });
+
+it("shows a send's receipt under the owner's message it is for, not after newer rows", async () => {
+  const root = createRoot();
+  const id = (n: number) => String(n).padStart(22, "0");
+  const entries = [
+    { id: id(1), kind: "user", text: "hello" },
+    { id: id(2), kind: "user", text: "typed on the computer" },
+  ] as MobileConversationSnapshot["entries"];
+  await act(async () =>
+    root.render(
+      createElement(ConversationView, {
+        snapshot: snapshot({ entries }),
+        onLoadOlder: () => {},
+        receipt: createElement("Receipt"),
+        receiptUnder: id(1),
+      }),
+    ),
+  );
+  // Inverted: the newest row first, then the owner's message with its receipt under it.
+  const rows = root.container.queryAll((node) => node.type === "RiseIn");
+  expect(root.container.queryAll((node) => node.type === "Receipt")).toHaveLength(1);
+  expect(rows[1]!.queryAll((node) => node.type === "Receipt")).toHaveLength(1);
+  await act(async () => root.unmount());
+});

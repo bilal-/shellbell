@@ -92,7 +92,11 @@ vi.mock("../src/conversation/motion", () => {
 });
 const conversationRenders = vi.hoisted(() => ({
   count: 0,
-  last: null as { liveTail?: readonly string[] | null } | null,
+  last: null as {
+    liveTail?: readonly string[] | null;
+    receipt?: unknown;
+    receiptUnder?: string | null;
+  } | null,
 }));
 vi.mock("../src/conversation/ConversationView", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/conversation/ConversationView")>();
@@ -474,14 +478,22 @@ describe("lean session header", () => {
   });
 
   describe("delivery receipt", () => {
+    /** The receipt shown: under the conversation, or handed to it to show under its row. */
     const receiptText = (root: Root) => {
       const node = root.container.queryAll((n) => n.props.testID === "send-receipt")[0];
-      return node
-        ? node
-            .queryAll((n) => n.type === "NativeText")
-            .flatMap((text) => text.children.filter((child) => typeof child === "string"))
-            .join(" ")
+      if (node)
+        return node
+          .queryAll((n) => n.type === "NativeText")
+          .flatMap((text) => text.children.filter((child) => typeof child === "string"))
+          .join(" ");
+      const inline = conversationRenders.last?.receiptUnder
+        ? (conversationRenders.last.receipt as {
+            props: { receipt: { text: string; state: string } };
+          } | null)
         : null;
+      if (!inline) return null;
+      const { text, state } = inline.props.receipt;
+      return state === "sent" ? `${text} ✓` : text;
     };
     async function chatWithConnection() {
       const acks: ((ack: unknown) => void)[] = [];
@@ -602,6 +614,46 @@ describe("lean session header", () => {
       } finally {
         await m.close();
         vi.useRealTimers();
+      }
+    });
+
+    it("shows Sent under its own message when a newer one lands with it", async () => {
+      const { m, store, acks, send } = await chatWithConnection();
+      const older = { id: "older", kind: "user", text: "typed on the computer" };
+      try {
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: { ...conversationReady.snapshot, entries: [older] },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+        void send("r1");
+        await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: {
+                ...conversationReady.snapshot,
+                entries: [
+                  older,
+                  { id: "mine", kind: "user", text: "hello" },
+                  { id: "newer", kind: "user", text: "and another from the computer" },
+                ],
+              },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+        // Handed to the conversation to show under its own row, not after the newer one.
+        expect(conversationRenders.last?.receiptUnder).toBe("mine");
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        expect(m.root.container.queryAll((n) => n.props.testID === "send-receipt")).toHaveLength(0);
+      } finally {
+        await m.close();
       }
     });
 
@@ -1124,56 +1176,63 @@ describe("lean session header", () => {
       }
     });
 
-    it("starts a new agent's first conversation from Chat, without a flash on the way", async () => {
-      vi.useFakeTimers();
-      const { m, connection, update } = await mountWith(
-        { state: "none", id: "s1", agent: "codex", reason: "not-started" },
-        {
-          ...conversationReady,
-          snapshot: { ...conversationReady.snapshot, state: "unavailable", entries: [] },
-        },
-      );
-      const receiptText = () =>
-        m.root.container
-          .queryAll((n) => n.props.testID === "send-receipt")[0]
-          ?.queryAll((n) => n.type === "NativeText")
-          .flatMap((n) => n.children.filter((c) => typeof c === "string"))
-          .join(" ") ?? null;
-      try {
-        // An empty chat that invites the first message: no banner, no terminal nag.
-        expect(texts(m.root)).toContain("Start a conversation with Codex");
-        expect(unavailableBanner(m.root)).toHaveLength(0);
-        expect(chatOpening(m.root)).toHaveLength(0);
-        expect(input(m.root).props.holdReason).toBeNull();
-        await act(async () => {
-          await input(m.root).props.onSubmitLine("hello", "r1");
-        });
-        expect(connection.request).toHaveBeenLastCalledWith(
-          expect.objectContaining({ expect: { chat: "s1" } }),
-        );
-        expect(receiptText()).toBe("Sent to Codex ✓");
-        // The transcript appears: found, with a new id, before the first page.
-        await update({
-          sessions: [sessionWith({ state: "found", id: "c1", agent: "codex" })],
-          conversationView: {
+    for (const pageArrives of [true, false])
+      it(`starts a new agent's first conversation from Chat, without a flash on the way${pageArrives ? "" : ", and no page"}`, async () => {
+        vi.useFakeTimers();
+        const { m, connection, update } = await mountWith(
+          { state: "none", id: "s1", agent: "codex", reason: "not-started" },
+          {
             ...conversationReady,
-            snapshot: { ...conversationReady.snapshot, state: "checking", entries: [] },
+            snapshot: { ...conversationReady.snapshot, state: "unavailable", entries: [] },
           },
-        });
-        // No "Opening…" flash, and the message stays visible on its receipt meanwhile.
-        expect(chatOpening(m.root)).toHaveLength(0);
-        await act(async () => vi.advanceTimersByTime(10_000));
-        expect(receiptText()).toBe("Sent to Codex ✓");
-        // The first page arrives: the rows take over and the receipt fades as usual.
-        await update({ conversationView: streamOf("c1") });
-        expect(conversationViews(m.root)).toHaveLength(1);
-        await act(async () => vi.advanceTimersByTime(5000));
-        expect(receiptText()).toBeNull();
-      } finally {
-        await m.close();
-        vi.useRealTimers();
-      }
-    });
+        );
+        const receiptText = () =>
+          m.root.container
+            .queryAll((n) => n.props.testID === "send-receipt")[0]
+            ?.queryAll((n) => n.type === "NativeText")
+            .flatMap((n) => n.children.filter((c) => typeof c === "string"))
+            .join(" ") ?? null;
+        try {
+          // An empty chat that invites the first message: no banner, no terminal nag.
+          expect(texts(m.root)).toContain("Start a conversation with Codex");
+          expect(unavailableBanner(m.root)).toHaveLength(0);
+          expect(chatOpening(m.root)).toHaveLength(0);
+          expect(input(m.root).props.holdReason).toBeNull();
+          await act(async () => {
+            await input(m.root).props.onSubmitLine("hello", "r1");
+          });
+          expect(connection.request).toHaveBeenLastCalledWith(
+            expect.objectContaining({ expect: { chat: "s1" } }),
+          );
+          expect(receiptText()).toBe("Sent to Codex ✓");
+          // The transcript appears: found, with a new id, before the first page.
+          await update({
+            sessions: [sessionWith({ state: "found", id: "c1", agent: "codex" })],
+            conversationView: {
+              ...conversationReady,
+              snapshot: { ...conversationReady.snapshot, state: "checking", entries: [] },
+            },
+          });
+          // No "Opening…" flash, and the message stays visible on its receipt meanwhile.
+          expect(chatOpening(m.root)).toHaveLength(0);
+          await act(async () => vi.advanceTimersByTime(10_000));
+          expect(receiptText()).toBe("Sent to Codex ✓");
+          if (pageArrives) {
+            // The first page arrives: the rows take over and the receipt fades as usual.
+            await update({ conversationView: streamOf("c1") });
+            expect(conversationViews(m.root)).toHaveLength(1);
+          } else {
+            // Not for ever: with no first page after the longest wait, it fades as usual.
+            await act(async () => vi.advanceTimersByTime(110_000));
+            expect(receiptText()).toBe("Sent to Codex ✓");
+          }
+          await act(async () => vi.advanceTimersByTime(5000));
+          expect(receiptText()).toBeNull();
+        } finally {
+          await m.close();
+          vi.useRealTimers();
+        }
+      });
 
     it("keeps the header's status short and plain for every chat status", async () => {
       const unavailable = {

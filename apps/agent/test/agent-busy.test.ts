@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { antigravityBusy } from "../src/agent-busy.js";
+import { agentActivity, antigravityBusy } from "../src/agent-busy.js";
 
 // Synthetic Antigravity screens, laid out as its terminal draws them.
 const RULE = "─".repeat(80);
@@ -24,5 +24,23 @@ describe("antigravityBusy", () => {
     // A spinner-like line with output between it and the box.
     expect(antigravityBusy(["⣻  Delegating...", "done.", RULE, "> ", RULE, FOOTER])).toBe(false);
     expect(antigravityBusy([])).toBe(false);
+  });
+});
+
+describe("agentActivity", () => {
+  const screen = (rows: string[]) => ({
+    cursor: { x: 0, y: 0 },
+    lines: rows.map((t) => ({ r: [{ t }] })),
+  });
+  it("tells an idle screen from one that can't say", () => {
+    expect(
+      agentActivity("agy", screen(["● Ran (ls)", "", RULE, "> ", RULE, FOOTER]) as never),
+    ).toBe("idle");
+    // Caught half drawn: no input box yet, or no rule under it.
+    expect(agentActivity("agy", screen(["● Ran (ls)", "  └ 12 passed"]) as never)).toBe("unknown");
+    expect(agentActivity("agy", screen(["● Ran (ls)", RULE, "> "]) as never)).toBe("unknown");
+    expect(agentActivity("agy", screen([RULE, "> ", RULE, TRAY]) as never)).toBe("busy");
+    // Other agents are never busy by their screen.
+    expect(agentActivity("claude", screen(["● Ran (ls)"]) as never)).toBe("idle");
   });
 });

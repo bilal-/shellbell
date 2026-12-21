@@ -601,7 +601,10 @@ describe("Antigravity reported idle while its own screen shows work going on", (
     expect(h.engine.stateOf(SESSION)).toBe("running");
     h.show(AGY_IDLE);
     h.redraw();
+    // One read finds it idle, a second a gap later confirms it.
     await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    await vi.advanceTimersByTimeAsync(500);
     expect(h.engine.stateOf(SESSION)).toBe("finished");
     expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
     expect(h.rings[0]?.durationMs).toBeGreaterThan(90_000);
@@ -619,7 +622,10 @@ describe("Antigravity reported idle while its own screen shows work going on", (
     expect(h.engine.stateOf(SESSION)).toBe("running");
     h.show(AGY_IDLE);
     h.redraw();
+    // One read finds it idle, a second a gap later confirms it.
     await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    await vi.advanceTimersByTimeAsync(500);
     expect(h.engine.stateOf(SESSION)).toBe("finished");
     expect(h.delivered).toEqual(["working", "working", "done"]);
   });
@@ -638,6 +644,116 @@ describe("Antigravity reported idle while its own screen shows work going on", (
     h.state("idle", "agy");
     await vi.advanceTimersByTimeAsync(0);
     expect(h.engine.stateOf(SESSION)).toBe("running");
+  });
+});
+
+describe("Antigravity's work evidence when its screen goes quiet or half drawn", () => {
+  /** Herdr reports idle while subagents run: the session shows as working. */
+  async function delegating() {
+    const h = harness(AGY_DELEGATING);
+    h.state("working", "agy");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("idle");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    return h;
+  }
+
+  it("finishes once the tray clears, though the read after the last redraw failed", async () => {
+    const h = await delegating();
+    h.show(null);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    // The pane is quiet now: no redraw comes, but the screen reads again.
+    h.show(AGY_IDLE);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+  });
+
+  it("stops trusting a tray that hasn't changed for minutes", async () => {
+    const h = await delegating();
+    // Frozen: the same tray, no redraws, Herdr still idle.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+  });
+
+  it("must not finish work whose tray keeps changing, however long it runs", async () => {
+    const h = await delegating();
+    for (let s = 0; s < 600; s += 5) {
+      h.show(agyScreen({ tray: [SUBAGENT_A.replace("1m4s", `${s}s`)] }));
+      h.redraw();
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    expect(h.rings).toEqual([]);
+  });
+
+  it("rings finished once for a turn with a half-drawn frame in it", async () => {
+    const h = await delegating();
+    // A redraw caught midway: the conversation, but not yet its input box or tray.
+    h.show(["● Ran (pnpm test)", "  └ 12 passed", ""].join("\n"));
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    h.show(AGY_DELEGATING);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    h.show(AGY_IDLE);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+  });
+
+  it("waits for the idle screen to hold through a second stop report too", async () => {
+    const h = await delegating();
+    // Herdr goes from idle to done while the tray blinks out for a frame, then is back.
+    h.show(AGY_IDLE);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.show(AGY_DELEGATING);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    h.show(AGY_IDLE);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    // Herdr said done, so it rings as the agent finishing, once.
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+  });
+
+  it("stops trusting work it last saw minutes ago, through frames that can't say", async () => {
+    const h = await delegating();
+    h.show(["● Ran (pnpm test)", "  └ 12 passed", ""].join("\n"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    // Then no read works at all.
+    h.show(null);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+    // And it stops reading.
+    const reads = h.reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads()).toBe(reads);
+  });
+
+  it("waits for the idle screen to hold before finishing", async () => {
+    const h = await delegating();
+    // The tray blinks out for one frame, then is back.
+    h.show(AGY_IDLE);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(500);
+    h.show(AGY_DELEGATING);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    expect(h.rings).toEqual([]);
   });
 });
 

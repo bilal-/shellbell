@@ -14,8 +14,20 @@ import type { PromptScreen } from "@shellbell/protocol";
  * the tray doesn't count: those can run for as long as the owner leaves them.
  */
 export function agentBusy(agent: string | undefined, screen: PromptScreen): boolean {
-  if (!isAntigravity(agent)) return false;
-  return antigravityBusy(screen.lines.map((line) => line.r.map((run) => run.t).join("")));
+  return agentActivity(agent, screen) === "busy";
+}
+
+/**
+ * The same, telling a screen that shows the agent idle from one that can't say: `unknown` when
+ * Antigravity's input box isn't on it, such as a frame caught half drawn. Other agents are
+ * never busy by their screen, so `idle`.
+ */
+export function agentActivity(
+  agent: string | undefined,
+  screen: PromptScreen,
+): "busy" | "idle" | "unknown" {
+  if (!isAntigravity(agent)) return "idle";
+  return antigravityActivity(screen.lines.map((line) => line.r.map((run) => run.t).join("")));
 }
 
 function isAntigravity(agent: string | undefined): boolean {
@@ -34,6 +46,10 @@ const SUBAGENT = /^●\s+Agent\((?:[^)]|\)(?!\s+·\s)){1,160}?\)\s+·\s+[A-Z]/;
 
 /** Exported for tests: the screen as text rows, top to bottom. */
 export function antigravityBusy(raw: readonly string[]): boolean {
+  return antigravityActivity(raw) === "busy";
+}
+
+function antigravityActivity(raw: readonly string[]): "busy" | "idle" | "unknown" {
   const rows = raw.map((row) => row.trim());
   let end = rows.length;
   while (end > 0 && !rows[end - 1]) end--;
@@ -45,12 +61,12 @@ export function antigravityBusy(raw: readonly string[]): boolean {
       prompt = i;
       break;
     }
-  if (prompt < 0) return false;
+  if (prompt < 0) return "unknown";
   const top = prompt - 1;
   // Its spinner: right above the box, with at most its own `└` detail lines between.
   for (let i = top - 1; i >= Math.max(start, top - 4); i--) {
     const row = rows[i]!;
-    if (SPINNER.test(row)) return true;
+    if (SPINNER.test(row)) return "busy";
     if (row && !row.startsWith("└")) break;
   }
   // Its tray: under the box's lower rule.
@@ -60,7 +76,7 @@ export function antigravityBusy(raw: readonly string[]): boolean {
       bottom = i;
       break;
     }
-  if (bottom < 0) return false;
-  for (let i = bottom + 1; i < end; i++) if (SUBAGENT.test(rows[i]!)) return true;
-  return false;
+  if (bottom < 0) return "unknown";
+  for (let i = bottom + 1; i < end; i++) if (SUBAGENT.test(rows[i]!)) return "busy";
+  return "idle";
 }

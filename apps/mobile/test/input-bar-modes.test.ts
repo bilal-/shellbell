@@ -403,7 +403,8 @@ describe("Secret input", () => {
       expect(pressable(root, "Type password securely")).toHaveLength(0);
       await act(async () => secret.props.onChangeText("hunter2 x"));
       await act(async () => pressable(root, "Send secret")[0]!.props.onPress());
-      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("hunter2 x", "r1");
+      // Marked secret, so nothing downstream keeps its text, such as to match it in the chat.
+      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("hunter2 x", "r1", { secret: true });
       expect(useConnectionsStore.getState().read("f").history).toEqual([]);
       // Back to the command bar, draft intact, and history browsing never shows the password.
       expect(field(root, "Secret input")).toBeUndefined();

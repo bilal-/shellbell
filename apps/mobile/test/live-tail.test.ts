@@ -92,7 +92,7 @@ describe("running step's live tail", () => {
     ];
     const memory = newTailMemory();
     const at = (rows: string[]) =>
-      advanceTail(memory, { rows, private: false, working: true, step: "bash-1" });
+      advanceTail(memory, { rows, private: false, working: true, step: "bash-1", claude: true });
     at(["", "", "", "", "", "", "", ...box]);
     let tail: readonly string[] = [];
     for (let s = 9; s <= 25; s++) tail = at(screen(s));
@@ -106,6 +106,7 @@ describe("running step's live tail", () => {
         private: false,
         working: true,
         step: "b",
+        claude: true,
       }),
     ).toEqual([]);
   });
@@ -120,13 +121,58 @@ describe("running step's live tail", () => {
     ];
     expect(changedLines(["", "", "", "", ""], lines)).toEqual(lines);
     // A timed line keeps its words, and an ordinary symbol before them.
-    expect(changedLines([""], ["● Compiling · 3s"])).toEqual(["● Compiling"]);
+    expect(changedLines([""], ["● Compiling · 3s"], { claude: true })).toEqual(["● Compiling"]);
   });
 
-  it("shows a line once however often it is redrawn", () => {
-    expect(nextTail(["a"], ["b", "a", "b"])).toEqual(["a", "b"]);
+  it("shows a line once however often it is redrawn or scrolled", () => {
+    // A row redrawn with the same words, a timer ticking, isn't news.
+    expect(changedLines(["a", "b · 3s"], ["a", "b · 4s"], { claude: true })).toEqual([]);
+    // Output scrolling up a row shows only what was printed at the bottom.
+    expect(changedLines(["a", "b", "c"], ["b", "c", "d"])).toEqual(["d"]);
     const tail = ["a", "b"];
-    expect(nextTail(tail, ["a"])).toBe(tail);
+    expect(nextTail(tail, [])).toBe(tail);
+    expect(nextTail(tail, ["b"])).toBe(tail);
+  });
+
+  it("shows a line printed again as the newest, the way the terminal shows it", () => {
+    const memory = newTailMemory();
+    const at = (rows: string[]) =>
+      advanceTail(memory, { rows, private: false, working: true, step: "s" });
+    at(["", "", "", ""]);
+    at(["Connecting", "", "", ""]);
+    at(["Connecting", "Connected", "", ""]);
+    at(["Connecting", "Connected", "Disconnected", ""]);
+    expect(at(["Connecting", "Connected", "Disconnected", "Connecting"])).toEqual([
+      "Connected",
+      "Disconnected",
+      "Connecting",
+    ]);
+  });
+
+  it("shows a repeat printed as the output scrolls", () => {
+    expect(
+      changedLines(
+        ["Connecting", "Connected", "Disconnected"],
+        ["Connected", "Disconnected", "Connecting"],
+      ),
+    ).toEqual(["Connecting"]);
+  });
+
+  it("keeps other agents' output whole, and Claude's own message and tool output too", () => {
+    const lines = ["⏺ The migration failed", "Integration tests · 12s", "$ test (3s)"];
+    expect(changedLines(["", "", ""], lines)).toEqual(lines);
+    expect(changedLines(["", "", ""], lines, { claude: true })).toEqual([
+      "⏺ The migration failed",
+      "Integration tests",
+    ]);
+    // Indented under a tool, a timed line is the tool's output, kept whole even for Claude.
+    expect(changedLines([""], ["     Integration tests · 12s"], { claude: true })).toEqual([
+      "Integration tests · 12s",
+    ]);
+    // Must fire: Claude's own call header, which the step row already says.
+    expect(changedLines(["", ""], ["⏺ Bash(npm test)", "  ⎿  PASS"], { claude: true })).toEqual([
+      "⎿  PASS",
+    ]);
   });
 
   it("shortens a very long line", () => {

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { agentStyle, agentTextColor } from "../agents/registry";
 import { agentName } from "../input/agentPrompt";
@@ -83,6 +83,8 @@ export const ConversationView = memo(function ConversationView({
   liveTail = null,
   onPickAnswer,
   waitingCard = false,
+  receipt = null,
+  receiptUnder = null,
 }: {
   snapshot: Readonly<MobileConversationSnapshot>;
   onLoadOlder: () => void;
@@ -104,6 +106,9 @@ export const ConversationView = memo(function ConversationView({
   onPickAnswer?: (choice: string) => Promise<boolean>;
   /** The waiting card is up below, so a question it answers shows here as one line. */
   waitingCard?: boolean;
+  /** A send's receipt, shown under the owner's message it is for: `receiptUnder`, its entry. */
+  receipt?: ReactNode;
+  receiptUnder?: string | null;
 }) {
   // Only once caught up: a reply of the owner's not yet loaded may already have answered it.
   const questionId = useMemo(
@@ -282,6 +287,7 @@ export const ConversationView = memo(function ConversationView({
                           <FlatList
                             ref={list}
                             data={rows}
+                            extraData={receipt}
                             inverted
                             keyExtractor={(row) => row.key}
                             renderItem={({ item }) => {
@@ -293,6 +299,11 @@ export const ConversationView = memo(function ConversationView({
                                   <View style={COLUMN}>
                                     <Row row={item} live={item.key === liveKey} />
                                   </View>
+                                  {receiptUnder !== null &&
+                                  item.kind === "user" &&
+                                  item.entry.id === receiptUnder
+                                    ? receipt
+                                    : null}
                                 </RiseIn>
                               );
                             }}
