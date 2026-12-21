@@ -82,6 +82,20 @@ it("still refuses a live service that doesn't go", async () => {
   expect((await f.supervisor.inspect(f.selection)).pid).toBe(old.pid);
   expect(processAlive(old.pid!)).toBe(true);
 });
+it("closing while a start waits for the endpoint to go ends the wait at once", async () => {
+  // Quitting the new app mid-wait must not hold its quit for the 20 s wait.
+  const f = fixture();
+  const old = await f.supervisor.start(f.selection);
+  const next = nextApp(f);
+  const starting = next.supervisor.start(next.selection);
+  const refused = expect(starting).rejects.toMatchObject({ code: "conflict" });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const closing = Date.now();
+  await next.supervisor.close();
+  await refused;
+  expect(Date.now() - closing).toBeLessThan(2000);
+  expect(processAlive(old.pid!)).toBe(true);
+});
 it("takes over a socket file left by a service that died", async () => {
   const f = fixture();
   const old = await f.supervisor.start(f.selection);

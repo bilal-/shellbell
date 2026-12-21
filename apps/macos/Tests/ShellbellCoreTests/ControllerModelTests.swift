@@ -484,6 +484,56 @@ import XCTest
     }
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
   }
+  /// Quit cancels a launch start waiting to be tried again: a Quit that couldn't finish
+  /// (the user then chose Cancel) must not start remote access a second later.
+  func testQuitCancelsALaunchStartWaitingToRetry() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.busy))
+    XCTAssertFalse(scheduled.isEmpty)
+    var quit: Bool?
+    m.quit { quit = $0 }
+    // Quit's status read fails, so Quit can't finish (the app then asks, and may be cancelled).
+    while quit == nil, c.pending != nil, c.commands.last?.0 == "status" {
+      c.finish(.failure(.timeout))
+    }
+    XCTAssertEqual(quit, false)
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+    }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
+  }
+  /// The same when Quit comes while the launch's start is still in flight and is then refused.
+  func testQuitDuringALaunchStartStopsItsRetry() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "desktop.start")
+    var quit: Bool?
+    m.quit { quit = $0 }
+    c.finish(.failure(.busy))
+    while quit == nil, c.pending != nil, c.commands.last?.0 == "status" {
+      c.finish(.failure(.timeout))
+    }
+    XCTAssertEqual(quit, false)
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+    }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
+  }
   func testLaunchRetryWhoseStatusReadFailsReadsAgain() {
     let c = FixtureConnection()
     var scheduled: [@MainActor () -> Void] = []
