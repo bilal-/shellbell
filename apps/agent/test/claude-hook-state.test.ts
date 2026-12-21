@@ -49,6 +49,7 @@ function report(
     since = at,
     done = 0,
     tmux = "",
+    turnAt,
   }: {
     pane?: string;
     pid?: number;
@@ -56,10 +57,21 @@ function report(
     since?: number;
     done?: number;
     tmux?: string;
+    /** When the turn the file shows started, by the hook's clock. */
+    turnAt?: number;
   } = {},
 ) {
   const path = join(dir, `${session}.state`);
-  const record = { state, event, since, by: null, tool: null, done, pid };
+  const record = {
+    state,
+    event,
+    since,
+    by: null,
+    tool: null,
+    done,
+    pid,
+    ...(turnAt !== undefined && { turn: { state: "working", event: "-", at: turnAt } }),
+  };
   writeFileSync(
     path,
     `${CLAUDE_HOOK_FORMAT}\n${JSON.stringify({ ...record, tmux_pane: tmux, iterm: "", herdr_pane: pane })}\n`,
@@ -161,6 +173,7 @@ describe("parseClaudeHookRecord", () => {
       turn: "working",
       pid: 42,
       time: 5,
+      turnAt: 0,
       tmuxPane: "%3",
       iterm: "abcd-ef",
       herdr: "w1:p1",
@@ -1202,5 +1215,19 @@ describe("ClaudeHookStates: review r2", () => {
     expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
     states.stop();
     watch.stop();
+  });
+
+  it("must not fire: a late hook of a session the process left doesn't remove the session it runs now (r2 6a)", async () => {
+    const h = harness({ proven: { [PANE]: NESTED } });
+    const left = h.now() - 10_000;
+    report(MAIN, "working", left, { turnAt: left });
+    // /clear: the new session starts...
+    report(NESTED, "idle", h.now() - 1000, { event: "SessionStart", turnAt: h.now() - 1000 });
+    // ...then a background hook of the old one, started before it, lands after and writes.
+    report(MAIN, "working", h.now(), { event: "PostToolUse", turnAt: left });
+    await h.settle();
+    expect(existsSync(join(dir, `${NESTED}.state`))).toBe(true);
+    expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
+    expect(h.states.hookState(PANE)).toBe("idle");
   });
 });

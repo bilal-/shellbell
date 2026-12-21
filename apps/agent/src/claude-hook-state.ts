@@ -26,6 +26,8 @@ export interface ClaudeHookRecord {
   readonly pid: number;
   /** When the hook last wrote the file, in milliseconds. */
   readonly time: number;
+  /** When the session's turn last started, stopped or ended, by the hook's clock; 0 if unknown. */
+  readonly turnAt: number;
   readonly tmuxPane: string;
   /** iTerm2's session UUID, lower case. */
   readonly iterm: string;
@@ -74,6 +76,7 @@ export function parseClaudeHookRecord(
     return null;
   if (since === null || done === null) return null;
   const turnState = text((fields.turn as { state?: unknown } | null)?.state);
+  const turnAt = count((fields.turn as { at?: unknown } | null)?.at) ?? 0;
   return Object.freeze({
     session,
     state: state as ClaudeHookState,
@@ -88,6 +91,7 @@ export function parseClaudeHookRecord(
           : (state as Exclude<ClaudeHookState, "blocked">),
     pid,
     time,
+    turnAt,
     tmuxPane: text(fields.tmux_pane),
     // `$ITERM_SESSION_ID` is `w0t1p0:UUID`; the API names a session by the UUID.
     iterm: text(fields.iterm).split(":").pop()!.toLowerCase(),
@@ -408,14 +412,19 @@ export class ClaudeHookStates {
   private load(): readonly ClaudeHookRecord[] {
     const records = [...this.folder.read().values()];
     // One Claude process runs one session at a time: an older file of the same process is a
-    // session it has left, such as before `/clear` or `/resume`. A process that has exited
-    // leaves its files behind when Claude can't run its last hook.
+    // session it has left, such as before `/clear` or `/resume`. Which is older goes by when
+    // each turn last started or ended, by the hook's clock, then by when the file was written:
+    // a background hook of the left session can land, and write, after the new one started.
+    // A process that has exited leaves its files behind when Claude can't run its last hook.
     records.sort((a, b) => b.time - a.time);
-    const latest = new Set<number>();
+    const current = new Map<number, ClaudeHookRecord>();
+    for (const record of records) {
+      const best = current.get(record.pid);
+      if (!best || record.turnAt > best.turnAt) current.set(record.pid, record);
+    }
     const kept: ClaudeHookRecord[] = [];
     for (const record of records) {
-      const gone = latest.has(record.pid) || !this.alive(record.pid);
-      latest.add(record.pid);
+      const gone = current.get(record.pid) !== record || !this.alive(record.pid);
       if (gone || kept.length >= RECORDS) {
         this.folder.remove(`${record.session}.state`);
         continue;
