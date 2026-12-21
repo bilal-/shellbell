@@ -157,12 +157,10 @@ export class CodexThreads {
       if (!names) return null;
       const found = this.named(names, parts, cwd);
       // A session the owner named `[ ! ] Action Required | Fix crash` has the same title as a
-      // `Fix crash` window waiting for them; when both readings name a session, neither is sure.
+      // `Fix crash` window waiting for them; when the whole title could name one, neither is sure.
       const literal = codexTitleParts(title, true);
-      if (literal && literal.name !== parts.name) {
-        const other = this.named(names, literal, cwd);
-        if (other === undefined || (other !== null && other !== found)) return null;
-      }
+      if (literal && literal.name !== parts.name && this.named(names, literal, cwd) !== null)
+        return null;
       return found ?? null;
     } catch {
       // Codex's files can be mid-write or unreadable; that proves nothing.
@@ -171,8 +169,8 @@ export class CodexThreads {
   }
 
   /**
-   * The one session with this name and project, null when none or several, or undefined when a
-   * session with the name has a folder that can't be read yet, so it might be the one shown.
+   * The one session with this name and project, null when none, or undefined when it can't be
+   * told: several have it, or one with the name has a folder that can't be read yet.
    */
   private named(
     names: Map<string, string>,
@@ -189,7 +187,8 @@ export class CodexThreads {
       found.set(id, meta);
     }
     for (const [id, meta] of found) if (meta.sideOf && found.has(meta.sideOf)) found.delete(id);
-    return found.size === 1 ? ([...found.keys()][0] ?? null) : null;
+    if (found.size === 0) return null;
+    return found.size === 1 ? [...found.keys()][0] : undefined;
   }
 
   /**

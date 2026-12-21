@@ -156,6 +156,14 @@ describe("binding a Codex window to the session its title names", () => {
     f.name(OTHER, "Fix crash");
     const title = "[ ! ] Action Required | Fix crash | shellbell";
     expect(f.threads.find(title, "/work/shellbell")).toBeNull();
+    // Two sessions with the whole title as their name are no less a doubt than one.
+    const two = codexHome();
+    const THIRD = "01a18a68-9ce5-7bbb-9ce8-f7b4c927f5d7";
+    for (const id of [LOGIN, OTHER, THIRD]) two.session(id, "/work/shellbell");
+    two.name(LOGIN, "[ ! ] Action Required | Fix crash");
+    two.name(THIRD, "[ ! ] Action Required | Fix crash");
+    two.name(OTHER, "Fix crash");
+    expect(two.threads.find(title, "/work/shellbell")).toBeNull();
     // Must not fire: with no session named like the whole title, the status is Codex's.
     const g = codexHome();
     g.session(OTHER, "/work/shellbell");
