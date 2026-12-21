@@ -192,6 +192,8 @@ interface Proof {
   pending: boolean;
   /** Proofs in a row that found no session a live report names. */
   misses: number;
+  /** After a lookup that failed, not tried again before this. */
+  retryAt?: number;
 }
 interface Shown {
   state: AgentState;
@@ -225,6 +227,8 @@ const PROVEN_MS = 20_000;
 const UNPROVEN_GAP_MS = 2000;
 const UNPROVEN_MAX_MS = 60_000;
 const PROVE_MS = 5000;
+/** How long past its last success a proof stands through lookups that fail or time out. */
+const KEPT_MS = 60_000;
 /** How long a process's start time, once read, stands. */
 const STARTED_MS = 20_000;
 
@@ -287,6 +291,8 @@ export class ClaudeHookStates {
   private readonly saw = new Map<string, number>();
   /** A question the screen showed gone, by when it was asked. */
   private readonly dismissed = new Map<string, number>();
+  /** When each pane was first considered, to tell a question asked since from an old one. */
+  private readonly firstSeen = new Map<string, number>();
   /** The finished turns each pane's session had counted when last seen. */
   private readonly completions = new Map<string, { session: string; done: number }>();
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -350,6 +356,7 @@ export class ClaudeHookStates {
     this.dismissed.delete(sessionId);
     this.saw.delete(sessionId);
     this.completions.delete(sessionId);
+    this.firstSeen.delete(sessionId);
     const held = this.timers.get(sessionId);
     if (held) clearTimeout(held.timer);
     this.timers.delete(sessionId);
@@ -428,6 +435,8 @@ export class ClaudeHookStates {
       ? candidates.find((record) => record.session === proof.claude)
       : undefined;
     if (!proof) this.prove(sessionId);
+    else if (!proof.pending && proof.retryAt !== undefined && this.now() < proof.retryAt)
+      this.recheck(sessionId, proof.retryAt - this.now());
     else if (!proof.pending) {
       const newest = candidates[0]!;
       // A proof stands only so long: the pane may have moved on without a hook to say so.
@@ -456,19 +465,32 @@ export class ClaudeHookStates {
     };
     this.proofs.set(sessionId, proof);
     const abort = new AbortController();
+    const signal = abort.signal;
     this.aborts.add(abort);
     const timer = setTimeout(() => abort.abort(), PROVE_MS);
     timer.unref?.();
     void this.o
-      .reference(sessionId, abort.signal)
-      .catch(() => null)
-      .then((reference) => {
+      .reference(sessionId, signal)
+      .then(
+        (reference) => ({ reference, failed: false }),
+        () => ({ reference: null, failed: true }),
+      )
+      .then(({ reference, failed }) => {
         clearTimeout(timer);
         this.aborts.delete(abort);
         if (this.stopped || this.proofs.get(sessionId) !== proof) return;
+        proof.pending = false;
+        // A lookup that failed or timed out proves nothing either way: the session last proved
+        // stands, at its old time, for a while. Dropping it would tell the pane "unknown" or the
+        // terminal's guess mid-turn, and lose that turn's finish ring.
+        if ((failed || signal.aborted) && was?.claude && this.now() - was.at < KEPT_MS) {
+          proof.at = was.at;
+          proof.retryAt = this.now() + PROVE_GAP_MS;
+          this.resolve(sessionId);
+          return;
+        }
         proof.claude = claudeSession(reference);
         proof.at = this.now();
-        proof.pending = false;
         proof.misses = proof.claude ? 0 : proof.misses + 1;
         this.resolve(sessionId);
       });
@@ -521,21 +543,16 @@ export class ClaudeHookStates {
   }
 
   /**
-   * Reads the screen to see whether the question the hook reported is still up, once the hook
-   * has been silent for `graceMs`, then on screen changes at most once a second, and every
-   * `DIALOG_CHECK_MS` while it stays. Only questions Shellbell reads off the screen are checked,
-   * and only one the screen has shown closes by its absence: a dialog Shellbell can't read, such
-   * as one too tall for the pane, must not pass for gone.
+   * Reads the screen to see whether the question the hook reported is still up: at once, so a
+   * question answered within moments was seen before it went, then on screen changes at most
+   * once a second, and every `DIALOG_CHECK_MS` while it stays. Only questions Shellbell reads off
+   * the screen are checked, and only one the screen has shown closes by its absence: a dialog
+   * Shellbell can't read, such as one too tall for the pane, must not pass for gone.
    */
   private askScreen(sessionId: string, hook: ClaudeHookRecord): void {
     const dialogShown = this.o.dialogShown;
     if (!dialogShown || (hook.event !== "PermissionRequest" && hook.event !== "PreToolUse")) return;
     const now = this.now();
-    const due = hook.time + this.graceMs;
-    if (now < due) {
-      this.recheck(sessionId, due - now);
-      return;
-    }
     const last = this.checks.get(sessionId);
     const same = last?.asked === hook.since ? last : undefined;
     if (same?.reading) return;
@@ -595,6 +612,7 @@ export class ClaudeHookStates {
 
   private resolve(sessionId: string, event?: AgentStateEvent): void {
     if (this.stopped) return;
+    if (!this.firstSeen.has(sessionId)) this.firstSeen.set(sessionId, this.now());
     const next = this.effective(sessionId);
     const was = this.shown.get(sessionId);
     if (!next) {
@@ -627,6 +645,16 @@ export class ClaudeHookStates {
       return;
     }
     const agent = this.backend.get(sessionId)?.agent ?? "claude";
+    // The first state a pane gets is taken as history and never rings. A question asked since
+    // Shellbell first saw the pane, such as before its conversation could be proved in a terminal
+    // with no agent state of its own, is new: it comes after the turn that asked it.
+    if (
+      !was &&
+      next.state === "blocked" &&
+      record &&
+      record.since > (this.firstSeen.get(sessionId) ?? Number.POSITIVE_INFINITY)
+    )
+      this.o.deliver({ type: "agent-state", sessionId, state: "working", agent, at: this.now() });
     if (finished)
       this.o.deliver({
         type: "agent-state",

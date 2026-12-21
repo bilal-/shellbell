@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentState, BackendEvent } from "../src/backends/types.js";
 import { CLAUDE_HOOK_FORMAT } from "../src/claude-hook.js";
 import {
@@ -67,6 +67,8 @@ function harness(
     dialog?: () => boolean | null;
     sessions?: string[];
     markers?: Record<string, { herdr?: string; tmuxPane?: string }>;
+    /** Makes the next native lookup fail (throw) or time out (never answer). */
+    lookup?: () => "ok" | "fail" | "hang";
   } = {},
 ) {
   let now = 1_000_000;
@@ -78,8 +80,14 @@ function harness(
     dir,
     sessions: () => o.sessions ?? [PANE, OTHER_PANE],
     markers: (id) => (o.markers ? o.markers[id] : MARKERS[id] ? { herdr: MARKERS[id] } : undefined),
-    reference: async (id): Promise<ConversationReference | null> => {
+    reference: async (id, signal): Promise<ConversationReference | null> => {
       proofs++;
+      const how = o.lookup?.() ?? "ok";
+      if (how === "fail") throw new Error("lookup failed");
+      if (how === "hang")
+        return new Promise((resolve) =>
+          signal.addEventListener("abort", () => resolve(null), { once: true }),
+        );
       const session = proven[id];
       return session ? { agent: "claude", kind: "id", value: session, owner: "o" } : null;
     },
@@ -237,8 +245,7 @@ describe("ClaudeHookStates", () => {
     const h = harness({ dialog: () => shown });
     report(MAIN, "blocked", h.now(), { event: "PreToolUse" });
     await h.settle();
-    h.advance(3000);
-    await h.settle();
+    // Read at once, so a question answered within moments is seen before it goes.
     expect(h.reads()).toBe(1);
     // An unread screen keeps the question and is read again soon.
     shown = true;
@@ -599,6 +606,162 @@ describe("ClaudeHookStates, proving and closing again", () => {
       ["working", false],
       ["idle", true],
     ]);
+  });
+});
+
+describe("ClaudeHookStates, Gemini review", () => {
+  const TMUX = "tmux:%1";
+  const tmuxOnly = { sessions: [TMUX], markers: { [TMUX]: { tmuxPane: "%1" } } };
+
+  it("closes a permission question the owner answered within a moment (Gemini 2)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ ...tmuxOnly, proven: { [TMUX]: MAIN }, dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("blocked");
+    // The owner says no a second later: no hook runs, the dialog goes from the screen.
+    h.advance(1000);
+    shown = false;
+    h.states.onScreenChanged(TMUX);
+    await h.settle();
+    h.advance(60_000);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual([`${TMUX} blocked`, `${TMUX} working`]);
+  });
+
+  for (const how of ["fail", "hang"] as const)
+    it(`keeps the proven session through a lookup that ${how === "fail" ? "fails" : "times out"} (Gemini 5)`, async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      let lookup: "ok" | "fail" | "hang" = "ok";
+      const h = harness({ ...tmuxOnly, proven: { [TMUX]: MAIN }, lookup: () => lookup });
+      report(MAIN, "working", h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+      await h.settle();
+      expect(h.states.hookState(TMUX)).toBe("working");
+      lookup = how;
+      h.advance(20_000);
+      await h.settle();
+      if (how === "hang") {
+        vi.advanceTimersByTime(5000);
+        h.advance(5000);
+      }
+      await h.settle();
+      await h.settle();
+      expect(h.states.hookState(TMUX)).toBe("working");
+      expect(h.states_()).toEqual([`${TMUX} working`]);
+      // Not tried again at once in a loop: it waits a moment first.
+      const proofs = h.proofs();
+      await h.settle();
+      expect(h.proofs()).toBe(proofs);
+      lookup = "ok";
+      h.advance(2500);
+      await h.settle();
+      await h.settle();
+      expect(h.proofs()).toBe(proofs + 1);
+      expect(h.states_()).toEqual([`${TMUX} working`]);
+    });
+
+  it("must not fire: a pane whose lookups keep failing stops following its session in the end", async () => {
+    let lookup: "ok" | "fail" = "ok";
+    const h = harness({ ...tmuxOnly, proven: { [TMUX]: MAIN }, lookup: () => lookup });
+    report(MAIN, "done", h.now(), { pane: "", tmux: "%1", event: "Stop" });
+    await h.settle();
+    lookup = "fail";
+    for (let i = 0; i < 60; i++) {
+      h.advance(2500);
+      await h.settle();
+    }
+    expect(h.states.hookState(TMUX)).toBeNull();
+  });
+});
+
+describe("with the event engine, in a terminal with no agent state", () => {
+  it("rings for the first question of a session proved late (Gemini 8a)", async () => {
+    const h = harness();
+    let clock = 0;
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => clock,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    let proven: string | null = null;
+    const TMUX = "tmux:%1";
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [TMUX],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () =>
+        proven ? { agent: "claude", kind: "id", value: proven, owner: "o" } : null,
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    // Claude starts with a prompt; its conversation can't be proved yet.
+    report(MAIN, "working", h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+    await settle();
+    expect(states.hookState(TMUX)).toBeNull();
+    // It asks before the next proof, which then finds the session.
+    h.advance(1500);
+    clock = 1500;
+    report(MAIN, "blocked", h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
+    proven = MAIN;
+    h.advance(1000);
+    clock = 2500;
+    await settle();
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("blocked");
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    states.stop();
+  });
+
+  it("must not fire: a question already open when Shellbell first sees the pane doesn't ring", async () => {
+    const h = harness();
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => 0,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    report(MAIN, "blocked", h.now() - 60_000, {
+      pane: "",
+      tmux: "%1",
+      event: "PermissionRequest",
+    });
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => ["tmux:%1"],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    states.refresh();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    states.refresh();
+    expect(engine.stateOf("tmux:%1")).toBe("blocked");
+    expect(rings).toEqual([]);
+    states.stop();
   });
 });
 
