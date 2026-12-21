@@ -458,6 +458,28 @@ describe("AgyHookStates", () => {
     expect(h.states.busy(PANE)).toBe(true);
   });
 
+  it("past a few hundred files, subagents' pending Stops whose window ran out go too", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now() - 2000);
+    report(SUB, "Stop", h.now() - 1000);
+    // Another Antigravity, still running, left many subagents saying work was pending long ago.
+    for (let i = 0; i < 300; i++)
+      report(
+        `00000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`,
+        "Stop",
+        h.now() - 600_000 + i,
+        {
+          root: OTHER,
+          pane: "w1:p2",
+          pid: 200,
+        },
+      );
+    await h.settle();
+    expect(readdirSync(dir).length).toBeLessThan(300);
+    for (const conversation of [MAIN, SUB])
+      expect(existsSync(join(dir, `${conversation}.state`))).toBe(true);
+  });
+
   it("must not fire: a Stop that says work is pending holds it busy no longer than its window", async () => {
     const h = harness();
     // A subagent interrupted with Esc never reports its end.

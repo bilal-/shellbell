@@ -439,17 +439,20 @@ export class AgyHookStates {
   private load(): readonly AgyHookRecord[] {
     const records = [...this.folder.read()].sort(([, a], [, b]) => b.time - a.time);
     const kept: AgyHookRecord[] = [];
-    // Files of an Antigravity that has exited go; so do the oldest subagents' that stopped fully
-    // idle past a few hundred. A conversation still at work, or with work pending, is never
-    // dropped, as that could make its root idle; nor is a main conversation's, which holds its
-    // root's verdict and finished-turn count.
+    // Files of an Antigravity that has exited go; so do the oldest subagents' Stops past a few
+    // hundred, once they hold their root busy no more (fully idle, or pending too long ago). A
+    // conversation still at work, or with work pending, is never dropped, as that could make its
+    // root idle; nor is a main conversation's, which holds its root's verdict and finished-turn
+    // count.
+    const now = this.now();
+    const limits = { busyMs: this.busyMs, pendingMs: this.pendingMs };
     for (const [name, record] of records)
       if (
         !this.alive(record.pid) ||
         (kept.length >= RECORDS &&
           record.conversation !== record.root &&
           record.event === "Stop" &&
-          record.idle)
+          now >= agyBusyUntil(record, limits))
       )
         this.folder.remove(name);
       else kept.push(record);
