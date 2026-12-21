@@ -34,6 +34,7 @@ import {
   WEB_FEATURE,
   type WebMessage,
 } from "@shellbell/protocol";
+import { AgyHookStates } from "./agy-hook-state.js";
 import { BACKEND_ORDER, type BackendRegistry } from "./backends/registry.js";
 import {
   type BackendEvent,
@@ -116,6 +117,11 @@ export interface AgentOptions {
    * agent states come from terminals alone.
    */
   claudeStateDir?: string;
+  /**
+   * Where Shellbell's Antigravity hook writes each conversation's state (`agyStateDir`). Absent:
+   * Antigravity's work is read off its screen alone.
+   */
+  agyStateDir?: string;
   /** Fires whenever the pairing window closes (expiry, explicit close, a completed pairing, or
    * too many bad codes) -- lets a control-socket client watching `pair-open` learn the window is
    * gone instead of idling out its own timer. */
@@ -166,6 +172,8 @@ export class Agent {
   private readonly questions: QuestionWatch;
   /** Claude Code's own word on its state, from its hooks, ahead of the terminal's screen reads. */
   private readonly claudeHooks: ClaudeHookStates | null;
+  /** Antigravity's own word on whether it still works, from its hooks, for the dialog watch. */
+  private readonly agyHooks: AgyHookStates | null;
   readonly notifier: Notifier;
   private readonly notificationState: NotificationState;
   private notificationRelayCapable = false;
@@ -333,7 +341,23 @@ export class Agent {
           this.events.onBackendEvent(e);
           this.scheduleSessions();
         }),
+      hookBusy: (id) => this.agyHooks?.busy(id) ?? null,
     });
+    this.agyHooks = o.agyStateDir
+      ? new AgyHookStates({
+          dir: o.agyStateDir,
+          sessions: () => this.sessions.map((s) => s.id),
+          markers: (id) => o.registry.paneMarkers(id),
+          reference: (id, signal) => o.registry.conversationReference(id, signal),
+          changed: (id) => this.safe("agy-hooks", () => this.dialogs.onHookChanged(id)),
+          // A pane Claude Code's hook speaks for now keeps its state when Antigravity's goes.
+          deliver: (e) =>
+            this.safe("agy-hooks", () => {
+              if (e.state === "unknown" && this.claudeHooks?.hookState(e.sessionId)) return;
+              this.agentState(e);
+            }),
+        })
+      : null;
     this.claudeHooks = o.claudeStateDir
       ? new ClaudeHookStates({
           dir: o.claudeStateDir,
@@ -344,7 +368,12 @@ export class Agent {
             const screen = await this.screenWithin(id, DIALOG_SCREEN_MS);
             return screen === null ? null : promptDialog(screen) !== null;
           },
-          deliver: (e) => this.safe("claude-hooks", () => this.agentState(e)),
+          // And the other way round.
+          deliver: (e) =>
+            this.safe("claude-hooks", () => {
+              if (e.state === "unknown" && this.agyHooks?.busy(e.sessionId) != null) return;
+              this.agentState(e);
+            }),
         })
       : null;
     this.questions = new QuestionWatch({
@@ -468,6 +497,7 @@ export class Agent {
     void this.pages?.start().catch(() => this.log.warn("page registrations could not be loaded"));
     this.relay.start();
     this.claudeHooks?.start();
+    this.agyHooks?.start();
     this.tick = setInterval(() => {
       this.safe("tick", () => {
         this.events.tick();
@@ -508,6 +538,7 @@ export class Agent {
     this.dialogs.stop();
     this.questions.stop();
     this.claudeHooks?.stop();
+    this.agyHooks?.stop();
   }
 
   /**
@@ -1187,6 +1218,7 @@ export class Agent {
     // An agent's state reaches the engine through the dialog watch, which may read its screen
     // first; everything else goes straight there.
     if (e.type === "agent-state") {
+      this.agyHooks?.onBackendState(e);
       if (this.claudeHooks) this.claudeHooks.onBackendState(e);
       else this.agentState(e);
       return;
@@ -1206,6 +1238,7 @@ export class Agent {
         return;
       case "conversation-changed":
         this.claudeHooks?.onConversationChanged(e.sessionId);
+        this.agyHooks?.onConversationChanged(e.sessionId);
         this.chat.recheck(e.sessionId);
         this.questions.onConversationChanged(e.sessionId);
         return;
@@ -1224,6 +1257,7 @@ export class Agent {
         this.dialogs.forget(e.sessionId);
         this.questions.forget(e.sessionId);
         this.claudeHooks?.forget(e.sessionId);
+        this.agyHooks?.forget(e.sessionId);
         this.scheduleSessions();
         return;
       case "title-changed":

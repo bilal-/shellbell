@@ -12,6 +12,7 @@ import {
 } from "./claude-hook.js";
 import { writeAtomic } from "./codex-integration.js";
 import { agentHelperDir } from "./conversation/agent-sessions.js";
+import { readManifest, readText, replaceIfUnchanged, writeManifest } from "./hook-install.js";
 import {
   formatJson,
   inline,
@@ -85,15 +86,6 @@ function ourHook(p: ClaudeIntegrationPaths, event: ClaudeHookEvent): Hook {
 type Entry = { matcher?: unknown; hooks?: unknown[] };
 type Settings = { hooks?: Record<string, unknown>; disableAllHooks?: unknown };
 
-function readText(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
-
 /** The settings, or null when the text holds what Shellbell won't rewrite. */
 function parseSettings(text: string | null): Settings | null {
   if (text === null) return {};
@@ -130,27 +122,9 @@ function parseSettings(text: string | null): Settings | null {
   return settings;
 }
 
-type Manifest = Record<string, string[]>;
-function readManifest(p: ClaudeIntegrationPaths): Manifest {
-  try {
-    const value = JSON.parse(readFileSync(manifestPath(p), "utf8")) as unknown;
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-    const manifest: Manifest = {};
-    for (const [settings, commands] of Object.entries(value))
-      if (Array.isArray(commands))
-        manifest[settings] = commands.filter((c): c is string => typeof c === "string");
-    return manifest;
-  } catch {
-    return {};
-  }
-}
-function writeManifest(p: ClaudeIntegrationPaths, manifest: Manifest): void {
-  if (!Object.keys(manifest).length) rmSync(manifestPath(p), { force: true });
-  else writeAtomic(manifestPath(p), `${JSON.stringify(manifest, null, 2)}\n`, 0o600);
-}
 /** Every command Shellbell recorded adding to this settings file, and the one it adds now. */
 function ourCommands(p: ClaudeIntegrationPaths): ReadonlySet<string> {
-  return new Set([command(p), ...(readManifest(p)[resolve(p.settings)] ?? [])]);
+  return new Set([command(p), ...(readManifest(manifestPath(p))[resolve(p.settings)] ?? [])]);
 }
 
 const isOurs = (commands: ReadonlySet<string>) => (hook: unknown) => {
@@ -261,9 +235,7 @@ const DEFAULT_STYLE = { indent: "  ", newline: "\n", colon: ": " };
 
 /** Writes the settings only if they still read as `before`: Claude may have just saved them. */
 function replaceSettings(p: ClaudeIntegrationPaths, before: string | null, next: string): boolean {
-  if (readText(p.settings) !== before) return false;
-  writeAtomic(p.settings, next);
-  return true;
+  return replaceIfUnchanged(p.settings, before, next);
 }
 const changedWhileEditing = (p: ClaudeIntegrationPaths) =>
   new Error(`${p.settings} changed while Shellbell was editing it. Try again.`);
@@ -332,11 +304,11 @@ export function installClaudeIntegration(p: ClaudeIntegrationPaths): ClaudeInteg
     writeHelpers(p);
     const commands = ourCommands(p);
     // Recorded before the settings name it, so a removal later always knows it.
-    const manifest = readManifest(p);
+    const manifest = readManifest(manifestPath(p));
     const key = resolve(p.settings);
     if (!manifest[key]?.includes(command(p))) {
       manifest[key] = [...(manifest[key] ?? []), command(p)];
-      writeManifest(p, manifest);
+      writeManifest(manifestPath(p), manifest);
     }
     const next = edit(before, settings, commands, (event) => ourHook(p, event));
     if (next === null || replaceSettings(p, before, next)) return claudeIntegrationStatus(p);
@@ -360,12 +332,12 @@ export function uninstallClaudeIntegration(p: ClaudeIntegrationPaths): ClaudeInt
     const next = edit(before, settings, ourCommands(p), null);
     if (next !== null && !replaceSettings(p, before, next)) continue;
     rmSync(launcherPath(p), { force: true });
-    const manifest = readManifest(p);
+    const manifest = readManifest(manifestPath(p));
     delete manifest[resolve(p.settings)];
     const others = existsSync(p.helperDir)
       ? readdirSync(p.helperDir).filter((name) => LAUNCHER.test(name))
       : [];
-    if (others.length) writeManifest(p, manifest);
+    if (others.length) writeManifest(manifestPath(p), manifest);
     else {
       rmSync(manifestPath(p), { force: true });
       rmSync(scriptPath(p), { force: true });

@@ -21,6 +21,7 @@ import {
   setupAgents,
   skipAgentSetup,
 } from "./agent-setup.js";
+import { agyStateDir } from "./agy-hook.js";
 import { HerdrBackend } from "./backends/herdr/backend.js";
 import { findHerdrExecutable } from "./backends/herdr/executable.js";
 import { startHerdrBackend } from "./backends/herdr/start.js";
@@ -714,6 +715,7 @@ export async function buildAgent(
     appVersion: VERSION,
     serviceInstance: deps.serviceInstance ?? null,
     claudeStateDir: claudeStateDir(agentHelperDir(p.dir)),
+    agyStateDir: agyStateDir(agentHelperDir(p.dir)),
     // relayUrlOverride intentionally omitted: cfg.relayUrl above (possibly overridden by --relay)
     // already steers both the socket and the pairing QR via PairingManager. relayUrlOverride
     // remains a genuinely test-only seam (agent.integration.test.ts) for pointing the socket at a

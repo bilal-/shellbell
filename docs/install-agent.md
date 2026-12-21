@@ -255,7 +255,8 @@ Unbound or unsupported sources stay in Terminal; see the [reader and consent bou
 Claude Code and Antigravity sessions show their full history on the phone with no setup.
 Codex and Gemini CLI need a small helper so Shellbell can tell which window each session
 runs in. Claude Code gets one too, so your phone knows the moment Claude asks you
-something or finishes, from Claude itself rather than from its screen. Shellbell offers to add it, as highly recommended, the first time it starts: the Mac app
+something or finishes, from Claude itself rather than from its screen. So does
+Antigravity, so your phone knows when its work, subagents and all, is really done. Shellbell offers to add it, as highly recommended, the first time it starts: the Mac app
 before it enables remote access, and the CLI at the first `shellbell install`, `start` or
 `run` in a terminal. It never asks without a terminal to answer.
 
@@ -280,7 +281,15 @@ them. Shellbell edits only those lists, keeping the rest of the file's text and 
 and removing it takes out only the exact entries it recorded adding. Each Claude
 profile gets its own helper, so removing it from one leaves another working. If
 `disableAllHooks` is on, Shellbell leaves it on and reads Claude's state from the
-screen as before. Codex asks you to trust the new helper the next time it starts. Gemini runs it only in
+screen as before.
+
+For Antigravity, setup adds one named hook, `shellbell`, to `~/.gemini/config/hooks.json`,
+beside your own named hooks. It runs on PreInvocation and Stop, with a 2-second limit,
+and only that entry's text changes, so the rest of the file keeps its formatting.
+Removing it takes out only that entry, and only if every command in it is one Shellbell
+recorded adding. Shellbell leaves the file alone if it isn't plain JSON or already has
+a `shellbell` hook it didn't add, and leaves its own entry off if you set
+`"enabled": false` on it. Codex asks you to trust the new helper the next time it starts. Gemini runs it only in
 folders you trust. Shellbell never turns on hooks you turned off, and never rewrites a
 Gemini `settings.json` that has comments; it says how to finish instead. Other agents Shellbell recognises open as a terminal until their
 history can be read. `shellbell integration install codex`, from 0.12.0, still works.
