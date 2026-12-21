@@ -642,10 +642,12 @@ export class AgyHookStates {
     const at = this.now();
     // Counted every time, so a count seen once never rings later.
     const finished = next !== null && this.finished(sessionId);
-    if (finished && next !== "idle" && this.mainRecord(sessionId)?.event === "PreInvocation") {
+    const main = this.mainRecord(sessionId);
+    if (finished && next !== "idle" && main && !main.idle) {
       // The main conversation counted a turn done since the last look and has already started
-      // the next, such as a queued prompt, before the folder was read: the finished turn ends
-      // now, before anything else is said, so it rings. The next then goes on as the terminal
+      // the next, such as a queued prompt, before the folder was read (its last event a start of
+      // work, or a Stop saying work is pending, as when it waits on a subagent): the finished
+      // turn ends now, before anything else is said, so it rings. The next then goes on as the terminal
       // says when it reports work, or else through the dialog watch, which the hook makes
       // working. A turn that is simply over ends the usual way, through the dialog watch,
       // which also reads a question on screen; and a subagent started just after the main

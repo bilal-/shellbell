@@ -887,6 +887,29 @@ describe("with the dialog watch and the event engine", () => {
     h.stop();
   });
 
+  it("rings a turn the next one followed as far as waiting on a subagent before a read", async () => {
+    const h = engineHarness();
+    h.terminal("idle");
+    await h.settle();
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working");
+    await h.settle();
+    // All between two reads of the folder: the turn ends, a queued prompt starts the next, whose
+    // main loop starts a subagent and stops to wait on it.
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    h.at(20_020);
+    h.hook(MAIN, "PreInvocation");
+    h.at(20_030);
+    h.hook(SUB, "PreInvocation");
+    h.at(20_040);
+    h.hook(MAIN, "Stop", false);
+    await h.settle();
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.stop();
+  });
+
   it("must not fire: a subagent started right after the main loop's fully idle Stop rings once", async () => {
     const h = engineHarness();
     h.terminal("idle");
