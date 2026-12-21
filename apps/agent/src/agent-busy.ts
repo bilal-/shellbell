@@ -65,7 +65,7 @@ const ROWS = 40;
 const RULE = /^─{12,}$/;
 const PROMPT = /^>(?:\s|$)/;
 /** `⣻  Delegating...`, `⣟  Running command... 5s`: a braille spinner, its words, its timer. */
-const SPINNER = /^[\u2801-\u28ff]\s+\S.{0,46}?(?:\.\.\.|…)(?:\s+\d[\dhms ]{0,12})?$/u;
+const SPINNER = /^[\u2801-\u28ff]\s+\S.{0,158}?(?:\.\.\.|…)(?:\s+\d[\dhms ]{0,12})?$/u;
 /** A tray row of a running subagent: `● Agent(role: task) · Gemini Neon  Running command · 6s`. */
 const SUBAGENT = /^●\s+Agent\((?:[^)]|\)(?!\s+·\s)){1,160}?\)\s+·\s+[A-Z]/;
 
@@ -89,7 +89,7 @@ function antigravityActivity(raw: readonly string[]): "busy" | "idle" | "unknown
   if (prompt < 0) return "unknown";
   const top = prompt - 1;
   // Its spinner: right above the box, with at most its own `└` detail lines between.
-  for (let i = top - 1; i >= Math.max(start, top - 4); i--) {
+  for (let i = top - 1; i >= Math.max(start, top - 8); i--) {
     const row = rows[i]!;
     if (SPINNER.test(row)) return "busy";
     if (row && !row.startsWith("└")) break;
@@ -112,11 +112,15 @@ const CODEX_PROMPT = /^\u203a(?:\s|$)/u;
 const CODEX_ITEM = /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7\u26a0\u203a]|>_)/u;
 /**
  * Codex's status row while it works, right above its input row: a spinner, a label such as
- * `Working` or what it does now, and a live timer, `• Working (1m 05s • esc to interrupt)`. The
- * interrupt hint can be remapped or hidden, so a row without it still counts with the spinner.
+ * `Working` or what it does now (which may hold parentheses itself), a live timer and the
+ * interrupt hint, `• Working (1m 05s • esc to interrupt)`. The hint is required: an answer's
+ * row such as `• All tests passed (12s)` is no status, and a status read where there is none
+ * would hold an idle agent working with no redraw to correct it.
  */
 const CODEX_STATUS =
-  /^(?:([\u2022\u25e6\u25cf\u25cb\u00b7])\s+)?[^\s()][^()]{0,80}?\s\((?:\d{1,3}[hm]\s)*\d{1,2}s(\s\u2022\s[^()]{1,40}?\bto interrupt)?\)(?:\s\u00b7\s.*)?$/u;
+  /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7]\s+)?\S.{0,160}?\s\((?:\d{1,3}[hm]\s)*\d{1,2}s\s\u2022\s[^()]{1,40}?\bto interrupt\)(?:\s\u00b7\s.*)?$/u;
+/** A numbered choice Codex highlights in a dialog or picker, drawn with the same `›`. */
+const CODEX_CHOICE = /^\u203a\s+\d+\.\s/u;
 /** How far above the input row the status may sit, with queued messages between. */
 const CODEX_STATUS_ROWS = 12;
 
@@ -138,13 +142,20 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
       prompt = i;
       break;
     }
-  // Below the input row only its own wrapped draft, popups and footer, all indented.
-  if (prompt < 0 || rows.slice(prompt + 1, end).some((row) => row && !/^\s/.test(row)))
+  // Below the input row only its own wrapped draft, popups and footer, all indented, and at
+  // least the footer: a shell's `› codex` before Codex draws has none. A highlighted numbered
+  // choice is a dialog or picker, which can't say.
+  const below = rows.slice(prompt + 1, end);
+  if (
+    prompt < 0 ||
+    CODEX_CHOICE.test(rows[prompt]!) ||
+    !below.some((row) => row) ||
+    below.some((row) => row && !/^\s/.test(row))
+  )
     return "unknown";
   for (let i = prompt - 1; i >= Math.max(0, prompt - CODEX_STATUS_ROWS); i--) {
     const row = rows[i]!;
-    const status = CODEX_STATUS.exec(row);
-    if (status && (status[1] !== undefined || status[2] !== undefined)) return "busy";
+    if (CODEX_STATUS.test(row)) return "busy";
     if (CODEX_ITEM.test(row)) return "idle";
   }
   return "idle";

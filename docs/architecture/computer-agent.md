@@ -1108,26 +1108,33 @@ screen as before. A question on screen still makes it waiting; otherwise busy ke
 working, idle lets the stop through without looking for a spinner or subagent tray,
 and unknown leaves those screen signs (`agentBusy`) to decide; a screen that can't be
 read takes the hook's word alone. A change of verdict reads the screen again. In tmux
-and iTerm2, which report no agent state, the screen reader below reports Antigravity's
-state as Herdr would; before it has, a proven hook makes the pane `done` through the
-watch, which the hint turns into working, waiting or done, and the state returns to
-unknown when the hook goes.
+and iTerm2, which report no agent state, a proven hook makes the pane `done` through
+the watch, which the hint turns into working, waiting or done, and the state returns
+to unknown when the hook goes; until a hook speaks, such as before the first turn, the
+screen reader below says whether Antigravity is idle or working.
 
 tmux and iTerm2 report no agent state, so for Codex and Antigravity the service reads
 the screen itself, as Herdr does for its panes
 ([`screen-agent-states.ts`](../../apps/agent/src/screen-agent-states.ts),
 `screenActivity` in [`agent-busy.ts`](../../apps/agent/src/agent-busy.ts)). Codex at
-its input row (`›`) with no status over it is idle; its status row with a live timer,
-`• Working (1m 05s • esc to interrupt)`, right above the input row (queued messages
-may sit between) is working; the first history item above the input row ends the
-search, so conversation text never reads as work. Antigravity uses the spinner and
-subagent tray reader above. A screen with no input row, such as a shell's before the
-agent draws, a half-drawn frame or a full-screen view, says nothing. The screen is read
-once when a session starts running such an agent, then on screen changes at most once
-a second; a stop after work needs a second read 1.5 seconds later (a dialog on screen
-stops it at once). The states go on as the terminal's own report, so the hooks, the
-dialog watch and the event engine treat them as Herdr's, and the state returns to
-unknown when the agent leaves the pane. Claude Code is left to its hooks.
+its input row (`›`, with its footer under it) with no status over it is idle; its status
+row with a live timer and the interrupt hint, `• Working (1m 05s • esc to interrupt)`,
+right above the input row (queued messages may sit between) is working. The first
+history item above the input row ends the search, and an answer's row ending in a time
+such as `(12s)` is no status, so conversation text never reads as work. Antigravity
+uses the spinner and subagent tray reader above. A screen with no input row, such as a
+shell's before the agent draws, a dialog or picker, a half-drawn frame or a full-screen
+view, says nothing. The screen is read once when a session starts running such an
+agent, then on screen changes at most once a second, and every 5 seconds while the
+agent works, so a lost last frame can't hold it working. A stop after work stands once
+reads have shown it for 1.5 seconds; a dialog on screen stops it at once, and one that
+appears while the agent shows stopped has the dialog watch read the screen again. The
+states go to the dialog watch as a terminal's own report would, so it and the event
+engine treat them as Herdr's, but not to Antigravity's hooks: once those speak for the
+pane they decide, and the screen says nothing. The state returns to unknown when the
+agent leaves the pane; `unknown` no longer counts as the terminal reporting the agent's
+state, and the agent's own screen activity doesn't ring as a quiet shell after it.
+Claude Code is left to its hooks.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond

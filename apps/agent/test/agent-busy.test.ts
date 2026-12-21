@@ -81,8 +81,8 @@ describe("screenActivity on real tmux screens", () => {
       "• Working (0s • esc to interrupt)",
       "◦ Inspecting the parser (1m 05s • esc to interrupt)",
       "• Working (1h 02m 03s • esc to interrupt) · 1 background terminal running",
-      // The interrupt hint hidden: the spinner and the timer still say it.
-      "• Working (12s)",
+      // What it does now can hold parentheses of its own.
+      "• Running tests (vitest) (8s • esc to interrupt)",
     ])
       expect(codexActivity(codexWith(status)), status).toBe("busy");
     expect(
@@ -97,8 +97,10 @@ describe("screenActivity on real tmux screens", () => {
     expect(
       codexActivity(codexWith("• Here is what it showed:", "  • Working (5s • esc to interrupt)")),
     ).toBe("idle");
-    // A timer with no spinner and no interrupt hint is just text.
+    // An answer's row that ends in a time, with or without a bullet, is no status.
     expect(codexActivity(codexWith("Ran the tests (12s)"))).toBe("idle");
+    expect(codexActivity(codexWith("• All 42 tests passed (12s)"))).toBe("idle");
+    expect(codexActivity(codexWith("• Build succeeded (1m 05s)"))).toBe("idle");
     // A row the conversation drew under the input row: it's no longer the input row.
     expect(codexActivity([...codexWith("• Working (3s • esc to interrupt)"), "• later"])).toBe(
       "unknown",
@@ -114,10 +116,23 @@ describe("screenActivity on real tmux screens", () => {
       ...AGY_IDLE.slice(rule),
     ];
     expect(screenActivity("agy", screen(working))).toBe("busy");
+    // A long label, and several detail rows under it.
+    const long = "⣟  Reading apps/agent/test/fixtures/agent-screens/agy-1.6.1-idle.txt... 5s";
+    const details = ["└ one", "└ two", "└ three", "└ four", "└ five"];
+    const busier = [...AGY_IDLE.slice(0, rule), long, ...details, ...AGY_IDLE.slice(rule)];
+    expect(screenActivity("agy", screen(busier))).toBe("busy");
+  });
+
+  it("must not read a Codex dialog or picker as Codex at its prompt", () => {
+    // Its highlighted numbered choice is drawn with the input row's `›`.
+    expect(codexActivity(rows(PROMPTS, "codex-0.173-exec-curl.txt"))).toBe("unknown");
+    expect(codexActivity(rows(PROMPTS, "codex-0.172.0-exec.txt"))).toBe("unknown");
   });
 
   it("must not read a shell prompt as an agent at its prompt", () => {
     expect(screenActivity("codex", screen(SHELL))).toBe("unknown");
+    // A shell whose own prompt is `›`, as Codex starts and before it draws.
+    expect(codexActivity(["~/projects/example on main", "› codex"])).toBe("unknown");
     expect(screenActivity("agy", screen(SHELL))).toBe("unknown");
     // Agents with no screen reader here, and no agent at all, say nothing.
     expect(screenActivity("claude", screen(CODEX_IDLE))).toBeNull();

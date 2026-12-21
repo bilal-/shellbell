@@ -355,8 +355,18 @@ export class Agent {
         return name === "tmux" || name === "iterm2";
       },
       read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
-      // As the terminal's own report: hooks and the dialog watch have their say as for Herdr's.
-      deliver: (e) => this.safe("screen-states", () => this.onBackendEvent(e)),
+      // As a terminal's own report, except to Antigravity's hooks, which keep their own say on a
+      // pane whose terminal reports nothing: once they speak for it, its screen says nothing.
+      deliver: (e) => {
+        if (e.state !== "unknown" && this.agyHooks?.speaks(e.sessionId)) return false;
+        this.safe("screen-states", () => {
+          if (this.claudeHooks) this.claudeHooks.onBackendState(e);
+          else if (!(e.state === "unknown" && this.agyHooks?.speaks(e.sessionId)))
+            this.agentState(e);
+        });
+        return true;
+      },
+      dialogShown: (id) => this.safe("screen-states", () => this.dialogs.onHookChanged(id)),
     });
     this.agyHooks = o.agyStateDir
       ? new AgyHookStates({
@@ -1520,6 +1530,8 @@ export class Agent {
       const list = await this.o.registry.listSessions();
       if (refresh < this.sessionsPublished) return;
       this.sessionsPublished = refresh;
+      // An agent that left its pane is unknown in this very list, not the next.
+      this.screenStates.onSessions(list);
       // a backend can know a session's state before any event has been processed
       // (herdr's first snapshot reports `blocked` outright). The EventEngine is authoritative once
       // it has an opinion; `"unknown"` is not an opinion.
@@ -1549,7 +1561,6 @@ export class Agent {
         } satisfies SessionInfo;
       });
       this.stateSeen = seen;
-      this.screenStates.onSessions(this.sessions);
       this.chat.update(this.sessions);
       this.broadcastSessions();
     } catch (err) {

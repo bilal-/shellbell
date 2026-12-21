@@ -51,18 +51,27 @@ describe("ScreenAgentStates", () => {
   let screens: Map<string, readonly string[]>;
   let delivered: AgentStateEvent[];
   let states: ScreenAgentStates;
+  let deferred: Set<string>;
+  let dialogsShown: string[];
 
   beforeEach(() => {
     vi.useFakeTimers();
     screens = new Map();
     delivered = [];
+    deferred = new Set();
+    dialogsShown = [];
     states = new ScreenAgentStates({
       applies: (id) => id.startsWith("tmux:") || id.startsWith("iterm2:"),
       read: async (id) => {
         const lines = screens.get(id);
         return lines ? textScreen(lines) : null;
       },
-      deliver: (e) => delivered.push(e),
+      deliver: (e) => {
+        if (deferred.has(e.sessionId) && e.state !== "unknown") return false;
+        delivered.push(e);
+        return true;
+      },
+      dialogShown: (id) => dialogsShown.push(id),
       now: () => Date.now(),
     });
   });
@@ -186,7 +195,10 @@ describe("ScreenAgentStates", () => {
         const lines = screens.get(id);
         return lines ? textScreen(lines) : null;
       },
-      deliver: (e) => dialogs.onAgentState(e),
+      deliver: (e) => {
+        dialogs.onAgentState(e);
+        return true;
+      },
     });
     screens.set("tmux:%1", CODEX_WORKING);
     states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
@@ -205,5 +217,61 @@ describe("ScreenAgentStates", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(engine.stateOf("tmux:%1")).toBe("finished");
     dialogs.stop();
+  });
+  it("reads a working agent again with no redraw, so a lost last frame can't hold it working", async () => {
+    screens.set("tmux:%1", CODEX_WORKING);
+    states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    // The turn ends, but the read of its last frame fails and nothing redraws after it.
+    screens.delete("tmux:%1");
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    screens.set("tmux:%1", CODEX_IDLE);
+    await vi.advanceTimersByTimeAsync(5000 + 1500 + 5000);
+    expect(said()).toEqual(["tmux:%1 codex working", "tmux:%1 codex done"]);
+  });
+
+  it("must not end a turn sooner than the confirmation time, however often the screen redraws", async () => {
+    screens.set("tmux:%1", CODEX_WORKING);
+    states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    screens.set("tmux:%1", CODEX_IDLE);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    // Redraws keep coming, a second apart: the second idle read is only 1 s after the first.
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(delivered).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(said()).toEqual(["tmux:%1 codex working", "tmux:%1 codex done"]);
+  });
+
+  it("has the dialog watch read a dialog that appears while the agent shows stopped", async () => {
+    screens.set("tmux:%1", CODEX_IDLE);
+    states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    screens.set("tmux:%1", CODEX_ASKS);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    // The same dialog redrawn is no new one.
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(dialogsShown).toEqual(["tmux:%1"]);
+    expect(said()).toEqual(["tmux:%1 codex idle"]);
+  });
+
+  it("says nothing while another source speaks for the agent, and starts afresh after", async () => {
+    deferred.add("tmux:%1");
+    screens.set("tmux:%1", AGY_WORKING);
+    states.onSessions([{ id: "tmux:%1", agent: { kind: "agy" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    screens.set("tmux:%1", AGY_IDLE);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(delivered).toEqual([]);
+    deferred.clear();
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said()).toEqual(["tmux:%1 agy idle"]);
   });
 });
