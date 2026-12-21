@@ -119,8 +119,12 @@ const CODEX_ITEM = /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7\u26a0\u203a]|>_)/u;
  */
 const CODEX_STATUS =
   /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7]\s+)?\S.{0,160}?\s\((?:\d{1,3}[hm]\s)*\d{1,2}s\s\u2022\s[^()]{1,40}?\bto interrupt\)(?:\s\u00b7\s.*)?$/u;
-/** A numbered choice Codex highlights in a dialog or picker, drawn with the same `›`. */
+/**
+ * A numbered choice Codex highlights in a dialog or picker, drawn with the same `›`, with the
+ * next choice indented under it. A draft typed as one numbered line is still the input row.
+ */
 const CODEX_CHOICE = /^\u203a\s+\d+\.\s/u;
+const CODEX_NEXT_CHOICE = /^\s+\d+\.\s/u;
 /** How far above the input row the status may sit, with queued messages between. */
 const CODEX_STATUS_ROWS = 12;
 
@@ -148,7 +152,8 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
   const below = rows.slice(prompt + 1, end);
   if (
     prompt < 0 ||
-    CODEX_CHOICE.test(rows[prompt]!) ||
+    (CODEX_CHOICE.test(rows[prompt]!) &&
+      below.slice(0, 3).some((row) => CODEX_NEXT_CHOICE.test(row))) ||
     !below.some((row) => row) ||
     below.some((row) => row && !/^\s/.test(row))
   )

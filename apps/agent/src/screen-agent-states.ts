@@ -9,11 +9,13 @@ export interface ScreenAgentStatesOptions {
   applies(sessionId: string): boolean;
   /** One bounded read of a session's screen; `null` when it fails or takes too long. */
   read(sessionId: string): Promise<PromptScreen | null>;
+  /** Where the states go: the dialog watch, as a terminal's own report would. */
+  deliver(event: AgentStateEvent): void;
   /**
-   * Where the states go: the dialog watch, as a terminal's own report would. `false` when another
-   * source speaks for the session's agent now, such as Antigravity's hooks: nothing was said.
+   * Whether another source speaks for the session's agent now, such as Antigravity's hooks: the
+   * screen then says nothing, and starts afresh once it no longer does (`wake`).
    */
-  deliver(event: AgentStateEvent): boolean;
+  defers?(sessionId: string, agent: string): boolean;
   /**
    * A dialog appeared on the screen of an agent already shown stopped: the dialog watch, which
    * reads screens only a while after a stop, reads it again.
@@ -126,6 +128,25 @@ export class ScreenAgentStates {
     this.schedule(sessionId, s, this.gapMs);
   }
 
+  /** Whether the screen speaks for the session's agent now, having said what state it is in. */
+  speaks(sessionId: string): boolean {
+    return (this.sessions.get(sessionId)?.shown ?? null) !== null;
+  }
+
+  /**
+   * The source the screen deferred to fell silent, or said the state is unknown: read the
+   * screen afresh, and say what it shows even if it was said before.
+   */
+  wake(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s) return;
+    s.shown = null;
+    s.endingAt = null;
+    s.retries = 0;
+    if (s.reading) s.again = true;
+    else this.schedule(sessionId, s, 0);
+  }
+
   forget(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (s) this.cancel(s);
@@ -191,6 +212,16 @@ export class ScreenAgentStates {
     const dialog = found ? dialogQuestion(found) : null;
     const newDialog = dialog !== null && dialog !== s.dialog;
     if (screen) s.dialog = dialog;
+    if (this.o.defers?.(sessionId, s.agent)) {
+      // Another source speaks: nothing to say, nor to poll for; a dialog it may not have seen is
+      // still the dialog watch's to read.
+      s.shown = null;
+      s.endingAt = null;
+      s.retries = 0;
+      if (newDialog) this.o.dialogShown?.(sessionId);
+      if (s.again) this.schedule(sessionId, s, this.gapMs);
+      return;
+    }
     const activity =
       dialog !== null
         ? "idle"
@@ -219,14 +250,7 @@ export class ScreenAgentStates {
   }
 
   private deliver(sessionId: string, s: Tracked, state: AgentState): void {
-    const event: AgentStateEvent = {
-      type: "agent-state",
-      sessionId,
-      state,
-      agent: s.agent,
-      at: this.now(),
-    };
-    // Another source speaks for the agent: said again, from scratch, once it no longer does.
-    s.shown = this.o.deliver(event) ? state : null;
+    s.shown = state;
+    this.o.deliver({ type: "agent-state", sessionId, state, agent: s.agent, at: this.now() });
   }
 }

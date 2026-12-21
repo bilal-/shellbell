@@ -356,16 +356,15 @@ export class Agent {
       },
       read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
       // As a terminal's own report, except to Antigravity's hooks, which keep their own say on a
-      // pane whose terminal reports nothing: once they speak for it, its screen says nothing.
-      deliver: (e) => {
-        if (e.state !== "unknown" && this.agyHooks?.speaks(e.sessionId)) return false;
+      // pane whose terminal reports nothing: once they speak for its Antigravity, its screen
+      // says nothing.
+      deliver: (e) =>
         this.safe("screen-states", () => {
           if (this.claudeHooks) this.claudeHooks.onBackendState(e);
           else if (!(e.state === "unknown" && this.agyHooks?.speaks(e.sessionId)))
             this.agentState(e);
-        });
-        return true;
-      },
+        }),
+      defers: (id, agent) => agent === "agy" && !!this.agyHooks?.speaks(id),
       dialogShown: (id) => this.safe("screen-states", () => this.dialogs.onHookChanged(id)),
     });
     this.agyHooks = o.agyStateDir
@@ -376,9 +375,15 @@ export class Agent {
           reference: (id, signal) => o.registry.conversationReference(id, signal),
           changed: (id) => this.safe("agy-hooks", () => this.dialogs.onHookChanged(id)),
           // A pane Claude Code's hook speaks for now keeps its state when Antigravity's goes.
+          // And the screen, once Antigravity's hooks fall silent on a pane it reads, or while it
+          // speaks for another agent there.
           deliver: (e) =>
             this.safe("agy-hooks", () => {
-              if (e.state === "unknown" && this.claudeHooks?.hookState(e.sessionId)) return;
+              if (e.state === "unknown") {
+                if (this.screenStates.speaks(e.sessionId)) return;
+                this.screenStates.wake(e.sessionId);
+                if (this.claudeHooks?.hookState(e.sessionId)) return;
+              }
               this.agentState(e);
             }),
         })
@@ -398,7 +403,9 @@ export class Agent {
             this.safe("claude-hooks", () => {
               if (
                 e.state === "unknown" &&
-                (this.agyHooks?.busy(e.sessionId) != null || this.agyHooks?.speaks(e.sessionId))
+                (this.agyHooks?.busy(e.sessionId) != null ||
+                  this.agyHooks?.speaks(e.sessionId) ||
+                  this.screenStates.speaks(e.sessionId))
               )
                 return;
               this.agentState(e);

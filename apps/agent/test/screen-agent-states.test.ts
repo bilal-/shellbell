@@ -66,11 +66,8 @@ describe("ScreenAgentStates", () => {
         const lines = screens.get(id);
         return lines ? textScreen(lines) : null;
       },
-      deliver: (e) => {
-        if (deferred.has(e.sessionId) && e.state !== "unknown") return false;
-        delivered.push(e);
-        return true;
-      },
+      deliver: (e) => delivered.push(e),
+      defers: (id) => deferred.has(id),
       dialogShown: (id) => dialogsShown.push(id),
       now: () => Date.now(),
     });
@@ -195,10 +192,7 @@ describe("ScreenAgentStates", () => {
         const lines = screens.get(id);
         return lines ? textScreen(lines) : null;
       },
-      deliver: (e) => {
-        dialogs.onAgentState(e);
-        return true;
-      },
+      deliver: (e) => dialogs.onAgentState(e),
     });
     screens.set("tmux:%1", CODEX_WORKING);
     states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
@@ -261,17 +255,31 @@ describe("ScreenAgentStates", () => {
   });
 
   it("says nothing while another source speaks for the agent, and starts afresh after", async () => {
-    deferred.add("tmux:%1");
-    screens.set("tmux:%1", AGY_WORKING);
+    // Before Antigravity's hooks speak, as before its first turn, the screen says it is idle.
+    screens.set("tmux:%1", AGY_IDLE);
     states.onSessions([{ id: "tmux:%1", agent: { kind: "agy" } }]);
     await vi.advanceTimersByTimeAsync(0);
-    screens.set("tmux:%1", AGY_IDLE);
-    states.onScreenChanged("tmux:%1");
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(delivered).toEqual([]);
-    deferred.clear();
+    expect(states.speaks("tmux:%1")).toBe(true);
+    // The hooks speak: the screen says nothing, nor polls, through work and its end.
+    deferred.add("tmux:%1");
+    screens.set("tmux:%1", AGY_WORKING);
     states.onScreenChanged("tmux:%1");
     await vi.advanceTimersByTimeAsync(1000);
+    expect(states.speaks("tmux:%1")).toBe(false);
+    screens.set("tmux:%1", AGY_IDLE);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(said()).toEqual(["tmux:%1 agy idle"]);
+    // A dialog meanwhile is still the dialog watch's to read.
+    screens.set("tmux:%1", CODEX_ASKS);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(dialogsShown).toEqual(["tmux:%1"]);
+    // They fall silent on a quiet pane: the screen says what it shows, even what it said before.
+    screens.set("tmux:%1", AGY_IDLE);
+    deferred.clear();
+    states.wake("tmux:%1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(said()).toEqual(["tmux:%1 agy idle", "tmux:%1 agy idle"]);
   });
 });

@@ -127,6 +127,10 @@ describe("screenActivity on real tmux screens", () => {
     // Its highlighted numbered choice is drawn with the input row's `›`.
     expect(codexActivity(rows(PROMPTS, "codex-0.173-exec-curl.txt"))).toBe("unknown");
     expect(codexActivity(rows(PROMPTS, "codex-0.172.0-exec.txt"))).toBe("unknown");
+    // A draft typed as one numbered line is still the input row.
+    const prompt = CODEX_IDLE.findIndex((row) => row.startsWith("› "));
+    const draft = CODEX_IDLE.map((row, i) => (i === prompt ? "› 1. Move the shared flags" : row));
+    expect(codexActivity(draft)).toBe("idle");
   });
 
   it("must not read a shell prompt as an agent at its prompt", () => {

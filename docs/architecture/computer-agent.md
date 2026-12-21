@@ -1131,7 +1131,9 @@ reads have shown it for 1.5 seconds; a dialog on screen stops it at once, and on
 appears while the agent shows stopped has the dialog watch read the screen again. The
 states go to the dialog watch as a terminal's own report would, so it and the event
 engine treat them as Herdr's, but not to Antigravity's hooks: once those speak for the
-pane they decide, and the screen says nothing. The state returns to unknown when the
+pane's Antigravity they decide and the screen says nothing, and when they fall silent the
+screen is read afresh. A hook's `unknown` for a pane whose screen speaks for another agent,
+such as Codex started where Claude Code or Antigravity ran, is dropped. The state returns to unknown when the
 agent leaves the pane; `unknown` no longer counts as the terminal reporting the agent's
 state, and the agent's own screen activity doesn't ring as a quiet shell after it.
 Claude Code is left to its hooks.
