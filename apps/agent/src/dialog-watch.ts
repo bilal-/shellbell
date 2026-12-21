@@ -203,6 +203,9 @@ export class DialogWatch {
   onHookChanged(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
+    // As after a stop the terminal reports: screen changes are read, and failed reads tried
+    // again, for the next `watchMs`.
+    s.watchUntil = Math.max(s.watchUntil, this.now() + this.watchMs);
     this.read(sessionId, s);
   }
 
@@ -370,11 +373,14 @@ export class DialogWatch {
   }
 
   /**
-   * A dialog kept through a failed read while the agent's hooks say whether it works, as when it
-   * was answered at the computer: read again, as a redraw may never come to prompt it.
+   * A dialog kept through a failed read while the agent's hooks say it works, or say it finished
+   * within `watchMs` of a stop or of their change, as when it was answered at the computer: read
+   * again, as a redraw may never come to prompt it.
    */
   private retries(sessionId: string, s: Watched, read: unknown): boolean {
-    return !read && s.dialog !== null && this.o.hookBusy?.(sessionId) != null;
+    if (read || s.dialog === null) return false;
+    const hook = this.o.hookBusy?.(sessionId);
+    return hook === true || (hook === false && this.now() < s.watchUntil);
   }
 
   /**

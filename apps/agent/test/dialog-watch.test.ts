@@ -267,6 +267,22 @@ describe("a dialog answered at the computer, then a failed read", () => {
     expect(h.engine.stateOf(SESSION)).toBe("running");
   });
 
+  it("must not fire: reads that keep failing after the hooks said finished stop a while later", async () => {
+    let busy: boolean | null = true;
+    const h = harness(MULTI, { hookBusy: () => busy });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    busy = false;
+    h.show(null);
+    h.watch.onHookChanged(SESSION);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const reads = h.reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads()).toBe(reads);
+  });
+
   it("must not fire: with no hooks a failed read keeps the dialog and reads no more", async () => {
     const h = harness(MULTI);
     h.state("working");
