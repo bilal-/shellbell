@@ -44,6 +44,7 @@ import {
   TerminalInputError,
   Unsupported,
 } from "./backends/types.js";
+import { ClaudeHookStates } from "./claude-hook-state.js";
 import {
   type AgentConfig,
   AgentConfigSchema,
@@ -110,6 +111,11 @@ export interface AgentOptions {
   onSuperseded?: () => void;
   /** Where agents keep their conversations; the usual folders when absent. Tests only. */
   conversationRoots?: TranscriptRoots;
+  /**
+   * Where Shellbell's Claude Code hook writes each session's state (`claudeStateDir`). Absent:
+   * agent states come from terminals alone.
+   */
+  claudeStateDir?: string;
   /** Fires whenever the pairing window closes (expiry, explicit close, a completed pairing, or
    * too many bad codes) -- lets a control-socket client watching `pair-open` learn the window is
    * gone instead of idling out its own timer. */
@@ -158,6 +164,8 @@ export class Agent {
   private readonly dialogs: DialogWatch;
   /** Tells the dialog watch when an agent's transcript says a question may be on screen. */
   private readonly questions: QuestionWatch;
+  /** Claude Code's own word on its state, from its hooks, ahead of the terminal's screen reads. */
+  private readonly claudeHooks: ClaudeHookStates | null;
   readonly notifier: Notifier;
   private readonly notificationState: NotificationState;
   private notificationRelayCapable = false;
@@ -326,6 +334,19 @@ export class Agent {
           this.scheduleSessions();
         }),
     });
+    this.claudeHooks = o.claudeStateDir
+      ? new ClaudeHookStates({
+          dir: o.claudeStateDir,
+          sessions: () => this.sessions.map((s) => s.id),
+          markers: (id) => o.registry.paneMarkers(id),
+          reference: (id, signal) => o.registry.conversationReference(id, signal),
+          dialogShown: async (id) => {
+            const screen = await this.screenWithin(id, DIALOG_SCREEN_MS);
+            return screen === null ? null : promptDialog(screen) !== null;
+          },
+          deliver: (e) => this.safe("claude-hooks", () => this.agentState(e)),
+        })
+      : null;
     this.questions = new QuestionWatch({
       enabled: () => this.agentConversationsEnabled,
       reference: (id, signal) => o.registry.conversationReference(id, signal),
@@ -446,6 +467,7 @@ export class Agent {
     this.views.start();
     void this.pages?.start().catch(() => this.log.warn("page registrations could not be loaded"));
     this.relay.start();
+    this.claudeHooks?.start();
     this.tick = setInterval(() => {
       this.safe("tick", () => {
         this.events.tick();
@@ -485,6 +507,7 @@ export class Agent {
     this.relay.stop();
     this.dialogs.stop();
     this.questions.stop();
+    this.claudeHooks?.stop();
   }
 
   /**
@@ -1164,8 +1187,8 @@ export class Agent {
     // An agent's state reaches the engine through the dialog watch, which may read its screen
     // first; everything else goes straight there.
     if (e.type === "agent-state") {
-      this.dialogs.onAgentState(e);
-      this.questions.onAgentState(e);
+      if (this.claudeHooks) this.claudeHooks.onBackendState(e);
+      else this.agentState(e);
       return;
     }
     this.events.onBackendEvent(e);
@@ -1174,6 +1197,7 @@ export class Agent {
     switch (e.type) {
       case "screen-changed":
         this.dialogs.onScreenChanged(e.sessionId);
+        this.claudeHooks?.onScreenChanged(e.sessionId);
         // Phones sort agents by their last activity; refresh it now and then, not per frame.
         if (Date.now() - this.activityPublished >= ACTIVITY_PUBLISH_MS) {
           this.activityPublished = Date.now();
@@ -1181,6 +1205,7 @@ export class Agent {
         }
         return;
       case "conversation-changed":
+        this.claudeHooks?.onConversationChanged(e.sessionId);
         this.chat.recheck(e.sessionId);
         this.questions.onConversationChanged(e.sessionId);
         return;
@@ -1198,6 +1223,7 @@ export class Agent {
         this.events.forget(e.sessionId);
         this.dialogs.forget(e.sessionId);
         this.questions.forget(e.sessionId);
+        this.claudeHooks?.forget(e.sessionId);
         this.scheduleSessions();
         return;
       case "title-changed":
@@ -1218,6 +1244,12 @@ export class Agent {
       default:
         return;
     }
+  }
+
+  /** An agent's state, once Claude Code's hooks had their say: on to the dialog watch. */
+  private agentState(e: Extract<BackendEvent, { type: "agent-state" }>): void {
+    this.dialogs.onAgentState(e);
+    this.questions.onAgentState(e);
   }
 
   /** Refreshes the session list soon, and no sooner than `gapMs` after the last refresh. A

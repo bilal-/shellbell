@@ -128,7 +128,7 @@ export class DialogWatch {
     if (event.agent !== undefined) s.agent = event.agent;
     this.cancel(s);
     s.ending = false;
-    if (event.state !== "idle" && event.state !== "done") {
+    if ((event.state !== "idle" && event.state !== "done") || event.finished) {
       s.dialog = null;
       s.busy = false;
       s.watchUntil = 0;

@@ -438,7 +438,9 @@ Herdr's report and the hook's record; either of those is taken only when the ses
 started in the pane's folder, or its file isn't written yet or the pane reports no
 folder. Rollouts the shared process holds open bind nothing: it holds every window's.
 Gemini runs settings hooks
-only in trusted folders, so an untrusted folder keeps the Terminal view. The
+only in trusted folders, so an untrusted folder keeps the Terminal view. Claude Code
+needs no hook for its history; setup adds one so the phone hears its state first-hand
+(see notifications below). The
 Mac app offers it when Shellbell first starts and lists it under Settings →
 General → Coding agents; headless and Linux installs ask at the first `shellbell
 install`, `start` or `run` in a terminal, and `shellbell agents
@@ -970,6 +972,79 @@ with no answer yet keeps screen changes read until it is answered or the turn
 ends. Only a dialog on screen makes the agent waiting. A different question
 after the transcript showed a new turn rings again even though the terminal
 never reported work; redraws, tab changes and the same question do not.
+
+Claude Code says its own state through hooks, once agent setup added Shellbell's
+(`claude-hook.ts`, settings edits in `claude-integration.ts`). Claude Code 2.1.353
+runs it on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest,
+PermissionDenied, PostToolUse, PostToolUseFailure, Notification, SubagentStop, Stop,
+StopFailure, Interrupt and SessionEnd, each with `session_id` and `hook_event_name`;
+tool events carry a `tool_use_id`, but PermissionRequest has none (checked with
+throwaway logging runs). Tool events (PreToolUse, PermissionRequest,
+PermissionDenied, PostToolUse(Failure), Notification, SubagentStop) run with
+`async: true`, so Claude never waits on them; the events that start, stop or end a
+turn run in order with a 5 second timeout. The settings name a per-profile launcher,
+`exec sh '…/claude-state-hook-<hash>.sh'`, which `exec`s the Node that set it up on
+`claude-state-hook.cjs` (so its parent is Claude itself) and exits quietly if that
+Node or the state folder is gone; the service rewrites the launchers with its own
+Node when it starts. The hook parses its whole input as JSON and reads only
+top-level fields; input over 16 MiB is not read at all, so a cut-off Stop never
+reports `done`. It prints nothing and always exits 0, in about 25 ms (35 ms for a
+3 MB input).
+
+It keeps one file per session in `claude-state/` in the helper folder, rewritten
+under a per-session lock: the state, the event, when the state began, a count of
+finished turns, the Claude process (the hook's parent), the pane markers
+(`$HERDR_PANE_ID`, `$TMUX_PANE`, `$ITERM_SESSION_ID`), and for the open questions and
+running calls only tool names and Claude's opaque call and subagent IDs. Background
+events can land out of order, so each is folded in by the time its process started:
+nothing older than the last start, stop or end of a turn can reopen it, and a call
+that ended before its start was seen never counts as running. UserPromptSubmit starts
+`working`, as does a main-session PreToolUse after Claude said it stopped (another
+Stop hook sent it on); a call's end never does, as one landing after the stop belongs
+to the stopped turn. PreToolUse of AskUserQuestion or ExitPlanMode opens a question
+for that call. PermissionRequest opens one for the running calls of the same tool by
+the same main session or subagent (or, with none seen yet, for such calls starting
+within 2 seconds); it closes only when all of them have ended, so a parallel call of
+the same tool can't answer it. A `permission_prompt` or `elicitation_dialog`
+notification with no question open opens one that closes when the same agent's next
+call ends, or with the turn. Stop and StopFailure end in `done` and count a finished turn, unless Stop
+lists a subagent still running in `background_tasks` (or a list that isn't one),
+which stays `working`. Interrupt (Esc, a stop request, or a permission turned down)
+ends the turn `idle` without counting it finished. `idle_prompt` and SessionStart
+are `idle`; SessionEnd removes the file. A subagent's events carry the main
+`session_id` with an `agent_id`: they never end the session, and SubagentStop closes
+only that subagent's questions.
+
+[`claude-hook-state.ts`](../../apps/agent/src/claude-hook-state.ts) watches that
+folder (and reads it every second) and sits in front of the dialog watch. A file
+counts for a pane only when its markers name the pane, the pane's own conversation,
+proved natively as for Chat, is that session (so a nested `claude -p` or another
+window's session that inherited the markers changes nothing), its Claude process
+still runs and didn't start after the file was written (a reused process ID), and
+it isn't stale: `working` stands 10 minutes and `blocked` 30 minutes without a
+further hook event. A proof stands 20 seconds, then the pane is proved again, so a
+Claude suspended to the shell stops counting; a pane proved to run no session, or
+whose proof failed, is tried again after 2, 4, 8… seconds, at most once a minute,
+while a live file names it. Then the hook's state is delivered instead of the
+terminal's, and the screen is read only for a dialog's options. A turn the file
+counts as finished that the reader never saw as `done` (a queued prompt started the
+next one within one read) is delivered as `done`, straight past the dialog watch,
+before the new state, so it still rings; every `done` from the hook carries
+`finished`, so no screen read can hold it back, a new question in place of one shown
+carries `renew`, and an interrupted turn's `idle` carries `quiet` and doesn't ring. A terminal report that Claude stopped, made after the
+hook's last event, wins once the hook has been silent for 3 seconds; a terminal
+calling a done or idle Claude working, or done while Claude said it stopped with
+subagents running, wins only after 5 silent minutes, as Claude starts every turn with
+a hook. An open question is never closed by the terminal.
+Unless the terminal reports the dialog itself (Herdr's `blocked`), the screen is read
+3 seconds after the question, on screen changes at most once a second, and every
+15 seconds; a question once seen on the screen (or reported by Herdr as `blocked`)
+closes when the screen shows none, and the turn's own state behind it shows. A
+question never seen, such as a dialog too tall for the pane, stays open. Questions
+Shellbell can't read off the screen, such as an MCP form, are never closed that way.
+Without a live, proven file, the terminal's reports pass through unchanged; in tmux
+and iTerm2, which report no agent state, the hook is the only source and the state
+returns to unknown when it goes.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond

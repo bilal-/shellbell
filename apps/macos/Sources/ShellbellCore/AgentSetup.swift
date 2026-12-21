@@ -59,13 +59,25 @@ public struct AgentSetup: Equatable, Sendable, Identifiable {
         return
           "Ready. Codex sessions started from now on show their full history. If Codex asks, trust Shellbell's helper."
       case "gemini": return "Ready. Gemini sessions started from now on show their full history."
+      case "claude": return "Ready. Your phone knows the moment Claude asks you something or finishes."
       default: return "Ready."
       }
-    case .needsSetup: return "Needs a small helper for full history on your phone."
+    case .needsSetup:
+      return kind == "claude"
+        ? "Needs a small helper so your phone knows the moment Claude asks you something or finishes."
+        : "Needs a small helper for full history on your phone."
     case .hooksOff:
-      return kind == "gemini"
-        ? "Gemini hooks are turned off (in Gemini's settings.json or its /hooks list), so its sessions open as a terminal."
-        : "Codex hooks are turned off (hooks = false in Codex's config.toml), so its sessions open as a terminal."
+      switch kind {
+      case "gemini":
+        return
+          "Gemini hooks are turned off (in Gemini's settings.json or its /hooks list), so its sessions open as a terminal."
+      case "claude":
+        return
+          "Claude Code hooks are turned off (disableAllHooks in its settings.json), so Shellbell reads its state from the screen."
+      default:
+        return
+          "Codex hooks are turned off (hooks = false in Codex's config.toml), so its sessions open as a terminal."
+      }
     case .blocked: return detail ?? "Shellbell couldn't change this agent's settings."
     case .comingSoon: return "Full history coming soon. Opens as a terminal for now."
     }
@@ -76,7 +88,7 @@ public struct AgentSetup: Equatable, Sendable, Identifiable {
     let names = ListFormatter.localizedString(byJoining: offer.map(\.name))
     return (
       "Get the most out of \(names) on your phone",
-      "Scroll back through a whole session, not just what's on screen, in text sized for your phone. Shellbell adds a small helper to each agent. It only notes which window each session runs in, and doesn't change how the agent works. You can remove it at any time in Settings.",
+      "Know the moment an agent asks you something or finishes, and scroll back through a whole session in text sized for your phone. Shellbell adds a small helper to each agent. It only notes which window each session runs in and whether the agent is working or waiting for you, and doesn't change how the agent works. You can remove it at any time in Settings.",
       offer.contains { $0.kind == "codex" }
         ? "Codex asks you to trust the helper the next time it starts. Choose Trust." : nil
     )

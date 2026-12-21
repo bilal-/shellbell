@@ -87,6 +87,13 @@ export type BackendEvent =
        * between.
        */
       renew?: true;
+      /**
+       * Set only by Claude Code's hook states: Claude itself said this turn finished, so the
+       * dialog watch passes it on without reading the screen first.
+       */
+      finished?: true;
+      /** Set only by Claude Code's hook states: the owner stopped the turn, so its end doesn't ring. */
+      quiet?: true;
       at: number;
     };
 
@@ -201,6 +208,12 @@ export interface TerminalBackend {
    * `project`; omitted for manual names and for remote, container or unknown foregrounds.
    */
   projectFolder?(nativeId: string): string | undefined;
+  /**
+   * What an agent running in this pane finds in its environment to name the pane by: Herdr's pane
+   * ID, tmux's pane ID or iTerm2's session UUID. A hint for matching agent hook reports to panes;
+   * never proof of which agent runs there.
+   */
+  paneMarkers?(nativeId: string): import("../claude-hook-state.js").ClaudePaneMarkers | undefined;
   /** Fresh, explicit native identity only. Unsupported/uncertain panes return null, never a guess. */
   conversationReference?(
     nativeId: string,

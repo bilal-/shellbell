@@ -1,9 +1,11 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -76,7 +78,7 @@ it("doctor warns about agents that still need setup, without failing", async () 
   setupAgents(where());
   expect(agentsCheck(join(home, ".shellbell"), home)).toMatchObject({
     severity: "pass",
-    detail: "full history ready for Codex",
+    detail: "ready for Codex",
   });
 });
 
@@ -210,4 +212,169 @@ it("neither refreshes nor removes helpers in a folder that isn't private", async
   expect(() => removeAgentSetup(linux, "codex")).toThrow(/isn't a private folder/);
   expect(readFileSync(join(home, ".codex", "hooks.json"), "utf8")).toBe(hooks);
   chmodSync(`${state}-agents`, 0o700);
+});
+
+describe("Claude Code setup", () => {
+  const settings = () => join(home, ".claude", "settings.json");
+  const read = () => JSON.parse(readFileSync(settings(), "utf8"));
+  /** The owner's own hooks, like an iTerm2 status hook and a matcher-scoped one. */
+  const iterm = { hooks: [{ type: "command", command: "/Users/me/.config/iterm2/cc-status" }] };
+  const scoped = {
+    matcher: "mcp__.*",
+    hooks: [{ type: "command", command: "audit", timeout: 10 }],
+  };
+  const owner = {
+    theme: "dark",
+    statusLine: { type: "command", command: "status" },
+    hooks: {
+      Stop: [iterm],
+      PreToolUse: [iterm, scoped],
+      PreCompact: [{ hooks: [{ type: "command", command: "keep" }] }],
+    },
+  };
+  const claude = (contents?: string) => {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    if (contents !== undefined) writeFileSync(settings(), contents);
+  };
+  const entry = () => detectAgents(where()).find((a) => a.kind === "claude");
+  /** The command Shellbell puts in a settings file: that profile's own launcher. */
+  const ourCommand = (text: string) =>
+    /"command": "(exec sh '[^']*claude-state-hook-[0-9a-f]{12}\.sh')"/.exec(text)?.[1];
+
+  it("is offered until set up, adds its hook after the owner's once, and removes only its own", () => {
+    const text = JSON.stringify(owner, null, 2);
+    claude(text);
+    expect(entry()).toMatchObject({ state: "needs-setup", helper: false });
+    expect(agentSetupLine(entry()!)).toContain("asks you something or finishes");
+    setupAgents(where(), ["claude"]);
+    setupAgents(where(), ["claude"]);
+    const added = read();
+    expect(added.theme).toBe("dark");
+    expect(added.statusLine).toEqual(owner.statusLine);
+    expect(added.hooks.PreCompact).toEqual(owner.hooks.PreCompact);
+    expect(added.hooks.Stop).toHaveLength(2);
+    expect(added.hooks.Stop[0]).toEqual(iterm);
+    expect(added.hooks.PreToolUse.slice(0, 2)).toEqual([iterm, scoped]);
+    const command = ourCommand(readFileSync(settings(), "utf8"))!;
+    expect(command).toMatch(new RegExp(`^exec sh '${join(home, ".shellbell")}/claude-state-hook-`));
+    // Turn events run in order; tool events in the background, so Claude never waits on them.
+    expect(added.hooks.Stop[1]).toEqual({ hooks: [{ type: "command", command, timeout: 5 }] });
+    expect(added.hooks.PreToolUse[2]).toEqual({
+      hooks: [{ type: "command", command, async: true }],
+    });
+    expect(added.hooks.Interrupt[0].hooks[0]).toEqual({ type: "command", command, timeout: 5 });
+    expect(Object.keys(added.hooks).sort()).toEqual(
+      [
+        "Interrupt",
+        "Notification",
+        "PermissionDenied",
+        "PermissionRequest",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PreCompact",
+        "PreToolUse",
+        "SessionEnd",
+        "SessionStart",
+        "Stop",
+        "StopFailure",
+        "SubagentStop",
+        "UserPromptSubmit",
+      ].sort(),
+    );
+    for (const list of Object.values(added.hooks) as { hooks: { command: string }[] }[][])
+      expect(
+        list.filter((e) => e.hooks.some((h) => h.command.includes("claude-state"))),
+      ).toHaveLength(list === added.hooks.PreCompact ? 0 : 1);
+    expect(statSync(join(home, ".shellbell", "claude-state")).mode & 0o777).toBe(0o700);
+    expect(entry()).toMatchObject({ state: "ready", helper: true });
+    removeAgentSetup(where(), "claude");
+    // Back to the owner's file exactly, layout and all.
+    expect(readFileSync(settings(), "utf8")).toBe(text);
+    expect(readdirSync(join(home, ".shellbell")).filter((n) => n.startsWith("claude"))).toEqual([]);
+  });
+
+  it("replaces only the entries it recorded adding, never another hook named like its own", () => {
+    // Shellbell once added its hook from another helper folder, and recorded the command.
+    const before = "exec sh '/old/place/claude-state-hook-0123456789ab.sh'";
+    const resolved = join(home, ".claude", "settings.json");
+    mkdirSync(join(home, ".shellbell"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(home, ".shellbell", "claude-hooks.json"),
+      JSON.stringify({ [resolved]: [before] }),
+    );
+    // Someone else's script with the same file name is theirs (review finding 3).
+    const foreign = { type: "command", command: "sh '/opt/company/claude-state-hook.sh'" };
+    const old = { hooks: [{ type: "command", command: before }] };
+    const shared = { hooks: [iterm.hooks[0], { type: "command", command: before }] };
+    claude(
+      JSON.stringify({ hooks: { Stop: [old, { hooks: [foreign] }], Notification: [shared] } }),
+    );
+    setupAgents(where(), ["claude"]);
+    const added = read();
+    expect(added.hooks.Stop).toHaveLength(2);
+    expect(added.hooks.Stop[0]).toEqual({ hooks: [foreign] });
+    expect(added.hooks.Stop[1].hooks[0].command).toContain(join(home, ".shellbell"));
+    expect(added.hooks.Notification[0]).toEqual({ hooks: [iterm.hooks[0]] });
+    removeAgentSetup(where(), "claude");
+    expect(read()).toEqual({
+      hooks: { Stop: [{ hooks: [foreign] }], Notification: [{ hooks: [iterm.hooks[0]] }] },
+    });
+  });
+
+  it("removing it from one Claude profile leaves another's hook working (finding 1)", () => {
+    claude("{}");
+    setupAgents(where(), ["claude"]);
+    const moved = join(home, "claude-work");
+    mkdirSync(moved);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", moved);
+    setupAgents(where(), ["claude"]);
+    const work = ourCommand(readFileSync(join(moved, "settings.json"), "utf8"))!;
+    expect(work).not.toBe(ourCommand(readFileSync(settings(), "utf8")));
+    vi.unstubAllEnvs();
+    removeAgentSetup(where(), "claude");
+    expect(readFileSync(settings(), "utf8")).toBe("{}");
+    // The work profile's hook still runs, and still reports.
+    const session = "0b6f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e";
+    const run = spawnSync("sh", ["-c", work], {
+      input: JSON.stringify({ session_id: session, hook_event_name: "UserPromptSubmit" }),
+      encoding: "utf8",
+    });
+    expect(run).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    expect(existsSync(join(home, ".shellbell", "claude-state", `${session}.state`))).toBe(true);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", moved);
+    expect(entry()).toMatchObject({ state: "ready" });
+    removeAgentSetup(where(), "claude");
+    expect(readdirSync(join(home, ".shellbell")).filter((n) => n.startsWith("claude"))).toEqual([]);
+  });
+
+  it("creates settings when there are none, and never edits ones it can't read safely", () => {
+    claude();
+    setupAgents(where(), ["claude"]);
+    expect(Object.keys(read().hooks)).toHaveLength(13);
+    removeAgentSetup(where(), "claude");
+    expect(read()).toEqual({});
+    const broken = '{ "hooks": { "Stop": "not a list" } }';
+    writeFileSync(settings(), broken);
+    expect(entry()).toMatchObject({ state: "blocked" });
+    expect(() => setupAgents(where(), ["claude"])).not.toThrow();
+    expect(readFileSync(settings(), "utf8")).toBe(broken);
+    writeFileSync(settings(), "{ // comment\n}");
+    expect(entry()).toMatchObject({ state: "blocked" });
+  });
+
+  it("leaves hooks the owner turned off, off", () => {
+    claude(JSON.stringify({ disableAllHooks: true }));
+    expect(entry()).toMatchObject({ state: "hooks-off" });
+    setupAgents(where(), ["claude"]);
+    expect(read()).toEqual({ disableAllHooks: true });
+  });
+
+  it("sets up the Claude settings CLAUDE_CONFIG_DIR names", () => {
+    const moved = join(home, "claude-elsewhere");
+    mkdirSync(moved);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", moved);
+    setupAgents(where(), ["claude"]);
+    expect(readFileSync(join(moved, "settings.json"), "utf8")).toContain("claude-state-hook-");
+    expect(existsSync(settings())).toBe(false);
+  });
 });

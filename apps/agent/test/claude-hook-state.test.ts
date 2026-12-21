@@ -1,0 +1,725 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AgentState, BackendEvent } from "../src/backends/types.js";
+import { CLAUDE_HOOK_FORMAT } from "../src/claude-hook.js";
+import {
+  type ClaudeHookState,
+  ClaudeHookStates,
+  parseClaudeHookRecord,
+} from "../src/claude-hook-state.js";
+import type { ConversationReference } from "../src/conversation/reference.js";
+import { DialogWatch } from "../src/dialog-watch.js";
+import { EventEngine, type Ring } from "../src/events.js";
+
+type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
+
+const MAIN = "0b6f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e";
+const NESTED = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const PANE = "herdr:term_a";
+const OTHER_PANE = "herdr:term_b";
+/** How long a read process start time stands in `ClaudeHookStates`. */
+const STARTED_CACHE_MS = 20_000;
+const MARKERS: Record<string, string> = { [PANE]: "w1:p1", [OTHER_PANE]: "w1:p2" };
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "sb-claude-state-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+/** Writes a session's file as the hook would, at a given time in milliseconds. */
+function report(
+  session: string,
+  state: ClaudeHookState,
+  at: number,
+  {
+    pane = "w1:p1",
+    pid = 100,
+    event = "PreToolUse",
+    since = at,
+    done = 0,
+    tmux = "",
+  }: {
+    pane?: string;
+    pid?: number;
+    event?: string;
+    since?: number;
+    done?: number;
+    tmux?: string;
+  } = {},
+) {
+  const path = join(dir, `${session}.state`);
+  const record = { state, event, since, by: null, tool: null, done, pid };
+  writeFileSync(
+    path,
+    `${CLAUDE_HOOK_FORMAT}\n${JSON.stringify({ ...record, tmux_pane: tmux, iterm: "", herdr_pane: pane })}\n`,
+  );
+  utimesSync(path, at / 1000, at / 1000);
+}
+
+function harness(
+  o: {
+    proven?: Record<string, string | null>;
+    alive?: (pid: number) => boolean;
+    startedAt?: (pid: number) => number | null;
+    dialog?: () => boolean | null;
+    sessions?: string[];
+    markers?: Record<string, { herdr?: string; tmuxPane?: string }>;
+  } = {},
+) {
+  let now = 1_000_000;
+  const delivered: AgentStateEvent[] = [];
+  const proven: Record<string, string | null> = { [PANE]: MAIN, [OTHER_PANE]: null, ...o.proven };
+  let proofs = 0;
+  let reads = 0;
+  const states = new ClaudeHookStates({
+    dir,
+    sessions: () => o.sessions ?? [PANE, OTHER_PANE],
+    markers: (id) => (o.markers ? o.markers[id] : MARKERS[id] ? { herdr: MARKERS[id] } : undefined),
+    reference: async (id): Promise<ConversationReference | null> => {
+      proofs++;
+      const session = proven[id];
+      return session ? { agent: "claude", kind: "id", value: session, owner: "o" } : null;
+    },
+    deliver: (e) => delivered.push(e),
+    ...(o.dialog && {
+      dialogShown: async () => {
+        reads++;
+        return o.dialog!();
+      },
+    }),
+    now: () => now,
+    alive: o.alive ?? (() => true),
+    startedAt: o.startedAt ?? (() => null),
+    pollMs: 0,
+    watch: false,
+  });
+  const backend = (state: AgentState, sessionId = PANE) =>
+    states.onBackendState({ type: "agent-state", sessionId, state, agent: "claude", at: now });
+  const settle = async () => {
+    states.refresh();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    states.refresh();
+  };
+  return {
+    states,
+    delivered,
+    proven,
+    backend,
+    settle,
+    proofs: () => proofs,
+    reads: () => reads,
+    states_: () =>
+      delivered.map((e) => `${e.sessionId === PANE ? "" : `${e.sessionId} `}${e.state}`),
+    advance: (ms: number) => {
+      now += ms;
+    },
+    now: () => now,
+  };
+}
+
+describe("parseClaudeHookRecord", () => {
+  it("reads the hook's own file and refuses anything else", () => {
+    const fields = {
+      state: "blocked",
+      event: "PermissionRequest",
+      since: 3,
+      by: "a1",
+      tool: "Bash",
+      done: 2,
+      pid: 42,
+      tmux_pane: "%3",
+      iterm: "w0t1p0:ABCD-EF",
+      herdr_pane: "w1:p1",
+      calls: [{ id: "toolu_1", agent: null, tool: "Bash" }],
+    };
+    const file = (value: object) => `${CLAUDE_HOOK_FORMAT}\n${JSON.stringify(value)}\n`;
+    expect(parseClaudeHookRecord(`${MAIN}.state`, file(fields), 5)).toEqual({
+      session: MAIN,
+      state: "blocked",
+      event: "PermissionRequest",
+      since: 3,
+      done: 2,
+      turn: "working",
+      pid: 42,
+      time: 5,
+      tmuxPane: "%3",
+      iterm: "abcd-ef",
+      herdr: "w1:p1",
+    });
+    expect(parseClaudeHookRecord("x.state", file(fields), 5)).toBeNull();
+    for (const broken of [
+      { ...fields, state: "asleep" },
+      { ...fields, pid: "x" },
+      { ...fields, pid: 0 },
+      { ...fields, pid: 1 },
+      { ...fields, done: -1 },
+      { ...fields, since: undefined },
+    ])
+      expect(parseClaudeHookRecord(`${MAIN}.state`, file(broken), 5)).toBeNull();
+    expect(
+      parseClaudeHookRecord(`${MAIN}.state`, `other 1\n${JSON.stringify(fields)}`, 5),
+    ).toBeNull();
+    expect(parseClaudeHookRecord(`${MAIN}.state`, `${CLAUDE_HOOK_FORMAT}\n{`, 5)).toBeNull();
+    // The first version's files are not this one's.
+    const v1 = "shellbell-claude-state 1\nstate=done\nevent=Stop\npid=4\n";
+    expect(parseClaudeHookRecord(`${MAIN}.state`, v1, 5)).toBeNull();
+  });
+});
+
+describe("ClaudeHookStates", () => {
+  it("passes the terminal's reports through unchanged while no hook has reported", () => {
+    const h = harness();
+    h.backend("working");
+    h.backend("done");
+    expect(h.states_()).toEqual(["working", "done"]);
+    expect(h.proofs()).toBe(0);
+  });
+
+  it("a fresh hook report wins over the screen: a question Herdr calls done is waiting", async () => {
+    const h = harness({ dialog: () => true });
+    h.backend("working");
+    report(MAIN, "blocked", h.now(), { event: "PreToolUse" });
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    // Herdr reports the multi-select question done right after: the hook still says waiting,
+    // and the screen, read once the hook has been quiet a moment, shows it still up.
+    h.advance(500);
+    h.backend("done");
+    h.advance(5000);
+    await h.settle();
+    expect(h.reads()).toBe(1);
+    expect(h.states_()).toEqual(["working", "blocked"]);
+    // While it stays up the screen is read again only now and then.
+    h.advance(5000);
+    await h.settle();
+    expect(h.reads()).toBe(1);
+    h.advance(15_000);
+    await h.settle();
+    expect(h.reads()).toBe(2);
+    // Claude asked; the owner answers and Claude works again, then finishes.
+    h.advance(1000);
+    report(MAIN, "working", h.now());
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "done", h.now(), { event: "Stop" });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "working", "done"]);
+  });
+
+  it("closes a question the screen shows gone, as when the owner said no", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    h.backend("blocked");
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    // Herdr sees the dialog itself: no reads needed.
+    h.advance(20_000);
+    await h.settle();
+    expect(h.reads()).toBe(0);
+    // The owner says no: no hook runs, Herdr reports idle, the screen shows no question.
+    shown = false;
+    h.backend("idle");
+    await h.settle();
+    expect(h.reads()).toBe(1);
+    expect(h.states_()).toEqual(["blocked", "idle"]);
+    // The next question is a new one.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "idle", "blocked"]);
+  });
+
+  it("in a terminal with no agent state, reads the screen for a question's end", async () => {
+    let shown: boolean | null = null;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PreToolUse" });
+    await h.settle();
+    h.advance(3000);
+    await h.settle();
+    expect(h.reads()).toBe(1);
+    // An unread screen keeps the question and is read again soon.
+    shown = true;
+    h.advance(2000);
+    await h.settle();
+    expect(h.reads()).toBe(2);
+    // Shown, then gone: a changed screen is read again soon, and closes it.
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.reads()).toBe(2);
+    h.advance(1000);
+    await h.settle();
+    expect(h.reads()).toBe(3);
+    // The question's turn goes on, as the hook's file says it was working behind it.
+    expect(h.states_()).toEqual(["blocked", "working"]);
+  });
+
+  it("must not fire: a question the screen never showed, such as one too tall to read, stays open", async () => {
+    const h = harness({ dialog: () => false });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(60_000);
+    await h.settle();
+    expect(h.reads()).toBeGreaterThan(0);
+    expect(h.states_()).toEqual(["blocked"]);
+  });
+
+  it("never closes a question it can't read off the screen, such as an MCP form", async () => {
+    const h = harness({ dialog: () => false });
+    h.backend("idle");
+    report(MAIN, "blocked", h.now(), { event: "Notification" });
+    await h.settle();
+    h.advance(60_000);
+    await h.settle();
+    expect(h.reads()).toBe(0);
+    expect(h.states_()).toEqual(["idle", "blocked"]);
+  });
+
+  it("a terminal flickering to working after Claude finished doesn't start a turn", async () => {
+    const h = harness();
+    h.backend("working");
+    report(MAIN, "done", h.now(), { event: "Stop" });
+    await h.settle();
+    h.advance(500);
+    h.backend("working");
+    h.advance(10_000);
+    h.backend("idle");
+    h.advance(10_000);
+    await h.settle();
+    // Idle after done is still finished: no new turn, so no ring.
+    expect(h.states_()).toEqual(["working", "done", "idle"]);
+    // With the hook silent for long, as when hooks were turned off, the terminal is believed.
+    h.advance(5 * 60_000);
+    h.backend("working");
+    expect(h.states_()).toEqual(["working", "done", "idle", "working"]);
+  });
+
+  it("a whole turn Herdr keeps calling done still works and finishes", async () => {
+    const h = harness();
+    h.backend("done");
+    report(MAIN, "working", h.now() + 10, { event: "UserPromptSubmit" });
+    h.advance(10);
+    await h.settle();
+    h.advance(60_000);
+    report(MAIN, "done", h.now(), { event: "Stop" });
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working", "done"]);
+  });
+
+  it("must not fire: another session's hook doesn't change this pane", async () => {
+    const h = harness();
+    h.backend("working");
+    // A nested `claude -p` in this pane inherits its markers, but the pane runs MAIN.
+    report(NESTED, "done", h.now(), { pid: 200, event: "Stop" });
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBeNull();
+    // A session in another pane names that pane, which is proven to run no Claude session.
+    report(MAIN, "blocked", h.now(), { pane: "w1:p2" });
+    await h.settle();
+    expect(h.states.hookState(OTHER_PANE)).toBeNull();
+    expect(h.states_()).toEqual(["working"]);
+  });
+
+  it("the pane's own session wins over a newer report from a nested one", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { pid: 100 });
+    await h.settle();
+    h.advance(100);
+    report(NESTED, "done", h.now(), { pid: 200, event: "Stop" });
+    await h.settle();
+    h.advance(3000);
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("working");
+    expect(h.states_()).toEqual(["working"]);
+  });
+
+  it("must not fire: a stale or dead hook falls back to the screen", async () => {
+    let alive = true;
+    const h = harness({ alive: () => alive });
+    h.backend("idle");
+    report(MAIN, "working", h.now());
+    await h.settle();
+    expect(h.states_()).toEqual(["idle", "working"]);
+    // No hook event for ten minutes: Claude's word on working no longer stands.
+    h.advance(10 * 60_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["idle", "working", "idle"]);
+    // A question stands longer, but not past its Claude process.
+    report(MAIN, "blocked", h.now());
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    alive = false;
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBeNull();
+    expect(h.states_()).toEqual(["idle", "working", "idle", "blocked", "idle"]);
+    // The dead process's file is cleaned up.
+    expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
+  });
+
+  it("a pane with no terminal state of its own goes back to unknown when the hook goes", async () => {
+    let alive = true;
+    const h = harness({ alive: () => alive });
+    report(MAIN, "done", h.now(), { event: "Stop" });
+    await h.settle();
+    alive = false;
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "unknown"]);
+  });
+
+  it("believes the terminal when Claude stops without a hook, such as an interrupt", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.backend("working");
+    // The owner presses Esc: Claude runs no Stop hook, Herdr sees it idle.
+    h.advance(1000);
+    h.backend("idle");
+    expect(h.states_()).toEqual(["working"]);
+    h.advance(2500);
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "idle"]);
+    // The next hook event takes over again.
+    h.advance(1000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "idle", "working"]);
+  });
+
+  it("a terminal still calling the pane working never closes an open question", async () => {
+    const h = harness();
+    h.backend("done");
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(500);
+    h.backend("working");
+    h.advance(60_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "blocked"]);
+  });
+
+  it("proves the pane again when its newest report names a new session, such as after /clear", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { pid: 100 });
+    await h.settle();
+    expect(h.proofs()).toBe(1);
+    h.advance(5000);
+    rmSync(join(dir, `${MAIN}.state`));
+    report(NESTED, "idle", h.now(), { pid: 100, event: "SessionStart" });
+    h.proven[PANE] = NESTED;
+    await h.settle();
+    await h.settle();
+    expect(h.proofs()).toBe(2);
+    expect(h.states.hookState(PANE)).toBe("idle");
+    expect(h.states_()).toEqual(["working", "idle"]);
+  });
+
+  it("keeps only the newest file of one Claude process", async () => {
+    const h = harness();
+    report(MAIN, "done", h.now() - 5000, { pid: 100 });
+    report(NESTED, "idle", h.now(), { pid: 100 });
+    await h.settle();
+    expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
+    expect(existsSync(join(dir, `${NESTED}.state`))).toBe(true);
+  });
+
+  it("ignores files it didn't write and a folder that isn't there", async () => {
+    mkdirSync(join(dir, "nested"));
+    writeFileSync(join(dir, `${MAIN}.state`), "something else\nstate=blocked\npid=1\n");
+    writeFileSync(join(dir, "notes.txt"), "x");
+    const h = harness();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBeNull();
+    rmSync(dir, { recursive: true });
+    await h.settle();
+    h.backend("idle");
+    expect(h.states_()).toEqual(["idle"]);
+    mkdirSync(dir);
+  });
+});
+
+describe("ClaudeHookStates, proving and closing again", () => {
+  const TMUX = "tmux:%1";
+  const tmuxOnly = { sessions: [TMUX], markers: { [TMUX]: { tmuxPane: "%1" } } };
+
+  it("must not fire: a pane that moved on stops following its old session (finding 5)", async () => {
+    const h = harness({ ...tmuxOnly, proven: { [TMUX]: MAIN } });
+    report(MAIN, "done", h.now(), { pane: "", tmux: "%1", event: "Stop" });
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("done");
+    // Claude suspended to the shell: its process lives on and its file still names the pane.
+    h.proven[TMUX] = null;
+    h.advance(19_000);
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("done");
+    h.advance(2000);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBeNull();
+    expect(h.states_()).toEqual([`${TMUX} done`, `${TMUX} unknown`]);
+    // Proved again, and less and less often, while the file is there: not on every refresh.
+    const proofs = h.proofs();
+    for (let i = 0; i < 10; i++) {
+      h.advance(1000);
+      await h.settle();
+    }
+    expect(h.proofs() - proofs).toBeLessThanOrEqual(3);
+  });
+
+  it("must not fire: a process that took a gone Claude's ID doesn't keep its state", async () => {
+    let started: number | null = null;
+    const h = harness({ ...tmuxOnly, proven: { [TMUX]: MAIN }, startedAt: () => started });
+    report(MAIN, "done", h.now(), { pane: "", tmux: "%1", event: "Stop" });
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("done");
+    // Claude exits without its last hook; another process gets its ID a minute later.
+    h.advance(60_000);
+    started = h.now() - 1000;
+    h.advance(STARTED_CACHE_MS);
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBeNull();
+  });
+
+  it("tries a failed proof again while Claude waits on a question (finding 6)", async () => {
+    const h = harness({ proven: { [PANE]: null } });
+    h.backend("working");
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.proofs()).toBe(1);
+    expect(h.states.hookState(PANE)).toBeNull();
+    // The native reference was only late: the next try, with no new hook event, finds it.
+    h.proven[PANE] = MAIN;
+    h.advance(2500);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    expect(h.states_()).toEqual(["working", "blocked"]);
+  });
+
+  it("closes a permission question the screen showed and then lost, while Herdr says working (finding 8)", async () => {
+    let shown: boolean | null = false;
+    const h = harness({ dialog: () => shown });
+    h.backend("working");
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    // Never seen on the screen: its absence proves nothing, as the dialog may be one Shellbell
+    // can't read.
+    h.advance(3000);
+    await h.settle();
+    expect(h.reads()).toBe(1);
+    expect(h.states_()).toEqual(["working", "blocked"]);
+    shown = true;
+    h.advance(15_000);
+    await h.settle();
+    expect(h.reads()).toBe(2);
+    // The owner turns it down; no hook runs and Herdr still says working.
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    h.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.reads()).toBe(3);
+    expect(h.states_()).toEqual(["working", "blocked", "working"]);
+    // Other hook writes while that question stays the newest don't bring it back.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest", since: h.now() - 20_000 });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "working"]);
+  });
+
+  it("a new question read together with the last one's answer rings again", async () => {
+    const h = harness();
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(65_000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.delivered.map((e) => [e.state, e.renew ?? false])).toEqual([
+      ["blocked", false],
+      ["blocked", true],
+    ]);
+  });
+
+  it("must not fire: Herdr's done doesn't end a turn Claude left subagents running in", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(15_000);
+    report(MAIN, "working", h.now(), { event: "Stop" });
+    await h.settle();
+    h.advance(50);
+    h.backend("done");
+    h.advance(60_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["working"]);
+  });
+
+  it("a turn finished between two reads still finishes before the next one (finding 11)", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(60_000);
+    // Stop and a queued prompt's UserPromptSubmit both landed before this read.
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit", done: 1 });
+    await h.settle();
+    expect(h.delivered.map((e) => [e.state, e.finished ?? false])).toEqual([
+      ["working", false],
+      ["done", true],
+      ["working", false],
+    ]);
+    // A done read as such is Claude's own word too, so no screen read can hold it back.
+    h.advance(1000);
+    report(MAIN, "done", h.now(), { event: "Stop", done: 2 });
+    await h.settle();
+    expect(h.delivered.at(-1)).toMatchObject({ state: "done", finished: true });
+    // Counted once: the next read of the same file says nothing new.
+    h.advance(1000);
+    await h.settle();
+    expect(h.delivered).toHaveLength(4);
+  });
+
+  it("must not fire: the first read of a session's count is no finished turn", async () => {
+    const h = harness();
+    h.backend("working");
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit", done: 7 });
+    await h.settle();
+    expect(h.delivered.map((e) => e.state)).toEqual(["working"]);
+  });
+
+  it("an interrupted turn goes idle quietly (finding 7)", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(30_000);
+    report(MAIN, "idle", h.now(), { event: "Interrupt" });
+    await h.settle();
+    expect(h.delivered.map((e) => [e.state, e.quiet ?? false])).toEqual([
+      ["working", false],
+      ["idle", true],
+    ]);
+  });
+});
+
+describe("with the dialog watch and the event engine", () => {
+  it("rings once for a question the hook reports, and once when the turn ends", async () => {
+    const h = harness();
+    let clock = 0;
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => clock,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    const composer = { cursor: { x: 0, y: 0 }, lines: [{ r: [{ t: "> " }] }] };
+    const watch = new DialogWatch({
+      read: async () => composer as never,
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => clock,
+    });
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => watch.onAgentState(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    states.onBackendState({ type: "agent-state", sessionId: PANE, state: "idle", at: 0 });
+    await settle();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await settle();
+    clock = 5000;
+    h.advance(5000);
+    report(MAIN, "blocked", h.now(), { event: "PreToolUse" });
+    await settle();
+    expect(engine.stateOf(PANE)).toBe("blocked");
+    // Herdr calls the multi-select question done; the hook's question stands, no second ring.
+    h.advance(200);
+    states.onBackendState({ type: "agent-state", sessionId: PANE, state: "done", at: 0 });
+    await settle();
+    expect(engine.stateOf(PANE)).toBe("blocked");
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    h.advance(10_000);
+    clock = 20_000;
+    report(MAIN, "working", h.now(), { event: "PostToolUse" });
+    await settle();
+    clock = 30_000;
+    h.advance(10_000);
+    report(MAIN, "done", h.now(), { event: "Stop" });
+    await settle();
+    expect(engine.stateOf(PANE)).toBe("finished");
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-finished"]);
+    states.stop();
+    watch.stop();
+  });
+  it("rings for a turn finished between two reads, and not for an interrupted one", async () => {
+    const h = harness();
+    let clock = 0;
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => clock,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    // The screen shows Claude busy with the queued prompt already.
+    const busy = {
+      cursor: { x: 0, y: 0 },
+      lines: [{ r: [{ t: "✻ Working… (esc to interrupt)" }] }],
+    };
+    const watch = new DialogWatch({
+      read: async () => busy as never,
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => clock,
+    });
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => watch.onAgentState(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await settle();
+    clock = 60_000;
+    h.advance(60_000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit", done: 1 });
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(engine.stateOf(PANE)).toBe("running");
+    clock = 120_000;
+    h.advance(60_000);
+    report(MAIN, "idle", h.now(), { event: "Interrupt", done: 1 });
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(engine.stateOf(PANE)).toBe("finished");
+    states.stop();
+    watch.stop();
+  });
+});

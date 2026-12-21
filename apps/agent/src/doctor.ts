@@ -625,14 +625,14 @@ export function agentsCheck(stateDir: string, home?: string): Check {
     if (waiting.length)
       return warning(
         "coding agents",
-        `${waiting.map((agent) => agent.name).join(", ")} can't show full history on your phone yet`,
+        `${waiting.map((agent) => agent.name).join(", ")} still need${waiting.length === 1 ? "s" : ""} Shellbell's helper for your phone`,
         "run shellbell agents setup",
       );
     const ready = agents.filter((agent) => agent.state === "ready");
     return pass(
       "coding agents",
       ready.length
-        ? `full history ready for ${ready.map((agent) => agent.name).join(", ")}`
+        ? `ready for ${ready.map((agent) => agent.name).join(", ")}`
         : "no agents need setup",
     );
   } catch {

@@ -758,6 +758,11 @@ export class TmuxBackend implements TerminalBackend {
     return this.panes.get(nativeId)?.currentCommand;
   }
 
+  /** `$TMUX_PANE`; the server isn't named, as the pane's own proof settles which one runs it. */
+  paneMarkers(nativeId: string) {
+    return this.panes.has(nativeId) ? { tmuxPane: nativeId } : undefined;
+  }
+
   /** tmux reports no agent session, so the proof comes from the agent's process on the pane. */
   async conversationReference(
     nativeId: string,
