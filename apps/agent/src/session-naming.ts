@@ -137,10 +137,49 @@ export function localProjectCommand(processName: string | undefined): boolean {
   );
 }
 
+/**
+ * Words a typed command line starts with when it only sets the stage for the agent: a shell
+ * title hook shows the first word, or the whole line, as the terminal's title. Matched as typed,
+ * in lower case, so a conversation title such as `Clear stale caches` is not one.
+ */
+const SETUP_COMMANDS: ReadonlySet<string> = new Set([
+  ".",
+  "alias",
+  "builtin",
+  "cd",
+  "clear",
+  "command",
+  "env",
+  "eval",
+  "exec",
+  "export",
+  "nohup",
+  "popd",
+  "pushd",
+  "reset",
+  "set",
+  "source",
+  "sudo",
+  "time",
+  "unset",
+]);
+
+/** A title that is a typed command line: it starts with a setup word, or chains commands. */
+function commandLineTitle(text: string): boolean {
+  const first = text.trim().split(/\s+/, 1)[0] ?? "";
+  return SETUP_COMMANDS.has(first) || SHELL_COMMANDS.has(first) || /;|&&|\|\|/.test(text);
+}
+
 function taskText(
   raw: string | undefined,
   kind: string,
-  context: { project?: string; folder?: string; command?: string; ignore?: readonly string[] },
+  context: {
+    project?: string;
+    folder?: string;
+    command?: string;
+    ignore?: readonly string[];
+    titleMayBeStale?: boolean;
+  },
 ): string | undefined {
   if (!raw) return undefined;
   let text = stripStatusGlyphs(raw.replace(/[\r\n\t]+/g, " "));
@@ -174,8 +213,15 @@ function taskText(
       suffix[1]?.trim() === context.folder)
   )
     text = text.slice(0, suffix.index).trimEnd();
+  // A title the shell left behind is the typed command line or a folder name, never a task.
+  if (context.titleMayBeStale && commandLineTitle(text)) return undefined;
   const clean = cleanLabel(text, TASK_MAX);
   if (!clean) return undefined;
+  if (
+    context.titleMayBeStale &&
+    (clean === "~" || clean === context.folder || clean === context.project)
+  )
+    return undefined;
   const lower = clean.toLowerCase();
   // A title that only names an agent, any agent, is not a task.
   if (lower === kind.toLowerCase() || canonicalAgent(lower)) return undefined;
@@ -208,6 +254,12 @@ export function nameSession(input: {
   title?: string;
   /** Default titles that are not a task, such as tmux's host-name pane title. */
   ignore?: readonly string[];
+  /**
+   * iTerm2: a session name follows whatever last set the terminal's title, so it can still be
+   * what the shell showed before the agent started (the typed command line) or a folder name
+   * (Codex's idle title). Neither is taken as the task.
+   */
+  titleMayBeStale?: boolean;
 }): SessionNaming {
   const folder = projectFromCwd(input.cwd);
   const project = cleanLabel(input.project, PROJECT_MAX) ?? folder;
@@ -219,6 +271,7 @@ export function nameSession(input: {
     folder,
     command: command || undefined,
     ignore: input.ignore,
+    titleMayBeStale: input.titleMayBeStale,
   });
   return withAgent(project, kind, task);
 }

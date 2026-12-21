@@ -70,6 +70,31 @@ export function runProcessCommand(
   });
 }
 
+/**
+ * The working folder of one process on this computer, or undefined when it can't be read. Used
+ * where a terminal's own report of its folder can be stale (iTerm2 without shell integration).
+ */
+export async function processCwd(
+  pid: number,
+  signal: AbortSignal,
+  exec: NonNullable<ProcessBindingOptions["run"]> = runProcessCommand,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string | undefined> {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || signal.aborted) return undefined;
+  try {
+    if (platform === "linux") return await readlink(`/proc/${pid}/cwd`);
+    const output = await exec(
+      "lsof",
+      ["-n", "-P", "-a", "-p", String(pid), "-d", "cwd", "-Fn"],
+      signal,
+    );
+    const line = output.split("\n").find((entry) => entry.startsWith("n/"));
+    return line ? line.slice(1) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 interface Process {
   readonly pid: number;
   readonly start: string;

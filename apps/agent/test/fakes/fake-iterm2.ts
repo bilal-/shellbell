@@ -34,6 +34,11 @@ export class FakeClient extends EventEmitter<{ notification: [Notification]; clo
   jobNames: Record<string, string> = {};
   titles: Record<string, string> = {};
   paths: Record<string, string> = {};
+  /**
+   * Other session variables by session, such as `jobPid` or `lastCommand`; a name listed here
+   * wins over the defaults above. `jobPid` and `lastCommand` are unset unless given here.
+   */
+  vars: Record<string, Record<string, unknown>> = {};
   focused = "S2";
   /** Replaces the default `layout()` reply to ListSessions. */
   layout: (() => ReturnType<typeof layout>) | null = null;
@@ -78,12 +83,17 @@ export class FakeClient extends EventEmitter<{ notification: [Notification]; clo
       case "variableRequest": {
         const name = sub.value.get[0];
         const sid = sub.value.scope.case === "sessionId" ? sub.value.scope.value : "";
+        const own = this.vars[sid];
         const v =
-          name === "session.name"
-            ? JSON.stringify(this.titles[sid] ?? `title-${sid}`)
-            : name === "jobName"
-              ? JSON.stringify(this.jobNames[sid] ?? "zsh")
-              : JSON.stringify(this.paths[sid] ?? `/home/${sid}`);
+          name && own && Object.hasOwn(own, name)
+            ? JSON.stringify(own[name] ?? null)
+            : name === "jobPid" || name === "lastCommand"
+              ? "null"
+              : name === "session.name"
+                ? JSON.stringify(this.titles[sid] ?? `title-${sid}`)
+                : name === "jobName"
+                  ? JSON.stringify(this.jobNames[sid] ?? "zsh")
+                  : JSON.stringify(this.paths[sid] ?? `/home/${sid}`);
         return reply({
           case: "variableResponse",
           value: create(VariableResponseSchema, { status: 0, values: [v] }),
