@@ -207,6 +207,8 @@ public enum ControllerPhase: Equatable, Sendable {
   private var restartRequested = false
   /// `afterLoss` restarts remote access lost with an earlier connection. That service stops by
   /// itself once its connection is gone, so wait for it rather than mistake it for a running one.
+  /// Any launch also waits for a service this controller doesn't own, such as the one of an app
+  /// that is still quitting as this one opens (a new build, or the in-app update).
   public func launchDesktopIfConsented(afterLoss: Bool = false) {
     guard !launchHandled else { return }
     launchRequested = true
@@ -214,12 +216,21 @@ public enum ControllerPhase: Equatable, Sendable {
       powerPaused = true
       powerDiagnostics?.record(.powerService, "phase=parkStartup resumeWanted=true")
     }
-    stopWaits = afterLoss ? 0 : nil
+    stopWaits = 0
+    stopWaitsAfterLoss = afterLoss
+    launchStartRetries = 0
     drainFollowup()
   }
   private let after: (TimeInterval, @escaping @MainActor () -> Void) -> Void
-  /// Status reads made while waiting for a lost connection's service to stop; nil when not waiting.
+  /// Status reads made while waiting for an earlier service to stop; nil when not waiting.
   private var stopWaits: Int?
+  /// The wait is for a lost connection's own service, which may still say it is this one's.
+  private var stopWaitsAfterLoss = false
+  /// A launch's desktop.start is in flight: a conflict means a service appeared meanwhile.
+  private var launchStarting = false
+  private var launchStartRetries = 0
+  /// The launch's start met a conflict and waits to start again.
+  private var launchRetrying = false
   private var stopWaitScheduled = false
   /// A desktop.start was sent and hasn't been answered either way. The connection's failure
   /// reaches the request before the loss is reported, so `phase` can't be used for this.
@@ -227,6 +238,7 @@ public enum ControllerPhase: Equatable, Sendable {
   public func disconnectForReconnect() {
     launchHandled = true
     launchRequested = false
+    launchRetrying = false
     pendingMutation = nil
     restartRequested = false
     closingOnPurpose = true
@@ -503,6 +515,7 @@ public enum ControllerPhase: Equatable, Sendable {
       powerActionIssued = false
       launchHandled = true
       launchRequested = false
+      launchRetrying = false
       restartRequested = false
       pendingReads.insert("status")
       drainFollowup()
@@ -519,6 +532,7 @@ public enum ControllerPhase: Equatable, Sendable {
     powerDiagnostics?.record(.powerService, "phase=manualStop resumeWanted=false")
     powerPaused = false
     launchRequested = false
+    launchRetrying = false
     launchHandled = true
     restartRequested = false
     if wasPaused && status["local"]["kind"] == .string("absent")
@@ -630,6 +644,7 @@ public enum ControllerPhase: Equatable, Sendable {
     manualStopRequested = true
     restartRequested = false
     launchRequested = false
+    launchRetrying = false
     quitCompletion = completion
     quitFailed = false
     quitObserved = false
@@ -834,6 +849,18 @@ public enum ControllerPhase: Equatable, Sendable {
       if startsRemoteAccess, result.failureValue != .deliveryUnknown {
         self.desktopStartUnsettled = false
       }
+      // A service that appeared between the launch's status read and its start, such as an
+      // earlier app's still stopping: wait for it again, a few times, then leave it.
+      let launchStart = command == "desktop.start" && self.launchStarting
+      if command == "desktop.start" { self.launchStarting = false }
+      if launchStart, result.failureValue == .conflict, self.launchStartRetries < 3 {
+        self.launchStartRetries += 1
+        // Not `launchRequested`: a refused start is still not remote access to restore.
+        self.launchRetrying = true
+        self.stopWaits = 0
+        self.stopWaitsAfterLoss = false
+        self.pendingReads.insert("status")
+      }
       switch result {
       case .success(let data):
         self.conflictNeeds.remove(command)
@@ -1024,16 +1051,22 @@ public enum ControllerPhase: Equatable, Sendable {
       }
       return
     }
-    if launchRequested && !launchHandled && status != .null {
+    if (launchRequested && !launchHandled || launchRetrying) && status != .null {
       if powerSuspended && powerPaused { return }
-      // A service shutting down still answers as running. About 15 seconds covers its own
-      // 10-second stop limit; after that it is treated as running, as on any other launch.
-      // The new controller did not start it, so it may also report it as someone else's.
+      // A service shutting down still answers as running. After a loss, about 15 seconds covers
+      // its own 10-second stop limit; after that it is treated as running. The new controller
+      // did not start it, so it may also report it as someone else's. On any launch, a service
+      // this controller doesn't own belongs to an app still quitting, or to another copy of the
+      // app that keeps running: up to a minute, then it is left running.
       let kind = status["local"]["kind"].string
+      let notOwned = kind != nil && kind != "absent" && status["desktop"]["loaded"] != .bool(true)
       let stillStopping =
-        ["verified", "unverified"].contains(kind)
-        || (kind == "foreign" && status["desktop"]["loaded"] != .bool(true))
-      if let waits = stopWaits, waits < 30, status["ownership"]["mode"] == .string("desktop"),
+        stopWaitsAfterLoss
+        ? ["verified", "unverified"].contains(kind)
+          || (kind == "foreign" && status["desktop"]["loaded"] != .bool(true))
+        : notOwned
+      if let waits = stopWaits, waits < (stopWaitsAfterLoss ? 30 : 120),
+        status["ownership"]["mode"] == .string("desktop"),
         stillStopping
       {
         guard !stopWaitScheduled else { return }
@@ -1047,12 +1080,14 @@ public enum ControllerPhase: Equatable, Sendable {
       }
       launchHandled = true
       launchRequested = false
+      launchRetrying = false
       stopWaits = nil
       guard status["ownership"]["mode"] == .string("desktop"),
         status["ownership"]["consented"] == .bool(true),
         status["local"]["kind"] == .string("absent")
       else { return }
       if status["ownership"]["transition"] == .null, status["transition"] == .null {
+        launchStarting = true
         startDesktop()
       } else if interruptedDesktopStart {
         // The app or its controller stopped part-way through starting remote access. Continuing

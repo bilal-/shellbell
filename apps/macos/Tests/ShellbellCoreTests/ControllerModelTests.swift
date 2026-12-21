@@ -404,6 +404,65 @@ import XCTest
     XCTAssertEqual(c.commands.count, 31)
     XCTAssertFalse(c.commands.contains { $0.0 == "desktop.start" })
   }
+  /// The status a new controller reads while an earlier app's service still runs.
+  private func earlierAppsService(kind: String = "verified") -> JSONValue {
+    var old = desktopSnapshot(running: false).object!
+    old["local"] = .object(["kind": .string(kind), "status": .null])
+    return .object(old)
+  }
+  func testLaunchWaitsForAnEarlierAppsServiceToStop() {
+    for kind in ["verified", "foreign", "unverified"] {
+      let c = FixtureConnection()
+      var scheduled: [@MainActor () -> Void] = []
+      let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+      m.launchDesktopIfConsented()
+      m.connect()
+      // The app that is quitting still holds its service for a few seconds.
+      c.finish(.success(earlierAppsService(kind: kind)))
+      for _ in 0..<10 {
+        XCTAssertEqual(scheduled.count, 1)
+        scheduled.removeFirst()()
+        c.finish(.success(earlierAppsService(kind: kind)))
+      }
+      XCTAssertFalse(c.commands.contains { $0.0 == "desktop.start" })
+      scheduled.removeFirst()()
+      c.finish(.success(desktopSnapshot(running: false)))
+      XCTAssertEqual(c.commands.last?.0, "desktop.start", kind)
+    }
+  }
+  func testLaunchGivesUpOnAnotherServiceAfterAMinute() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(earlierAppsService()))
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      c.finish(.success(earlierAppsService()))
+    }
+    XCTAssertEqual(c.commands.count, 121)
+    XCTAssertFalse(c.commands.contains { $0.0 == "desktop.start" })
+  }
+  func testLaunchStartThatMeetsAServiceStillStoppingWaitsAndStartsAgain() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "desktop.start")
+    // The earlier app's service answered between the status read and the start.
+    c.finish(.failure(.conflict))
+    XCTAssertEqual(c.commands.last?.0, "status")
+    c.finish(.success(earlierAppsService()))
+    XCTAssertEqual(scheduled.count, 1)
+    scheduled.removeFirst()()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "desktop.start")
+    c.finish(.success(desktopSnapshot(running: true)))
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
+  }
   func testOrdinaryLaunchNeverWaitsOnARunningService() {
     let c = FixtureConnection()
     var scheduled = 0
