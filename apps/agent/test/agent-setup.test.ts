@@ -480,8 +480,44 @@ describe("Antigravity setup", () => {
     });
   });
 
+  it("keeps its hook while an entry the owner added to still runs it", () => {
+    agy(JSON.stringify(owner));
+    setupAgents(where(), ["agy"]);
+    for (const extra of [{ description: "mine" }, { Stop: [handler(), { type: "http" }] }]) {
+      const added = JSON.parse(text());
+      added.shellbell = { ...added.shellbell, ...extra };
+      writeFileSync(hooksFile(), JSON.stringify(added));
+      expect(entry()).toMatchObject({ state: "blocked" });
+      expect(() => removeAgentSetup(where(), "agy")).toThrow(/didn't add/);
+      expect(existsSync(script())).toBe(true);
+      expect(JSON.parse(text())).toEqual(added);
+    }
+  });
+
+  it("counts its entry as set up whatever the key order, and leaves it be", () => {
+    agy(JSON.stringify(owner));
+    setupAgents(where(), ["agy"]);
+    const sorted = JSON.parse(text());
+    const h = handler();
+    sorted.shellbell = {
+      Stop: [{ timeout: h.timeout, command: h.command, type: h.type }],
+      PreInvocation: [{ timeout: h.timeout, command: h.command, type: h.type }],
+      enabled: true,
+    };
+    const written = JSON.stringify(sorted);
+    writeFileSync(hooksFile(), written);
+    expect(entry()).toMatchObject({ state: "ready" });
+    setupAgents(where(), ["agy"]);
+    expect(text()).toBe(written);
+  });
+
   it("never edits a file it can't read safely, and leaves its entry off when the owner turned it off", () => {
-    for (const broken of ["{ // comment\n}", "[]", '{"shellbell": 1, "shellbell": 2}']) {
+    for (const broken of [
+      "{ // comment\n}",
+      "[]",
+      '{"shellbell": 1, "shellbell": 2}',
+      '{"shellbell": {"Stop": [{"command": "mine"}], "Stop": []}}',
+    ]) {
       agy(broken);
       expect(entry()).toMatchObject({ state: "blocked" });
       expect(() => setupAgents(where(), ["agy"])).not.toThrow();

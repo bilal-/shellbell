@@ -48,7 +48,12 @@ export function parseAgyHookRecord(name: string, text: string, time: number): Ag
   const root = (fields.get("root") ?? "").toLowerCase();
   const event = fields.get("event");
   const pid = fields.get("pid") ?? "";
-  if (!ID.test(root) || (event !== "PreInvocation" && event !== "Stop") || !/^\d{1,9}$/.test(pid))
+  if (
+    !ID.test(root) ||
+    (event !== "PreInvocation" && event !== "Stop") ||
+    !/^\d{1,9}$/.test(pid) ||
+    Number(pid) <= 1
+  )
     return null;
   return Object.freeze({
     conversation,
@@ -69,17 +74,25 @@ export function parseAgyHookRecord(name: string, text: string, time: number): Ag
  *
  * Antigravity's main loop stops (Stop, not fully idle) while subagents it started still run, and
  * a subagent can stop while a command it backgrounded still runs, so no single Stop means done.
- * It is idle only once the newest event is a Stop that says fully idle, and either every
- * conversation has stopped, or that Stop is the main conversation's own: Antigravity's word that
- * nothing else runs, as a subagent interrupted with its turn never reports its end.
+ * A subagent's Stop can even say fully idle while the main loop still has work to do (seen live),
+ * so only the main conversation's own Stop that says fully idle, with nothing newer, is idle:
+ * Antigravity's word that nothing else runs, as a subagent interrupted with its turn never reports
+ * its end. A subagent's file from before such a Stop (`done`, when the main conversation's file
+ * has since been written again) belongs to a finished turn. Otherwise it is
+ * busy while any conversation's last event isn't Stop, and unknown, for the screen to decide, once
+ * all have stopped.
  */
-export function agyHookVerdict(records: readonly AgyHookRecord[]): AgyHookVerdict {
+export function agyHookVerdict(records: readonly AgyHookRecord[], done = -1): AgyHookVerdict {
+  // When the main conversation last said all its work was done.
+  for (const record of records)
+    if (record.conversation === record.root && record.event === "Stop" && record.idle)
+      done = Math.max(done, record.time);
   let newest: AgyHookRecord | undefined;
   let stopped = true;
-  let main = false;
   // Of two events at the same time, the one that says less is taken as the newer.
   const rank = (record: AgyHookRecord) => (record.event !== "Stop" ? 0 : record.idle ? 2 : 1);
   for (const record of records) {
+    if (record.conversation !== record.root && record.time < done) continue;
     if (
       !newest ||
       record.time > newest.time ||
@@ -87,17 +100,9 @@ export function agyHookVerdict(records: readonly AgyHookRecord[]): AgyHookVerdic
     )
       newest = record;
     if (record.event !== "Stop") stopped = false;
-    if (record.conversation === record.root) main = true;
   }
   if (!newest) return "unknown";
-  // Without the main conversation's own file, the hook never saw the whole turn.
-  if (
-    main &&
-    newest.event === "Stop" &&
-    newest.idle &&
-    (stopped || newest.conversation === newest.root)
-  )
-    return "idle";
+  if (newest.conversation === newest.root && newest.event === "Stop" && newest.idle) return "idle";
   return stopped ? "unknown" : "busy";
 }
 
@@ -178,6 +183,8 @@ export class AgyHookStates {
   private readonly proofMs: number;
   private readonly folder: HookStateFolder<AgyHookRecord>;
   private records: readonly AgyHookRecord[] = [];
+  /** When each main conversation last said all its work was done, as seen by this service. */
+  private readonly done = new Map<string, number>();
   /** When each terminal last reported an agent's state, and whether it said it stopped. */
   private readonly backend = new Map<string, { stopped: boolean; at: number; workingAt: number }>();
   private readonly proofs = new Map<string, Proof>();
@@ -288,6 +295,11 @@ export class AgyHookStates {
       if (!this.alive(record.pid) || (kept.length >= RECORDS && record.event === "Stop"))
         this.folder.remove(name);
       else kept.push(record);
+    for (const record of kept)
+      if (record.conversation === record.root && record.event === "Stop" && record.idle)
+        this.done.set(record.root, Math.max(this.done.get(record.root) ?? -1, record.time));
+    for (const root of this.done.keys())
+      if (!kept.some((record) => record.root === root)) this.done.delete(root);
     return kept;
   }
 
@@ -318,20 +330,25 @@ export class AgyHookStates {
         : null;
     const mine = root ? candidates.filter((record) => record.root === root) : [];
     if (!mine.length) return null;
-    const verdict = agyHookVerdict(mine);
+    const verdict = agyHookVerdict(mine, this.done.get(root!) ?? -1);
     const last = mine.reduce((time, record) => Math.max(time, record.time), 0);
     const backend = this.backend.get(sessionId);
     // The terminal saw the agent at work after the hook last said it finished: a hook missed.
     if (verdict === "idle") return backend && backend.workingAt > last ? "unknown" : "idle";
     if (verdict !== "busy") return verdict;
-    // Antigravity runs no hook when interrupted: a busy word goes stale, and a terminal that
-    // reports the agent stopped after it is believed once that report stands for a moment.
-    if (now - last >= this.busyMs) return "unknown";
+    // Antigravity runs no hook when interrupted: a busy word goes stale a while after the last
+    // start of work (a Stop since doesn't renew it), and a terminal that reports the agent
+    // stopped after the hook's last event is believed once that report stands for a moment.
+    const started = mine.reduce(
+      (time, record) => (record.event === "Stop" ? time : Math.max(time, record.time)),
+      0,
+    );
+    if (now - started >= this.busyMs) return "unknown";
     if (backend?.stopped && backend.at > last) {
       if (now - backend.at >= this.graceMs) return "unknown";
       this.recheck(sessionId, backend.at + this.graceMs - now);
     }
-    this.recheck(sessionId, last + this.busyMs - now);
+    this.recheck(sessionId, started + this.busyMs - now);
     return "busy";
   }
 

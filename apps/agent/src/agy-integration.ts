@@ -5,7 +5,7 @@ import { AGY_HOOK_EVENTS, AGY_HOOK_SCRIPT, agyHookLauncher, agyStateDir } from "
 import { writeAtomic } from "./codex-integration.js";
 import { agentHelperDir } from "./conversation/agent-sessions.js";
 import { readManifest, readText, replaceIfUnchanged, writeManifest } from "./hook-install.js";
-import { formatJson, jsonStyle, scanJson, setTopLevelMember } from "./json-text.js";
+import { formatJson, type JsonNode, jsonStyle, scanJson, setTopLevelMember } from "./json-text.js";
 
 /**
  * Shellbell's Antigravity hook, in Antigravity's global hooks file. It tells the service when
@@ -62,20 +62,61 @@ function ourCommands(p: AgyIntegrationPaths): ReadonlySet<string> {
   return new Set([command(p), ...(readManifest(manifestPath(p))[resolve(p.hooks)] ?? [])]);
 }
 
-/** Every handler's command in a named hook, or null when it isn't shaped as one. */
-function commandsOf(value: unknown): string[] | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+/**
+ * Every handler's command in a named hook, and whether it holds anything else: another key, or a
+ * handler that runs no command.
+ */
+function commandsOf(value: unknown): { commands: string[]; other: boolean } {
   const commands: string[] = [];
-  for (const [key, list] of Object.entries(value)) {
+  let other = typeof value !== "object" || value === null || Array.isArray(value);
+  if (other) return { commands, other };
+  for (const [key, list] of Object.entries(value as object)) {
     if (key === "enabled") continue;
-    if (!Array.isArray(list)) return null;
+    if (!Array.isArray(list)) {
+      other = true;
+      continue;
+    }
     for (const handler of list) {
       const c = (handler as { command?: unknown } | null)?.command;
-      if (typeof c !== "string") return null;
-      commands.push(c);
+      if (typeof c === "string") commands.push(c);
+      else other = true;
     }
   }
-  return commands;
+  return { commands, other };
+}
+
+/** Whether a node, or any object in it, names a key twice. */
+function duplicateKeys(node: JsonNode): boolean {
+  if (node.kind === "object")
+    return (
+      new Set(node.members.map((m) => m.key)).size !== node.members.length ||
+      node.members.some((m) => duplicateKeys(m.value))
+    );
+  if (node.kind === "array") return node.elements.some(duplicateKeys);
+  return false;
+}
+
+/** Whether Shellbell's entry is the current one, whatever its key order or `enabled` says. */
+function current(p: AgyIntegrationPaths, value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const { enabled: _, ...events } = value as Record<string, unknown>;
+  const keys = Object.keys(events).sort();
+  return (
+    keys.join() === [...AGY_HOOK_EVENTS].sort().join() &&
+    keys.every((event) => {
+      const list = events[event];
+      if (!Array.isArray(list) || list.length !== 1) return false;
+      const handler = list[0] as Record<string, unknown> | null;
+      return (
+        typeof handler === "object" &&
+        handler !== null &&
+        Object.keys(handler).length === 3 &&
+        handler.type === "command" &&
+        handler.command === command(p) &&
+        handler.timeout === TIMEOUT_S
+      );
+    })
+  );
 }
 
 type Hooks =
@@ -99,20 +140,24 @@ function readHooks(p: AgyIntegrationPaths, text: string | null): Hooks {
   }
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return { kind: "unreadable" };
-  // A name given twice reads as the last by JSON but the first by a text edit: don't edit those.
+  // A name given twice reads as the last by JSON but the first by a text edit, and could hide
+  // what an entry holds: don't edit those.
   const root = scanJson(text);
   if (
     root.kind !== "object" ||
     new Set(root.members.map((m) => m.key)).size !== root.members.length
   )
     return { kind: "unreadable" };
+  const member = root.members.find((m) => m.key === AGY_HOOK_NAME);
+  if (member && duplicateKeys(member.value)) return { kind: "unreadable" };
   const object = value as Record<string, unknown>;
   if (!Object.hasOwn(object, AGY_HOOK_NAME))
     return { kind: "read", value: object, ours: false, taken: false };
-  const commands = commandsOf(object[AGY_HOOK_NAME]);
+  const { commands, other } = commandsOf(object[AGY_HOOK_NAME]);
   const known = ourCommands(p);
-  const ours = !!commands?.length && commands.every((c) => known.has(c));
-  const taken = ours ? false : commands?.some((c) => known.has(c)) ? "mixed" : "foreign";
+  const ours = !other && commands.length > 0 && commands.every((c) => known.has(c));
+  // An entry the owner added to still runs Shellbell's hook: never take that hook away under it.
+  const taken = ours ? false : commands.some((c) => known.has(c)) ? "mixed" : "foreign";
   return { kind: "read", value: object, ours, taken };
 }
 
@@ -135,14 +180,10 @@ export function agyIntegrationStatus(p: AgyIntegrationPaths): AgyIntegrationStat
   }
   if (hooks.kind === "unreadable") return { installed: false, hooks: "unknown" };
   if (hooks.taken) return { installed: false, hooks: "taken" };
-  const current = hooks.value[AGY_HOOK_NAME] as Record<string, unknown> | undefined;
-  const { enabled, ...rest } = current ?? {};
+  const value = hooks.value[AGY_HOOK_NAME] as { enabled?: unknown } | undefined;
   const installed =
-    hooks.ours &&
-    JSON.stringify(rest) === JSON.stringify(entry(p)) &&
-    existsSync(launcherPath(p)) &&
-    existsSync(scriptPath(p));
-  return { installed, hooks: hooks.ours && enabled === false ? "off" : "on" };
+    hooks.ours && current(p, value) && existsSync(launcherPath(p)) && existsSync(scriptPath(p));
+  return { installed, hooks: hooks.ours && value?.enabled === false ? "off" : "on" };
 }
 
 /** The hooks file's text with Shellbell's entry set to `value`, or taken out when null. */
@@ -181,8 +222,8 @@ export function installAgyIntegration(p: AgyIntegrationPaths): AgyIntegrationSta
       throw new Error(
         `${p.hooks} already has a hook named "${AGY_HOOK_NAME}" that Shellbell didn't add, so Shellbell leaves it. Rename it, then run shellbell agents setup agy.`,
       );
-    const current = hooks.value[AGY_HOOK_NAME] as { enabled?: unknown } | undefined;
-    if (hooks.ours && current?.enabled === false)
+    const value = hooks.value[AGY_HOOK_NAME] as { enabled?: unknown } | undefined;
+    if (hooks.ours && value?.enabled === false)
       throw new Error(
         `Shellbell's Antigravity hook is turned off in ${p.hooks}; Shellbell leaves it off.`,
       );
@@ -196,8 +237,7 @@ export function installAgyIntegration(p: AgyIntegrationPaths): AgyIntegrationSta
       manifest[key] = [...(manifest[key] ?? []), command(p)];
       writeManifest(manifestPath(p), manifest);
     }
-    if (hooks.ours && JSON.stringify(current) === JSON.stringify(entry(p)))
-      return agyIntegrationStatus(p);
+    if (hooks.ours && current(p, value)) return agyIntegrationStatus(p);
     if (replaceIfUnchanged(p.hooks, before, edit(before, entry(p)))) return agyIntegrationStatus(p);
   }
   throw changedWhileEditing(p);

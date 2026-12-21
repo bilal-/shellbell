@@ -1062,37 +1062,39 @@ parses the whole input with `JSON.parse` and reads only top-level fields, and in
 over 16 MiB or that isn't one JSON object writes nothing, so a cut-off Stop never
 counts. It keeps one file per conversation in `agy-state/`: the root, the event,
 whether a Stop said fully idle (a JSON `true` only), the Antigravity process (`exec`
-makes it the hook's parent) and the pane markers. A conversation's hooks run one at a
-time and each has its own file, so it needs no lock.
+makes it the hook's parent; an orphaned hook writes nothing) and the pane markers. A
+conversation's hooks run one at a time and each has its own file, so it needs no lock.
 
-[`agy-hook-state.ts`](../../apps/agent/src/agy-hook-state.ts) groups the files by root.
-The main loop stops (not fully idle) while subagents it started still run, and a
-subagent can stop while a command it backgrounded runs, so no single Stop means done:
-the root is busy while any of its conversations' last event isn't Stop, idle once the
-newest event is a fully idle Stop and every conversation has stopped (or that Stop is
-the main conversation's own, Antigravity's word that nothing else runs), and otherwise
-unknown, as when a subagent's fully idle Stop came 90 ms before the main's that said
-not idle. It is never idle without the main conversation's own file, and of two events
-in the same millisecond the one saying less counts as newer. A file counts for a pane
-only when its markers name the pane, the pane's Antigravity conversation, proved
-natively as for Chat and checked again every 30 seconds (a proof not renewed within 5
-seconds of that stops counting), is its root (so a nested `agy` or another window's
-conversation changes nothing), and its Antigravity process still runs. Antigravity runs
-no hook on Esc or on quitting, so a busy root stands only while the hook spoke in the
-last minute, and for 3 seconds after a later terminal report that the agent stopped;
-an idle root whose terminal reported it working after the hook's last event leaves it
-to the screen. Files of exited processes go, and past 256 the oldest stopped ones; a
-file the hook rewrote since it was read is never removed. The folder reading is shared
-with Claude Code's (`hook-state-folder.ts`).
+[`agy-hook-state.ts`](../../apps/agent/src/agy-hook-state.ts) groups the files by
+root. The main loop stops (not fully idle) while subagents it started still run, and a
+subagent can stop while a command it backgrounded runs, so no single Stop means done,
+and a subagent's Stop can say fully idle while the main loop still has work (seen
+live). So the root is idle only when its newest event is the main conversation's own
+Stop that says fully idle (Antigravity's word that nothing else runs; of two events in
+the same millisecond the one saying less counts as newer), busy while any of its
+conversations' last event isn't Stop, and otherwise unknown, for the screen to decide.
+A subagent's file older than the main conversation's last fully idle Stop belongs to a
+finished turn and is left out. A file counts for a pane only when its markers name the
+pane, the pane's Antigravity conversation, proved natively as for Chat and checked
+again every 30 seconds (a proof not renewed within 5 seconds of that stops counting),
+is its root (so a nested `agy` or another window's conversation changes nothing), and
+its Antigravity process still runs. Antigravity runs no hook on Esc or on quitting, so
+a busy root stands only for a minute after the last start of work (PreInvocation) and
+for 3 seconds after a later terminal report that the agent stopped; an idle root whose
+terminal reported it working after the hook's last event leaves it to the screen.
+Files of exited processes go, and past 256 the oldest stopped ones; a file the hook
+rewrote since it was read is never removed. The folder reading is shared with Claude
+Code's (`hook-state-folder.ts`).
 
 That verdict is a hint to the dialog watch, not a state of its own: terminal reports
-pass through unchanged, and when one says the agent stopped, the watch reads the screen
-as before. A question on screen still makes it waiting; otherwise busy keeps it
+pass through unchanged, and when one says the agent stopped, the watch reads the
+screen as before. A question on screen still makes it waiting; otherwise busy keeps it
 working, idle lets the stop through without looking for a spinner or subagent tray,
 and unknown leaves those screen signs (`agentBusy`) to decide; a screen that can't be
-read takes the hook's word alone. A change of verdict reads the screen again. In tmux and iTerm2, which report no agent state, a proven hook
-makes the pane `done` through the watch, which the hint turns into working, waiting or
-done, and the state returns to unknown when the hook goes.
+read takes the hook's word alone. A change of verdict reads the screen again. In tmux
+and iTerm2, which report no agent state, a proven hook makes the pane `done` through
+the watch, which the hint turns into working, waiting or done, and the state returns
+to unknown when the hook goes.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond

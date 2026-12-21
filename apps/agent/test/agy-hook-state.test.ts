@@ -146,6 +146,8 @@ describe("parseAgyHookRecord", () => {
       parseAgyHookRecord(`${SUB}.state`, text.replace("event=Stop", "event=Pre"), 5),
     ).toBeNull();
     expect(parseAgyHookRecord(`${SUB}.state`, text.replace("pid=42", "pid=x"), 5)).toBeNull();
+    // An orphaned hook's parent: it names no Antigravity, and would never look exited.
+    expect(parseAgyHookRecord(`${SUB}.state`, text.replace("pid=42", "pid=1"), 5)).toBeNull();
   });
 });
 
@@ -183,6 +185,24 @@ describe("agyHookVerdict", () => {
       "unknown",
     );
     expect(agyHookVerdict([])).toBe("unknown");
+  });
+
+  it("must not fire: a subagent's fully idle Stop never idles the turn by itself", () => {
+    // The main loop parked (not fully idle) waiting on its subagent, which then stops fully
+    // idle: the main loop may still wake to use its result, so the screen decides.
+    expect(agyHookVerdict([record(MAIN, "Stop", 10, false), record(SUB, "Stop", 20, true)])).toBe(
+      "unknown",
+    );
+  });
+
+  it("must not fire: a subagent left over from a finished turn doesn't hold a later one busy", () => {
+    // The main conversation's file said fully idle at 10, and has since been written again.
+    expect(
+      agyHookVerdict([record(SUB, "PreInvocation", 5), record(MAIN, "Stop", 30, false)], 10),
+    ).toBe("unknown");
+    expect(agyHookVerdict([record(SUB, "PreInvocation", 5), record(MAIN, "Stop", 30, false)])).toBe(
+      "busy",
+    );
   });
 
   it("must not fire: never idle without the main conversation's own file, or on a tie", () => {
@@ -258,6 +278,37 @@ describe("AgyHookStates", () => {
     expect(h.states.busy(PANE)).toBeNull();
     // The dead process's file is cleaned up.
     expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
+  });
+
+  it("must not fire: a later Stop doesn't renew work that started too long ago", async () => {
+    const h = harness();
+    // A subagent interrupted with Esc never reports its end.
+    report(SUB, "PreInvocation", h.now());
+    h.advance(50_000);
+    report(MAIN, "Stop", h.now(), { idle: false });
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(10_000);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
+  });
+
+  it("must not fire: a subagent interrupted in a finished turn doesn't hold the next one busy", async () => {
+    const h = harness();
+    report(SUB, "PreInvocation", h.now());
+    h.advance(1000);
+    report(MAIN, "Stop", h.now(), { idle: true });
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(false);
+    // The next turn ends with the main loop not fully idle (say, a command still running).
+    h.advance(1000);
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(1000);
+    report(MAIN, "Stop", h.now(), { idle: false });
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
   });
 
   it("believes a terminal that reports it stopped after an Esc, which runs no hook", async () => {

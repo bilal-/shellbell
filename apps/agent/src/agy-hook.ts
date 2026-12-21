@@ -92,6 +92,8 @@ function marker(value) {
 }
 
 function run(text) {
+  // Orphaned, as when Antigravity exited first: there is no Antigravity process to name.
+  if (process.ppid <= 1) return;
   const input = JSON.parse(text);
   if (typeof input !== "object" || input === null || Array.isArray(input)) return;
   const event = input.hookEventName;
