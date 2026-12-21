@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGY_HOOK_FORMAT } from "../src/agy-hook.js";
 import {
   AGY_BUSY_MS,
@@ -104,6 +104,8 @@ function harness(
   let proofs = 0;
   let hang = false;
   let fail = false;
+  let holding = false;
+  const held: (() => void)[] = [];
   const states = new AgyHookStates({
     dir,
     sessions: () => [PANE, OTHER_PANE],
@@ -112,7 +114,9 @@ function harness(
       proofs++;
       if (hang) return new Promise(() => {});
       if (fail) throw new Error("lookup failed");
+      // What the process showed as the lookup began.
       const session = proven[id];
+      if (holding) await new Promise<void>((resolve) => held.push(resolve));
       return session ? { agent: "agy", kind: "id", value: session, owner: "o" } : null;
     },
     changed: (id) => changed.push(id),
@@ -140,6 +144,15 @@ function harness(
     /** From now on, proving a pane never finishes. */
     hang: () => {
       hang = true;
+    },
+    /** From now on, a lookup answers only once `release` is called. */
+    hold: () => {
+      holding = true;
+    },
+    /** Lets the lookups held so far answer, and later ones answer at once. */
+    release: () => {
+      holding = false;
+      for (const resolve of held.splice(0)) resolve();
     },
     /** From now on, proving a pane fails. */
     fail: () => {
@@ -696,6 +709,51 @@ describe("AgyHookStates", () => {
     report(MAIN, "PreInvocation", h.now());
     await h.settle();
     expect(h.states.busy(PANE)).toBeNull();
+  });
+
+  it("proves again soon when another conversation reports just after a proof", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const h = harness();
+      report(MAIN, "PreInvocation", h.now());
+      await h.settle();
+      expect(h.proofs()).toBe(1);
+      // The pane resumes another conversation, whose first report lands just after the proof;
+      // nothing else is written for a while.
+      h.advance(500);
+      h.proven[PANE] = OTHER;
+      report(OTHER, "PreInvocation", h.now(), { root: OTHER });
+      await h.settle();
+      expect(h.proofs()).toBe(1);
+      h.advance(2000);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.proofs()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a report made while a lookup runs counts as newer than its proof", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // The proof expires; the lookup made again still sees the old conversation, and the pane
+    // switches to another while it runs.
+    h.advance(30_000);
+    h.hold();
+    await h.settle();
+    expect(h.proofs()).toBe(2);
+    h.advance(80);
+    h.proven[PANE] = OTHER;
+    report(OTHER, "PreInvocation", h.now(), { root: OTHER });
+    h.advance(40);
+    h.release();
+    await h.settle();
+    h.advance(2000);
+    await h.settle();
+    expect(h.proofs()).toBe(3);
+    expect(h.states.busy(PANE)).toBe(true);
   });
 
   it("must not fire: a first lookup made before Antigravity could be found is tried again soon", async () => {

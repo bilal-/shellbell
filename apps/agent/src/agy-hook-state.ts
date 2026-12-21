@@ -472,6 +472,12 @@ export class AgyHookStates {
     const proof = this.proofs.get(sessionId);
     const now = this.now();
     const newest = candidates[0]!;
+    // A report since the proof, or one just before a proof that found none, made as Antigravity
+    // started and perhaps before it could be found, naming another conversation.
+    const other =
+      !!proof &&
+      newest.root !== proof.root &&
+      newest.time > proof.at - (proof.root ? 0 : PROVE_GAP_MS);
     if (proof && !proof.pending && proof.retryAt !== undefined && now < proof.retryAt)
       this.recheck(sessionId, proof.retryAt - now);
     else if (
@@ -479,15 +485,15 @@ export class AgyHookStates {
       (!proof.pending &&
         (proof.changed ||
           now - proof.at >= (proof.root ? this.proofMs : UNPROVEN_MS) ||
-          (newest.root !== proof.root &&
-            // A report since the proof, or one just before a proof that found none, made as
-            // Antigravity started and perhaps before it could be found.
-            newest.time > proof.at - (proof.root ? 0 : PROVE_GAP_MS) &&
-            now - proof.at >= PROVE_GAP_MS)))
+          (other && now - proof.at >= PROVE_GAP_MS)))
     )
       this.prove(sessionId);
     else if (!proof.pending)
-      this.recheck(sessionId, proof.at + (proof.root ? this.proofMs : UNPROVEN_MS) - now);
+      // Proved again when it expires, or once the gap is over for another conversation's report.
+      this.recheck(
+        sessionId,
+        proof.at + (other ? PROVE_GAP_MS : proof.root ? this.proofMs : UNPROVEN_MS) - now,
+      );
     // A proof still being made again stands only a little past its time.
     const root =
       proof && now - proof.at < (proof.root ? this.proofMs : UNPROVEN_MS) + PROVE_MS
@@ -525,6 +531,9 @@ export class AgyHookStates {
   }
 
   private prove(sessionId: string): void {
+    // A proof stands from when the lookup began: what it finds was so then, and a report made
+    // while it runs may be of a conversation it never saw.
+    const startedAt = this.now();
     const last = this.proofs.get(sessionId);
     const proof: Proof = {
       root: last?.root ?? null,
@@ -564,7 +573,7 @@ export class AgyHookStates {
           return;
         }
         proof.root = ID.test(value) ? value : null;
-        proof.at = this.now();
+        proof.at = startedAt;
         proof.pending = false;
         delete proof.retryAt;
         delete proof.changed;
