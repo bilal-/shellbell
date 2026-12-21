@@ -375,9 +375,9 @@ export class AgyHookStates {
     if (this.stopped) return;
     if (event.state === "unknown") {
       // Herdr's word for a pane where it tracks no agent, such as a shell before agy starts:
-      // as with a terminal that reports none, the hook's word makes the state (`speaks`).
+      // as with a terminal that reports none, the hook's word makes the state (`speaks`). What
+      // it has said for the pane stands: saying it again would undo a quiet stop.
       this.backend.delete(event.sessionId);
-      this.spoken.delete(event.sessionId);
       this.resolve(event.sessionId);
       return;
     }

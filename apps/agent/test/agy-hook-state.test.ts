@@ -1096,6 +1096,27 @@ describe("with the dialog watch and the event engine", () => {
     h.stop();
   });
 
+  it("must not fire: the terminal's unknown again after a turn cancelled with Esc rings nothing", async () => {
+    const h = engineHarness({ gapMs: 300, screen: IDLE_SCREEN });
+    h.terminal("unknown");
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    // Esc runs no hook: the start of work lapses, and the terminal says unknown again while the
+    // screen's second read is still to come.
+    for (let ms = 1000; ms <= AGY_BUSY_MS; ms += 1000) {
+      h.at(ms);
+      await h.settle();
+    }
+    h.terminal("unknown");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await h.settle();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings).toEqual([]);
+    h.stop();
+  });
+
   it("an unknown report from the terminal mid-turn keeps the hook's word", async () => {
     const h = engineHarness({ screen: IDLE_SCREEN });
     h.hook(MAIN, "PreInvocation");
