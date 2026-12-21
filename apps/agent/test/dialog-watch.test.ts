@@ -210,6 +210,27 @@ describe("a dialog shown while the agent's hooks say it works", () => {
   });
 });
 
+describe("a dialog answered at the computer while the agent's hooks say it works again", () => {
+  it("reads the screen again after a failed read, with no redraw to prompt it", async () => {
+    let busy = false;
+    const h = harness(MULTI, { hookBusy: () => busy });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    // Answered: the hook says it works again, and the one read that follows fails.
+    busy = true;
+    h.show(null);
+    h.watch.onHookChanged(SESSION);
+    await vi.advanceTimersByTimeAsync(600);
+    // The screen can be read again, but nothing redraws to say so.
+    h.show(COMPOSER);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+  });
+});
+
 describe("screens that must not show an agent as waiting", () => {
   const cases: [string, string][] = [
     ["a numbered checklist in a reply", fixture("claude-2.1.353-reply-checklist.txt")],

@@ -366,6 +366,10 @@ export class DialogWatch {
       }
       if (s.again) this.schedule(sessionId, s);
       else if (s.busy) this.schedule(sessionId, s, this.busyPollMs);
+      // A dialog kept through a failed read while the hooks say the agent works, as when it was
+      // answered at the computer: read again, as a redraw may never come to prompt it.
+      else if (!read && s.dialog !== null && this.o.hookBusy?.(sessionId) === true)
+        this.schedule(sessionId, s, this.busyPollMs);
     });
   }
 
