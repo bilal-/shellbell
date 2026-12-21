@@ -182,6 +182,8 @@ function taskText(
   },
 ): string | undefined {
   if (!raw) return undefined;
+  // A status glyph shows the agent set this title itself, so it can't be one the shell left.
+  const stale = context.titleMayBeStale === true && !hasStatusGlyph(raw);
   let text = stripStatusGlyphs(raw.replace(/[\r\n\t]+/g, " "));
   // Codex leads with what it is doing, `[ ! ] Action Required | `: a state, never the task.
   // What follows it is `<name> | <project>`, or the project alone, which is no task.
@@ -214,13 +216,10 @@ function taskText(
   )
     text = text.slice(0, suffix.index).trimEnd();
   // A title the shell left behind is the typed command line or a folder name, never a task.
-  if (context.titleMayBeStale && commandLineTitle(text)) return undefined;
+  if (stale && commandLineTitle(text)) return undefined;
   const clean = cleanLabel(text, TASK_MAX);
   if (!clean) return undefined;
-  if (
-    context.titleMayBeStale &&
-    (clean === "~" || clean === context.folder || clean === context.project)
-  )
+  if (stale && (clean === "~" || clean === context.folder || clean === context.project))
     return undefined;
   const lower = clean.toLowerCase();
   // A title that only names an agent, any agent, is not a task.

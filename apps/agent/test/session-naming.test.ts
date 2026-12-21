@@ -347,6 +347,15 @@ describe("terminal naming", () => {
       kind: "claude",
       task: "Clear stale caches",
     });
+    // Must not fire: a title the agent set itself (its status glyph) is kept, even a folder name.
+    expect(iterm("claude", "✳ sb-loop (claude)").agent).toEqual({
+      kind: "claude",
+      task: "sb-loop",
+    });
+    expect(iterm("claude", "✳ cd into the build folder (claude)").agent).toEqual({
+      kind: "claude",
+      task: "cd into the build folder",
+    });
     expect(iterm("codex", "⠹ Fix the login | sb-loop").agent).toEqual({
       kind: "codex",
       task: "Fix the login",
