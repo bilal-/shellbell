@@ -540,4 +540,12 @@ describe("Claude Code state hook: review r2", () => {
     fire("Notification", { notification_type: "permission_prompt" }, { at: 8_100_850 });
     expect(current()).toMatchObject({ state: "working", event: "Stop" });
   });
+
+  it("must not fire: a SubagentStop that names no subagent closes nothing of the main session (r2 5b)", () => {
+    fire("UserPromptSubmit", { prompt: "go" });
+    pre("m1");
+    fire("PermissionRequest", { tool_name: "Bash" });
+    fire("SubagentStop", { agent_type: "Explore" });
+    expect(stateOf()).toBe("blocked");
+  });
 });

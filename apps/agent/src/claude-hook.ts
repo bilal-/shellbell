@@ -417,7 +417,9 @@ function fold(state, e) {
         return setTurn(state, "idle", e);
       return false;
     case "SubagentStop": {
-      // A subagent that ended asks nothing any more.
+      // A subagent that ended asks nothing any more. One that names none can't end the main
+      // session's questions.
+      if (main) return false;
       const before = state.asks.length + state.calls.length;
       state.asks = state.asks.filter((open) => open.by !== e.agent);
       state.calls = state.calls.filter((call) => call.agent !== e.agent);
