@@ -588,6 +588,47 @@ it("holds the Agents order still while it is on screen, and re-sorts on focus or
   }
 });
 
+it("sorts Agents afresh when the owner switches to it from Terminals", async () => {
+  ui.sessionViews = { computer: "terminals" };
+  const now = Date.now();
+  const agent = (id: string, project: string, activeAt: number) =>
+    session(id, {
+      project,
+      state: "running",
+      activeAt,
+      agent: { kind: "claude", reportsState: true },
+    });
+  const show = (sessions: unknown[]) =>
+    act(async () => {
+      useConnectionsStore.getState().patch("computer", () => ({
+        status: "online",
+        sessionsComplete: true,
+        sessions: sessions as never,
+      }));
+    });
+  useConnectionsStore.setState({ byComputer: {} });
+  await show([agent("herdr:a", "alpha", now - 1_000), agent("herdr:b", "beta", now - 2_000)]);
+  const root = createRoot();
+  const names = () =>
+    root.container
+      .queryAll((n) => n.type === "Pressable" && typeof n.props.accessibilityHint === "string")
+      .map((row) => row.props.accessibilityLabel.split(", ")[0]);
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    // beta becomes the most active while Terminals shows.
+    await show([agent("herdr:a", "alpha", now - 1_000), agent("herdr:b", "beta", now)]);
+    ui.sessionViews = { computer: "agents" };
+    await act(async () => root.render(createElement(Computer)));
+    expect(names()).toEqual(["beta", "alpha"]);
+    // Then it holds still while it shows.
+    await show([agent("herdr:a", "alpha", now + 1_000), agent("herdr:b", "beta", now)]);
+    expect(names()).toEqual(["beta", "alpha"]);
+  } finally {
+    await act(async () => root.unmount());
+    ui.sessionViews = { computer: "terminals" };
+  }
+});
+
 it("keeps the list to a centred reading width on a wide screen", async () => {
   const { tokens } = await import("../src/theme/tokens");
   useConnectionsStore.setState({ byComputer: {} });
