@@ -1240,10 +1240,12 @@ export class Agent {
     // An agent's state reaches the engine through the dialog watch, which may read its screen
     // first; everything else goes straight there.
     if (e.type === "agent-state") {
-      this.agyHooks?.onBackendState(e);
-      if (this.claudeHooks) this.claudeHooks.onBackendState(e);
+      // Antigravity's hook keeps a stop it ended quietly, as a cancel, quiet when said again.
+      const event = this.agyHooks?.onBackendState(e) ?? e;
+      if (this.claudeHooks) this.claudeHooks.onBackendState(event);
       // A pane Antigravity's hook speaks for keeps its state through the terminal's `unknown`.
-      else if (!(e.state === "unknown" && this.agyHooks?.speaks(e.sessionId))) this.agentState(e);
+      else if (!(event.state === "unknown" && this.agyHooks?.speaks(event.sessionId)))
+        this.agentState(event);
       return;
     }
     this.events.onBackendEvent(e);
