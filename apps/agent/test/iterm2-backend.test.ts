@@ -613,6 +613,341 @@ describe("ITerm2Backend", () => {
     }
   });
 
+  describe("folder of an agent iTerm2 reports stale", () => {
+    // Observed in iTerm2 with no shell integration: each tab opened in the home folder, then
+    // `cd <folder>; unset ...; clear; <agent>` was typed. Personal paths are placeholders.
+    const HOME = "/Users/example";
+    const FOLDER = "/private/tmp/example/sb-loop";
+    function threeTabs() {
+      const sess = (id: string) =>
+        create(SessionSummarySchema, {
+          uniqueIdentifier: id,
+          title: `t-${id}`,
+          gridSize: create(SizeSchema, { width: 80, height: 24 }),
+        });
+      const tab = (tabId: string, id: string) =>
+        create(ListSessionsResponse_TabSchema, {
+          tabId,
+          root: create(SplitTreeNodeSchema, {
+            links: [
+              create(SplitTreeNode_SplitTreeLinkSchema, {
+                child: { case: "session", value: sess(id) },
+              }),
+            ],
+          }),
+        });
+      return create(ListSessionsResponseSchema, {
+        windows: [
+          create(ListSessionsResponse_WindowSchema, {
+            windowId: "w1",
+            number: 1,
+            tabs: [
+              tab("t1", "CLAUDE"),
+              tab("t2", "CODEX"),
+              tab("t3", "AGY"),
+              tab("t4", "SHELL"),
+              tab("t5", "INTEGRATED"),
+            ],
+          }),
+        ],
+      });
+    }
+    function observedClient() {
+      const client = new FakeClient();
+      client.layout = threeTabs;
+      client.titles = {
+        CLAUDE: "✳ Claude Code (claude)",
+        CODEX: "sb-loop (codex)",
+        AGY: "cd (agy)",
+        SHELL: "zsh",
+        INTEGRATED: "✳ Fix the login (claude)",
+      };
+      client.jobNames = {
+        CLAUDE: "claude",
+        CODEX: "codex",
+        AGY: "agy",
+        SHELL: "zsh",
+        INTEGRATED: "claude",
+      };
+      client.paths = {
+        CLAUDE: HOME,
+        CODEX: HOME,
+        AGY: FOLDER,
+        SHELL: `${HOME}/notes`,
+        INTEGRATED: `${HOME}/code/shellbell`,
+      };
+      client.vars = {
+        CLAUDE: { jobPid: 101 },
+        CODEX: { jobPid: 102 },
+        AGY: { jobPid: 103 },
+        SHELL: { jobPid: 104 },
+        // Shell integration records the last command; its reported folder is kept.
+        INTEGRATED: { jobPid: 105, lastCommand: "claude" },
+      };
+      return client;
+    }
+    const cwds: Record<number, string> = {
+      101: FOLDER,
+      102: FOLDER,
+      103: FOLDER,
+      104: "/elsewhere",
+      105: "/elsewhere",
+    };
+
+    it("names each agent's row by the folder its process runs in, with no stale task", async () => {
+      const client = observedClient();
+      const asked: number[] = [];
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => {
+            asked.push(pid);
+            return cwds[pid];
+          },
+        },
+      );
+      try {
+        await b.connect();
+        const named = async () =>
+          (await b.listSessions()).map(({ id, cwd, project, agent }) => ({
+            id,
+            cwd,
+            project,
+            agent,
+          }));
+        await vi.waitFor(async () =>
+          expect((await named()).slice(0, 2).map((s) => s.cwd)).toEqual([FOLDER, FOLDER]),
+        );
+        expect(await named()).toEqual([
+          { id: "CLAUDE", cwd: FOLDER, project: "sb-loop", agent: { kind: "claude" } },
+          { id: "CODEX", cwd: FOLDER, project: "sb-loop", agent: { kind: "codex" } },
+          { id: "AGY", cwd: FOLDER, project: "sb-loop", agent: { kind: "agy" } },
+          // Must not fire: a plain shell keeps iTerm2's folder, and its process isn't asked.
+          { id: "SHELL", cwd: `${HOME}/notes`, project: "notes", agent: undefined },
+          // Must not fire: with shell integration, iTerm2's folder stays.
+          {
+            id: "INTEGRATED",
+            cwd: `${HOME}/code/shellbell`,
+            project: "shellbell",
+            agent: { kind: "claude", task: "Fix the login" },
+          },
+        ]);
+        expect(asked.sort()).toEqual([101, 102, 103]);
+        expect(b.projectFolder("CLAUDE")).toBe(FOLDER);
+        expect(b.projectFolder("SHELL")).toBe(`${HOME}/notes`);
+        expect((await b.notificationFacts("CODEX"))?.cwd).toBe(FOLDER);
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("reads the folder again when the job changes, and drops it when the agent exits", async () => {
+      const client = observedClient();
+      client.jobNames.CLAUDE = "zsh";
+      client.vars.CLAUDE = { jobPid: 200 };
+      const pids: Record<number, string> = { 200: "/elsewhere", 201: FOLDER };
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => pids[pid],
+        },
+      );
+      try {
+        await b.connect();
+        const cwdOf = async () => (await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd;
+        expect(await cwdOf()).toBe(HOME);
+        const events: string[] = [];
+        b.on((e) => events.push(e.type + ("sessionId" in e ? `:${e.sessionId}` : "")));
+        client.vars.CLAUDE = { jobPid: 201 };
+        const job = (value: string) => {
+          client.jobNames.CLAUDE = value;
+          client.emit(
+            "notification",
+            create(NotificationSchema, {
+              variableChangedNotification: create(VariableChangedNotificationSchema, {
+                identifier: "CLAUDE",
+                name: "jobName",
+                jsonNewValue: JSON.stringify(value),
+              }),
+            }),
+          );
+        };
+        job("claude");
+        await vi.waitFor(async () => expect(await cwdOf()).toBe(FOLDER));
+        expect(events.filter((e) => e === "title-changed:CLAUDE").length).toBeGreaterThanOrEqual(2);
+        // The agent exits to the shell: iTerm2's own folder is shown again.
+        job("zsh");
+        expect(await cwdOf()).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+
+    const pidChanged = (client: FakeClient, id: string, pid: number) => {
+      client.vars[id] = { ...client.vars[id], jobPid: pid };
+      client.emit(
+        "notification",
+        create(NotificationSchema, {
+          variableChangedNotification: create(VariableChangedNotificationSchema, {
+            identifier: id,
+            name: "jobPid",
+            jsonNewValue: JSON.stringify(pid),
+          }),
+        }),
+      );
+    };
+
+    it("reads the folder again when the same agent restarts elsewhere", async () => {
+      const client = observedClient();
+      const pids: Record<number, string> = { ...cwds, 300: "/private/tmp/example/other" };
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        { processCwd: async (pid) => pids[pid] },
+      );
+      try {
+        await b.connect();
+        const cwdOf = async () => (await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd;
+        await vi.waitFor(async () => expect(await cwdOf()).toBe(FOLDER));
+        pidChanged(client, "CLAUDE", 300);
+        await vi.waitFor(async () => expect(await cwdOf()).toBe("/private/tmp/example/other"));
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("keeps no folder read for a job that ended while it was read", async () => {
+      const client = observedClient();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => {
+            if (pid === 101) await held;
+            return cwds[pid];
+          },
+        },
+      );
+      try {
+        await b.connect();
+        // Claude exits while its folder is being read; iTerm2 now names the shell, whose
+        // pid the read may have been given.
+        client.jobNames.CLAUDE = "zsh";
+        release();
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(FOLDER),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+        expect((await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("drops a folder read still running when shell integration shows itself", async () => {
+      const client = observedClient();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let started = false;
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => {
+            if (pid === 102) {
+              started = true;
+              await held;
+            }
+            return cwds[pid];
+          },
+        },
+      );
+      try {
+        await b.connect();
+        await vi.waitFor(() => expect(started).toBe(true));
+        const events: string[] = [];
+        b.on((e) => events.push(e.type + ("sessionId" in e ? `:${e.sessionId}` : "")));
+        client.emit(
+          "notification",
+          create(NotificationSchema, {
+            promptNotification: create(PromptNotificationSchema, {
+              session: "CODEX",
+              event: { case: "prompt", value: create(PromptNotificationPromptSchema, {}) },
+            }),
+          }),
+        );
+        release();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(events.filter((e) => e === "title-changed:CODEX")).toEqual([]);
+        expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("takes no task from the folder name the tab started in", async () => {
+      const client = observedClient();
+      client.paths.AGY = `${HOME}/work`;
+      client.titles.AGY = "work (agy)";
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        { processCwd: async (pid) => cwds[pid] },
+      );
+      try {
+        await b.connect();
+        const agy = async () => (await b.listSessions()).find((s) => s.id === "AGY");
+        await vi.waitFor(async () => expect((await agy())?.cwd).toBe(FOLDER));
+        expect((await agy())?.agent).toEqual({ kind: "agy" });
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("marks a session with shell integration once it reports a prompt", async () => {
+      const client = observedClient();
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => cwds[pid],
+        },
+      );
+      try {
+        await b.connect();
+        const cwdOf = async () => (await b.listSessions()).find((s) => s.id === "CODEX")?.cwd;
+        await vi.waitFor(async () => expect(await cwdOf()).toBe(FOLDER));
+        client.emit(
+          "notification",
+          create(NotificationSchema, {
+            promptNotification: create(PromptNotificationSchema, {
+              session: "CODEX",
+              event: { case: "prompt", value: create(PromptNotificationPromptSchema, {}) },
+            }),
+          }),
+        );
+        expect(await cwdOf()).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+  });
+
   it("lists sessions with titles, cwd, layout positions and focus; exposes tmux window ids", async () => {
     const client = new FakeClient();
     const b = new ITerm2Backend(client as never, log);

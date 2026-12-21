@@ -311,6 +311,67 @@ describe("terminal naming", () => {
       nameSession({ cwd: "/r/shellbell", processName: "claude", title: "✳ Fix it (claude)" }).agent,
     ).toEqual({ kind: "claude", task: "Fix it" });
   });
+
+  // iTerm2 session names observed with no shell integration, after typing
+  // `cd <folder>; unset ...; clear; <agent>` in a tab that opened in the home folder.
+  it("takes no task from a title the shell left behind (iTerm2)", () => {
+    const iterm = (processName: string, title: string) =>
+      nameSession({
+        cwd: "/private/tmp/example/sb-loop",
+        processName,
+        title,
+        titleMayBeStale: true,
+      });
+    // The first word of the typed command line, as zsh's title hook leaves it.
+    expect(iterm("agy", "cd (agy)")).toEqual({ project: "sb-loop", agent: { kind: "agy" } });
+    expect(iterm("agy", "cd /private/tmp/example/sb-loop; unset X; clear; agy")).toEqual({
+      project: "sb-loop",
+      agent: { kind: "agy" },
+    });
+    expect(iterm("claude", "export X=1 && claude (claude)").agent).toEqual({ kind: "claude" });
+    // Codex titles an idle terminal with its folder: no task either.
+    expect(iterm("codex", "sb-loop (codex)")).toEqual({
+      project: "sb-loop",
+      agent: { kind: "codex" },
+    });
+    // The starting folder's name or `~` is no task.
+    expect(iterm("claude", "~ (claude)").agent).toEqual({ kind: "claude" });
+    // Claude Code's default title names only the agent.
+    expect(iterm("claude", "✳ Claude Code (claude)").agent).toEqual({ kind: "claude" });
+    // Must not fire: a real conversation title, even one that starts like a command word.
+    expect(iterm("claude", "✳ Fix the login (claude)").agent).toEqual({
+      kind: "claude",
+      task: "Fix the login",
+    });
+    expect(iterm("claude", "✳ Clear stale caches (claude)").agent).toEqual({
+      kind: "claude",
+      task: "Clear stale caches",
+    });
+    // Must not fire: a title the agent set itself (its status glyph) is kept, even a folder name.
+    expect(iterm("claude", "✳ sb-loop (claude)").agent).toEqual({
+      kind: "claude",
+      task: "sb-loop",
+    });
+    expect(iterm("claude", "✳ cd into the build folder (claude)").agent).toEqual({
+      kind: "claude",
+      task: "cd into the build folder",
+    });
+    expect(iterm("codex", "⠹ Fix the login | sb-loop").agent).toEqual({
+      kind: "codex",
+      task: "Fix the login",
+    });
+  });
+
+  it("keeps tmux naming of the same titles unchanged", () => {
+    // Without `titleMayBeStale`, as tmux names panes: the earlier behaviour stays.
+    expect(nameSession({ cwd: "/r/sb-loop", processName: "agy", title: "cd" }).agent).toEqual({
+      kind: "agy",
+      task: "cd",
+    });
+    expect(
+      nameSession({ cwd: "/r/sb-loop", processName: "codex", title: "sb-loop" }).agent,
+    ).toEqual({ kind: "codex", task: "sb-loop" });
+  });
 });
 
 describe("git project names", () => {

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { processConversationReference } from "../src/conversation/process-binding.js";
+import { processConversationReference, processCwd } from "../src/conversation/process-binding.js";
 
 const CLAUDE_ID = "751d88e5-1e9c-437f-92d4-27fa084a5c0c";
 const AGY_ID = "ac41fdcd-1d9a-4a5c-9a5f-4d8aad79650d";
@@ -212,5 +212,30 @@ describe("binding a terminal to its agent's conversation by process", () => {
     });
     // Chat follows the job, as in Herdr; the pane's own agent state is not the job's.
     expect(found).toMatchObject({ agent: "claude", value: JOB, background: true });
+  });
+});
+
+describe("a process's working folder", () => {
+  it("reads it from lsof's cwd entry and asks only about that process", async () => {
+    const calls: string[][] = [];
+    const run = async (file: string, args: readonly string[]) => {
+      calls.push([file, ...args]);
+      return "p1413\nfcwd\nn/private/tmp/example/sb-loop\n";
+    };
+    const signal = new AbortController().signal;
+    expect(await processCwd(1413, signal, run, "darwin")).toBe("/private/tmp/example/sb-loop");
+    expect(calls).toEqual([["lsof", "-n", "-P", "-a", "-p", "1413", "-d", "cwd", "-Fn"]]);
+  });
+
+  it("gives nothing for a bad pid, a failed or empty answer", async () => {
+    const signal = new AbortController().signal;
+    const never = async () => {
+      throw new Error("must not run");
+    };
+    expect(await processCwd(0, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(1, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(Number.NaN, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(42, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(42, signal, async () => "p42\n", "darwin")).toBeUndefined();
   });
 });

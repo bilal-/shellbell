@@ -7,11 +7,21 @@ import {
   type Line,
   type SessionInfo,
 } from "@shellbell/protocol";
-import { processConversationReference } from "../../conversation/process-binding.js";
+import { processConversationReference, processCwd } from "../../conversation/process-binding.js";
 import type { ConversationReference } from "../../conversation/reference.js";
 import { type Logger, safeErrorName } from "../../log.js";
-import { makeNotificationFacts } from "../../notification-context.js";
-import { localProjectCommand, nameSession } from "../../session-naming.js";
+import {
+  commandName,
+  GUEST_COMMANDS,
+  makeNotificationFacts,
+  SHELL_COMMANDS,
+} from "../../notification-context.js";
+import {
+  detectAgent,
+  localProjectCommand,
+  nameSession,
+  projectFromCwd,
+} from "../../session-naming.js";
 import { assertHistoryReadRequest } from "../history.js";
 import {
   type BackendEvent,
@@ -82,6 +92,7 @@ function historyRegressed(facts: ITermHistoryFacts, prior: HistoryOwnership["obs
 interface Native {
   id: string;
   title: string;
+  /** The folder iTerm2 reports (`session.path`); see `ITerm2Backend.folderOf`. */
   cwd?: string;
   cols: number;
   rows: number;
@@ -160,11 +171,29 @@ export class ITerm2Backend implements TerminalBackend {
   private layoutDirty: ListSessionsResponse | null = null;
   private layoutRefresh: Promise<void> = Promise.resolve();
 
+  /**
+   * The working folder of each session's foreground job, read from the process itself, with the
+   * job it was read for. iTerm2 updates `session.path` reliably only with shell integration, so
+   * without it an agent started by `cd <folder>; <agent>` keeps the folder the tab opened in.
+   */
+  private readonly jobFolders = new Map<string, { job: string; cwd: string }>();
+  /** Each session's latest folder read, from one counter, so an older read never wins. */
+  private readonly jobFolderReads = new Map<string, number>();
+  private jobFolderRead = 0;
+  /** Sessions shown to have shell integration: their reported folder is kept as it is. */
+  private readonly shellIntegrated = new Set<string>();
+  private readonly processCwd: (pid: number, signal: AbortSignal) => Promise<string | undefined>;
+
   constructor(
     private readonly client: ITerm2Client,
     log: Logger,
     private readonly backoff: { minMs?: number; maxMs?: number } = {},
+    deps: {
+      /** Reads a process's working folder; replaced in tests. */
+      processCwd?: (pid: number, signal: AbortSignal) => Promise<string | undefined>;
+    } = {},
   ) {
+    this.processCwd = deps.processCwd ?? ((pid, signal) => processCwd(pid, signal));
     this.log = log.child({ backend: "iterm2" });
     this.client.on("notification", (n) => this.onNotification(n));
     this.client.on("close", () => {
@@ -186,6 +215,7 @@ export class ITerm2Backend implements TerminalBackend {
     this.historyOwnership.clear();
     this.order = [];
     this.subscribed.clear();
+    this.forgetFolders();
     this.focused = null;
     for (const sessionId of ids) this.emit({ type: "session-removed", sessionId });
     this.emit({ type: "layout-changed" });
@@ -284,15 +314,16 @@ export class ITerm2Backend implements TerminalBackend {
   async notificationFacts(sessionId: string) {
     const n = this.sessions.get(sessionId);
     if (!n || !this.isConnected) return undefined;
+    const folder = this.folderOf(n);
     return makeNotificationFacts(
       {
         sessionId,
-        cwd: n.cwd,
+        cwd: folder.cwd,
         title: n.title,
         sessionLabel: "iTerm2",
       },
       n.job,
-      "reported",
+      folder.fromProcess ? "local-process" : "reported",
     );
   }
 
@@ -327,13 +358,13 @@ export class ITerm2Backend implements TerminalBackend {
     return processConversationReference(tty, signal, {
       codexPane: { iterm: sessionId },
       // The title Codex sets itself; iTerm2's own session name can add the profile's parts. The
-      // folder comes from shell integration, when it's installed.
+      // folder is Codex's own when it was read, else what shell integration reports.
       codexTitle: async () => {
-        const [title, cwd] = await Promise.all([
+        const [title, path] = await Promise.all([
           this.variable(sessionId, "terminalWindowName"),
           this.variable(sessionId, "path"),
         ]);
-        return { title, cwd };
+        return { title, cwd: (await this.agentFolder(sessionId)) ?? path };
       },
     });
   }
@@ -347,7 +378,8 @@ export class ITerm2Backend implements TerminalBackend {
    */
   projectFolder(sessionId: string): string | undefined {
     const n = this.sessions.get(sessionId);
-    return n?.cwd && localProjectCommand(n.job) ? n.cwd : undefined;
+    const cwd = n ? this.folderOf(n).cwd : undefined;
+    return cwd && localProjectCommand(n?.job) ? cwd : undefined;
   }
 
   /**
@@ -755,14 +787,110 @@ export class ITerm2Backend implements TerminalBackend {
     }
   }
 
+  /**
+   * The folder a session runs in: an agent's own working folder when it was read from its
+   * process, else what iTerm2 reports. Shell integration keeps iTerm2's report, which can also
+   * describe an `ssh` host; a shell or other program keeps it too.
+   */
+  private folderOf(n: Native): { cwd?: string; fromProcess: boolean } {
+    const own = this.jobFolders.get(n.id);
+    if (
+      own &&
+      own.job === n.job &&
+      !this.shellIntegrated.has(n.id) &&
+      detectAgent(n.job, n.title) !== undefined
+    )
+      return { cwd: own.cwd, fromProcess: true };
+    return { cwd: n.cwd, fromProcess: false };
+  }
+
+  /**
+   * The foreground agent's own folder, read now rather than from `jobFolders`, which can lag a
+   * job change. Undefined with shell integration, or for a shell, guest or unknown job.
+   */
+  private async agentFolder(id: string): Promise<string | undefined> {
+    const n = this.sessions.get(id);
+    if (!n || this.shellIntegrated.has(id) || !ITerm2Backend.mayReadFolder(n.job)) return undefined;
+    const pid = await this.rawVariable(id, "jobPid");
+    if (typeof pid !== "number") return undefined;
+    return this.processCwd(pid, AbortSignal.timeout(3000)).catch(() => undefined);
+  }
+
+  /** A job that may be a local agent: not a shell, `ssh` or another guest. */
+  private static mayReadFolder(job: string | undefined): job is string {
+    const command = commandName(job).toLowerCase();
+    return (
+      command !== "" &&
+      !SHELL_COMMANDS.has(command) &&
+      !GUEST_COMMANDS.has(command) &&
+      localProjectCommand(job)
+    );
+  }
+
+  /**
+   * Reads the working folder of a session's foreground job in the background, and asks for a
+   * fresh list when that changes what is shown. Only a job that may be a local agent is read:
+   * not a shell, `ssh` or another guest, and nothing with shell integration.
+   */
+  private readJobFolder(id: string, generation: number): void {
+    const n = this.sessions.get(id);
+    const read = ++this.jobFolderRead;
+    this.jobFolderReads.set(id, read);
+    const job = n?.job;
+    if (!n || this.shellIntegrated.has(id) || !ITerm2Backend.mayReadFolder(job)) {
+      this.jobFolders.delete(id);
+      return;
+    }
+    const current = () =>
+      this.ownsConnection(generation) &&
+      this.jobFolderReads.get(id) === read &&
+      !this.shellIntegrated.has(id) &&
+      this.sessions.get(id)?.job === job;
+    void (async () => {
+      const pid = await this.rawVariable(id, "jobPid");
+      if (typeof pid !== "number" || !current()) return;
+      const cwd = await this.processCwd(pid, AbortSignal.timeout(3000)).catch(() => undefined);
+      // The job's name is asked for again: a seed that raced a job change may name a job that
+      // has already gone, and its pid would then be the shell's.
+      if (!current() || (await this.variable(id, "jobName")) !== job || !current()) return;
+      const before = this.jobFolders.get(id);
+      if (cwd) this.jobFolders.set(id, { job, cwd });
+      else this.jobFolders.delete(id);
+      if (before?.cwd !== cwd || before?.job !== job)
+        this.emit({ type: "title-changed", sessionId: id });
+    })();
+  }
+
+  private forgetFolders(id?: string): void {
+    if (id === undefined) {
+      this.jobFolders.clear();
+      this.jobFolderReads.clear();
+      this.shellIntegrated.clear();
+      return;
+    }
+    this.jobFolders.delete(id);
+    this.jobFolderReads.delete(id);
+    this.shellIntegrated.delete(id);
+  }
+
   private toInfo(n: Native): SessionInfo {
+    const { cwd, fromProcess } = this.folderOf(n);
+    // The folder iTerm2 still reports is the one the shell named the tab after: no task.
+    const stale = fromProcess ? projectFromCwd(n.cwd) : undefined;
     return {
       id: n.id,
       backend: "iterm2",
       title: n.title,
-      cwd: n.cwd,
-      // iTerm2 session names follow the terminal title, so none is treated as manual.
-      ...nameSession({ cwd: n.cwd, processName: n.job, title: n.title }),
+      cwd,
+      // iTerm2 session names follow the terminal title, so none is treated as manual, and the
+      // title can still be the command line the shell showed before the agent started.
+      ...nameSession({
+        cwd,
+        processName: n.job,
+        title: n.title,
+        titleMayBeStale: true,
+        ...(stale && { ignore: [stale] }),
+      }),
       cols: n.cols,
       rows: n.rows,
       windowId: n.windowId,
@@ -848,6 +976,7 @@ export class ITerm2Backend implements TerminalBackend {
       if (!next.has(id)) {
         this.subscribed.delete(id);
         this.historyOwnership.delete(id);
+        this.forgetFolders(id);
       }
     for (const [id, native] of next) {
       const previous = this.sessions.get(id);
@@ -898,7 +1027,7 @@ export class ITerm2Backend implements TerminalBackend {
           }),
         },
       }),
-      ...["session.name", "session.path", "jobName"].map((name) =>
+      ...["session.name", "session.path", "jobName", "jobPid"].map((name) =>
         create(NotificationRequestSchema, {
           session: id,
           subscribe: true,
@@ -927,18 +1056,27 @@ export class ITerm2Backend implements TerminalBackend {
     // trips above were in flight -- re-check before touching it, and again after the variable
     // fetch's own awaits, rather than trusting a reference captured before any `await`.
     if (!current()) return;
-    const [name, path, job] = await Promise.all([
+    const [name, path, job, lastCommand] = await Promise.all([
       this.variable(id, "session.name"),
       this.variable(id, "session.path"),
       this.variable(id, "jobName"),
+      // Set only by shell integration.
+      this.variable(id, "lastCommand"),
     ]);
     if (!current()) return;
     if (name) session.title = name;
     if (path) session.cwd = path;
     if (job) session.job = job;
+    if (lastCommand) this.shellIntegrated.add(id);
+    this.readJobFolder(id, generation);
   }
 
   private async variable(id: string, name: string): Promise<string | undefined> {
+    const v = await this.rawVariable(id, name);
+    return typeof v === "string" ? v : undefined;
+  }
+
+  private async rawVariable(id: string, name: string): Promise<unknown> {
     try {
       const res = await this.client.request({
         case: "variableRequest",
@@ -951,8 +1089,7 @@ export class ITerm2Backend implements TerminalBackend {
         return undefined;
       const raw = res.submessage.value.values[0];
       if (!raw || raw === "null") return undefined;
-      const v = JSON.parse(raw);
-      return typeof v === "string" ? v : undefined;
+      return JSON.parse(raw) as unknown;
     } catch {
       return undefined;
     }
@@ -971,6 +1108,12 @@ export class ITerm2Backend implements TerminalBackend {
     if (n.promptNotification?.session) {
       const p = n.promptNotification;
       const sid = p.session as string;
+      // Prompt notifications come only from shell integration, whose folder is kept from now on.
+      if (this.sessions.has(sid) && !this.shellIntegrated.has(sid)) {
+        this.shellIntegrated.add(sid);
+        this.jobFolderReads.delete(sid);
+        if (this.jobFolders.delete(sid)) this.emit({ type: "title-changed", sessionId: sid });
+      }
       if (p.event.case === "commandStart")
         this.emit({
           type: "command-start",
@@ -1019,6 +1162,7 @@ export class ITerm2Backend implements TerminalBackend {
       this.sessions.delete(id);
       this.historyOwnership.delete(id);
       this.subscribed.delete(id);
+      this.forgetFolders(id);
       this.order = this.order.filter((x) => x !== id);
       this.emit({ type: "session-removed", sessionId: id });
       this.emit({ type: "layout-changed" });
@@ -1039,7 +1183,15 @@ export class ITerm2Backend implements TerminalBackend {
         if (v.name === "session.name" && typeof val === "string") s.title = val;
         if (v.name === "session.path" && typeof val === "string") s.cwd = val;
         // Do not log `val` here -- `jobName` can name a private tool.
-        if (v.name === "jobName" && typeof val === "string") s.job = val;
+        if (v.name === "jobName" && typeof val === "string" && val !== s.job) {
+          s.job = val;
+          this.readJobFolder(s.id, generation);
+        }
+        // Another process with the same name, such as an agent restarted in another folder.
+        if (v.name === "jobPid") {
+          this.readJobFolder(s.id, generation);
+          return;
+        }
       } catch {
         return;
       }
