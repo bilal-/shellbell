@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -93,6 +93,19 @@ it("takes over a socket file left by a service that died", async () => {
   expect(job.loaded).toBe(true);
   // The new service goes first: the earlier supervisor's own stop checks the endpoint is free.
   await next.supervisor.close();
+});
+it("waits for an exiting service to let go of the endpoint's guard before starting", async () => {
+  // The exiting service removes its socket first, then closes its listener and releases the
+  // guard; a new service that tried to take the guard meanwhile would fail at once.
+  const f = fixture();
+  const guard = join(f.stateDir, "agent.sock.lock");
+  mkdirSync(guard, { mode: 0o700 });
+  writeFileSync(join(guard, `owner-${process.pid}-${randomUUID()}`), "");
+  const released = Date.now() + 1500;
+  setTimeout(() => rmSync(guard, { recursive: true, force: true }), 1500);
+  const job = await f.supervisor.start(f.selection);
+  expect(job.loaded).toBe(true);
+  expect(Date.now()).toBeGreaterThanOrEqual(released - 50);
 });
 it("certifies a real child then stops it by closing only the private owner pipe", async () => {
   const f = fixture();
