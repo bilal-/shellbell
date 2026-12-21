@@ -69,6 +69,7 @@ import { NotificationState } from "./notification-state.js";
 import { Notifier } from "./notifier.js";
 import { isPairedRequest, PairedRequestLedger } from "./paired-requests.js";
 import { type PairingCloseReason, PairingManager } from "./pairing.js";
+import { ScreenAgentStates } from "./screen-agent-states.js";
 import { V2PhoneLink } from "./v2-phone-link.js";
 import { PageHost } from "./web/page-host.js";
 
@@ -169,6 +170,8 @@ export class Agent {
   readonly events: EventEngine;
   /** Shows an agent as waiting when its screen shows a dialog its terminal reports as done. */
   private readonly dialogs: DialogWatch;
+  /** Agent states read off the screen for terminals that report none (tmux, iTerm2). */
+  private readonly screenStates: ScreenAgentStates;
   /** Tells the dialog watch when an agent's transcript says a question may be on screen. */
   private readonly questions: QuestionWatch;
   /** Claude Code's own word on its state, from its hooks, ahead of the terminal's screen reads. */
@@ -345,6 +348,15 @@ export class Agent {
           this.scheduleSessions();
         }),
       hookBusy: (id) => this.agyHooks?.busy(id) ?? null,
+    });
+    this.screenStates = new ScreenAgentStates({
+      applies: (id) => {
+        const name = o.registry.nameOf(id);
+        return name === "tmux" || name === "iterm2";
+      },
+      read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
+      // As the terminal's own report: hooks and the dialog watch have their say as for Herdr's.
+      deliver: (e) => this.safe("screen-states", () => this.onBackendEvent(e)),
     });
     this.agyHooks = o.agyStateDir
       ? new AgyHookStates({
@@ -543,6 +555,7 @@ export class Agent {
     this.pairRequests.clear();
     this.relay.stop();
     this.dialogs.stop();
+    this.screenStates.stop();
     this.questions.stop();
     this.claudeHooks?.stop();
     this.agyHooks?.stop();
@@ -1251,6 +1264,7 @@ export class Agent {
     // `sessionRemoved`. Do not mirror those calls here.
     switch (e.type) {
       case "screen-changed":
+        this.screenStates.onScreenChanged(e.sessionId);
         this.dialogs.onScreenChanged(e.sessionId);
         this.claudeHooks?.onScreenChanged(e.sessionId);
         // Phones sort agents by their last activity; refresh it now and then, not per frame.
@@ -1278,6 +1292,7 @@ export class Agent {
         this.notifier.forget(e.sessionId);
         this.events.forget(e.sessionId);
         this.dialogs.forget(e.sessionId);
+        this.screenStates.forget(e.sessionId);
         this.questions.forget(e.sessionId);
         this.claudeHooks?.forget(e.sessionId);
         this.agyHooks?.forget(e.sessionId);
@@ -1534,6 +1549,7 @@ export class Agent {
         } satisfies SessionInfo;
       });
       this.stateSeen = seen;
+      this.screenStates.onSessions(this.sessions);
       this.chat.update(this.sessions);
       this.broadcastSessions();
     } catch (err) {

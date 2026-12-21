@@ -1,0 +1,40 @@
+env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SOCKET_PATH agy
+ ~/projects/example | main !4 ?5  env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SOCKET_PATH agy
+
+      ▄▀▀▄        Antigravity CLI 1.6.1
+     ▀▀▀▀▀▀       user@example.com (Google AI Ultra)
+    ▀▀▀▀▀▀▀▀      Gemini Neon (Medium)
+   ▄▀▀    ▀▀▄     ~/projects/example
+  ▄▀▀      ▀▀▄
+
+
+ ┃ Auto is now the default agent mode
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+● Gemini Neon · medium │ ────── 0% 0/1M │ example ⎇ main *9 │ user@example.com · gh:example
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
