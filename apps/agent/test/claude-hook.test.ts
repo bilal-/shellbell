@@ -396,7 +396,7 @@ describe("Claude Code state hook", () => {
 
   it("does nothing, and prints nothing, once the hook script itself is gone (Gemini 1)", () => {
     const launcher = /exec sh '([^']+)'/.exec(commands.Stop!)![1]!;
-    const script = /exec "\$node" '([^']+)'/.exec(readFileSync(launcher, "utf8"))![1]!;
+    const script = /^script='([^']+)'$/m.exec(readFileSync(launcher, "utf8"))![1]!;
     rmSync(script);
     expect(run({ ...base(), hook_event_name: "UserPromptSubmit" })).toMatchObject({
       status: 0,
@@ -408,7 +408,7 @@ describe("Claude Code state hook", () => {
 
   it("stamps an event with when its process started, not when Node got round to it (Gemini 4a)", () => {
     const launcher = /exec sh '([^']+)'/.exec(commands.Stop!)![1]!;
-    const script = /exec "\$node" '([^']+)'/.exec(readFileSync(launcher, "utf8"))![1]!;
+    const script = /^script='([^']+)'$/m.exec(readFileSync(launcher, "utf8"))![1]!;
     // A slow start, as when the machine is busy: 400 ms before the hook's own code runs.
     const slow = join(dir, "slow.cjs");
     writeFileSync(slow, "const t = Date.now(); while (Date.now() - t < 400);\n");
