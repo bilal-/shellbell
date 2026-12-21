@@ -1108,9 +1108,26 @@ screen as before. A question on screen still makes it waiting; otherwise busy ke
 working, idle lets the stop through without looking for a spinner or subagent tray,
 and unknown leaves those screen signs (`agentBusy`) to decide; a screen that can't be
 read takes the hook's word alone. A change of verdict reads the screen again. In tmux
-and iTerm2, which report no agent state, a proven hook makes the pane `done` through
-the watch, which the hint turns into working, waiting or done, and the state returns
-to unknown when the hook goes.
+and iTerm2, which report no agent state, the screen reader below reports Antigravity's
+state as Herdr would; before it has, a proven hook makes the pane `done` through the
+watch, which the hint turns into working, waiting or done, and the state returns to
+unknown when the hook goes.
+
+tmux and iTerm2 report no agent state, so for Codex and Antigravity the service reads
+the screen itself, as Herdr does for its panes
+([`screen-agent-states.ts`](../../apps/agent/src/screen-agent-states.ts),
+`screenActivity` in [`agent-busy.ts`](../../apps/agent/src/agent-busy.ts)). Codex at
+its input row (`›`) with no status over it is idle; its status row with a live timer,
+`• Working (1m 05s • esc to interrupt)`, right above the input row (queued messages
+may sit between) is working; the first history item above the input row ends the
+search, so conversation text never reads as work. Antigravity uses the spinner and
+subagent tray reader above. A screen with no input row, such as a shell's before the
+agent draws, a half-drawn frame or a full-screen view, says nothing. The screen is read
+once when a session starts running such an agent, then on screen changes at most once
+a second; a stop after work needs a second read 1.5 seconds later (a dialog on screen
+stops it at once). The states go on as the terminal's own report, so the hooks, the
+dialog watch and the event engine treat them as Herdr's, and the state returns to
+unknown when the agent leaves the pane. Claude Code is left to its hooks.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond
