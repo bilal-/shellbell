@@ -676,15 +676,13 @@ function SessionScreen() {
   const privateScreen = facts.secret || secretActive || secretHold.current !== null;
   // Antigravity's spinner and key hints aren't output, and its tool rows redraw as they go.
   const agy = agentKind === "agy";
-  const tailRows = useMemo(
-    () => (agy && screenRows ? agyTailRows(screenRows) : screenRows),
-    [agy, screenRows],
-  );
   const rawTail = advanceTail(tailMemory.current, {
-    rows: tailRows,
+    rows: screenRows,
     private: privateScreen,
     working,
     step: runningStep,
+    display: agy ? agyTailRows : undefined,
+    claude: agentKind === "claude",
   });
   const tail = useMemo(() => (agy ? agyTail(rawTail) : rawTail), [agy, rawTail]);
   const liveTail = showConversation && working && !privateScreen && tail.length ? tail : null;

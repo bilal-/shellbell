@@ -23,11 +23,19 @@ const PROMPT = /^[>›❯](?:\s|$)/u;
 const KEY_HINT = /^\(?\s*ctrl\+\w+ to [^()]{1,60}\)?$/iu;
 /** Claude Code's echo of the running shell command with its own timer: `⎿  $ sleep 40 (9s)`. */
 const COMMAND_ECHO = /^(?:⎿\s*)?\$\s.+\s\((?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s\)$/u;
-/** Claude Code's call or message header, `⏺ Bash(sleep 40)`: the step row already says it. */
-const CALL_HEADER = /^⏺(?:\s|$)/u;
 /**
- * What a running step is doing with its ticking time after it, sometimes behind an emoji:
- * `🟨 Waiting 40 seconds · 24s`. Shown as its words alone, so one activity is one line.
+ * Claude Code's call header, `⏺ Bash(sleep 40)`: the step row already says it. Its newer words,
+ * `⏺ Wait 40 seconds`, are known by the tool's `⎿` row under them; a message, `⏺ The migration
+ * failed`, has none.
+ */
+const CALL_HEADER = /^⏺\s+[\w.-]+\(/u;
+const MARK = /^⏺(?:\s|$)/u;
+const TOOL_RESULT = /^⎿/u;
+/**
+ * What Claude's running step is doing with its ticking time after it, sometimes behind an emoji:
+ * `🟨 Waiting 40 seconds · 24s`. Shown as its words alone, so one activity is one line. Only
+ * Claude draws these, at the screen's left edge; another agent's `Integration tests · 12s`, or
+ * a tool's indented output, is output and kept whole.
  */
 const TIMED_ACTIVITY =
   /^(?:\p{Extended_Pictographic}\uFE0F?\s+)?(\S.*?)\s+·\s+(?:\d{1,3}h\s*)?(?:\d{1,3}m\s*)?\d{1,3}s$/u;
@@ -46,7 +54,6 @@ function chrome(line: string): boolean {
     TIMER_LINE.test(line) ||
     KEY_HINT.test(line) ||
     COMMAND_ECHO.test(line) ||
-    CALL_HEADER.test(line) ||
     AGENT_TRAY.test(line) ||
     FOOTER.test(line)
   );
@@ -70,23 +77,59 @@ export function outputRows(rows: readonly string[]): readonly string[] {
   return rows;
 }
 
-/** A screen row as the tail would show it, or `null` for blank rows and the agent's chrome. */
-export function tailLine(raw: string): string | null {
-  const trimmed = raw.replace(EDGE, "").trim();
+/** Which agent draws the screen, for the filters only one agent needs. */
+export interface TailAgent {
+  /** Claude Code: its call headers and timed activity rows are its chrome. */
+  claude?: boolean;
+}
+
+/**
+ * A screen row as the tail would show it, or `null` for blank rows and the agent's chrome.
+ * `next` is the row under it, which tells Claude's call header from its message.
+ */
+export function tailLine(raw: string, agent: TailAgent = {}, next?: string): string | null {
+  const unboxed = raw.replace(EDGE, "");
+  const trimmed = unboxed.trim();
   if (!trimmed || chrome(trimmed)) return null;
-  const line = TIMED_ACTIVITY.exec(trimmed)?.[1] ?? trimmed;
+  let line = trimmed;
+  if (agent.claude) {
+    if (CALL_HEADER.test(trimmed)) return null;
+    if (MARK.test(trimmed) && TOOL_RESULT.test(next?.replace(EDGE, "").trim() ?? "")) return null;
+    if (!/^\s/u.test(unboxed)) line = TIMED_ACTIVITY.exec(trimmed)?.[1] ?? trimmed;
+  }
   return line.length > LINE_MAX ? `${line.slice(0, LINE_MAX - 1)}…` : line;
 }
 
-/** Lines of `after` that differ from `before` at the same row: what the terminal just printed. */
-export function changedLines(before: readonly string[] | null, after: readonly string[]): string[] {
-  if (!before) return [];
-  const changed: string[] = [];
-  outputRows(after).forEach((raw, index) => {
-    if (raw === before[index]) return;
-    const line = tailLine(raw);
-    if (line) changed.push(line);
+/** Every row of a screen as the tail would show it, in order. */
+function screenLines(rows: readonly string[], agent: TailAgent): string[] {
+  const lines: string[] = [];
+  const output = outputRows(rows);
+  output.forEach((raw, index) => {
+    const line = tailLine(raw, agent, output[index + 1]);
+    if (line) lines.push(line);
   });
+  return lines;
+}
+
+/**
+ * Lines on `after` that weren't on `before`: what the terminal just printed. A row redrawn with
+ * the same words, such as a ticking timer, and lines moved up as the output scrolls aren't news;
+ * a line printed again while an earlier copy is still on screen is.
+ */
+export function changedLines(
+  before: readonly string[] | null,
+  after: readonly string[],
+  agent: TailAgent = {},
+): string[] {
+  if (!before) return [];
+  const seen = new Map<string, number>();
+  for (const line of screenLines(before, agent)) seen.set(line, (seen.get(line) ?? 0) + 1);
+  const changed: string[] = [];
+  for (const line of screenLines(after, agent)) {
+    const left = seen.get(line) ?? 0;
+    if (left > 0) seen.set(line, left - 1);
+    else changed.push(line);
+  }
   return changed;
 }
 
@@ -99,12 +142,13 @@ export const SECRET_SETTLE_MS = 2000;
 export const PRIVATE_LINES_MAX = 400;
 
 /**
- * The tail after new lines: the latest three, oldest first, each line once, so a line redrawn
- * every second or shown twice on screen doesn't crowd out the rest. Unchanged input keeps its
- * identity.
+ * The tail after new lines: the latest three, oldest first, so the newest is the terminal's
+ * newest state even when it repeats an older line. A line right after the same line, such as
+ * one activity drawn twice on screen, shows once. Unchanged input keeps its identity.
  */
 export function nextTail(tail: readonly string[], changed: readonly string[]): readonly string[] {
-  const fresh = changed.filter((line, i) => !tail.includes(line) && changed.indexOf(line) === i);
+  const fresh: string[] = [];
+  for (const line of changed) if (line !== (fresh.at(-1) ?? tail.at(-1))) fresh.push(line);
   if (fresh.length === 0) return tail;
   const next = [...tail, ...fresh].slice(-LIVE_TAIL_LINES);
   return next.length === tail.length && next.every((line, i) => line === tail[i]) ? tail : next;
@@ -112,6 +156,8 @@ export function nextTail(tail: readonly string[], changed: readonly string[]): r
 
 /** What the live tail remembers across screens of one session. */
 export interface TailMemory {
+  /** The screen's rows as given, and as the tail reads them. */
+  source: readonly string[] | null;
   rows: readonly string[] | null;
   tail: readonly string[];
   step: string | null;
@@ -120,13 +166,15 @@ export interface TailMemory {
 }
 
 export function newTailMemory(): TailMemory {
-  return { rows: null, tail: [], step: null, unseen: new Set() };
+  return { source: null, rows: null, tail: [], step: null, unseen: new Set() };
 }
 
 /**
  * The tail to show under the running step after the screen's latest rows, updating `memory`.
  * While the screen is private nothing is shown and every line on it is remembered, so it can't
  * enter the tail later, even scrolled to another row. A new step starts its own tail.
+ * `display` is an agent's own reading of its rows, such as blanking its spinner; private lines
+ * are remembered from the rows as given, since a row it blanks now can show later.
  */
 export function advanceTail(
   memory: TailMemory,
@@ -135,17 +183,23 @@ export function advanceTail(
     private: boolean;
     working: boolean;
     step: string | null;
-  },
+    display?: (rows: readonly string[]) => readonly string[];
+  } & TailAgent,
 ): readonly string[] {
   if (input.step !== memory.step) {
     memory.step = input.step;
     if (memory.tail.length) memory.tail = [];
   }
   if (!input.working && memory.tail.length) memory.tail = [];
-  if (input.rows && input.rows !== memory.rows) {
+  if (input.rows && input.rows !== memory.source) {
+    const rows = input.display ? input.display(input.rows) : input.rows;
     if (input.private) {
-      for (const raw of input.rows) {
-        const line = tailLine(raw);
+      // Each row as any agent's tail could show it, so a filter that differs can't let one by.
+      const lines = input.rows.flatMap((raw, index) => [
+        tailLine(raw),
+        tailLine(raw, input, input.rows?.[index + 1]),
+      ]);
+      for (const line of lines) {
         if (!line) continue;
         // Newest last: a full memory forgets the line seen longest ago, never the one on screen.
         memory.unseen.delete(line);
@@ -158,9 +212,10 @@ export function advanceTail(
     } else if (input.working)
       memory.tail = nextTail(
         memory.tail,
-        changedLines(memory.rows, input.rows).filter((line) => !memory.unseen.has(line)),
+        changedLines(memory.rows, rows, input).filter((line) => !memory.unseen.has(line)),
       );
-    memory.rows = input.rows;
+    memory.source = input.rows;
+    memory.rows = rows;
   }
   if (input.private && memory.tail.length) memory.tail = [];
   return memory.tail;
