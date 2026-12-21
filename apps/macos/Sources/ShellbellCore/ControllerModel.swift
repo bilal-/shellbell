@@ -361,6 +361,9 @@ public enum ControllerPhase: Equatable, Sendable {
           } else {
             self.disconnectPairingOwner()
           }
+        } else if self.keepsConnection(error) {
+          // Reads queued behind this one, such as a launch retry's status, still go out.
+          self.drainFollowup()
         }
       }
     }

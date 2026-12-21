@@ -555,6 +555,28 @@ import XCTest
     }
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
   }
+  /// A background status read in flight when the retry's own read is due, which then fails,
+  /// must not leave that read queued with nothing to send it.
+  func testLaunchRetryReadQueuedBehindAFailedBackgroundReadIsSent() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.conflict))
+    c.finish(.failure(.timeout))
+    XCTAssertEqual(m.phase, .conflict)
+    XCTAssertEqual(scheduled.count, 1)
+    m.refreshInBackground()
+    XCTAssertNotNil(c.pending)
+    scheduled.removeFirst()()
+    c.finish(.failure(.timeout))
+    XCTAssertEqual(c.commands.last?.0, "status")
+    XCTAssertNotNil(c.pending)
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
+  }
   func testOrdinaryLaunchNeverWaitsOnARunningService() {
     let c = FixtureConnection()
     var scheduled = 0
