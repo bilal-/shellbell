@@ -280,6 +280,12 @@ start time, terminal and pane markers, the session ID and the transcript path. I
 nothing else from the agent's hook input, which for Gemini can include the prompt, and
 never stores that input. Removing the hook deletes its records.
 
+For Claude Code, setup adds a hook to `~/.claude/settings.json` that keeps one small
+file per running session in the same place: its state (working, waiting for you or
+done), the hook event's name, the Claude process ID and the pane markers. It never
+stores the prompt, a tool's input or output, or Claude's reply. A file goes when the
+session ends or its process is gone, and removing the hook deletes them all.
+
 Conversation records and delivery state remain in memory, with bounded computer
 queues and a phone cap of 2,000 entries or 4 MiB. Shellbell does not create a
 conversation archive or add these records to notification payloads or logs.

@@ -3,6 +3,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentHookScript } from "./agent-hook.js";
 import {
+  type ClaudeIntegrationPaths,
+  claudeIntegrationPaths,
+  claudeIntegrationStatus,
+  installClaudeIntegration,
+  refreshClaudeHookScript,
+  uninstallClaudeIntegration,
+} from "./claude-integration.js";
+import {
   type CodexIntegrationPaths,
   codexIntegrationPaths,
   codexIntegrationStatus,
@@ -25,7 +33,8 @@ import { privateDirectory } from "./host-files.js";
  * session in text sized for it. The Mac app, the command line and Linux all read this one list.
  *
  * - `ready`: full history works now.
- * - `needs-setup`: a small helper has to be added first (Codex and Gemini).
+ * - `needs-setup`: a small helper has to be added first: for Codex and Gemini to show full
+ *   history, for Claude Code to tell the phone at once when it asks something or finishes.
  * - `hooks-off`: the owner turned the agent's hooks off; Shellbell leaves them off.
  * - `blocked`: the agent's settings are in a form Shellbell won't edit; `detail` says what to do.
  * - `coming-soon`: found, but Shellbell can't read its history yet, so it opens as a terminal.
@@ -50,6 +59,7 @@ export interface AgentSetupPaths {
   readonly home: string;
   readonly codex: CodexIntegrationPaths;
   readonly gemini: GeminiIntegrationPaths;
+  readonly claude: ClaudeIntegrationPaths;
   readonly claudeDir: string;
 }
 
@@ -59,13 +69,15 @@ export function agentSetupPaths(
   platform = process.platform,
 ): AgentSetupPaths {
   const helperDir = agentHelperDir(stateDir, platform);
+  const claudeDir = process.env.CLAUDE_CONFIG_DIR || join(home, ".claude");
   return {
     stateDir,
     helperDir,
     home,
     codex: codexIntegrationPaths(stateDir, home, helperDir),
     gemini: geminiIntegrationPaths(stateDir, home, helperDir),
-    claudeDir: process.env.CLAUDE_CONFIG_DIR || join(home, ".claude"),
+    claude: claudeIntegrationPaths(stateDir, home, helperDir, claudeDir),
+    claudeDir,
   };
 }
 
@@ -174,6 +186,20 @@ function geminiEntry(p: AgentSetupPaths, skipped: boolean): AgentSetupEntry {
   return { ...base, state: status.installed ? "ready" : "needs-setup", helper: status.installed };
 }
 
+function claudeEntry(p: AgentSetupPaths, skipped: boolean): AgentSetupEntry {
+  const base = { kind: "claude", name: "Claude Code", skipped };
+  const status = claudeIntegrationStatus(p.claude);
+  if (status.hooks === "unknown")
+    return {
+      ...base,
+      state: "blocked",
+      helper: false,
+      detail: `${p.claude.settings} isn't plain JSON Shellbell can safely change. Fix it, then run shellbell agents setup claude.`,
+    };
+  if (status.hooks === "off") return { ...base, state: "hooks-off", helper: status.installed };
+  return { ...base, state: status.installed ? "ready" : "needs-setup", helper: status.installed };
+}
+
 /** Every agent found on this computer, full-history agents first. Reads only; changes nothing. */
 export function detectAgents(p: AgentSetupPaths): AgentSetupEntry[] {
   const skipped = skippedKinds(p);
@@ -185,7 +211,7 @@ export function detectAgents(p: AgentSetupPaths): AgentSetupEntry[] {
     claude.projects.some((dir) => existsSync(dir)) ||
     claude.sessions.some((dir) => existsSync(dir))
   )
-    found.push({ kind: "claude", name: "Claude Code", state: "ready", ...plain });
+    found.push(claudeEntry(p, skipped.has("claude")));
   if (existsSync(p.codex.codexHome)) found.push(codexEntry(p, skipped.has("codex")));
   if (existsSync(join(p.home, ".gemini", "antigravity-cli")))
     found.push({ kind: "agy", name: "Antigravity", state: "ready", ...plain });
@@ -218,6 +244,7 @@ export function setupAgents(p: AgentSetupPaths, kinds?: readonly string[]): Agen
     if (agent.state !== "needs-setup") continue;
     if (agent.kind === "codex") installCodexIntegration(p.codex);
     if (agent.kind === "gemini") installGeminiIntegration(p.gemini);
+    if (agent.kind === "claude") installClaudeIntegration(p.claude);
   }
   saveSkipped(p, skipped);
   return detectAgents(p);
@@ -237,6 +264,7 @@ export function removeAgentSetup(p: AgentSetupPaths, kind: string): AgentSetupEn
   helperDir(p);
   if (kind === "codex") uninstallCodexIntegration(p.codex);
   if (kind === "gemini") uninstallGeminiIntegration(p.gemini);
+  if (kind === "claude") uninstallClaudeIntegration(p.claude);
   // Removing is a choice too: don't offer it again until the owner sets it up.
   return skipAgentSetup(p, [kind]);
 }
@@ -266,6 +294,11 @@ export function refreshAgentHooks(p: AgentSetupPaths): void {
       // The old script keeps working; the next setup writes it again.
     }
   }
+  try {
+    refreshClaudeHookScript(p.claude);
+  } catch {
+    // The old script keeps working; the next setup writes it again.
+  }
 }
 
 /** One line per agent, in the words the command line, Settings and the phone share. */
@@ -276,13 +309,19 @@ export function agentSetupLine(agent: AgentSetupEntry): string {
         ? "Ready. Codex sessions started from now on show their full history. If Codex asks, trust Shellbell's helper."
         : agent.kind === "gemini"
           ? "Ready. Gemini sessions started from now on show their full history."
-          : "Ready.";
+          : agent.kind === "claude"
+            ? "Ready. Your phone knows the moment Claude asks you something or finishes."
+            : "Ready.";
     case "needs-setup":
-      return "Needs a small helper for full history on your phone.";
+      return agent.kind === "claude"
+        ? "Needs a small helper so your phone knows the moment Claude asks you something or finishes."
+        : "Needs a small helper for full history on your phone.";
     case "hooks-off":
       return agent.kind === "gemini"
         ? "Gemini hooks are turned off (in Gemini's settings.json or its /hooks list), so its sessions open as a terminal."
-        : "Codex hooks are turned off (hooks = false in Codex's config.toml), so its sessions open as a terminal.";
+        : agent.kind === "claude"
+          ? "Claude Code hooks are turned off (disableAllHooks in its settings.json), so Shellbell reads its state from the screen."
+          : "Codex hooks are turned off (hooks = false in Codex's config.toml), so its sessions open as a terminal.";
     case "blocked":
       return agent.detail ?? "Shellbell couldn't change this agent's settings.";
     case "coming-soon":

@@ -541,6 +541,11 @@ export class HerdrBackend implements TerminalBackend {
 
   // ---- sessions ----
 
+  paneMarkers(sessionId: string) {
+    const paneId = this.panes.get(sessionId)?.paneId;
+    return paneId ? { herdr: paneId } : undefined;
+  }
+
   async conversationReference(
     sessionId: string,
     signal: AbortSignal,

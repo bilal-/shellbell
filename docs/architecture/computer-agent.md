@@ -438,7 +438,9 @@ Herdr's report and the hook's record; either of those is taken only when the ses
 started in the pane's folder, or its file isn't written yet or the pane reports no
 folder. Rollouts the shared process holds open bind nothing: it holds every window's.
 Gemini runs settings hooks
-only in trusted folders, so an untrusted folder keeps the Terminal view. The
+only in trusted folders, so an untrusted folder keeps the Terminal view. Claude Code
+needs no hook for its history; setup adds one so the phone hears its state first-hand
+(see notifications below). The
 Mac app offers it when Shellbell first starts and lists it under Settings →
 General → Coding agents; headless and Linux installs ask at the first `shellbell
 install`, `start` or `run` in a terminal, and `shellbell agents
@@ -970,6 +972,47 @@ with no answer yet keeps screen changes read until it is answered or the turn
 ends. Only a dialog on screen makes the agent waiting. A different question
 after the transcript showed a new turn rings again even though the terminal
 never reported work; redraws, tab changes and the same question do not.
+
+Claude Code says its own state through hooks, once agent setup added Shellbell's
+(`claude-hook.ts`, settings edits in `claude-integration.ts`). Claude Code 2.1.353
+runs it on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest,
+PostToolUse, PostToolUseFailure, Notification, SubagentStop, Stop, StopFailure and
+SessionEnd, each with `session_id` and `hook_event_name` (checked with a throwaway
+run). It keeps one file per session in `claude-state/` in the helper folder: the
+state, the event, the Claude process (the hook's parent) and the pane markers
+(`$HERDR_PANE_ID`, `$TMUX_PANE`, `$ITERM_SESSION_ID`). A prompt or tool call starts
+`working`; PermissionRequest, a `permission_prompt` or `elicitation_dialog`
+notification, or PreToolUse of AskUserQuestion or ExitPlanMode makes it `blocked`
+until that call is done (PostToolUse of the same tool, by the same main session or
+subagent) or the turn ends, so tools running beside it don't close it; Stop and StopFailure end in `done`, unless Stop lists
+subagents still running in the background (`background_tasks`), which stays
+`working`; `idle_prompt` and SessionStart are `idle`; SessionEnd removes the file. A
+subagent's events carry the main `session_id` with an `agent_id`: they never end the
+session, and only open or close a question of their own. Fields are read only ahead
+of `tool_input`, so a tool's input can't pose as one. The hook reads at most 1 MiB,
+runs no `ps` or network call, prints nothing and always exits 0, in about 25 ms (45 ms
+for a 3 MB input); Claude stops it after 5 seconds. Its command is `exec sh '…'`, so
+its `$PPID` is Claude itself in any shell.
+
+[`claude-hook-state.ts`](../../apps/agent/src/claude-hook-state.ts) watches that
+folder (and reads it every second) and sits in front of the dialog watch. A file
+counts for a pane only when its markers name the pane, the pane's own conversation,
+proved natively as for Chat, is that session (so a nested `claude -p` or another
+window's session that inherited the markers changes nothing), its Claude process
+still runs, and it isn't stale: `working` stands 10 minutes and `blocked` 30
+minutes without a further hook event. Then the hook's state is delivered instead
+of the terminal's, and the screen is read only for a dialog's options. Claude runs
+no hook when the owner interrupts it or turns a question down. So a terminal report
+that it stopped, made after the hook's last event, wins once the hook has been
+silent for 3 seconds; a terminal calling a done or idle Claude working wins only
+after 5 silent minutes, as Claude starts every turn with a hook. An open question
+is never closed by the terminal. Unless the terminal reports the dialog itself
+(Herdr's `blocked`) or calls the agent working, the screen is read 3 seconds after
+the question, on screen changes at most once a second, and every 15 seconds; a
+screen showing no question closes it. Questions Shellbell can't read off the
+screen, such as an MCP form, are never closed that way. Without a live, proven file, the terminal's
+reports pass through unchanged; in tmux and iTerm2, which report no agent state,
+the hook is the only source and the state returns to unknown when it goes.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond

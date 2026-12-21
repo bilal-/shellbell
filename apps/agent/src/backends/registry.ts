@@ -760,6 +760,17 @@ export class BackendRegistry implements TerminalOperations {
     }
     return out;
   }
+  /** What an agent in this session's pane can name it by (`TerminalBackend.paneMarkers`). */
+  paneMarkers(id: string): import("../claude-hook-state.js").ClaudePaneMarkers | undefined {
+    const p = splitId(id);
+    const backend = p ? this.members.get(p.name) : undefined;
+    if (!p || !backend?.paneMarkers || backend.isConnected === false) return undefined;
+    try {
+      return backend.paneMarkers(p.native);
+    } catch {
+      return undefined;
+    }
+  }
   /** A local folder whose Git top level may name this session (`TerminalBackend.projectFolder`). */
   projectFolder(id: string): string | undefined {
     const p = splitId(id);

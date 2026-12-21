@@ -311,6 +311,11 @@ export class ITerm2Backend implements TerminalBackend {
   representedWindows() {
     return [...this.tmuxWindowIds()].map((windowId) => ({ backend: "tmux", windowId }));
   }
+  /** The UUID part of `$ITERM_SESSION_ID`. */
+  paneMarkers(sessionId: string) {
+    return this.sessions.has(sessionId) ? { iterm: sessionId } : undefined;
+  }
+
   /** iTerm2 reports no agent session, so the proof comes from the agent's process on its tty. */
   async conversationReference(
     sessionId: string,

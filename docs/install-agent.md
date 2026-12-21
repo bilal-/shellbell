@@ -254,7 +254,8 @@ Unbound or unsupported sources stay in Terminal; see the [reader and consent bou
 
 Claude Code and Antigravity sessions show their full history on the phone with no setup.
 Codex and Gemini CLI need a small helper so Shellbell can tell which window each session
-runs in. Shellbell offers to add it, as highly recommended, the first time it starts: the Mac app
+runs in. Claude Code gets one too, so your phone knows the moment Claude asks you
+something or finishes, from Claude itself rather than from its screen. Shellbell offers to add it, as highly recommended, the first time it starts: the Mac app
 before it enables remote access, and the CLI at the first `shellbell install`, `start` or
 `run` in a terminal. It never asks without a terminal to answer.
 
@@ -272,7 +273,11 @@ The Mac app and its service look for agents in their default folders (`~/.claude
 a shell apply only to `shellbell` commands run from that shell, so set agents with moved
 folders up from the same shell the service runs in.
 
-Codex asks you to trust the new helper the next time it starts. Gemini runs it only in
+For Claude Code, setup adds one entry per event to the `hooks` of
+`~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), after your own hooks,
+which stay as they are; removing it takes out only Shellbell's entries. If
+`disableAllHooks` is on, Shellbell leaves it on and reads Claude's state from the
+screen as before. Codex asks you to trust the new helper the next time it starts. Gemini runs it only in
 folders you trust. Shellbell never turns on hooks you turned off, and never rewrites a
 Gemini `settings.json` that has comments; it says how to finish instead. Other agents Shellbell recognises open as a terminal until their
 history can be read. `shellbell integration install codex`, from 0.12.0, still works.
