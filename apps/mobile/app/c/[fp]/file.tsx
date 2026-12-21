@@ -25,6 +25,7 @@ import {
 import { connectionManager } from "../../../src/net/manager";
 import { useUiStore } from "../../../src/store/computers";
 import { FONT, tokens } from "../../../src/theme/tokens";
+import { sidFromRoute } from "../../../src/util/routes";
 import { computerName } from "../../../src/web/links";
 
 /** A JetBrains Mono row is this many times its font size, as in Chat and Terminal. */
@@ -32,6 +33,14 @@ const ROW = 1.32;
 const CELL = 0.6;
 /** The text limit as people read it, for the truncation note. */
 const TEXT_LIMIT_WORDS = "1 MB";
+
+function decodeParam(value: string | undefined): string {
+  try {
+    return sidFromRoute(value ?? "");
+  } catch {
+    return "";
+  }
+}
 
 const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) || path;
 
@@ -42,7 +51,10 @@ const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) ||
  */
 export default function FileScreen() {
   const params = useLocalSearchParams<{ fp: string; sid: string; path: string; line?: string }>();
-  const { fp, sid, path } = params;
+  const { fp } = params;
+  // Both encoded by the session screen, as the router would otherwise decode a `%` in them.
+  const sid = useMemo(() => decodeParam(params.sid), [params.sid]);
+  const path = useMemo(() => decodeParam(params.path), [params.path]);
   const line = params.line ? Number(params.line) : undefined;
   const name = computerName(fp);
   const [load, setLoad] = useState<FileLoad | null>(null);
@@ -145,7 +157,11 @@ export default function FileScreen() {
           ) : null}
         </View>
       ) : load.file.kind === "image" ? (
-        <Picture uri={load.file.uri} label={baseName(load.file.path)} />
+        <Picture
+          uri={load.file.uri}
+          label={baseName(load.file.path)}
+          onError={() => setLoad({ ok: false, error: "binary" })}
+        />
       ) : (
         <TextFile text={load.file.text} wrap={wrap} line={line} />
       )}
@@ -154,7 +170,7 @@ export default function FileScreen() {
 }
 
 /** A picture fit to the screen's width; pinch zooms it where the platform's scroll view can. */
-function Picture({ uri, label }: { uri: string; label: string }) {
+function Picture({ uri, label, onError }: { uri: string; label: string; onError: () => void }) {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [ratio, setRatio] = useState<number | null>(null);
@@ -171,6 +187,7 @@ function Picture({ uri, label }: { uri: string; label: string }) {
         accessibilityLabel={label}
         source={{ uri }}
         resizeMode="contain"
+        onError={onError}
         onLoad={(event) => {
           const { width: w, height: h } = event.nativeEvent.source;
           if (w > 0 && h > 0) setRatio(h / w);
@@ -190,6 +207,8 @@ function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: nu
   const { rows, startOf } = useMemo(() => displayRows(lines), [lines]);
   const gutter = Math.ceil(String(lines.length).length * fontSize * CELL) + 12;
   const list = useRef<FlatList<DisplayRow>>(null);
+  const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; count: number }>({ count: 0 });
+  useEffect(() => () => clearTimeout(retry.current.timer), []);
   const target = line !== undefined && line >= 1 && line <= lines.length ? line : null;
   const targetRow = target === null ? null : startOf(target);
   /** The row after the linked line's last, as a long line takes several. */
@@ -220,6 +239,8 @@ function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: nu
       >
         <Text
           accessible={false}
+          importantForAccessibility="no"
+          accessibilityElementsHidden
           style={{
             ...mono,
             width: gutter,
@@ -264,7 +285,15 @@ function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: nu
           offset: info.averageItemLength * info.index,
           animated: false,
         });
-        setTimeout(jump, 100);
+        // Wrapped rows lay out as the list nears them; a few tries land on the line.
+        if (retry.current.count >= 5) return;
+        retry.current.count++;
+        clearTimeout(retry.current.timer);
+        retry.current.timer = setTimeout(jump, 100);
+      }}
+      onScrollBeginDrag={() => {
+        retry.current.count = 5;
+        clearTimeout(retry.current.timer);
       }}
       contentContainerStyle={{ paddingVertical: 8, paddingBottom: 8 + insets.bottom }}
     />

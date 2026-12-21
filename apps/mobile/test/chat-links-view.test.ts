@@ -56,7 +56,7 @@ describe("links in Chat", () => {
       "/Users/me/b.md",
     ]);
     expect(links.map((link) => link.props.accessibilityLabel)).toEqual([
-      "Link, https://shellbell.dev/docs",
+      "https://shellbell.dev/docs",
       "Open file src/a.ts, line 12",
       "Open file /Users/me/b.md",
     ]);
@@ -94,5 +94,17 @@ describe("links in Chat", () => {
       relative: false,
     });
     expect(links.map(linkText)).toEqual(["~/b.md"]);
+  });
+});
+
+describe("review follow-ups in Chat", () => {
+  it("keeps a misleading Markdown address as plain text", async () => {
+    const { links } = await render("[localhost](https://localhost@evil.example/) ok");
+    expect(links).toHaveLength(0);
+  });
+
+  it("names the words and the address for a labelled link", async () => {
+    const { links } = await render("[docs](https://a.dev/x)");
+    expect(links[0]!.props.accessibilityLabel).toBe("docs, https://a.dev/x");
   });
 });

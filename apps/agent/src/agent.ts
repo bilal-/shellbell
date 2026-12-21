@@ -188,8 +188,8 @@ export class Agent {
   private pairings: Pairing[];
   private readonly pairRequests = new Map<string, PairedRequestLedger>();
   private sessions: SessionInfo[] = [];
-  /** Each phone link's file reads, bounded per link. */
-  private readonly fileReads = new WeakMap<ConnectedPhoneLink, FileReads>();
+  /** Each paired phone's file reads, bounded per phone across its links. */
+  private readonly fileReads = new Map<string, FileReads>();
   /** When screen activity last caused a session list, so activity times stay roughly current. */
   private activityPublished = 0;
   /** When phones on the direct route were last told this computer still answers. */
@@ -681,6 +681,7 @@ export class Agent {
     this.webJars.dropPhone(phoneFp);
     this.notificationState.forget(phoneFp);
     this.pairRequests.delete(phoneFp);
+    this.fileReads.delete(phoneFp);
     this.dropLinkFor(phoneFp);
     this.lastSeenSavedAt.delete(phoneFp);
   }
@@ -1001,10 +1002,10 @@ export class Agent {
     }
     if (msg.type === "file.read") {
       // Read-only and stateless: answered on the route that asked, never logged with its path.
-      let reads = this.fileReads.get(link);
+      let reads = this.fileReads.get(link.phoneFp);
       if (!reads) {
         reads = new FileReads();
-        this.fileReads.set(link, reads);
+        this.fileReads.set(link.phoneFp, reads);
       }
       const cwd = this.sessions.find((session) => session.id === msg.sessionId)?.cwd;
       const reply = await reads.read(msg, cwd);

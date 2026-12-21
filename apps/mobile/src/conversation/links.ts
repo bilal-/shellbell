@@ -31,17 +31,31 @@ const URL_RUN = /\bhttps?:\/\/[^\s<>"'`\\\u0000-\u001f\u007f]+/gi;
 const URL_TRAILING = /[.,;:!?*]$/;
 const CLOSERS: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
 
-const count = (text: string, char: string) => text.split(char).length - 1;
+/** How many of each bracket `text` holds, counted once. */
+function brackets(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const char of text)
+    if ("()[]{}".includes(char)) counts.set(char, (counts.get(char) ?? 0) + 1);
+  return counts;
+}
 
-/** An address without what the sentence around it added: `https://x.y.` and `(see https://x.y)`. */
+/**
+ * An address without what the sentence around it added: `https://x.y.` and `(see https://x.y)`.
+ * One pass from the end, with the bracket counts kept as characters come off.
+ */
 function trimUrl(raw: string): string {
-  let url = raw;
-  for (;;) {
-    const last = url.at(-1)!;
-    if (URL_TRAILING.test(last)) url = url.slice(0, -1);
-    else if (CLOSERS[last] && count(url, CLOSERS[last]) < count(url, last)) url = url.slice(0, -1);
-    else return url;
+  const counts = brackets(raw);
+  let end = raw.length;
+  while (end > 0) {
+    const last = raw[end - 1]!;
+    const opener = CLOSERS[last];
+    if (URL_TRAILING.test(last)) end--;
+    else if (opener && (counts.get(opener) ?? 0) < (counts.get(last) ?? 0)) {
+      counts.set(last, counts.get(last)! - 1);
+      end--;
+    } else break;
   }
+  return raw.slice(0, end);
 }
 
 /** A web address worth opening: http(s), a host, and no `user@` in front of it to mislead. */
@@ -73,7 +87,8 @@ const ROOTS = new Set([
   "root",
   "nix",
 ]);
-const SEGMENT = /^[\w.@+-]+$/;
+/** A name, which may hold a bracketed part as routes do: `[fp]`, `(group)`, `[...slug]`. */
+const SEGMENT = /^(?:[\w.@+-]|\[[\w.@+-]+\]|\([\w.@+-]+\))+$/;
 const EXTENSION = /\.[A-Za-z][A-Za-z0-9_-]{0,11}$/;
 /** A first folder that is really a web host, such as `github.com/owner/repo.git`. */
 const HOST =
@@ -116,7 +131,50 @@ function segmentsOk(path: string): boolean {
 }
 
 /** A run of characters that may make up a path and its line, split off at anything else. */
-const TOKEN = /[\w.@+\-/~:#%]+/g;
+const TOKEN = /[\w.@+\-/~:#%[\]()]+/g;
+/** A diff's header line, whose paths carry git's `a/` and `b/` prefixes. */
+const DIFF_HEADER = /^(?:--- |\+\+\+ |diff --git )/;
+const OPENERS: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
+
+/** Whether the bracket at `at` closes within its own segment, as in `[fp]/` or `(tabs)/`. */
+function opensInSegment(token: string, at: number): boolean {
+  const close = token.indexOf(OPENERS[token[at]!]!, at + 1);
+  const slash = token.indexOf("/", at + 1);
+  return close > at + 1 && (slash < 0 || close < slash);
+}
+
+/**
+ * A token without the brackets and punctuation of the sentence around it, as offsets into it:
+ * `(src/a.ts)` and `[src/a.ts].` keep `src/a.ts`; `app/[fp]/file.tsx` keeps its own brackets.
+ * A diff line's leading `+` or `-` is the diff's, not the path's.
+ */
+function trimToken(token: string): [number, number] {
+  const counts = brackets(token);
+  let from = 0;
+  let to = token.length;
+  for (let changed = true; changed && from < to; ) {
+    changed = false;
+    const first = token[from]!;
+    const last = token[to - 1]!;
+    if (first === "+" || first === "-") {
+      from++;
+      changed = true;
+    } else if (OPENERS[first] && !opensInSegment(token, from)) {
+      counts.set(first, counts.get(first)! - 1);
+      from++;
+      changed = true;
+    }
+    if (/[.,:;!?]/.test(last)) {
+      to--;
+      changed = true;
+    } else if (CLOSERS[last] && (counts.get(last) ?? 0) > (counts.get(CLOSERS[last]) ?? 0)) {
+      counts.set(last, counts.get(last)! - 1);
+      to--;
+      changed = true;
+    }
+  }
+  return [from, to];
+}
 /** What may come right before a path: nothing, a space, or an opening bracket or quote. */
 const BEFORE = /[\s([{<"'`=,]/;
 const LOCATION = /^([^:#%]+?)(?::(\d{1,7})(?::(\d{1,5})|-\d{1,7})?)?$/;
@@ -136,22 +194,35 @@ function fileToken(token: string, options: LinkOptions): FileTarget | null {
   };
 }
 
-/** Links in `text`, in order and never overlapping. */
+/** Links in `text`, in order and never overlapping. Linear in the text's length. */
 export function findLinks(text: string, options: LinkOptions): ChatLink[] {
   const links: ChatLink[] = [];
   const taken: [number, number][] = [];
   for (const match of text.matchAll(URL_RUN)) {
-    const url = webLink(trimUrl(match[0]));
-    if (!url) continue;
-    links.push({ kind: "web", start: match.index, end: match.index + url.length, url });
     taken.push([match.index, match.index + match[0].length]);
+    // Longer than any address worth opening, even with a sentence's punctuation after it.
+    if (match[0].length > MAX_URL + 64) continue;
+    const url = webLink(trimUrl(match[0]));
+    if (url) links.push({ kind: "web", start: match.index, end: match.index + url.length, url });
   }
+  let next = 0;
   for (const match of text.matchAll(TOKEN)) {
-    const start = match.index;
-    if (taken.some(([from, to]) => start < to && start + match[0].length > from)) continue;
-    if (start > 0 && !BEFORE.test(text[start - 1]!)) continue;
-    // A sentence's own punctuation after a path, such as `see src/a.ts.` or `src/a.ts:`.
-    const token = match[0].replace(/[.,:;!?]+$/, "");
+    const at = match.index;
+    const length = match[0].length;
+    // Both lists run in order, so one pointer finds any address this token overlaps.
+    while (next < taken.length && taken[next]![1] <= at) next++;
+    if (next < taken.length && taken[next]![0] < at + length) continue;
+    if (at > 0 && !BEFORE.test(text[at - 1]!)) continue;
+    if (length > MAX_PATH + 32 || !match[0].includes("/")) continue;
+    const [from, to] = trimToken(match[0]);
+    let start = at + from;
+    let token = match[0].slice(from, to);
+    // `--- a/src/x.ts` in a diff names `src/x.ts`.
+    const lineStart = text.lastIndexOf("\n", at - 1) + 1;
+    if (/^[ab]\//.test(token) && DIFF_HEADER.test(text.slice(lineStart, lineStart + 11))) {
+      start += 2;
+      token = token.slice(2);
+    }
     if (!token.includes("/")) continue;
     const target = fileToken(token, options);
     if (target) links.push({ kind: "file", start, end: start + token.length, ...target });
@@ -165,7 +236,9 @@ export function findLinks(text: string, options: LinkOptions): ChatLink[] {
  * anchors (`#intro`) and relative paths the session can't place.
  */
 export function fileLinkTarget(target: string, options: LinkOptions): FileTarget | null {
-  let path = target;
+  // A web address, or any scheme but `file:`, isn't a file here.
+  if (/^[a-zA-Z][\w+.-]*:(?!\d)/.test(target) && !/^file:/i.test(target)) return null;
+  let path = target.replace(/^["'`]+|["'`]+$/g, "");
   let line: number | undefined;
   let column: number | undefined;
   const url = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(path);
@@ -184,7 +257,8 @@ export function fileLinkTarget(target: string, options: LinkOptions): FileTarget
   } catch {
     return null;
   }
-  const suffix = /:(\d{1,7})(?::(\d{1,5}))?$/.exec(path);
+  // `:12`, `:12:3`, or a range `:12-20` that opens at its first line.
+  const suffix = /:(\d{1,7})(?::(\d{1,5})|-\d{1,7})?$/.exec(path);
   if (suffix && line === undefined) {
     line = Number(suffix[1]);
     column = suffix[2] === undefined ? undefined : Number(suffix[2]);

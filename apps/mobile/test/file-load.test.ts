@@ -71,7 +71,7 @@ describe("loadFile", () => {
       FILE_LIMITS.textBytes,
     );
     expect(asked).toHaveLength(FILE_LIMITS.textBytes / PIECE);
-    expect(most()).toBeLessThanOrEqual(FILE_LIMITS.inFlight);
+    expect(most()).toBeLessThanOrEqual(FILE_LIMITS.viewerInFlight);
     expect(most()).toBeGreaterThan(1);
   });
 
@@ -165,5 +165,28 @@ describe("display rows", () => {
     expect(wrapsByDefault("/p/README.md")).toBe(true);
     expect(wrapsByDefault("/p/Makefile")).toBe(true);
     expect(wrapsByDefault("/p/src/a.ts")).toBe(false);
+  });
+});
+
+describe("base64", () => {
+  it("matches the platform's encoding at every length and across pieces", async () => {
+    const { base64 } = await import("../src/files/file-load");
+    for (const length of [0, 1, 2, 3, 4, 5, 3 * 8192 - 1, 3 * 8192, 3 * 8192 + 1, 100_000]) {
+      const bytes = Uint8Array.from({ length }, (_, i) => (i * 37 + 11) & 255);
+      expect(base64(bytes)).toBe(Buffer.from(bytes).toString("base64"));
+    }
+  });
+
+  it("retries a piece the computer was too busy for", async () => {
+    const content = new Uint8Array(PIECE * 2).fill(97);
+    const { read } = computer(content);
+    let busy = 1;
+    const flaky: ReadPiece = async (request) => {
+      if (request.offset > 0 && busy-- > 0)
+        return { type: "file.error", reqId: "r", error: "busy" };
+      return read(request);
+    };
+    const result = await loadFile(flaky, "s", "a.txt");
+    expect(result.ok).toBe(true);
   });
 });

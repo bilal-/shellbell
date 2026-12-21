@@ -3,7 +3,6 @@ import {
   type FileError,
   type FileMessageOf,
   fileServedBytes,
-  toBase64Url,
 } from "@shellbell/protocol";
 
 type FileReply = FileMessageOf<"file.data"> | FileMessageOf<"file.error">;
@@ -66,9 +65,35 @@ export function canRetry(error: FileLoadError): boolean {
   return error === "changed" || error === "busy" || error === "failed" || error === "offline";
 }
 
-function base64(bytes: Uint8Array): string {
-  const url = toBase64Url(bytes).replace(/-/g, "+").replace(/_/g, "/");
-  return url + "=".repeat((4 - (url.length % 4)) % 4);
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/**
+ * Standard base64 for a `data:` address, built in pieces joined once, so a 10 MB picture costs
+ * a few large strings rather than millions of small ones.
+ */
+export function base64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  const PART = 3 * 8192;
+  for (let from = 0; from < bytes.length; from += PART) {
+    const end = Math.min(bytes.length, from + PART);
+    const chars: string[] = [];
+    let i = from;
+    for (; i + 2 < end; i += 3) {
+      const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
+      chars.push(B64[(n >> 18) & 63]! + B64[(n >> 12) & 63]! + B64[(n >> 6) & 63]! + B64[n & 63]!);
+    }
+    if (i < end) {
+      const n = (bytes[i]! << 16) | ((i + 1 < end ? bytes[i + 1]! : 0) << 8);
+      chars.push(
+        B64[(n >> 18) & 63]! +
+          B64[(n >> 12) & 63]! +
+          (i + 1 < end ? B64[(n >> 6) & 63]! : "=") +
+          "=",
+      );
+    }
+    parts.push(chars.join(""));
+  }
+  return parts.join("");
 }
 
 /**
@@ -106,6 +131,13 @@ export async function loadFile(
       let reply: FileReply;
       try {
         reply = await read({ sessionId, path, offset, length, version: first.version });
+        // Reads from a viewer just closed may still hold the computer's slots; wait them out.
+        for (let tries = 0; reply.type === "file.error" && reply.error === "busy" && tries < 3; ) {
+          tries++;
+          await new Promise((done) => setTimeout(done, 200 * tries));
+          if (cancelled()) return;
+          reply = await read({ sessionId, path, offset, length, version: first.version });
+        }
       } catch {
         failure ??= "offline";
         return;
@@ -120,7 +152,7 @@ export async function loadFile(
       else bytes.set(reply.bytes, offset);
     }
   };
-  await Promise.all(Array.from({ length: FILE_LIMITS.inFlight }, worker));
+  await Promise.all(Array.from({ length: FILE_LIMITS.viewerInFlight }, worker));
   if (failure) return { ok: false, error: failure };
   if (cancelled()) return { ok: false, error: "offline" };
   if (first.kind === "image")

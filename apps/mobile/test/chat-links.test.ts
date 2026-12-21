@@ -134,3 +134,49 @@ describe("Markdown link targets", () => {
     expect(fileLinkTarget("/a%00b", here)).toBeNull();
   });
 });
+
+describe("review follow-ups", () => {
+  it("strips the sentence's brackets but keeps a route's own", () => {
+    expect(found("(src/a.ts) [docs/b.md]. app/c/[fp]/file.tsx and app/(tabs)/x.tsx")).toEqual([
+      { text: "src/a.ts", path: "src/a.ts" },
+      { text: "docs/b.md", path: "docs/b.md" },
+      { text: "app/c/[fp]/file.tsx", path: "app/c/[fp]/file.tsx" },
+      { text: "app/(tabs)/x.tsx", path: "app/(tabs)/x.tsx" },
+    ]);
+  });
+
+  it("reads diff lines: no marker in the path, no git a/ b/ prefixes", () => {
+    const diff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "+import x from 'lib/x.ts';",
+      "-see docs/old.md",
+      "+apps/agent/src/file-read.ts",
+    ].join("\n");
+    expect(found(diff).map((link) => ("path" in link ? link.path : null))).toEqual([
+      "src/a.ts",
+      "src/a.ts",
+      "src/a.ts",
+      "src/a.ts",
+      "lib/x.ts",
+      "docs/old.md",
+      "apps/agent/src/file-read.ts",
+    ]);
+  });
+
+  it("stays linear on long runs of brackets", () => {
+    const start = performance.now();
+    findLinks(`https://x.y/${")".repeat(16_000)}`, here);
+    findLinks(`(${"[".repeat(16_000)}src/a.ts`, here);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
+  it("reads Markdown ranges and refuses other schemes", () => {
+    expect(fileLinkTarget("src/app.ts:10-50", here)).toEqual({ path: "src/app.ts", line: 10 });
+    expect(fileLinkTarget("https://example.com/x", here)).toBeNull();
+    expect(fileLinkTarget("mailto:a@b", here)).toBeNull();
+    expect(fileLinkTarget('"README.md"', here)).toEqual({ path: "README.md" });
+    expect(fileLinkTarget("README.md:3", here)).toEqual({ path: "README.md", line: 3 });
+  });
+});

@@ -1796,3 +1796,28 @@ it("shows a send's receipt under the owner's message it is for, not after newer 
   expect(rows[1]!.queryAll((node) => node.type === "Receipt")).toHaveLength(1);
   await act(async () => root.unmount());
 });
+
+it("opens a read step's file from its row when there is nothing to expand", async () => {
+  const open = vi.fn();
+  const root = createRoot();
+  const entries = [
+    { id: "1".padStart(22, "0"), kind: "assistant", text: "Looking" },
+    { id: "2".padStart(22, "0"), kind: "tool-call", text: "Read · src/app.ts" },
+    { id: "3".padStart(22, "0"), kind: "assistant", text: "Done" },
+  ];
+  await act(async () =>
+    root.render(
+      createElement(ConversationView, {
+        snapshot: snapshot({ entries } as never),
+        onLoadOlder: () => {},
+        files: { relative: true, open },
+      }),
+    ),
+  );
+  const row = root.container.queryAll(
+    (node) => node.type === "Pressable" && node.props.accessibilityRole === "link",
+  )[0]!;
+  expect(row.props.accessibilityLabel).toContain("src/app.ts");
+  await act(async () => row.props.onPress());
+  expect(open).toHaveBeenCalledWith({ path: "src/app.ts" });
+});

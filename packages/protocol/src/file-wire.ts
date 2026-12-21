@@ -18,8 +18,14 @@ export const FILE_LIMITS = {
   textBytes: 1_048_576,
   /** The largest picture the computer sends at all. */
   imageBytes: 10_485_760,
-  /** Requests one phone keeps in flight, and the computer serves at once per phone. */
+  /** Reads the computer serves at once per phone; more are answered `busy`. */
   inFlight: 8,
+  /**
+   * Pieces one viewer keeps in flight: under `inFlight`, so a second viewer or a retry while
+   * earlier reads finish doesn't meet `busy`, and few enough to leave the computer's file
+   * threads free for its own work.
+   */
+  viewerInFlight: 3,
 } as const;
 
 /** What the computer made of a file: text to show, or a picture of the given type. */

@@ -143,6 +143,12 @@ describe("readFilePiece", () => {
     expect(await read("/dev/null")).toMatchObject({ error: "not-file" });
   });
 
+  it("refuses a symlink loop as not a file", async () => {
+    symlinkSync(join(dir, "loop-b"), join(dir, "loop-a"));
+    symlinkSync(join(dir, "loop-a"), join(dir, "loop-b"));
+    expect(await read("~/loop-a")).toMatchObject({ error: "not-file" });
+  });
+
   it("follows a symlink to a regular file", async () => {
     writeFileSync(join(dir, "real.md"), "# hi");
     symlinkSync(join(dir, "real.md"), join(dir, "link.md"));

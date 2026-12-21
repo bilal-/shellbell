@@ -41,7 +41,8 @@ export function WebLink({ url, text, style }: { url: string; text: string; style
   return (
     <Text
       accessibilityRole="link"
-      accessibilityLabel={`Link, ${url}`}
+      // The words shown, then where they go when that differs; the role already says "link".
+      accessibilityLabel={text === url ? url : `${text}, ${url}`}
       onPress={() => open(url)}
       style={{ ...LINK_STYLE, ...style }}
     >
@@ -81,6 +82,16 @@ export function useFileTarget(target: string): FileTarget | null {
   return useMemo(
     () => (files ? fileLinkTarget(target, { relative }) : null),
     [files, target, relative],
+  );
+}
+
+/** Whether `text` shows any link here. */
+export function useHasLinks(text: string): boolean {
+  const files = useContext(FileLinkContext);
+  const relative = files?.relative ?? false;
+  return useMemo(
+    () => findLinks(text, { relative }).some((link) => link.kind === "web" || files),
+    [text, relative, files],
   );
 }
 

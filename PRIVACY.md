@@ -179,7 +179,9 @@ Tapping a file the agent names in Chat asks the computer for that file, over the
 encrypted direct route only; the relay receives none of it. The computer reads
 regular files only, up to 1 MB of text or a 10 MB PNG, JPEG, GIF or WebP picture,
 never lists folders, and logs neither paths nor content. The phone holds the file
-in memory while the viewer is open and keeps no copy after it closes. Web
+in memory while the viewer is open and Shellbell keeps no copy after it closes;
+the phone's own image system may keep a shown picture in its memory cache until
+the app quits. Web
 addresses in Chat open only after you confirm them; addresses on the computer
 itself open through Pages.
 

@@ -1,4 +1,4 @@
-import { constants, type FileHandle, open, realpath } from "node:fs/promises";
+import { constants, type FileHandle, lstat, open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -78,6 +78,9 @@ function errorOf(err: unknown): FileError {
       return "denied";
     case "EISDIR":
       return "directory";
+    // A symlink loop, or one swapped in after `realpath` and refused by O_NOFOLLOW.
+    case "ELOOP":
+    case "EMLINK":
     // A socket can't be opened as a file; some devices refuse too.
     case "ENXIO":
     case "ENODEV":
@@ -120,6 +123,11 @@ export async function readFilePiece(
   try {
     const real = await realpath(target);
     if (real.length > FILE_LIMITS.pathChars) return fail("failed");
+    // Checked before opening, so a device's driver is never opened at all; checked again on the
+    // open file below, in case the path changed in between.
+    const before = await lstat(real);
+    if (before.isDirectory()) return fail("directory");
+    if (!before.isFile()) return fail("not-file");
     // Non-blocking, so opening a pipe doesn't wait for a writer; no-follow, so a link swapped in
     // after `realpath` is refused rather than followed.
     file = await open(
@@ -129,6 +137,7 @@ export async function readFilePiece(
     const stat = await file.stat({ bigint: true });
     if (stat.isDirectory()) return fail("directory");
     if (!stat.isFile()) return fail("not-file");
+    if (stat.size > BigInt(Number.MAX_SAFE_INTEGER)) return fail("not-file");
     const size = Number(stat.size);
     const version = `${stat.dev}-${stat.ino}-${stat.size}-${stat.mtimeNs}`;
     if (request.version !== undefined && request.version !== version) return fail("changed");
