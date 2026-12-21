@@ -108,6 +108,13 @@ function parseSettings(text: string | null): Settings | null {
   const hooks = settings.hooks as unknown;
   if (hooks !== undefined && (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)))
     return null;
+  // Keys given twice read as the last by JSON but the first by a text edit: don't edit those.
+  const root = scanJson(text);
+  const unique = (node: JsonNode | undefined) =>
+    node?.kind !== "object" || new Set(node.members.map((m) => m.key)).size === node.members.length;
+  const hooksNode =
+    root.kind === "object" ? root.members.find((m) => m.key === "hooks")?.value : undefined;
+  if (!unique(root) || !unique(hooksNode)) return null;
   for (const list of Object.values(settings.hooks ?? {})) {
     if (!Array.isArray(list)) return null;
     for (const entry of list as unknown[]) {
@@ -222,7 +229,7 @@ function edit(
       list.changed = false;
   if (![...lists.values()].some((list) => list.changed)) return null;
 
-  const kept = [...lists].filter(([, list]) => list.entries.length);
+  const kept = [...lists].filter(([, list]) => list.entries.length || !list.changed);
   if (text === null || root === null || style === null) {
     const hooks = Object.fromEntries(kept.map(([event, list]) => [event, list.entries]));
     return `${JSON.stringify({ hooks }, null, 2)}\n`;

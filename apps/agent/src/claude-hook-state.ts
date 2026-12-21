@@ -20,6 +20,8 @@ export interface ClaudeHookRecord {
   readonly since: number;
   /** How many of the session's turns have finished: one more for each done. */
   readonly done: number;
+  /** The turn's own state behind an open question: what shows once the question is gone. */
+  readonly turn: Exclude<ClaudeHookState, "blocked">;
   /** The Claude Code process that ran the hook. */
   readonly pid: number;
   /** When the hook last wrote the file, in milliseconds. */
@@ -68,14 +70,22 @@ export function parseClaudeHookRecord(
   const pid = count(fields.pid);
   const since = count(fields.since);
   const done = count(fields.done);
-  if (!SESSION.test(session) || !STATES.has(state) || !pid || pid > 999_999_999) return null;
+  if (!SESSION.test(session) || !STATES.has(state) || !pid || pid <= 1 || pid > 999_999_999)
+    return null;
   if (since === null || done === null) return null;
+  const turnState = text((fields.turn as { state?: unknown } | null)?.state);
   return Object.freeze({
     session,
     state: state as ClaudeHookState,
     event: text(fields.event),
     since,
     done,
+    turn:
+      turnState === "working" || turnState === "done" || turnState === "idle"
+        ? turnState
+        : state === "blocked"
+          ? "working"
+          : (state as Exclude<ClaudeHookState, "blocked">),
     pid,
     time,
     tmuxPane: text(fields.tmux_pane),
@@ -269,6 +279,8 @@ export class ClaudeHookStates {
       changed: boolean;
     }
   >();
+  /** A question the terminal itself reported, by when it was asked. */
+  private readonly saw = new Map<string, number>();
   /** A question the screen showed gone, by when it was asked. */
   private readonly dismissed = new Map<string, number>();
   /** The finished turns each pane's session had counted when last seen. */
@@ -336,6 +348,7 @@ export class ClaudeHookStates {
     this.shown.delete(sessionId);
     this.checks.delete(sessionId);
     this.dismissed.delete(sessionId);
+    this.saw.delete(sessionId);
     this.completions.delete(sessionId);
     const held = this.timers.get(sessionId);
     if (held) clearTimeout(held.timer);
@@ -539,14 +552,15 @@ export class ClaudeHookStates {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
       if (this.dismissed.get(sessionId) === hook.since)
         return {
-          state: backend && backend.state !== "blocked" ? backend.state : "idle",
+          state: backend && backend.state !== "blocked" ? backend.state : hook.turn,
           hook: false,
         };
       // A terminal that reports the dialog itself will report its end too. Otherwise the screen
-      // says whether it's still up; while the terminal calls the agent working, only a question
-      // once seen on the screen counts as gone when the screen no longer shows it.
-      if (backend?.state !== "blocked")
-        this.askScreen(sessionId, hook, backend?.state === "working");
+      // says whether it's still up: a question once seen on it is gone when it no longer shows.
+      // Herdr reporting the dialog counts as having seen it.
+      if (backend?.state === "blocked" && backend.at >= hook.since)
+        this.saw.set(sessionId, hook.since);
+      else this.askScreen(sessionId, hook);
       return { state, hook: true, record: hook };
     }
     if (newer) {
@@ -555,7 +569,12 @@ export class ClaudeHookStates {
       // moment. A done or idle Claude starts its next turn with a hook, so a terminal calling it
       // working is believed only once the hook has said nothing for long, as when hooks were
       // turned off while it ran.
-      const wait = newer.state === "working" ? QUIET_HOOK_MS : this.graceMs;
+      // Claude stopping with subagents still running in the background said so itself: the
+      // terminal's done is believed only after as long.
+      const wait =
+        newer.state === "working" || (hook.event === "Stop" && state === "working")
+          ? QUIET_HOOK_MS
+          : this.graceMs;
       if (now - hook.time >= wait) return { state: newer.state, hook: false };
       this.recheck(sessionId, hook.time + wait - now);
     }
@@ -565,10 +584,11 @@ export class ClaudeHookStates {
   /**
    * Reads the screen to see whether the question the hook reported is still up, once the hook
    * has been silent for `graceMs`, then on screen changes at most once a second, and every
-   * `DIALOG_CHECK_MS` while it stays. Only questions Shellbell reads off the screen are checked;
-   * with `seenFirst`, the screen must have shown the question before its absence closes it.
+   * `DIALOG_CHECK_MS` while it stays. Only questions Shellbell reads off the screen are checked,
+   * and only one the screen has shown closes by its absence: a dialog Shellbell can't read, such
+   * as one too tall for the pane, must not pass for gone.
    */
-  private askScreen(sessionId: string, hook: ClaudeHookRecord, seenFirst: boolean): void {
+  private askScreen(sessionId: string, hook: ClaudeHookRecord): void {
     const dialogShown = this.o.dialogShown;
     if (!dialogShown || (hook.event !== "PermissionRequest" && hook.event !== "PreToolUse")) return;
     const now = this.now();
@@ -596,7 +616,7 @@ export class ClaudeHookStates {
       asked: hook.since,
       at: now,
       shown: null as boolean | null,
-      seen: same?.seen ?? false,
+      seen: same?.seen || this.saw.get(sessionId) === hook.since,
       reading: true,
       changed: false,
     };
@@ -608,8 +628,7 @@ export class ClaudeHookStates {
         check.reading = false;
         check.shown = shown;
         if (shown) check.seen = true;
-        if (shown === false && (check.seen || !seenFirst))
-          this.dismissed.set(sessionId, hook.since);
+        if (shown === false && check.seen) this.dismissed.set(sessionId, hook.since);
         this.resolve(sessionId);
       });
   }
@@ -678,12 +697,23 @@ export class ClaudeHookStates {
         finished: true,
         at: this.now(),
       });
-    else if (was && was.state === next.state) return;
+    // A new question in place of one shown, such as the next call's permission read together
+    // with the last one's answer: still waiting, but it rings.
+    const renew =
+      next.state === "blocked" &&
+      was?.state === "blocked" &&
+      record !== undefined &&
+      was.record !== undefined &&
+      record.since !== was.record.since;
+    if (!finished && !renew && was && was.state === next.state) return;
     this.o.deliver({
       type: "agent-state",
       sessionId,
       state: next.state,
       agent,
+      ...(renew && { renew: true as const }),
+      // Claude itself said the turn finished: no screen read can hold it back or lose it.
+      ...(next.state === "done" && record?.state === "done" && { finished: true as const }),
       // The owner stopped the turn: it ends without a ring.
       ...(next.state === "idle" && record?.event === "Interrupt" && { quiet: true as const }),
       at: this.now(),

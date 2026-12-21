@@ -303,6 +303,31 @@ describe("Claude Code state hook", () => {
     expect(current()).toMatchObject({ state: "blocked", since: 3_060_000 });
   });
 
+  it("a question with no call of its own closes when its agent gets on with a call", () => {
+    fire("UserPromptSubmit", { prompt: "go" });
+    pre("m1", "mcp__srv__form");
+    fire("Notification", { notification_type: "elicitation_dialog" });
+    expect(stateOf()).toBe("blocked");
+    // A subagent's call doesn't answer the main session's form.
+    post("s1", "Read", { agent_id: "sub1" });
+    expect(stateOf()).toBe("blocked");
+    post("m1", "mcp__srv__form");
+    expect(stateOf()).toBe("working");
+  });
+
+  it("must not fire: a call ending after Claude stopped doesn't start the turn again", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 4_000_000 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "t1" }, { at: 4_000_100 });
+    // Esc: Interrupt runs at once; the killed call's background hook starts a moment later.
+    fire("Interrupt", { source: "user", reason: "stop" }, { at: 4_015_000 });
+    fire("PostToolUseFailure", { tool_name: "Bash", tool_use_id: "t1" }, { at: 4_015_030 });
+    expect(current()).toMatchObject({ state: "idle", event: "Interrupt" });
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 4_020_000 });
+    fire("Stop", { background_tasks: [] }, { at: 4_030_000 });
+    fire("PostToolUse", { tool_name: "Read", tool_use_id: "t2" }, { at: 4_030_020 });
+    expect(current()).toMatchObject({ state: "done", done: 1 });
+  });
+
   it("works again when Claude carries on after it stopped, such as sent on by another hook", () => {
     fire("UserPromptSubmit", { prompt: "go" });
     fire("Stop", { background_tasks: [] });
@@ -353,14 +378,13 @@ describe("Claude Code state hook", () => {
     const result = run(
       {
         ...base(),
-        hook_event_name: "PostToolUse",
-        tool_name: "Read",
+        hook_event_name: "PreToolUse",
+        tool_name: "Write",
         tool_use_id: "r1",
-        tool_input: { file_path: "/x" },
-        tool_response: "y".repeat(3_000_000),
+        tool_input: { file_path: "/x", content: "y".repeat(3_000_000) },
       },
       {
-        event: "PostToolUse",
+        event: "PreToolUse",
         env: { TMUX_PANE: "%3", ITERM_SESSION_ID: "w0t0p0:ABC $(touch x)", HERDR_PANE_ID: "" },
       },
     );

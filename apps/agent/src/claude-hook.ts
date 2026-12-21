@@ -145,7 +145,8 @@ function run(text) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
   const event = name(input.hook_event_name);
   const session = typeof input.session_id === "string" ? input.session_id.toLowerCase() : "";
-  if (!event || !SESSION.test(session)) return;
+  // Claude already gone, so the hook was handed to init: there is no Claude process to name.
+  if (!event || !SESSION.test(session) || process.ppid <= 1) return;
   const e = {
     event,
     time,
@@ -256,6 +257,11 @@ function close(state, e) {
 
 /** A tool call that has run, or never will: a question waiting only on it is answered. */
 function end(state, e) {
+  // A question with no call of its own, such as an MCP form: the agent getting on with a call
+  // after it was asked means it was answered.
+  state.asks = state.asks.filter(
+    (ask) => !(ask.tool === null && ask.by === e.agent && e.time > ask.at),
+  );
   if (!e.id) return;
   state.calls = state.calls.filter((call) => call.id !== e.id);
   if (!state.ended.includes(e.id)) state.ended = [...state.ended, e.id].slice(-ENDED);
@@ -335,8 +341,9 @@ function fold(state, e) {
     case "PostToolUse":
     case "PostToolUseFailure":
     case "PermissionDenied":
+      // Never carries a stopped turn on: a call's end comes before the turn's, and one that lands
+      // after it is from the turn that stopped.
       end(state, e);
-      continueTurn(state, e);
       return true;
     case "Notification":
       if (e.time < state.closed) return false;
@@ -365,7 +372,10 @@ function ask(state, question) {
   state.asks = [...state.asks, question].slice(-ASKS);
 }
 
-/** Claude working again after it said it stopped, such as when another Stop hook sent it on. */
+/**
+ * Claude working again after it said it stopped, such as when another Stop hook sent it on: a new
+ * call starts.
+ */
 function continueTurn(state, e) {
   if (e.agent === null && state.turn.state !== "working" && e.time > state.turn.at)
     setTurn(state, "working", e);

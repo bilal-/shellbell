@@ -65,6 +65,27 @@ describe("Claude Code settings edits", () => {
     }
   });
 
+  it("keeps an owner's empty hook list, and won't edit keys given twice", () => {
+    const original = '{\n  "hooks": {\n    "PreCompact": []\n  }\n}\n';
+    fs.writeFileSync(p.settings, original);
+    installClaudeIntegration(p);
+    expect(JSON.parse(text()).hooks.PreCompact).toEqual([]);
+    uninstallClaudeIntegration(p);
+    expect(text()).toBe(original);
+    for (const twice of [
+      '{"hooks": {"Stop": {}, "Stop": []}}',
+      '{"hooks": [], "hooks": {}}',
+      '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "old"}]}], "Stop": []}}',
+    ]) {
+      fs.writeFileSync(p.settings, twice);
+      expect(claudeIntegrationStatus(p).hooks).toBe("unknown");
+      expect(() => installClaudeIntegration(p)).toThrow(
+        /isn't settings Shellbell can safely change/,
+      );
+      expect(text()).toBe(twice);
+    }
+  });
+
   it("must not overwrite a change made while it was removing (finding 12)", () => {
     fs.writeFileSync(p.settings, '{\n  "model": "x"\n}\n');
     installClaudeIntegration(p);

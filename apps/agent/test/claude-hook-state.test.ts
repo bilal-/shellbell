@@ -142,6 +142,7 @@ describe("parseClaudeHookRecord", () => {
       event: "PermissionRequest",
       since: 3,
       done: 2,
+      turn: "working",
       pid: 42,
       time: 5,
       tmuxPane: "%3",
@@ -153,6 +154,7 @@ describe("parseClaudeHookRecord", () => {
       { ...fields, state: "asleep" },
       { ...fields, pid: "x" },
       { ...fields, pid: 0 },
+      { ...fields, pid: 1 },
       { ...fields, done: -1 },
       { ...fields, since: undefined },
     ])
@@ -238,15 +240,31 @@ describe("ClaudeHookStates", () => {
     h.advance(3000);
     await h.settle();
     expect(h.reads()).toBe(1);
-    // An unread screen keeps the question; a changed screen is read again soon.
-    shown = false;
-    h.states.onScreenChanged(PANE);
-    await h.settle();
-    expect(h.reads()).toBe(1);
+    // An unread screen keeps the question and is read again soon.
+    shown = true;
     h.advance(2000);
     await h.settle();
     expect(h.reads()).toBe(2);
-    expect(h.states_()).toEqual(["blocked", "idle"]);
+    // Shown, then gone: a changed screen is read again soon, and closes it.
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    expect(h.reads()).toBe(2);
+    h.advance(1000);
+    await h.settle();
+    expect(h.reads()).toBe(3);
+    // The question's turn goes on, as the hook's file says it was working behind it.
+    expect(h.states_()).toEqual(["blocked", "working"]);
+  });
+
+  it("must not fire: a question the screen never showed, such as one too tall to read, stays open", async () => {
+    const h = harness({ dialog: () => false });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(60_000);
+    await h.settle();
+    expect(h.reads()).toBeGreaterThan(0);
+    expect(h.states_()).toEqual(["blocked"]);
   });
 
   it("never closes a question it can't read off the screen, such as an MCP form", async () => {
@@ -511,6 +529,33 @@ describe("ClaudeHookStates, proving and closing again", () => {
     expect(h.states_()).toEqual(["working", "blocked", "working"]);
   });
 
+  it("a new question read together with the last one's answer rings again", async () => {
+    const h = harness();
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(65_000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.delivered.map((e) => [e.state, e.renew ?? false])).toEqual([
+      ["blocked", false],
+      ["blocked", true],
+    ]);
+  });
+
+  it("must not fire: Herdr's done doesn't end a turn Claude left subagents running in", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(15_000);
+    report(MAIN, "working", h.now(), { event: "Stop" });
+    await h.settle();
+    h.advance(50);
+    h.backend("done");
+    h.advance(60_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["working"]);
+  });
+
   it("a turn finished between two reads still finishes before the next one (finding 11)", async () => {
     const h = harness();
     report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
@@ -524,10 +569,15 @@ describe("ClaudeHookStates, proving and closing again", () => {
       ["done", true],
       ["working", false],
     ]);
+    // A done read as such is Claude's own word too, so no screen read can hold it back.
+    h.advance(1000);
+    report(MAIN, "done", h.now(), { event: "Stop", done: 2 });
+    await h.settle();
+    expect(h.delivered.at(-1)).toMatchObject({ state: "done", finished: true });
     // Counted once: the next read of the same file says nothing new.
     h.advance(1000);
     await h.settle();
-    expect(h.delivered).toHaveLength(3);
+    expect(h.delivered).toHaveLength(4);
   });
 
   it("must not fire: the first read of a session's count is no finished turn", async () => {

@@ -999,14 +999,15 @@ running calls only tool names and Claude's opaque call and subagent IDs. Backgro
 events can land out of order, so each is folded in by the time its process started:
 nothing older than the last start, stop or end of a turn can reopen it, and a call
 that ended before its start was seen never counts as running. UserPromptSubmit starts
-`working`, as does a main-session tool event after Claude said it stopped (another
-Stop hook sent it on). PreToolUse of AskUserQuestion or ExitPlanMode opens a question
+`working`, as does a main-session PreToolUse after Claude said it stopped (another
+Stop hook sent it on); a call's end never does, as one landing after the stop belongs
+to the stopped turn. PreToolUse of AskUserQuestion or ExitPlanMode opens a question
 for that call. PermissionRequest opens one for the running calls of the same tool by
 the same main session or subagent (or, with none seen yet, for such calls starting
 within 2 seconds); it closes only when all of them have ended, so a parallel call of
 the same tool can't answer it. A `permission_prompt` or `elicitation_dialog`
-notification with no question open opens one that only the turn's end or the screen
-closes. Stop and StopFailure end in `done` and count a finished turn, unless Stop
+notification with no question open opens one that closes when the same agent's next
+call ends, or with the turn. Stop and StopFailure end in `done` and count a finished turn, unless Stop
 lists a subagent still running in `background_tasks` (or a list that isn't one),
 which stays `working`. Interrupt (Esc, a stop request, or a permission turned down)
 ends the turn `idle` without counting it finished. `idle_prompt` and SessionStart
@@ -1028,15 +1029,18 @@ while a live file names it. Then the hook's state is delivered instead of the
 terminal's, and the screen is read only for a dialog's options. A turn the file
 counts as finished that the reader never saw as `done` (a queued prompt started the
 next one within one read) is delivered as `done`, straight past the dialog watch,
-before the new state, so it still rings; an interrupted turn's `idle` carries
-`quiet` and doesn't ring. A terminal report that Claude stopped, made after the
+before the new state, so it still rings; every `done` from the hook carries
+`finished`, so no screen read can hold it back, a new question in place of one shown
+carries `renew`, and an interrupted turn's `idle` carries `quiet` and doesn't ring. A terminal report that Claude stopped, made after the
 hook's last event, wins once the hook has been silent for 3 seconds; a terminal
-calling a done or idle Claude working wins only after 5 silent minutes, as Claude
-starts every turn with a hook. An open question is never closed by the terminal.
+calling a done or idle Claude working, or done while Claude said it stopped with
+subagents running, wins only after 5 silent minutes, as Claude starts every turn with
+a hook. An open question is never closed by the terminal.
 Unless the terminal reports the dialog itself (Herdr's `blocked`), the screen is read
 3 seconds after the question, on screen changes at most once a second, and every
-15 seconds; a screen showing no question closes it. While the terminal calls the
-agent working, only a question once seen on the screen closes that way. Questions
+15 seconds; a question once seen on the screen (or reported by Herdr as `blocked`)
+closes when the screen shows none, and the turn's own state behind it shows. A
+question never seen, such as a dialog too tall for the pane, stays open. Questions
 Shellbell can't read off the screen, such as an MCP form, are never closed that way.
 Without a live, proven file, the terminal's reports pass through unchanged; in tmux
 and iTerm2, which report no agent state, the hook is the only source and the state
