@@ -27,9 +27,9 @@ export interface AgyHookRecord {
 
 /**
  * What the hook says of one main conversation and its subagents:
- * - `busy`: one of them is still at work (its last event isn't Stop);
- * - `idle`: all stopped and the newest Stop says Antigravity is fully idle;
- * - `unknown`: all stopped, but the newest Stop isn't fully idle: the screen decides.
+ * - `busy`: one of them is at work (it started lately), or stopped lately with work still pending;
+ * - `idle`: all stopped fully idle, the main conversation's own Stop no older than any of them;
+ * - `unknown`: anything else, such as work pending too long ago: the screen decides.
  */
 export type AgyHookVerdict = "busy" | "idle" | "unknown";
 
@@ -69,41 +69,77 @@ export function parseAgyHookRecord(name: string, text: string, time: number): Ag
   });
 }
 
+/** How long a start of work (PreInvocation) stands with no later event from its conversation. */
+export const AGY_BUSY_MS = 60_000;
+/**
+ * How long a Stop that says work is still pending (not fully idle) stands. Live runs resumed
+ * within 21 s of such a Stop: the main loop waiting on its subagents (14, 17, 18 and 21 s) and
+ * a subagent waiting on a command it backgrounded (under 1 s to 16 s). 45 s is about twice the
+ * longest, and below `AGY_BUSY_MS`, so a main Stop that wrongly says not idle at the true end
+ * (seen once in four runs) leaves it to the screen within 45 s.
+ */
+export const AGY_PENDING_MS = 45_000;
+
+export interface AgyHookVerdictOptions {
+  /** When the main conversation last said all its work was done, as seen before. */
+  done?: number;
+  /** The time to judge at; the newest record's time when not given. */
+  now?: number;
+  busyMs?: number;
+  pendingMs?: number;
+}
+
+/**
+ * The records of a root that belong to the current turn: the main conversation's own, and its
+ * subagents' since the main conversation last said all its work was done (`done`, or its own
+ * fully idle Stop): an older one, such as a subagent interrupted with its turn that never
+ * reported its end, belongs to a finished turn.
+ */
+function currentTurn(records: readonly AgyHookRecord[], done: number): AgyHookRecord[] {
+  for (const record of records)
+    if (record.conversation === record.root && record.event === "Stop" && record.idle)
+      done = Math.max(done, record.time);
+  return records.filter((record) => record.conversation === record.root || record.time >= done);
+}
+
 /**
  * The verdict for the records of one main conversation and its subagents.
  *
  * Antigravity's main loop stops (Stop, not fully idle) while subagents it started still run, and
- * a subagent can stop while a command it backgrounded still runs, so no single Stop means done.
- * A subagent's Stop can even say fully idle while the main loop still has work to do (seen live),
- * so only the main conversation's own Stop that says fully idle, with nothing newer, is idle:
- * Antigravity's word that nothing else runs, as a subagent interrupted with its turn never reports
- * its end. A subagent's file from before such a Stop (`done`, when the main conversation's file
- * has since been written again) belongs to a finished turn. Otherwise it is
- * busy while any conversation's last event isn't Stop, and unknown, for the screen to decide, once
- * all have stopped.
+ * a subagent stops (not fully idle) while a command it backgrounded still runs; each resumes
+ * later, so such a Stop means work is still pending. At a turn's true end every conversation's
+ * last Stop said fully idle (seen live). Of the current turn's records:
+ * - busy when any conversation's last event is a start of work (PreInvocation) younger than
+ *   `busyMs`, or a Stop that says work is pending younger than `pendingMs`: neither can hold it
+ *   busy longer than that, as Antigravity runs no hook when interrupted;
+ * - idle when every conversation's last event is a Stop that says fully idle and the main
+ *   conversation's own is no older than any (a subagent's fully idle Stop alone never idles the
+ *   turn: the main loop may still wake to use its result; and a subagent's event in the same
+ *   millisecond as the main's Stop must say fully idle too);
+ * - unknown otherwise, for the screen to decide, such as a pending Stop older than `pendingMs`
+ *   (once in four runs the main's last Stop said not idle though nothing ran after it).
  */
-export function agyHookVerdict(records: readonly AgyHookRecord[], done = -1): AgyHookVerdict {
-  // When the main conversation last said all its work was done.
-  for (const record of records)
-    if (record.conversation === record.root && record.event === "Stop" && record.idle)
-      done = Math.max(done, record.time);
-  let newest: AgyHookRecord | undefined;
-  let stopped = true;
-  // Of two events at the same time, the one that says less is taken as the newer.
-  const rank = (record: AgyHookRecord) => (record.event !== "Stop" ? 0 : record.idle ? 2 : 1);
-  for (const record of records) {
-    if (record.conversation !== record.root && record.time < done) continue;
-    if (
-      !newest ||
-      record.time > newest.time ||
-      (record.time === newest.time && rank(record) < rank(newest))
-    )
-      newest = record;
-    if (record.event !== "Stop") stopped = false;
-  }
-  if (!newest) return "unknown";
-  if (newest.conversation === newest.root && newest.event === "Stop" && newest.idle) return "idle";
-  return stopped ? "unknown" : "busy";
+export function agyHookVerdict(
+  records: readonly AgyHookRecord[],
+  o: AgyHookVerdictOptions = {},
+): AgyHookVerdict {
+  const current = currentTurn(records, o.done ?? -1);
+  if (!current.length) return "unknown";
+  const now = o.now ?? Math.max(...current.map((record) => record.time));
+  if (current.some((record) => now < agyBusyUntil(record, o))) return "busy";
+  const main = current.find((record) => record.conversation === record.root);
+  if (
+    main?.event === "Stop" &&
+    current.every((record) => record.event === "Stop" && record.idle && record.time <= main.time)
+  )
+    return "idle";
+  return "unknown";
+}
+
+/** Until when a record holds its root busy: never for a fully idle Stop. */
+export function agyBusyUntil(record: AgyHookRecord, o: AgyHookVerdictOptions): number {
+  if (record.event === "PreInvocation") return record.time + (o.busyMs ?? AGY_BUSY_MS);
+  return record.idle ? -Infinity : record.time + (o.pendingMs ?? AGY_PENDING_MS);
 }
 
 export interface AgyHookStatesOptions {
@@ -124,11 +160,15 @@ export interface AgyHookStatesOptions {
   deliver(event: AgentStateEvent): void;
   now?: () => number;
   alive?: (pid: number) => boolean;
-  /** How long a busy verdict stands with no further hook event. */
+  /** How long a start of work (PreInvocation) holds the root busy (`AGY_BUSY_MS`). */
   busyMs?: number;
+  /** How long a Stop that says work is pending holds the root busy (`AGY_PENDING_MS`). */
+  pendingMs?: number;
   /**
    * How long a busy verdict stands against a terminal report, made after the hook's last event,
-   * that the agent stopped: Antigravity runs no hook when the owner interrupts it.
+   * that the agent stopped: Antigravity runs no hook when the owner interrupts it. A report that
+   * follows the main conversation's own Stop saying work is pending by no more than this is that
+   * Stop's echo.
    */
   graceMs?: number;
   /** How long a proof that the pane runs a conversation stands before it is checked again. */
@@ -148,7 +188,6 @@ interface Proof {
   retryAt?: number;
 }
 
-const BUSY_MS = 60_000;
 const GRACE_MS = 3000;
 const PROOF_MS = 30_000;
 /** How soon a pane proven to run no Antigravity conversation is proved again. */
@@ -173,14 +212,18 @@ const POLL_MS = 1000;
  * A record counts for a pane only when its markers name the pane, the pane's own Antigravity
  * conversation, proved natively and checked again every `proofMs`, is its root (so a nested `agy`
  * or another window's conversation that inherited the markers changes nothing), and its
- * Antigravity process still runs. A busy verdict stands only while the hook spoke in the last
- * `busyMs`, and for `graceMs` after a terminal report made after it that the agent stopped:
- * Antigravity runs no hook when the owner presses Esc or quits.
+ * Antigravity process still runs. A busy verdict stands only `busyMs` after a start of work and
+ * `pendingMs` after a Stop that says work is pending, and for `graceMs` after a terminal report
+ * made after the hook's last event that the agent stopped, unless the report just follows the main
+ * conversation's own Stop saying work is pending (Herdr calls the pane idle whenever the main loop
+ * stops): Antigravity
+ * runs no hook when the owner presses Esc or quits.
  */
 export class AgyHookStates {
   private readonly now: () => number;
   private readonly alive: (pid: number) => boolean;
   private readonly busyMs: number;
+  private readonly pendingMs: number;
   private readonly graceMs: number;
   private readonly proofMs: number;
   private readonly folder: HookStateFolder<AgyHookRecord>;
@@ -205,7 +248,8 @@ export class AgyHookStates {
   constructor(private readonly o: AgyHookStatesOptions) {
     this.now = o.now ?? (() => Date.now());
     this.alive = o.alive ?? processExists;
-    this.busyMs = o.busyMs ?? BUSY_MS;
+    this.busyMs = o.busyMs ?? AGY_BUSY_MS;
+    this.pendingMs = o.pendingMs ?? AGY_PENDING_MS;
     this.graceMs = o.graceMs ?? GRACE_MS;
     this.proofMs = o.proofMs ?? PROOF_MS;
     this.folder = new HookStateFolder(o.dir, FILE, parseAgyHookRecord, 4096);
@@ -334,25 +378,30 @@ export class AgyHookStates {
         : null;
     const mine = root ? candidates.filter((record) => record.root === root) : [];
     if (!mine.length) return null;
-    const verdict = agyHookVerdict(mine, this.done.get(root!) ?? -1);
+    const limits = { busyMs: this.busyMs, pendingMs: this.pendingMs };
+    const verdict = agyHookVerdict(mine, { done: this.done.get(root!) ?? -1, now, ...limits });
     const last = mine.reduce((time, record) => Math.max(time, record.time), 0);
     const backend = this.backend.get(sessionId);
     // The terminal saw the agent at work after the hook last said it finished: a hook missed.
     if (verdict === "idle") return backend && backend.workingAt > last ? "unknown" : "idle";
     if (verdict !== "busy") return verdict;
-    // Antigravity runs no hook when interrupted: a busy word goes stale a while after the last
-    // start of work (a Stop since doesn't renew it), and a terminal that reports the agent
-    // stopped after the hook's last event is believed once that report stands for a moment.
-    const started = mine.reduce(
-      (time, record) => (record.event === "Stop" ? time : Math.max(time, record.time)),
-      0,
-    );
-    if (now - started >= this.busyMs) return "unknown";
-    if (backend?.stopped && backend.at > last) {
+    // Antigravity runs no hook when interrupted, so each record holds the root busy only a
+    // while (`agyBusyUntil`): read the verdict again when the next one lets go.
+    const until = mine
+      .map((record) => agyBusyUntil(record, limits))
+      .filter((time) => time > now)
+      .reduce((a, b) => Math.min(a, b), Infinity);
+    if (until !== Infinity) this.recheck(sessionId, until - now);
+    // A terminal that reports the agent stopped after the hook's last event is believed once that
+    // report stands for a moment, unless it just follows the main conversation's own Stop saying
+    // work is pending, which Herdr reports as idle all the same.
+    const main = mine.find((record) => record.conversation === record.root);
+    const echo =
+      main?.event === "Stop" && !main.idle && backend && backend.at - main.time <= this.graceMs;
+    if (backend?.stopped && backend.at > last && !echo) {
       if (now - backend.at >= this.graceMs) return "unknown";
       this.recheck(sessionId, backend.at + this.graceMs - now);
     }
-    this.recheck(sessionId, started + this.busyMs - now);
     return "busy";
   }
 
