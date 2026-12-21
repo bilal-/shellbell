@@ -816,7 +816,8 @@ describe("with the dialog watch and the event engine", () => {
       terminal: (state: AgentState) => {
         const event: AgentStateEvent = { type: "agent-state", sessionId: PANE, state, at: clock };
         states!.onBackendState(event);
-        watch.onAgentState(event);
+        // As the agent passes it on.
+        if (!(state === "unknown" && states!.speaks(PANE))) watch.onAgentState(event);
       },
       stop: () => {
         states!.stop();
@@ -943,6 +944,40 @@ describe("with the dialog watch and the event engine", () => {
     h.hook(MAIN, "PreInvocation");
     await h.settle();
     expect(h.engine.stateOf(PANE)).toBe("running");
+    h.stop();
+  });
+
+  it("a turn in a pane whose terminal reports unknown works, and rings at its end", async () => {
+    // Herdr names a pane "unknown" when it tracks no agent there, as for a shell pane before
+    // agy starts; nothing it says after that is about Antigravity.
+    const h = engineHarness({ screen: IDLE_SCREEN });
+    h.terminal("unknown");
+    await h.settle();
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  });
+
+  it("an unknown report from the terminal mid-turn keeps the hook's word", async () => {
+    const h = engineHarness({ screen: IDLE_SCREEN });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(5000);
+    h.terminal("unknown");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
     h.stop();
   });
 

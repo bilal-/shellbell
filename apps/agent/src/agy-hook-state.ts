@@ -353,9 +353,28 @@ export class AgyHookStates {
     return verdict === "busy" ? true : verdict === "idle" ? false : null;
   }
 
-  /** A terminal's report of an agent's state; it goes on unchanged, this only notes it. */
+  /**
+   * Whether the hook makes this session's state itself, its terminal reporting none: a terminal's
+   * own `unknown` for it then changes nothing and is dropped.
+   */
+  speaks(sessionId: string): boolean {
+    return this.spoken.has(sessionId);
+  }
+
+  /**
+   * A terminal's report of an agent's state; it goes on unchanged, this only notes it, except an
+   * `unknown`, which says the terminal reports nothing for the pane (dropped while `speaks`).
+   */
   onBackendState(event: AgentStateEvent): void {
     if (this.stopped) return;
+    if (event.state === "unknown") {
+      // Herdr's word for a pane where it tracks no agent, such as a shell before agy starts:
+      // as with a terminal that reports none, the hook's word makes the state (`speaks`).
+      this.backend.delete(event.sessionId);
+      this.spoken.delete(event.sessionId);
+      this.resolve(event.sessionId);
+      return;
+    }
     const stopped = event.state === "idle" || event.state === "done";
     const at = this.now();
     const workingAt = this.backend.get(event.sessionId)?.workingAt ?? 0;
