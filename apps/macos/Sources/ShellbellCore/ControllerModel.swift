@@ -236,6 +236,8 @@ public enum ControllerPhase: Equatable, Sendable {
   private var launchRetryEpoch = 0
   private func cancelLaunchRetry() {
     launchRetrying = false
+    // A start still in flight is no longer the launch's: its refusal isn't retried.
+    launchStarting = false
     launchRetryEpoch &+= 1
   }
   /// No status has been read since the retry began: the one held is from before the start.

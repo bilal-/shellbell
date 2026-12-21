@@ -455,7 +455,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
       // run from a main-queue block it holds that queue until answered, so the power helper's
       // reply and every main-queue timer wait behind it (seen on build 94: a release the helper
       // finished at once was never heard, nor its 10 s timeout, while the question was up).
-      RunLoop.main.perform {
+      RunLoop.main.perform(inModes: [.common]) {
         MainActor.assumeIsolated {
           guard let self else {
             sender.reply(toApplicationShouldTerminate: false)
@@ -468,7 +468,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     return .terminateLater
   }
   private func finishTermination(_ sender: NSApplication, _ outcome: PowerQuitOutcome) {
-    terminating = false
+    // Still terminating while the question is up: with the main queue now running, a lost
+    // connection or power change must not start recovery behind it.
     // A check that can't be confirmed asks, instead of keeping the app open with no way out,
     // and says what is still uncertain. Remote access ends with this app's controllers,
     // which quitting ends. The power helper keeps trying to restore sleep settings after this
@@ -483,6 +484,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     }
     sender.reply(toApplicationShouldTerminate: quit)
     if !quit {
+      terminating = false
       // An update waiting for this quit must not happen later, when nobody expects it.
       MacAppInstaller.quitCancelled()
       // A successful service quit closes its bridge. Reopen only the control
