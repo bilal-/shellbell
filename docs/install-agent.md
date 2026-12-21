@@ -275,7 +275,10 @@ folders up from the same shell the service runs in.
 
 For Claude Code, setup adds one entry per event to the `hooks` of
 `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), after your own hooks,
-which stay as they are; removing it takes out only Shellbell's entries. If
+which stay as they are; tool events run in the background, so Claude never waits on
+them. Shellbell edits only those lists, keeping the rest of the file's text and layout,
+and removing it takes out only the exact entries it recorded adding. Each Claude
+profile gets its own helper, so removing it from one leaves another working. If
 `disableAllHooks` is on, Shellbell leaves it on and reads Claude's state from the
 screen as before. Codex asks you to trust the new helper the next time it starts. Gemini runs it only in
 folders you trust. Shellbell never turns on hooks you turned off, and never rewrites a

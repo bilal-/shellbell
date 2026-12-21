@@ -1254,7 +1254,7 @@ it("sets up, skips and removes agents without a running service", async () => {
       "codex:needs-setup:skipped",
     ]);
     expect(readFileSync(join(f.dir, ".claude", "settings.json"), "utf8")).toContain(
-      join(f.stateDir, "claude-state-hook.sh"),
+      join(f.stateDir, "claude-state-hook-"),
     );
     // Hooks the owner turned off stay off.
     writeFileSync(join(f.dir, ".codex", "config.toml"), "[features]\nhooks = false\n");

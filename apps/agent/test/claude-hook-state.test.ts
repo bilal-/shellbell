@@ -19,6 +19,8 @@ const MAIN = "0b6f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e";
 const NESTED = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const PANE = "herdr:term_a";
 const OTHER_PANE = "herdr:term_b";
+/** How long a read process start time stands in `ClaudeHookStates`. */
+const STARTED_CACHE_MS = 20_000;
 const MARKERS: Record<string, string> = { [PANE]: "w1:p1", [OTHER_PANE]: "w1:p2" };
 
 let dir: string;
@@ -32,12 +34,27 @@ function report(
   session: string,
   state: ClaudeHookState,
   at: number,
-  { pane = "w1:p1", pid = 100, event = "PreToolUse" } = {},
+  {
+    pane = "w1:p1",
+    pid = 100,
+    event = "PreToolUse",
+    since = at,
+    done = 0,
+    tmux = "",
+  }: {
+    pane?: string;
+    pid?: number;
+    event?: string;
+    since?: number;
+    done?: number;
+    tmux?: string;
+  } = {},
 ) {
   const path = join(dir, `${session}.state`);
+  const record = { state, event, since, by: null, tool: null, done, pid };
   writeFileSync(
     path,
-    `${CLAUDE_HOOK_FORMAT}\nstate=${state}\nevent=${event}\nby=-\npid=${pid}\ntmux_pane=\niterm=\nherdr_pane=${pane}\n`,
+    `${CLAUDE_HOOK_FORMAT}\n${JSON.stringify({ ...record, tmux_pane: tmux, iterm: "", herdr_pane: pane })}\n`,
   );
   utimesSync(path, at / 1000, at / 1000);
 }
@@ -46,7 +63,10 @@ function harness(
   o: {
     proven?: Record<string, string | null>;
     alive?: (pid: number) => boolean;
+    startedAt?: (pid: number) => number | null;
     dialog?: () => boolean | null;
+    sessions?: string[];
+    markers?: Record<string, { herdr?: string; tmuxPane?: string }>;
   } = {},
 ) {
   let now = 1_000_000;
@@ -56,8 +76,8 @@ function harness(
   let reads = 0;
   const states = new ClaudeHookStates({
     dir,
-    sessions: () => [PANE, OTHER_PANE],
-    markers: (id) => (MARKERS[id] ? { herdr: MARKERS[id] } : undefined),
+    sessions: () => o.sessions ?? [PANE, OTHER_PANE],
+    markers: (id) => (o.markers ? o.markers[id] : MARKERS[id] ? { herdr: MARKERS[id] } : undefined),
     reference: async (id): Promise<ConversationReference | null> => {
       proofs++;
       const session = proven[id];
@@ -72,6 +92,7 @@ function harness(
     }),
     now: () => now,
     alive: o.alive ?? (() => true),
+    startedAt: o.startedAt ?? (() => null),
     pollMs: 0,
     watch: false,
   });
@@ -101,21 +122,48 @@ function harness(
 
 describe("parseClaudeHookRecord", () => {
   it("reads the hook's own file and refuses anything else", () => {
-    const text = `${CLAUDE_HOOK_FORMAT}\nstate=blocked\nevent=PermissionRequest\nby=a1\npid=42\ntmux_pane=%3\niterm=w0t1p0:ABCD-EF\nherdr_pane=w1:p1\n`;
-    expect(parseClaudeHookRecord(`${MAIN}.state`, text, 5)).toEqual({
+    const fields = {
+      state: "blocked",
+      event: "PermissionRequest",
+      since: 3,
+      by: "a1",
+      tool: "Bash",
+      done: 2,
+      pid: 42,
+      tmux_pane: "%3",
+      iterm: "w0t1p0:ABCD-EF",
+      herdr_pane: "w1:p1",
+      calls: [{ id: "toolu_1", agent: null, tool: "Bash" }],
+    };
+    const file = (value: object) => `${CLAUDE_HOOK_FORMAT}\n${JSON.stringify(value)}\n`;
+    expect(parseClaudeHookRecord(`${MAIN}.state`, file(fields), 5)).toEqual({
       session: MAIN,
       state: "blocked",
       event: "PermissionRequest",
+      since: 3,
+      done: 2,
       pid: 42,
       time: 5,
       tmuxPane: "%3",
       iterm: "abcd-ef",
       herdr: "w1:p1",
     });
-    expect(parseClaudeHookRecord("x.state", text, 5)).toBeNull();
-    expect(parseClaudeHookRecord(`${MAIN}.state`, text.replace("blocked", "asleep"), 5)).toBeNull();
-    expect(parseClaudeHookRecord(`${MAIN}.state`, text.replace("pid=42", "pid=x"), 5)).toBeNull();
-    expect(parseClaudeHookRecord(`${MAIN}.state`, `other 1\n${text}`, 5)).toBeNull();
+    expect(parseClaudeHookRecord("x.state", file(fields), 5)).toBeNull();
+    for (const broken of [
+      { ...fields, state: "asleep" },
+      { ...fields, pid: "x" },
+      { ...fields, pid: 0 },
+      { ...fields, done: -1 },
+      { ...fields, since: undefined },
+    ])
+      expect(parseClaudeHookRecord(`${MAIN}.state`, file(broken), 5)).toBeNull();
+    expect(
+      parseClaudeHookRecord(`${MAIN}.state`, `other 1\n${JSON.stringify(fields)}`, 5),
+    ).toBeNull();
+    expect(parseClaudeHookRecord(`${MAIN}.state`, `${CLAUDE_HOOK_FORMAT}\n{`, 5)).toBeNull();
+    // The first version's files are not this one's.
+    const v1 = "shellbell-claude-state 1\nstate=done\nevent=Stop\npid=4\n";
+    expect(parseClaudeHookRecord(`${MAIN}.state`, v1, 5)).toBeNull();
   });
 });
 
@@ -374,6 +422,136 @@ describe("ClaudeHookStates", () => {
   });
 });
 
+describe("ClaudeHookStates, proving and closing again", () => {
+  const TMUX = "tmux:%1";
+  const tmuxOnly = { sessions: [TMUX], markers: { [TMUX]: { tmuxPane: "%1" } } };
+
+  it("must not fire: a pane that moved on stops following its old session (finding 5)", async () => {
+    const h = harness({ ...tmuxOnly, proven: { [TMUX]: MAIN } });
+    report(MAIN, "done", h.now(), { pane: "", tmux: "%1", event: "Stop" });
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("done");
+    // Claude suspended to the shell: its process lives on and its file still names the pane.
+    h.proven[TMUX] = null;
+    h.advance(19_000);
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("done");
+    h.advance(2000);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBeNull();
+    expect(h.states_()).toEqual([`${TMUX} done`, `${TMUX} unknown`]);
+    // Proved again, and less and less often, while the file is there: not on every refresh.
+    const proofs = h.proofs();
+    for (let i = 0; i < 10; i++) {
+      h.advance(1000);
+      await h.settle();
+    }
+    expect(h.proofs() - proofs).toBeLessThanOrEqual(3);
+  });
+
+  it("must not fire: a process that took a gone Claude's ID doesn't keep its state", async () => {
+    let started: number | null = null;
+    const h = harness({ ...tmuxOnly, proven: { [TMUX]: MAIN }, startedAt: () => started });
+    report(MAIN, "done", h.now(), { pane: "", tmux: "%1", event: "Stop" });
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("done");
+    // Claude exits without its last hook; another process gets its ID a minute later.
+    h.advance(60_000);
+    started = h.now() - 1000;
+    h.advance(STARTED_CACHE_MS);
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBeNull();
+  });
+
+  it("tries a failed proof again while Claude waits on a question (finding 6)", async () => {
+    const h = harness({ proven: { [PANE]: null } });
+    h.backend("working");
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.proofs()).toBe(1);
+    expect(h.states.hookState(PANE)).toBeNull();
+    // The native reference was only late: the next try, with no new hook event, finds it.
+    h.proven[PANE] = MAIN;
+    h.advance(2500);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    expect(h.states_()).toEqual(["working", "blocked"]);
+  });
+
+  it("closes a permission question the screen showed and then lost, while Herdr says working (finding 8)", async () => {
+    let shown: boolean | null = false;
+    const h = harness({ dialog: () => shown });
+    h.backend("working");
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    // Never seen on the screen: its absence proves nothing, as the dialog may be one Shellbell
+    // can't read.
+    h.advance(3000);
+    await h.settle();
+    expect(h.reads()).toBe(1);
+    expect(h.states_()).toEqual(["working", "blocked"]);
+    shown = true;
+    h.advance(15_000);
+    await h.settle();
+    expect(h.reads()).toBe(2);
+    // The owner turns it down; no hook runs and Herdr still says working.
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    h.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.reads()).toBe(3);
+    expect(h.states_()).toEqual(["working", "blocked", "working"]);
+    // Other hook writes while that question stays the newest don't bring it back.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest", since: h.now() - 20_000 });
+    await h.settle();
+    expect(h.states_()).toEqual(["working", "blocked", "working"]);
+  });
+
+  it("a turn finished between two reads still finishes before the next one (finding 11)", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(60_000);
+    // Stop and a queued prompt's UserPromptSubmit both landed before this read.
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit", done: 1 });
+    await h.settle();
+    expect(h.delivered.map((e) => [e.state, e.finished ?? false])).toEqual([
+      ["working", false],
+      ["done", true],
+      ["working", false],
+    ]);
+    // Counted once: the next read of the same file says nothing new.
+    h.advance(1000);
+    await h.settle();
+    expect(h.delivered).toHaveLength(3);
+  });
+
+  it("must not fire: the first read of a session's count is no finished turn", async () => {
+    const h = harness();
+    h.backend("working");
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit", done: 7 });
+    await h.settle();
+    expect(h.delivered.map((e) => e.state)).toEqual(["working"]);
+  });
+
+  it("an interrupted turn goes idle quietly (finding 7)", async () => {
+    const h = harness();
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    h.advance(30_000);
+    report(MAIN, "idle", h.now(), { event: "Interrupt" });
+    await h.settle();
+    expect(h.delivered.map((e) => [e.state, e.quiet ?? false])).toEqual([
+      ["working", false],
+      ["idle", true],
+    ]);
+  });
+});
+
 describe("with the dialog watch and the event engine", () => {
   it("rings once for a question the hook reports, and once when the turn ends", async () => {
     const h = harness();
@@ -400,6 +578,7 @@ describe("with the dialog watch and the event engine", () => {
       deliver: (e) => watch.onAgentState(e),
       now: () => h.now(),
       alive: () => true,
+      startedAt: () => null,
       pollMs: 0,
       watch: false,
     });
@@ -434,6 +613,62 @@ describe("with the dialog watch and the event engine", () => {
     await settle();
     expect(engine.stateOf(PANE)).toBe("finished");
     expect(rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-finished"]);
+    states.stop();
+    watch.stop();
+  });
+  it("rings for a turn finished between two reads, and not for an interrupted one", async () => {
+    const h = harness();
+    let clock = 0;
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => clock,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    // The screen shows Claude busy with the queued prompt already.
+    const busy = {
+      cursor: { x: 0, y: 0 },
+      lines: [{ r: [{ t: "✻ Working… (esc to interrupt)" }] }],
+    };
+    const watch = new DialogWatch({
+      read: async () => busy as never,
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => clock,
+    });
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => watch.onAgentState(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await settle();
+    clock = 60_000;
+    h.advance(60_000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit", done: 1 });
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(engine.stateOf(PANE)).toBe("running");
+    clock = 120_000;
+    h.advance(60_000);
+    report(MAIN, "idle", h.now(), { event: "Interrupt", done: 1 });
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(engine.stateOf(PANE)).toBe("finished");
     states.stop();
     watch.stop();
   });

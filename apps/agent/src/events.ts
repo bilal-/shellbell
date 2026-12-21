@@ -201,7 +201,7 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
             durationMs,
             at: now,
           });
-          if (durationMs >= this.opts.notifyMinCommandMs) {
+          if (durationMs >= this.opts.notifyMinCommandMs && !e.quiet) {
             x.lastPromptRingAt = now;
             x.activeSince = null;
             this.emit("ring", {
