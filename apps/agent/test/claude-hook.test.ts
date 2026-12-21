@@ -493,4 +493,51 @@ describe("Claude Code state hook: review r2", () => {
     fire("PermissionRequest", { tool_name: "Bash" }, { at: 7_210_000 });
     expect(current()).toMatchObject({ state: "blocked", since: 7_210_000 });
   });
+
+  it("Stop with a subagent still running keeps that subagent's question (r2 5a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 8_000_000 });
+    fire(
+      "PreToolUse",
+      { tool_name: "Bash", tool_use_id: "s1", agent_id: "sub1" },
+      { at: 8_001_000 },
+    );
+    fire("PermissionRequest", { tool_name: "Bash", agent_id: "sub1" }, { at: 8_001_010 });
+    expect(stateOf()).toBe("blocked");
+    const running = [{ id: "sub1", type: "subagent", status: "running" }];
+    fire("Stop", { background_tasks: running }, { at: 8_001_200 });
+    expect(current()).toMatchObject({ state: "blocked", since: 8_001_010 });
+    fire(
+      "PostToolUse",
+      { tool_name: "Bash", tool_use_id: "s1", agent_id: "sub1" },
+      { at: 8_009_000 },
+    );
+    expect(current()).toMatchObject({ state: "working", event: "Stop" });
+    // A subagent's question whose hook started before the Stop but landed after it still counts.
+    fire(
+      "PreToolUse",
+      { tool_name: "Edit", tool_use_id: "s2", agent_id: "sub1" },
+      { at: 8_009_100 },
+    );
+    fire("Stop", { background_tasks: running }, { at: 8_009_300 });
+    fire("PermissionRequest", { tool_name: "Edit", agent_id: "sub1" }, { at: 8_009_200 });
+    expect(current()).toMatchObject({ state: "blocked", since: 8_009_200 });
+    fire(
+      "PostToolUse",
+      { tool_name: "Edit", tool_use_id: "s2", agent_id: "sub1" },
+      { at: 8_010_000 },
+    );
+    expect(stateOf()).toBe("working");
+  });
+
+  it("must not fire: the main session's late question doesn't reopen a Stop with subagents running (r2 5a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 8_100_000 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "m1" }, { at: 8_100_100 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 8_100_200 });
+    const running = [{ id: "sub1", type: "subagent", status: "running" }];
+    fire("Stop", { background_tasks: running }, { at: 8_100_900 });
+    expect(current()).toMatchObject({ state: "working", event: "Stop" });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 8_100_800 });
+    fire("Notification", { notification_type: "permission_prompt" }, { at: 8_100_850 });
+    expect(current()).toMatchObject({ state: "working", event: "Stop" });
+  });
 });
