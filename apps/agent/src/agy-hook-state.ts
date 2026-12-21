@@ -386,7 +386,11 @@ export class AgyHookStates {
       !proof ||
       (!proof.pending &&
         (now - proof.at >= (proof.root ? this.proofMs : UNPROVEN_MS) ||
-          (newest.root !== proof.root && newest.time > proof.at && now - proof.at >= PROVE_GAP_MS)))
+          (newest.root !== proof.root &&
+            // A report since the proof, or one just before a proof that found none, made as
+            // Antigravity started and perhaps before it could be found.
+            newest.time > proof.at - (proof.root ? 0 : PROVE_GAP_MS) &&
+            now - proof.at >= PROVE_GAP_MS)))
     )
       this.prove(sessionId);
     else if (!proof.pending)
@@ -451,7 +455,12 @@ export class AgyHookStates {
         // A lookup that failed or timed out proves nothing either way: the root it last proved
         // stands, at its old time, so it still expires on schedule. Overwriting it with none would
         // tell the pane "unknown" mid-turn and lose that turn's finish ring.
-        if ((failed || signal.aborted) && proof.root) {
+        // The registry also answers a lookup that failed or timed out with none, so none stands
+        // for no proof either while the proven conversation's hook says a turn is going on; a
+        // lookup that names another conversation is believed at once.
+        const unsure =
+          failed || signal.aborted || (reference === null && this.midTurn(sessionId, proof.root));
+        if (unsure && proof.root) {
           proof.pending = false;
           proof.retryAt = this.now() + PROVE_GAP_MS;
           this.resolve(sessionId);
@@ -463,6 +472,20 @@ export class AgyHookStates {
         delete proof.retryAt;
         this.resolve(sessionId);
       });
+  }
+
+  /** Whether the hook says a turn of this root is going on in the session's pane. */
+  private midTurn(sessionId: string, root: string | null): boolean {
+    const markers = this.o.markers(sessionId);
+    if (!root || !markers) return false;
+    const mine = this.records.filter(
+      (record) => record.root === root && onPane(record, markers) && this.alive(record.pid),
+    );
+    const limits = { busyMs: this.busyMs, pendingMs: this.pendingMs };
+    return (
+      agyHookVerdict(mine, { done: this.done.get(root) ?? -1, now: this.now(), ...limits }) ===
+      "busy"
+    );
   }
 
   /**

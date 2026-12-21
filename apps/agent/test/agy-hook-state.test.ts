@@ -586,6 +586,54 @@ describe("AgyHookStates", () => {
     expect(h.states.busy(PANE)).toBeNull();
   });
 
+  it("must not fire: a lookup that finds nothing mid-turn keeps the proven conversation a while", async () => {
+    // The registry reports a lookup that timed out or failed as no conversation at all.
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    h.backend("working");
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.proven[PANE] = null;
+    h.advance(31_000);
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // The next lookup finds it again: nothing was lost.
+    h.proven[PANE] = MAIN;
+    h.advance(2_500);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.advance(10_000);
+    report(MAIN, "Stop", h.now(), { idle: true });
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(false);
+  });
+
+  it("believes a lookup that names another conversation mid-turn at once", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    h.backend("working");
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    h.proven[PANE] = OTHER;
+    h.advance(31_000);
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
+  });
+
+  it("must not fire: a first lookup made before Antigravity could be found is tried again soon", async () => {
+    const h = harness();
+    h.proven[PANE] = null;
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
+    h.proven[PANE] = MAIN;
+    h.advance(2_000);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+  });
+
   it("a pane with no terminal state of its own is made done, and unknown when the hook goes", async () => {
     let alive = true;
     const h = harness({ alive: () => alive });
