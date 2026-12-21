@@ -1,6 +1,5 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
 import * as Clipboard from "expo-clipboard";
-import * as Linking from "expo-linking";
 import {
   createContext,
   memo,
@@ -10,10 +9,9 @@ import {
   useMemo,
   useState,
 } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { type AgentStyle, agentStyle } from "../agents/registry";
 import { FONT, tokens } from "../theme/tokens";
-import { LocalLinkContext } from "../web/link-context";
 import { formatElapsed } from "./agentStatus";
 import {
   type ConversationRow,
@@ -32,6 +30,7 @@ import {
   stepState,
   titleCut,
 } from "./conversation-rows";
+import { FileLink, Linked, useFileTarget, WebLink } from "./LinkedText";
 import { type MarkdownInline, markdownBlocks } from "./markdown";
 import { BreathingDot, Expand, Resizes } from "./motion";
 import { tableLines } from "./table";
@@ -181,14 +180,6 @@ export const OpenQuestionContext = createContext<{
 /** The waiting card is up below the conversation, answering the agent's menu. */
 export const WaitingCardContext = createContext(false);
 
-function openLink(url: string) {
-  // Show the address first; nothing an agent writes opens without the owner choosing it.
-  Alert.alert("Open link?", url, [
-    { text: "Cancel", style: "cancel" },
-    { text: "Open", onPress: () => void Linking.openURL(url).catch(() => {}) },
-  ]);
-}
-
 /**
  * A terminal line: a one-character marker in a fixed gutter, then its content. Beside prose the
  * marker takes the prose line height, so it sits on the first line of text.
@@ -214,9 +205,28 @@ function Line({
   );
 }
 
+/** A Markdown link to a file: opens in the viewer, or reads as code where it can't. */
+function MarkdownFileLink({
+  part,
+  style,
+}: {
+  part: { text: string; target: string };
+  style: object;
+}) {
+  const target = useFileTarget(part.target);
+  return (
+    <FileLink
+      target={target}
+      text={part.text}
+      style={
+        target ? style : { ...style, color: tokens.terminal16[6], backgroundColor: tokens.surface2 }
+      }
+    />
+  );
+}
+
 /** Prose inlines: bold and italic in the system face, code in the terminal's. */
 function Inline({ parts }: { parts: readonly MarkdownInline[] }) {
-  const localLink = useContext(LocalLinkContext);
   const { inlineCode } = useType();
   return parts.map((part, index) => {
     const key = `${index}`;
@@ -233,35 +243,32 @@ function Inline({ parts }: { parts: readonly MarkdownInline[] }) {
             backgroundColor: tokens.surface2,
           }}
         >
-          {part.text}
+          <Linked text={part.text} />
         </Text>
       );
     if (part.kind === "bold")
       return (
         <Text key={key} style={{ fontWeight: "700" }}>
-          {part.text}
+          <Linked text={part.text} />
         </Text>
       );
     if (part.kind === "italic")
       return (
         <Text key={key} style={{ fontStyle: "italic", ...strong }}>
-          {part.text}
+          <Linked text={part.text} />
         </Text>
       );
     if (part.kind === "link")
+      return <WebLink key={key} url={part.url} text={part.text} style={strong ?? undefined} />;
+    if (part.kind === "file")
       return (
-        <Text
+        <MarkdownFileLink
           key={key}
-          accessibilityRole="link"
-          onPress={() => {
-            if (!localLink?.(part.url)) openLink(part.url);
-          }}
-          style={{ color: tokens.terminal16[4], textDecorationLine: "underline", ...strong }}
-        >
-          {part.text}
-        </Text>
+          part={part}
+          style={{ ...inlineCode, ...(bold && { fontFamily: FONT.bold }) }}
+        />
       );
-    return part.text;
+    return <Linked key={key} text={part.text} />;
   });
 }
 
@@ -292,7 +299,7 @@ function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
         style={{ marginRight: COPY_WIDTH }}
       >
         <Text selectable style={{ ...text, paddingVertical: 8, paddingLeft: 10, paddingRight: 4 }}>
-          {all ? code : lines.slice(0, CODE_LINES).join("\n")}
+          <Linked text={all ? code : lines.slice(0, CODE_LINES).join("\n")} />
         </Text>
       </ScrollView>
       <Pressable
@@ -514,7 +521,7 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
         }}
       >
         <Text selectable style={prose}>
-          {entry.text}
+          <Linked text={entry.text} />
         </Text>
         <Shortened entry={entry} />
       </View>
@@ -593,7 +600,7 @@ function Output({ text: output, shortened }: { text: string; shortened: boolean 
     <Line marker="⎿" color={tokens.textFaint}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <Text selectable style={muted}>
-          {all ? output : lines.slice(-OUTPUT_LINES).join("\n")}
+          <Linked text={all ? output : lines.slice(-OUTPUT_LINES).join("\n")} />
         </Text>
       </ScrollView>
       {all ? null : (
@@ -636,7 +643,7 @@ function Diff({ text: diff, shortened = false }: { text: string; shortened?: boo
                   backgroundColor: added ? `${green}29` : removed ? `${red}29` : undefined,
                 }}
               >
-                {line || " "}
+                {line ? <Linked text={line} /> : " "}
               </Text>
             );
           })}
@@ -715,8 +722,37 @@ function Counts({ title }: { title: string }) {
   ) : null;
 }
 
-/** `Bash · npm test` with the tool name in its kind's colour, and an edit's `+n −m` in green and red. */
-function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
+/**
+ * `Bash · npm test` with the tool name in its kind's colour, and an edit's `+n −m` in green and
+ * red. `linked`, for a step shown whole: its file, addresses and paths are links.
+ */
+/**
+ * A step's summary after its tool name, with links. A read or edit names its file first, even a
+ * bare `README.md` the prose detector would pass over; a folder elided to `…/` can't be placed.
+ */
+function StepSummary({ summary, kind }: { summary: string; kind: StepKind }) {
+  const file =
+    kind === "read" || kind === "edit" ? /^( · )([^\s…]*[./][^\s…]*)(.*)$/s.exec(summary) : null;
+  const target = useFileTarget(file?.[2] ?? "");
+  if (!file || !target) return <Linked text={summary} />;
+  return (
+    <>
+      {file[1]}
+      <FileLink target={target} text={file[2]!} />
+      <Linked text={file[3]!} />
+    </>
+  );
+}
+
+function StepTitle({
+  title: whole,
+  kind,
+  linked = false,
+}: {
+  title: string;
+  kind: StepKind;
+  linked?: boolean;
+}) {
   const title = diffCounts(whole)?.title ?? whole;
   const split = title.indexOf(" · ");
   const tail = <Counts title={whole} />;
@@ -730,7 +766,7 @@ function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
   return (
     <>
       <Text style={{ color: STEP_COLORS[kind] }}>{title.slice(0, split)}</Text>
-      {title.slice(split)}
+      {linked ? <StepSummary summary={title.slice(split)} kind={kind} /> : title.slice(split)}
       {tail}
     </>
   );
@@ -876,7 +912,7 @@ function Step({
           <StatusDot state={state} />
           {open ? (
             <Text style={{ ...(quiet ? muted : text), flex: 1 }}>
-              <StepTitle title={shown} kind={kind} />
+              <StepTitle title={shown} kind={kind} linked />
               {marks}
             </Text>
           ) : (
@@ -887,7 +923,9 @@ function Step({
       {outcome ? (
         <View style={{ paddingLeft: gutter }}>
           <Line marker="⎿" color={tokens.textFaint}>
-            <Text style={muted}>{outcome}</Text>
+            <Text style={muted}>
+              <Linked text={outcome} />
+            </Text>
           </Line>
         </View>
       ) : null}

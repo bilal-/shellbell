@@ -39,6 +39,7 @@ export default function ComputerLayout() {
         <Stack.Screen name="settings" options={{ title: "Computer settings" }} />
         <Stack.Screen name="s/[sid]" />
         <Stack.Screen name="page" />
+        <Stack.Screen name="file" options={{ title: "File" }} />
       </Stack>
     </LocalLinkContext.Provider>
   );

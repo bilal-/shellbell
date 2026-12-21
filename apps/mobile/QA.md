@@ -150,6 +150,12 @@ Use a throwaway agent session, never one doing real work.
 - [ ] From the new-session sheet and session menu, the notice names where the session
   opened: a tab in Herdr or tmux, a tab or new window in iTerm2, a new window in
   Ghostty, or a split pane.
+- [ ] Ask the agent to name a web address, a `localhost` address, a file with a line
+  (`src/a.ts:12`), a `~/` file, a picture and a folder. Each is underlined; a web
+  address asks "Open link?" first, `localhost` asks to open through Pages, the file
+  opens at its line, the picture fits the width (pinch zooms on iOS), and the folder
+  says it is a folder. "and/or", "1/2" and "GET /api/users" stay plain. A long
+  address wraps in a reply. TalkBack and VoiceOver read each as a link.
 
 ## Terminal rendering and history
 

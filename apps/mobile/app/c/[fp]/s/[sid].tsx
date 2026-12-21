@@ -51,6 +51,7 @@ import {
   chatNoneText,
   chatSwitchNotice,
 } from "../../../../src/conversation/chat-status";
+import type { FileOpener } from "../../../../src/conversation/LinkedText";
 import {
   advanceTail,
   newTailMemory,
@@ -891,6 +892,25 @@ function SessionScreen() {
     choose("chat");
   };
   const dimmed = transportPaused(conn);
+  // Files the agent names open in the viewer; relative ones only where the session's folder is known.
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const fileLinks = useMemo<FileOpener>(
+    () => ({
+      relative: !!session?.cwd,
+      open: (target) =>
+        routerRef.current.push({
+          pathname: "/c/[fp]/file",
+          params: {
+            fp: fp ?? "",
+            sid: sessionId,
+            path: target.path,
+            ...(target.line !== undefined && { line: String(target.line) }),
+          },
+        }),
+    }),
+    [session?.cwd, fp, sessionId],
+  );
   const overlay = connectionNotice(conn, network, computer?.name);
 
   return (
@@ -1144,6 +1164,7 @@ function SessionScreen() {
                       snapshot={lastRowsSnapshot(readOnlyRows.snapshot)}
                       onLoadOlder={loadOlderConversation}
                       accent={accent}
+                      files={fileLinks}
                       agent={readOnlyRows.agent}
                     />
                   ) : null
@@ -1153,6 +1174,7 @@ function SessionScreen() {
                     snapshot={conversation.snapshot}
                     onLoadOlder={loadOlderConversation}
                     accent={accent}
+                    files={fileLinks}
                     working={session?.state === "running"}
                     idle={session?.state === "finished" || session?.state === "editing"}
                     screenBackground={
@@ -1181,6 +1203,7 @@ function SessionScreen() {
                         snapshot={lastRowsSnapshot(dimmedRows.snapshot)}
                         onLoadOlder={loadOlderConversation}
                         accent={accent}
+                        files={fileLinks}
                         agent={dimmedRows.agent}
                       />
                     </View>
