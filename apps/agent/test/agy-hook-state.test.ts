@@ -292,6 +292,22 @@ describe("agyHookVerdict", () => {
     ).toBe("unknown");
   });
 
+  it("a subagent left from a cancelled turn doesn't hold the quiet end back, but leaves it to the screen", () => {
+    // Turn 1's subagent was cancelled with Esc: its start never had a Stop.
+    const records = [
+      record(SUB2, "PreInvocation", 10_000),
+      record(MAIN, "Stop", 320_000, false),
+      record(SUB, "Stop", 321_000, true),
+    ];
+    expect(agyHookVerdict(records, { now: 321_000 + AGY_QUIET_MS - 1 })).toBe("busy");
+    // Its start lapsed long ago, so it may be a cancelled one or one still at work unseen: the
+    // screen, which shows a running subagent in its tray, decides.
+    expect(agyHookVerdict(records, { now: 321_000 + AGY_QUIET_MS })).toBe("unknown");
+    // A start still within its window holds it busy.
+    const live = [...records.slice(1), record(SUB2, "PreInvocation", 300_000)];
+    expect(agyHookVerdict(live, { now: 321_000 + AGY_QUIET_MS })).toBe("busy");
+  });
+
   it("must not fire: a subagent left over from a finished turn doesn't hold a later one busy", () => {
     // The main conversation's file said fully idle at 10, and has since been written again.
     const records = [record(SUB, "PreInvocation", 5), record(MAIN, "Stop", 30, false)];

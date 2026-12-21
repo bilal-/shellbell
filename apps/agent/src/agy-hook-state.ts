@@ -149,7 +149,10 @@ export function agyHookVerdict(
   const current = currentTurn(records, o.done ?? -1);
   if (!current.length) return "unknown";
   const now = o.now ?? Math.max(...current.map((record) => record.time));
-  if (now >= agyQuietUntil(current, o)) return "idle";
+  if (now >= agyQuietUntil(current, o, now))
+    // A subagent whose start lapsed with no Stop may have been cancelled in an earlier turn, or
+    // still be at work on something long: the screen, whose tray shows it, decides.
+    return current.some((record) => lapsedSubagent(record, o, now)) ? "unknown" : "idle";
   if (current.some((record) => now < agyBusyUntil(record, o))) return "busy";
   const main = current.find((record) => record.conversation === record.root);
   if (
@@ -166,7 +169,12 @@ export function agyHookVerdict(
  * loop's Stop, and nothing came for `quietMs` (`AGY_QUIET_MS`) after the newest. Infinity when
  * that doesn't hold.
  */
-export function agyQuietUntil(current: readonly AgyHookRecord[], o: AgyHookVerdictOptions): number {
+export function agyQuietUntil(
+  current: readonly AgyHookRecord[],
+  o: AgyHookVerdictOptions,
+  now = -Infinity,
+): number {
+  current = current.filter((record) => !lapsedSubagent(record, o, now));
   const main = current.find((record) => record.conversation === record.root);
   const subagents = current.filter((record) => record.conversation !== record.root);
   if (
@@ -178,6 +186,15 @@ export function agyQuietUntil(current: readonly AgyHookRecord[], o: AgyHookVerdi
   )
     return Infinity;
   return Math.max(...current.map((record) => record.time)) + (o.quietMs ?? AGY_QUIET_MS);
+}
+
+/** A subagent's record, not a fully idle Stop, whose hold on its root has run out by `now`. */
+function lapsedSubagent(record: AgyHookRecord, o: AgyHookVerdictOptions, now: number): boolean {
+  return (
+    record.conversation !== record.root &&
+    !(record.event === "Stop" && record.idle) &&
+    now >= agyBusyUntil(record, o)
+  );
 }
 
 /** Until when a record holds its root busy: never for a fully idle Stop. */
@@ -455,7 +472,7 @@ export class AgyHookStates {
     // while (`agyBusyUntil`): read the verdict again when the next one lets go.
     const until = [
       ...mine.map((record) => agyBusyUntil(record, limits)),
-      agyQuietUntil(currentTurn(mine, this.done.get(root!) ?? -1), limits),
+      agyQuietUntil(currentTurn(mine, this.done.get(root!) ?? -1), limits, now),
     ]
       .filter((time) => time > now)
       .reduce((a, b) => Math.min(a, b), Infinity);
