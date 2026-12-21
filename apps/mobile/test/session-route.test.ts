@@ -92,7 +92,11 @@ vi.mock("../src/conversation/motion", () => {
 });
 const conversationRenders = vi.hoisted(() => ({
   count: 0,
-  last: null as { liveTail?: readonly string[] | null } | null,
+  last: null as {
+    liveTail?: readonly string[] | null;
+    receipt?: unknown;
+    receiptUnder?: string | null;
+  } | null,
 }));
 vi.mock("../src/conversation/ConversationView", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/conversation/ConversationView")>();
