@@ -54,7 +54,7 @@ describe("handleIncomingRing (spec 2026-09-20 §4)", () => {
     expect(d.present).toHaveBeenCalledWith({
       identifier: "abc:s1",
       title: "claude-code",
-      body: "An agent needs your answer",
+      body: "Needs your answer",
       data: { computerFp: "abc", sessionId: "s1", kind: "blocked" },
     });
   });

@@ -21,7 +21,7 @@ export interface SessionLabel {
 
 export type TitleLookup = (fp: string, sessionId: string) => SessionLabel | undefined;
 
-/** Mirrors `pushBody()` in packages/relay-core/src/notifications/message.ts, so the replacement reads as a refinement. */
+/** Mirrors `pushBody()` in packages/relay-core/src/notifications/message.ts, except "blocked": the title already names the session, so the body need not say "an agent". */
 function bodyFor(kind: string): string {
   switch (kind) {
     case "prompt":
@@ -29,7 +29,7 @@ function bodyFor(kind: string): string {
     case "idle":
       return "Went quiet. Waiting for you?";
     case "blocked":
-      return "An agent needs your answer";
+      return "Needs your answer";
     default:
       return "A session needs attention";
   }
