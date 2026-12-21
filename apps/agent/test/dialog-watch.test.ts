@@ -711,6 +711,39 @@ describe("Antigravity's work evidence when its screen goes quiet or half drawn",
     expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
   });
 
+  it("waits for the idle screen to hold through a second stop report too", async () => {
+    const h = await delegating();
+    // Herdr goes from idle to done while the tray blinks out for a frame, then is back.
+    h.show(AGY_IDLE);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.show(AGY_DELEGATING);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    h.show(AGY_IDLE);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    // Herdr said done, so it rings as the agent finishing, once.
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+  });
+
+  it("stops trusting work it last saw minutes ago, through frames that can't say", async () => {
+    const h = await delegating();
+    h.show(["● Ran (pnpm test)", "  └ 12 passed", ""].join("\n"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    // Then no read works at all.
+    h.show(null);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+    // And it stops reading.
+    const reads = h.reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads()).toBe(reads);
+  });
+
   it("waits for the idle screen to hold before finishing", async () => {
     const h = await delegating();
     // The tray blinks out for one frame, then is back.

@@ -34,9 +34,10 @@ interface Watched {
    * when the screen was last read while its terminal reported it stopped: shown as working.
    */
   busy: boolean;
-  /** The screen's text when it last changed, and when that was, to tell a frozen tray. */
+  /** The screen's text when last read, to tell work going on from a frozen tray. */
   shown: string;
-  shownAt: number;
+  /** When the screen last showed work going on that had changed since the read before. */
+  workAt: number;
   /** One read found the work ended; a second, `gapMs` later, confirms it before the stop. */
   ending: boolean;
   /** When the timer pending in `timer` fires. */
@@ -151,10 +152,8 @@ export class DialogWatch {
       // An unread screen proves nothing: what was last read stands (a dialog found before one
       // idle report stays through the next, so does work seen going on), else the terminal's own
       // report.
-      if (read) {
-        s.dialog = read.question;
-        s.busy = this.working(s, read) === "busy";
-      } else s.dialog = shown;
+      s.dialog = read ? read.question : shown;
+      this.settle(s, read);
       this.o.deliver(
         s.dialog !== null
           ? this.blocked(s, event)
@@ -258,7 +257,7 @@ export class DialogWatch {
         dialog: null,
         busy: false,
         shown: "",
-        shownAt: 0,
+        workAt: 0,
         ending: false,
         timerAt: 0,
         watchUntil: 0,
@@ -310,34 +309,23 @@ export class DialogWatch {
       s.reading = false;
       const was = s.dialog;
       const busy = s.busy;
-      // A failed read changes nothing; a later redraw reads again, or, while work shows, the poll.
-      if (read) {
+      // A failed read changes nothing but the age of the work last seen; a later redraw reads
+      // again, or, while work shows, the poll.
+      if (read) s.dialog = read.question;
+      this.settle(s, read);
+      const state = s.backend;
+      const event = (next: AgentState): AgentStateEvent => ({
+        type: "agent-state",
+        sessionId,
+        state: next,
+        ...(s.agent !== undefined && { agent: s.agent }),
+        at: this.now(),
+      });
+      if (!read) {
+        // Work last seen too long ago ended without a screen to show it.
+        if (busy && !s.busy) this.o.deliver(event(state));
+      } else {
         const question = read.question;
-        s.dialog = question;
-        const work = this.working(s, read);
-        // Work shown before ends only on two reads in a row, a gap apart, that show the agent
-        // idle; a frame that can't say, such as one caught half drawn, keeps it.
-        if (question === null && busy && work !== "busy") {
-          if (work === "unknown") s.ending = false;
-          else if (s.ending) {
-            s.busy = false;
-            s.ending = false;
-          } else {
-            s.ending = true;
-            s.again = true;
-          }
-        } else {
-          s.busy = work === "busy";
-          s.ending = false;
-        }
-        const state = s.backend;
-        const event = (next: AgentState): AgentStateEvent => ({
-          type: "agent-state",
-          sessionId,
-          state: next,
-          ...(s.agent !== undefined && { agent: s.agent }),
-          at: this.now(),
-        });
         if (was === null && question !== null) this.o.deliver(this.blocked(s, event(state)));
         else if (
           was !== null &&
@@ -360,19 +348,38 @@ export class DialogWatch {
   }
 
   /**
-   * What the screen read says of the agent's work, `unknown` when it can't say. Work on a screen
-   * that hasn't changed for `busyStaleMs` is no longer work.
+   * Whether the agent's own screen shows work still going on, after a read (`undefined` when it
+   * failed). Work first seen counts at once. Work seen before ends only on two reads in a row, a
+   * gap apart, that show the agent idle: a frame that can't say, such as one caught half drawn,
+   * keeps it, and the second read is scheduled through `again`. Whatever the reads, work counts
+   * only for `busyStaleMs` after the screen last showed it changing.
    */
-  private working(
+  private settle(
     s: Watched,
-    read: { busy: "busy" | "idle" | "unknown"; text: string },
-  ): "busy" | "idle" | "unknown" {
+    read: { question: string | null; busy: "busy" | "idle" | "unknown"; text: string } | undefined,
+  ): void {
     const now = this.now();
-    if (read.text !== s.shown) {
+    const was = s.busy;
+    if (read) {
+      const changed = read.text !== s.shown;
       s.shown = read.text;
-      s.shownAt = now;
+      if (read.busy === "busy" && (changed || !was)) s.workAt = now;
+      if (read.question !== null || !was) {
+        s.busy = read.question === null && read.busy === "busy";
+        s.ending = false;
+      } else if (read.busy !== "idle") s.ending = false;
+      else if (s.ending) {
+        s.busy = false;
+        s.ending = false;
+      } else {
+        s.ending = true;
+        s.again = true;
+      }
     }
-    return read.busy === "busy" && now - s.shownAt >= this.busyStaleMs ? "idle" : read.busy;
+    if (s.busy && now - s.workAt >= this.busyStaleMs) {
+      s.busy = false;
+      s.ending = false;
+    }
   }
 
   /**
