@@ -138,7 +138,7 @@ function currentTurn(records: readonly AgyHookRecord[], done: number): AgyHookRe
  *   turn: the main loop may still wake to use its result; and a subagent's event in the same
  *   millisecond as the main's Stop must say fully idle too); or when the main loop's last Stop
  *   said work is pending but every subagent has since stopped fully idle, one after the main's
- *   Stop, and all stayed quiet for `quietMs` (`agyQuietUntil`);
+ *   Stop, and all stayed quiet for `quietMs` (`agyQuietUntil`), busy until then;
  * - unknown otherwise, for the screen to decide, such as a pending Stop older than `pendingMs`
  *   (once in four runs the main's last Stop said not idle though nothing ran after it).
  */
@@ -149,11 +149,15 @@ export function agyHookVerdict(
   const current = currentTurn(records, o.done ?? -1);
   if (!current.length) return "unknown";
   const now = o.now ?? Math.max(...current.map((record) => record.time));
-  if (now >= agyQuietUntil(current, o, now))
+  const quietUntil = agyQuietUntil(current, o, now);
+  if (now >= quietUntil)
     // A subagent whose start lapsed with no Stop may have been cancelled in an earlier turn, or
     // still be at work on something long: the screen, whose tray shows it, decides.
     return current.some((record) => lapsedSubagent(record, o, now)) ? "unknown" : "idle";
-  if (current.some((record) => now < agyBusyUntil(record, o))) return "busy";
+  // The quiet spell itself is busy, even once the main loop's pending Stop has run out, as when
+  // it waited on a subagent longer than `pendingMs`: the main loop may yet wake within it.
+  if (quietUntil !== Infinity || current.some((record) => now < agyBusyUntil(record, o)))
+    return "busy";
   const main = current.find((record) => record.conversation === record.root);
   if (
     main?.event === "Stop" &&

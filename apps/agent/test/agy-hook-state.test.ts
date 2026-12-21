@@ -316,6 +316,13 @@ describe("agyHookVerdict", () => {
     expect(agyHookVerdict(live, { now: 321_000 + AGY_QUIET_MS })).toBe("busy");
   });
 
+  it("the quiet spell stays busy though the main loop's pending Stop has run out", () => {
+    // The main loop waited on its subagent longer than a pending Stop stands.
+    const records = [record(MAIN, "Stop", 3000, false), record(SUB, "Stop", 50_000, true)];
+    expect(agyHookVerdict(records, { now: 50_025 })).toBe("busy");
+    expect(agyHookVerdict(records, { now: 50_000 + AGY_QUIET_MS })).toBe("idle");
+  });
+
   it("must not fire: a subagent left over from a finished turn doesn't hold a later one busy", () => {
     // The main conversation's file said fully idle at 10, and has since been written again.
     const records = [record(SUB, "PreInvocation", 5), record(MAIN, "Stop", 30, false)];
@@ -1157,6 +1164,32 @@ describe("with the dialog watch and the event engine", () => {
     expect(h.rings).toEqual([]);
     h.stop();
   });
+
+  it("must not fire: a subagent outlasting the main loop's pending Stop keeps the quiet spell busy", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    const steps = new Map<number, () => void>([
+      [500, () => h.hook(MAIN, "PreInvocation")],
+      [2000, () => h.hook(SUB, "PreInvocation")],
+      // The main loop waits on its subagent longer than a pending Stop stands.
+      [3000, () => h.hook(MAIN, "Stop", false)],
+      [20_000, () => h.hook(SUB, "PreInvocation")],
+      [40_000, () => h.hook(SUB, "PreInvocation")],
+      [50_000, () => h.hook(SUB, "Stop", true)],
+      // The main loop wakes on the result late, but within the quiet spell.
+      [51_500, () => h.hook(MAIN, "PreInvocation")],
+      [60_000, () => h.hook(MAIN, "Stop", true)],
+    ]);
+    for (let ms = 500; ms <= 62_000; ms += 100) {
+      h.at(ms);
+      steps.get(ms)?.();
+      await h.settle();
+      if (ms < 60_000)
+        expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "running" });
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
 
   it("rings a subagent longer than the start window whose screen shows the work, with no terminal", async () => {
     const RULE = "─".repeat(40);
