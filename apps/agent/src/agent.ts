@@ -69,6 +69,7 @@ import { NotificationState } from "./notification-state.js";
 import { Notifier } from "./notifier.js";
 import { isPairedRequest, PairedRequestLedger } from "./paired-requests.js";
 import { type PairingCloseReason, PairingManager } from "./pairing.js";
+import { ScreenAgentStates } from "./screen-agent-states.js";
 import { V2PhoneLink } from "./v2-phone-link.js";
 import { PageHost } from "./web/page-host.js";
 
@@ -169,6 +170,8 @@ export class Agent {
   readonly events: EventEngine;
   /** Shows an agent as waiting when its screen shows a dialog its terminal reports as done. */
   private readonly dialogs: DialogWatch;
+  /** Agent states read off the screen for terminals that report none (tmux, iTerm2). */
+  private readonly screenStates: ScreenAgentStates;
   /** Tells the dialog watch when an agent's transcript says a question may be on screen. */
   private readonly questions: QuestionWatch;
   /** Claude Code's own word on its state, from its hooks, ahead of the terminal's screen reads. */
@@ -346,6 +349,24 @@ export class Agent {
         }),
       hookBusy: (id) => this.agyHooks?.busy(id) ?? null,
     });
+    this.screenStates = new ScreenAgentStates({
+      applies: (id) => {
+        const name = o.registry.nameOf(id);
+        return name === "tmux" || name === "iterm2";
+      },
+      read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
+      // As a terminal's own report, except to Antigravity's hooks, which keep their own say on a
+      // pane whose terminal reports nothing: once they speak for its Antigravity, its screen
+      // says nothing.
+      deliver: (e) =>
+        this.safe("screen-states", () => {
+          if (this.claudeHooks) this.claudeHooks.onBackendState(e);
+          else if (!(e.state === "unknown" && this.agyHooks?.speaks(e.sessionId)))
+            this.agentState(e);
+        }),
+      defers: (id, agent) => agent === "agy" && !!this.agyHooks?.speaks(id),
+      dialogShown: (id) => this.safe("screen-states", () => this.dialogs.onHookChanged(id)),
+    });
     this.agyHooks = o.agyStateDir
       ? new AgyHookStates({
           dir: o.agyStateDir,
@@ -354,9 +375,15 @@ export class Agent {
           reference: (id, signal) => o.registry.conversationReference(id, signal),
           changed: (id) => this.safe("agy-hooks", () => this.dialogs.onHookChanged(id)),
           // A pane Claude Code's hook speaks for now keeps its state when Antigravity's goes.
+          // And the screen, once Antigravity's hooks fall silent on a pane it reads, or while it
+          // speaks for another agent there.
           deliver: (e) =>
             this.safe("agy-hooks", () => {
-              if (e.state === "unknown" && this.claudeHooks?.hookState(e.sessionId)) return;
+              if (e.state === "unknown") {
+                if (this.screenStates.speaks(e.sessionId)) return;
+                this.screenStates.wake(e.sessionId);
+                if (this.claudeHooks?.hookState(e.sessionId)) return;
+              }
               this.agentState(e);
             }),
         })
@@ -376,7 +403,9 @@ export class Agent {
             this.safe("claude-hooks", () => {
               if (
                 e.state === "unknown" &&
-                (this.agyHooks?.busy(e.sessionId) != null || this.agyHooks?.speaks(e.sessionId))
+                (this.agyHooks?.busy(e.sessionId) != null ||
+                  this.agyHooks?.speaks(e.sessionId) ||
+                  this.screenStates.speaks(e.sessionId))
               )
                 return;
               this.agentState(e);
@@ -543,6 +572,7 @@ export class Agent {
     this.pairRequests.clear();
     this.relay.stop();
     this.dialogs.stop();
+    this.screenStates.stop();
     this.questions.stop();
     this.claudeHooks?.stop();
     this.agyHooks?.stop();
@@ -1253,6 +1283,7 @@ export class Agent {
     // `sessionRemoved`. Do not mirror those calls here.
     switch (e.type) {
       case "screen-changed":
+        this.screenStates.onScreenChanged(e.sessionId);
         this.dialogs.onScreenChanged(e.sessionId);
         this.claudeHooks?.onScreenChanged(e.sessionId);
         // Phones sort agents by their last activity; refresh it now and then, not per frame.
@@ -1280,6 +1311,7 @@ export class Agent {
         this.notifier.forget(e.sessionId);
         this.events.forget(e.sessionId);
         this.dialogs.forget(e.sessionId);
+        this.screenStates.forget(e.sessionId);
         this.questions.forget(e.sessionId);
         this.claudeHooks?.forget(e.sessionId);
         this.agyHooks?.forget(e.sessionId);
@@ -1507,6 +1539,8 @@ export class Agent {
       const list = await this.o.registry.listSessions();
       if (refresh < this.sessionsPublished) return;
       this.sessionsPublished = refresh;
+      // An agent that left its pane is unknown in this very list, not the next.
+      this.screenStates.onSessions(list);
       // a backend can know a session's state before any event has been processed
       // (herdr's first snapshot reports `blocked` outright). The EventEngine is authoritative once
       // it has an opinion; `"unknown"` is not an opinion.

@@ -1,0 +1,40 @@
+╭─────────────────────────────────────────────────╮
+│ ✨ Update available! 0.173.0 -> 0.179.0         │
+│ Run brew upgrade --cask codex to update.        │
+│                                                 │
+│ See full release notes:                         │
+│ https://github.com/openai/codex/releases/latest │
+╰─────────────────────────────────────────────────╯
+
+
+  >_ OpenAI Codex (v0.173.0)
+     ~/projects/example
+
+⚠ Heads up, you have less than 5% of your weekly limit left. Run /status for a breakdown.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                 ⚠ weekly limit: only 2% left · /status
+
+› Ask Codex to do anything
+
+  GPT-6.2-Astra high · ~/projects/example · main · No changes · Context 0% used
+  ← for agents · ? for shortcuts                                                              ⚠ 2 warnings · f2 to view

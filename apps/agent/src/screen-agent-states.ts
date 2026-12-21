@@ -1,0 +1,256 @@
+import { dialogQuestion, type PromptScreen, promptDialog } from "@shellbell/protocol";
+import { readsAgentScreen, screenActivity } from "./agent-busy.js";
+import type { AgentState, BackendEvent } from "./backends/types.js";
+
+type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
+
+export interface ScreenAgentStatesOptions {
+  /** Whether a session's terminal reports no agent state of its own (tmux, iTerm2). */
+  applies(sessionId: string): boolean;
+  /** One bounded read of a session's screen; `null` when it fails or takes too long. */
+  read(sessionId: string): Promise<PromptScreen | null>;
+  /** Where the states go: the dialog watch, as a terminal's own report would. */
+  deliver(event: AgentStateEvent): void;
+  /**
+   * Whether another source speaks for the session's agent now, such as Antigravity's hooks: the
+   * screen then says nothing, and starts afresh once it no longer does (`wake`).
+   */
+  defers?(sessionId: string, agent: string): boolean;
+  /**
+   * A dialog appeared on the screen of an agent already shown stopped: the dialog watch, which
+   * reads screens only a while after a stop, reads it again.
+   */
+  dialogShown?(sessionId: string): void;
+  now?: () => number;
+  /** The least time between two reads of one session's screen. */
+  gapMs?: number;
+  /** How long a screen must keep showing the agent stopped after work before the turn ends. */
+  confirmMs?: number;
+  /**
+   * How soon the screen is read again with no redraw: while the agent works (a read that failed
+   * or couldn't say as it went quiet must not hold it working), and a few times while nothing is
+   * known yet.
+   */
+  pollMs?: number;
+}
+
+interface Tracked {
+  /** The agent the terminal last named for the session. */
+  agent: string;
+  /** The state last delivered; null before the screen said anything, or while another speaks. */
+  shown: AgentState | null;
+  /** When reads began to show the agent stopped after work; null while they don't. */
+  endingAt: number | null;
+  /** The dialog on screen at the last read (`dialogQuestion`); null for none. */
+  dialog: string | null;
+  reading: boolean;
+  again: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  timerAt: number;
+  /** Reads tried again while nothing is known. */
+  retries: number;
+}
+
+const GAP_MS = 1000;
+const CONFIRM_MS = 1500;
+const POLL_MS = 5000;
+/** A screen that says nothing for this many tries is left to its next change. */
+const RETRIES = 6;
+
+/**
+ * An agent's state from its own screen, for terminals that report none (tmux and iTerm2), as
+ * Herdr reads it for its own panes: Codex and Antigravity at their prompt are idle, with their
+ * status or spinner drawn they are working (`screenActivity`). The states go to the dialog watch
+ * as a terminal's own report would, which turns a stop with a question on screen into waiting.
+ *
+ * Reads are bounded: one when a session first runs such an agent, then on screen changes at most
+ * one per `gapMs`, trailing, so the last frame is always read, and every `pollMs` while the agent
+ * works. A stop after work stands only once reads have shown it for `confirmMs`, so a frame
+ * between two steps never ends the turn; a dialog on screen ends it at once. A screen that can't
+ * say, such as one half drawn, changes nothing. A quiet idle pane is not read again. When the
+ * agent leaves the pane its state goes back to unknown.
+ */
+export class ScreenAgentStates {
+  private readonly sessions = new Map<string, Tracked>();
+  private readonly now: () => number;
+  private readonly gapMs: number;
+  private readonly confirmMs: number;
+  private readonly pollMs: number;
+  private stopped = false;
+
+  constructor(private readonly o: ScreenAgentStatesOptions) {
+    this.now = o.now ?? (() => Date.now());
+    this.gapMs = o.gapMs ?? GAP_MS;
+    this.confirmMs = o.confirmMs ?? CONFIRM_MS;
+    this.pollMs = o.pollMs ?? POLL_MS;
+  }
+
+  /** The session list as the terminals show it now, with the agent each session runs. */
+  onSessions(list: readonly { id: string; agent?: { kind: string } }[]): void {
+    if (this.stopped) return;
+    const seen = new Set<string>();
+    for (const session of list) {
+      if (!this.o.applies(session.id)) continue;
+      const kind = session.agent?.kind;
+      const tracked = this.sessions.get(session.id);
+      if (tracked && tracked.agent === kind) {
+        seen.add(session.id);
+        continue;
+      }
+      if (tracked) this.leave(session.id, tracked);
+      if (!kind || !readsAgentScreen(kind)) continue;
+      seen.add(session.id);
+      const s: Tracked = {
+        agent: kind,
+        shown: null,
+        endingAt: null,
+        dialog: null,
+        reading: false,
+        again: false,
+        timer: null,
+        timerAt: 0,
+        retries: 0,
+      };
+      this.sessions.set(session.id, s);
+      this.schedule(session.id, s, 0);
+    }
+    // Gone from the list: the session itself went, which `forget` also says.
+    for (const id of [...this.sessions.keys()]) if (!seen.has(id)) this.forget(id);
+  }
+
+  onScreenChanged(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s) return;
+    if (s.reading) {
+      s.again = true;
+      return;
+    }
+    this.schedule(sessionId, s, this.gapMs);
+  }
+
+  /** Whether the screen speaks for the session's agent now, having said what state it is in. */
+  speaks(sessionId: string): boolean {
+    return (this.sessions.get(sessionId)?.shown ?? null) !== null;
+  }
+
+  /**
+   * The source the screen deferred to fell silent, or said the state is unknown: read the
+   * screen afresh, and say what it shows even if it was said before.
+   */
+  wake(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s) return;
+    s.shown = null;
+    s.endingAt = null;
+    s.retries = 0;
+    if (s.reading) s.again = true;
+    else this.schedule(sessionId, s, 0);
+  }
+
+  forget(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (s) this.cancel(s);
+    this.sessions.delete(sessionId);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const s of this.sessions.values()) this.cancel(s);
+    this.sessions.clear();
+  }
+
+  /** The agent left the pane, or another took its place: what was said of it is unknown now. */
+  private leave(sessionId: string, s: Tracked): void {
+    this.forget(sessionId);
+    if (s.shown !== null)
+      this.o.deliver({
+        type: "agent-state",
+        sessionId,
+        state: "unknown",
+        agent: s.agent,
+        at: this.now(),
+      });
+  }
+
+  private cancel(s: Tracked): void {
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = null;
+    s.reading = false;
+    s.again = false;
+  }
+
+  /** One read in `ms`; a sooner read replaces a later one pending. */
+  private schedule(sessionId: string, s: Tracked, ms: number): void {
+    s.again = false;
+    const at = this.now() + ms;
+    if (s.timer && s.timerAt <= at) return;
+    if (s.timer) clearTimeout(s.timer);
+    s.timerAt = at;
+    s.timer = setTimeout(() => {
+      s.timer = null;
+      void this.check(sessionId, s);
+    }, ms);
+    s.timer.unref?.();
+  }
+
+  private async check(sessionId: string, s: Tracked): Promise<void> {
+    if (this.stopped || this.sessions.get(sessionId) !== s) return;
+    s.reading = true;
+    let screen: PromptScreen | null;
+    try {
+      screen = await this.o.read(sessionId);
+    } catch {
+      screen = null;
+    }
+    if (this.stopped || this.sessions.get(sessionId) !== s) return;
+    s.reading = false;
+    const now = this.now();
+    // A dialog on screen: the agent stopped to ask, at once, which the dialog watch reads as
+    // waiting. One that appears while the agent already shows stopped, such as a second
+    // approval straight after the first, is the dialog watch's to read again.
+    const found = screen && promptDialog(screen);
+    const dialog = found ? dialogQuestion(found) : null;
+    const newDialog = dialog !== null && dialog !== s.dialog;
+    if (screen) s.dialog = dialog;
+    if (this.o.defers?.(sessionId, s.agent)) {
+      // Another source speaks: nothing to say, nor to poll for; a dialog it may not have seen is
+      // still the dialog watch's to read.
+      s.shown = null;
+      s.endingAt = null;
+      s.retries = 0;
+      if (newDialog) this.o.dialogShown?.(sessionId);
+      if (s.again) this.schedule(sessionId, s, this.gapMs);
+      return;
+    }
+    const activity =
+      dialog !== null
+        ? "idle"
+        : screen
+          ? (screenActivity(s.agent, screen) ?? "unknown")
+          : "unknown";
+    if (activity === "busy") {
+      s.endingAt = null;
+      if (s.shown !== "working") this.deliver(sessionId, s, "working");
+    } else if (activity === "idle") {
+      if (s.shown === null) this.deliver(sessionId, s, "idle");
+      else if (s.shown === "working") {
+        s.endingAt ??= now;
+        if (dialog !== null || now - s.endingAt >= this.confirmMs) {
+          s.endingAt = null;
+          this.deliver(sessionId, s, "done");
+        } else if (!s.again) this.schedule(sessionId, s, s.endingAt + this.confirmMs - now);
+      } else if (newDialog) this.o.dialogShown?.(sessionId);
+    } else s.endingAt = null;
+    if (s.again) this.schedule(sessionId, s, this.gapMs);
+    else if (!s.timer && s.shown === "working") this.schedule(sessionId, s, this.pollMs);
+    // Nothing known yet, as when the agent is still drawing its first screen or a read failed on
+    // a quiet pane: try again a few times.
+    else if (!s.timer && s.shown === null && s.retries++ < RETRIES)
+      this.schedule(sessionId, s, this.pollMs);
+  }
+
+  private deliver(sessionId: string, s: Tracked, state: AgentState): void {
+    s.shown = state;
+    this.o.deliver({ type: "agent-state", sessionId, state, agent: s.agent, at: this.now() });
+  }
+}

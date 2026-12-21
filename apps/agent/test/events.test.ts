@@ -147,6 +147,29 @@ describe("EventEngine", () => {
     jump(500);
     e.onBackendEvent({ type: "agent-state", sessionId: "H", state: "working", at: now() });
     expect(e.activityOf("H")).toEqual({ activeAt: now() - 500, reportsAgentState: true });
+    // The terminal can't tell any more, as when the agent left the pane.
+    e.onBackendEvent({ type: "agent-state", sessionId: "H", state: "unknown", at: now() });
+    expect(e.activityOf("H").reportsAgentState).toBe(false);
+  });
+
+  it("does not ring as quiet for an agent's own activity once it left the pane", () => {
+    const { e, rings, advance, now } = engine();
+    e.onBackendEvent({ type: "agent-state", sessionId: "H", state: "idle", at: now() });
+    // The owner works with the agent at its prompt, then quits it.
+    for (let i = 0; i < 4; i++) {
+      e.onBackendEvent({ type: "screen-changed", sessionId: "H" });
+      advance(1000);
+    }
+    e.onBackendEvent({ type: "agent-state", sessionId: "H", state: "unknown", at: now() });
+    advance(10_000);
+    expect(rings).toEqual([]);
+    // The shell's own activity after it still rings as before.
+    for (let i = 0; i < 3; i++) {
+      e.onBackendEvent({ type: "screen-changed", sessionId: "H" });
+      advance(1000);
+    }
+    advance(5000);
+    expect(rings).toEqual(["idle:H"]);
   });
 
   it("agent-state: blocked rings on a transition, never on the first sighting", () => {

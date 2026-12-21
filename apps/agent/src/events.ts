@@ -67,7 +67,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
     return {
       ...(x?.lastChangeAt ? { activeAt: x.lastChangeAt } : {}),
       ...(x?.stateSince != null ? { stateSince: x.stateSince } : {}),
-      reportsAgentState: x?.agentState != null,
+      // `unknown` is the terminal saying it can't tell, as for a pane its agent left.
+      reportsAgentState: x?.agentState != null && x.agentState !== "unknown",
     };
   }
 
@@ -216,6 +217,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
         x.promptState = "unknown";
         x.stateSince = null;
         x.workingSince = null;
+        // The agent's own activity, which its states covered, is no shell's to ring for as quiet.
+        x.activeSince = null;
         return;
       }
       case "session-removed": {
