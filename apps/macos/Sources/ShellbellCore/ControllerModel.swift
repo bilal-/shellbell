@@ -231,6 +231,13 @@ public enum ControllerPhase: Equatable, Sendable {
   private var launchStartRetries = 0
   /// The launch's start met a conflict and waits to start again.
   private var launchRetrying = false
+  /// Bumped when Quit, Stop or a reconnect cancels the launch: a retry already scheduled
+  /// (a second after a busy refusal) then does nothing.
+  private var launchRetryEpoch = 0
+  private func cancelLaunchRetry() {
+    launchRetrying = false
+    launchRetryEpoch &+= 1
+  }
   /// No status has been read since the retry began: the one held is from before the start.
   private var launchRetryNeedsStatus = false
   private var stopWaitScheduled = false
@@ -240,7 +247,7 @@ public enum ControllerPhase: Equatable, Sendable {
   public func disconnectForReconnect() {
     launchHandled = true
     launchRequested = false
-    launchRetrying = false
+    cancelLaunchRetry()
     pendingMutation = nil
     restartRequested = false
     closingOnPurpose = true
@@ -517,7 +524,7 @@ public enum ControllerPhase: Equatable, Sendable {
       powerActionIssued = false
       launchHandled = true
       launchRequested = false
-      launchRetrying = false
+      cancelLaunchRetry()
       restartRequested = false
       pendingReads.insert("status")
       drainFollowup()
@@ -534,7 +541,7 @@ public enum ControllerPhase: Equatable, Sendable {
     powerDiagnostics?.record(.powerService, "phase=manualStop resumeWanted=false")
     powerPaused = false
     launchRequested = false
-    launchRetrying = false
+    cancelLaunchRetry()
     launchHandled = true
     restartRequested = false
     if wasPaused && status["local"]["kind"] == .string("absent")
@@ -646,7 +653,7 @@ public enum ControllerPhase: Equatable, Sendable {
     manualStopRequested = true
     restartRequested = false
     launchRequested = false
-    launchRetrying = false
+    cancelLaunchRetry()
     quitCompletion = completion
     quitFailed = false
     quitObserved = false
@@ -862,8 +869,9 @@ public enum ControllerPhase: Equatable, Sendable {
         self.launchStartRetries < 5
       {
         self.launchStartRetries += 1
+        let epoch = self.launchRetryEpoch
         let retry = { [weak self] in
-          guard let self else { return }
+          guard let self, self.launchRetryEpoch == epoch else { return }
           // Not `launchRequested`: a refused start is still not remote access to restore.
           self.launchRetrying = true
           self.launchRetryNeedsStatus = true
@@ -875,8 +883,9 @@ public enum ControllerPhase: Equatable, Sendable {
           self.pendingReads.insert("status")
         } else {
           self.after(1) { [weak self] in
+            guard let self, self.launchRetryEpoch == epoch else { return }
             retry()
-            self?.refresh()
+            self.refresh()
           }
         }
       }
