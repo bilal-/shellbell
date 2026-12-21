@@ -119,6 +119,11 @@ function claudeSession(reference: ConversationReference | null): string | null {
   return SESSION.test(value) ? value : null;
 }
 
+/** Whether a question is one Shellbell reads off the screen: a permission, or Claude's own. */
+function screenRead(hook: ClaudeHookRecord): boolean {
+  return hook.event === "PermissionRequest" || hook.event === "PreToolUse";
+}
+
 export function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -300,7 +305,7 @@ export class ClaudeHookStates {
    * so a screen with none shows every question asked until then gone, such as an approved one
    * whose call still runs while a later one is answered.
    */
-  private readonly dismissed = new Map<string, number>();
+  private readonly dismissed = new Map<string, { session: string; since: number }>();
   /**
    * When each pane was first considered, to tell a question asked since from an old one, until
    * the hook first spoke for it.
@@ -568,8 +573,10 @@ export class ClaudeHookStates {
     if (state === "blocked") {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
       // The turn behind it shows, still the hook's word, unless the terminal reported since.
-      if ((this.dismissed.get(sessionId) ?? -1) >= hook.since)
-        return newer && newer.state !== "blocked"
+      // Only questions read off the screen, and only the session's own.
+      const gone = this.dismissed.get(sessionId);
+      if (screenRead(hook) && gone?.session === hook.session && gone.since >= hook.since)
+        return newer && newer.state !== "blocked" && newer.state !== hook.turn
           ? { state: newer.state, hook: false }
           : { state: hook.turn, hook: true };
       // A terminal that reports the dialog itself will report its end too. Otherwise the screen
@@ -607,7 +614,7 @@ export class ClaudeHookStates {
    */
   private askScreen(sessionId: string, hook: ClaudeHookRecord): void {
     const dialogShown = this.o.dialogShown;
-    if (!dialogShown || (hook.event !== "PermissionRequest" && hook.event !== "PreToolUse")) return;
+    if (!dialogShown || !screenRead(hook)) return;
     const now = this.now();
     const last = this.checks.get(sessionId);
     const same = last?.asked === hook.since ? last : undefined;
@@ -640,8 +647,13 @@ export class ClaudeHookStates {
         check.reading = false;
         check.shown = shown;
         if (shown) check.seen = true;
-        if (shown === false && check.seen)
-          this.dismissed.set(sessionId, Math.max(this.dismissed.get(sessionId) ?? 0, hook.since));
+        if (shown === false && check.seen) {
+          const gone = this.dismissed.get(sessionId);
+          this.dismissed.set(sessionId, {
+            session: hook.session,
+            since: gone?.session === hook.session ? Math.max(gone.since, hook.since) : hook.since,
+          });
+        }
         this.resolve(sessionId);
       });
   }

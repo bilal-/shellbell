@@ -1245,4 +1245,40 @@ describe("ClaudeHookStates: review r2", () => {
     await h.settle();
     expect(h.delivered.at(-1)).toMatchObject({ state: "working", agent: "claude" });
   });
+
+  it("must not fire: a screen with no dialog never closes a form, or another session's question (review of r2 1)", async () => {
+    let shown: boolean | null = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    // A subagent's MCP form is open; another subagent's permission shows over it and is answered.
+    h.advance(1000);
+    const form = h.now();
+    report(MAIN, "blocked", form, { event: "Notification" });
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(2000);
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    // The permission's call ends: the form, which Shellbell can't read off the screen, is still up.
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { event: "Notification", since: form });
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    expect(h.states_().at(-1)).toBe("blocked");
+    // Another session's question, read after this one's was shown gone, stands too.
+    h.advance(1000);
+    h.proven[PANE] = NESTED;
+    report(NESTED, "blocked", form, { event: "PermissionRequest", pid: 101 });
+    rmSync(join(dir, `${MAIN}.state`));
+    h.states.onConversationChanged(PANE);
+    shown = null;
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("blocked");
+    expect(h.states_().at(-1)).toBe("blocked");
+  });
 });
