@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -413,6 +414,35 @@ describe("AgyHookStates", () => {
     expect(h.states.busy(PANE)).toBeNull();
     // The dead process's file is cleaned up.
     expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
+  });
+
+  it("must not fire: past a few hundred files, only finished subagents' files go", async () => {
+    const h = harness();
+    // This pane's main loop waits on a subagent waiting on a command.
+    report(MAIN, "PreInvocation", h.now() - 2000);
+    report(SUB, "PreInvocation", h.now() - 1500);
+    report(SUB, "Stop", h.now() - 1000);
+    report(MAIN, "Stop", h.now() - 900);
+    // Another pane's Antigravity finished many subagents since.
+    for (let i = 0; i < 300; i++)
+      report(
+        `00000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`,
+        "Stop",
+        h.now() - 800 + i,
+        {
+          root: OTHER,
+          idle: true,
+          pane: "w1:p2",
+          pid: 200,
+        },
+      );
+    report(OTHER, "Stop", h.now(), { root: OTHER, idle: true, pane: "w1:p2", pid: 200 });
+    await h.settle();
+    for (const conversation of [MAIN, SUB, OTHER])
+      expect(existsSync(join(dir, `${conversation}.state`))).toBe(true);
+    // The oldest finished subagents' files went.
+    expect(readdirSync(dir).length).toBeLessThan(300);
+    expect(h.states.busy(PANE)).toBe(true);
   });
 
   it("must not fire: a Stop that says work is pending holds it busy no longer than its window", async () => {
