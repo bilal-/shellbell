@@ -194,6 +194,8 @@ interface Proof {
   misses: number;
   /** After a lookup that failed, not tried again before this. */
   retryAt?: number;
+  /** The terminal said the pane's conversation may have changed: proved again at once. */
+  changed?: boolean;
 }
 interface Shown {
   state: AgentState;
@@ -351,7 +353,18 @@ export class ClaudeHookStates {
 
   /** The pane may run another conversation now: prove it again before believing a hook. */
   onConversationChanged(sessionId: string): void {
-    if (this.stopped || !this.proofs.delete(sessionId)) return;
+    const proof = this.proofs.get(sessionId);
+    if (this.stopped || !proof) return;
+    // Herdr says this of every pane whenever any tab opens or closes, and names no conversation
+    // until it settles: what was proven stands, to its usual expiry, until a lookup says
+    // otherwise. A new proof also drops one still in flight, which may predate the change.
+    this.proofs.set(sessionId, {
+      claude: proof.claude,
+      at: proof.at,
+      pending: false,
+      misses: proof.misses,
+      changed: true,
+    });
     this.resolve(sessionId);
   }
 
@@ -450,11 +463,13 @@ export class ClaudeHookStates {
       // Sooner when the newest report names another session than the one proven: a new session,
       // `/clear`, `/resume`, or someone else's, such as a nested `claude -p`. A pane proven to
       // run none is tried again, less and less often, while a live report names it.
-      const due = proof.claude
-        ? proof.at +
-          (newest.session !== proof.claude && newest.time > proof.at ? PROVE_GAP_MS : PROVEN_MS)
-        : proof.at +
-          Math.min(UNPROVEN_GAP_MS * 2 ** Math.max(0, proof.misses - 1), UNPROVEN_MAX_MS);
+      const due = proof.changed
+        ? 0
+        : proof.claude
+          ? proof.at +
+            (newest.session !== proof.claude && newest.time > proof.at ? PROVE_GAP_MS : PROVEN_MS)
+          : proof.at +
+            Math.min(UNPROVEN_GAP_MS * 2 ** Math.max(0, proof.misses - 1), UNPROVEN_MAX_MS);
       const now = this.now();
       if (now >= due) this.prove(sessionId);
       else this.recheck(sessionId, due - now);
@@ -466,7 +481,7 @@ export class ClaudeHookStates {
     const was = this.proofs.get(sessionId);
     const proof: Proof = {
       claude: was?.claude ?? null,
-      at: 0,
+      at: was?.at ?? 0,
       pending: true,
       misses: was?.misses ?? 0,
     };
@@ -489,8 +504,14 @@ export class ClaudeHookStates {
         proof.pending = false;
         // A lookup that failed or timed out proves nothing either way: the session last proved
         // stands, at its old time, for a while. Dropping it would tell the pane "unknown" or the
-        // terminal's guess mid-turn, and lose that turn's finish ring.
-        if ((failed || signal.aborted) && was?.claude && this.now() - was.at < KEPT_MS) {
+        // terminal's guess mid-turn, and lose that turn's finish ring. The registry answers a
+        // lookup that failed or timed out with none, and Herdr names none while it rebuilds its
+        // stream, so none stands for no proof either just after a change or mid-turn.
+        const unsure =
+          failed ||
+          signal.aborted ||
+          (reference === null && (was?.changed || this.midTurn(sessionId, was?.claude)));
+        if (unsure && was?.claude && this.now() - was.at < KEPT_MS) {
           proof.at = was.at;
           proof.retryAt = this.now() + PROVE_GAP_MS;
           this.resolve(sessionId);
@@ -501,6 +522,22 @@ export class ClaudeHookStates {
         proof.misses = proof.claude ? 0 : proof.misses + 1;
         this.resolve(sessionId);
       });
+  }
+
+  /** Whether the session's live report on this pane says a turn is going on. */
+  private midTurn(sessionId: string, session: string | null | undefined): boolean {
+    const markers = this.o.markers(sessionId);
+    return (
+      !!session &&
+      !!markers &&
+      this.records.some(
+        (record) =>
+          record.session === session &&
+          (record.state === "working" || record.state === "blocked") &&
+          onPane(record, markers) &&
+          this.live(record),
+      )
+    );
   }
 
   /** The state to show for a session, and whether it is the hook's. */

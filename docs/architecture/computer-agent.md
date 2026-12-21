@@ -1027,7 +1027,10 @@ it isn't stale: `working` stands 10 minutes and `blocked` 30 minutes without a
 further hook event. A proof stands 20 seconds, then the pane is proved again, so a
 Claude suspended to the shell stops counting; a pane proved to run no session, or
 whose proof failed, is tried again after 2, 4, 8… seconds, at most once a minute,
-while a live file names it. Then the hook's state is delivered instead of the
+while a live file names it. A lookup that fails, times out, or finds none while the
+session's file says a turn is going on (or just after the terminal said the pane's
+conversation may have changed, which Herdr says of every pane when any tab opens or
+closes) keeps the last proof, at its old time, for up to a minute. Then the hook's state is delivered instead of the
 terminal's, and the screen is read only for a dialog's options. A turn the file
 counts as finished that the reader never saw as `done` (a queued prompt started the
 next one within one read) is delivered as `done`, straight past the dialog watch,

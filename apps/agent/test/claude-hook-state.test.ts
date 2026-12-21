@@ -766,16 +766,20 @@ describe("with the event engine, in a terminal with no agent state", () => {
     report(MAIN, "blocked", h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
     await settle();
     expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
-    // A re-proof finds no session for a moment, then finds it again: the same question.
+    // Re-proofs find no session for long enough to drop it (a moment mid-turn proves nothing),
+    // then find it again: the same question.
     proven = null;
     h.advance(21_000);
-    await settle();
-    await settle();
+    for (let i = 0; i < 30 && engine.stateOf(TMUX) === "blocked"; i++) {
+      h.advance(2500);
+      await settle();
+    }
     expect(engine.stateOf(TMUX)).not.toBe("blocked");
     proven = MAIN;
-    h.advance(3000);
-    await settle();
-    await settle();
+    for (let i = 0; i < 30 && engine.stateOf(TMUX) !== "blocked"; i++) {
+      h.advance(2500);
+      await settle();
+    }
     expect(engine.stateOf(TMUX)).toBe("blocked");
     expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
     states.stop();
@@ -1015,5 +1019,55 @@ describe("ClaudeHookStates: review r2", () => {
     h.backend("idle");
     await h.settle();
     expect(h.states_()).toEqual(["done", "working", "blocked", "working", "idle"]);
+  });
+
+  it("must not fire: Herdr rebuilding its stream mid-turn doesn't hand the pane to its stale done (r2 3a)", async () => {
+    const h = harness();
+    h.backend("done");
+    h.advance(1000);
+    report(MAIN, "working", h.now(), { event: "UserPromptSubmit" });
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working"]);
+    // Any tab opening or closing: Herdr says every pane's conversation may have changed, and
+    // names none until it settles.
+    h.advance(5000);
+    h.proven[PANE] = null;
+    h.states.onConversationChanged(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(PANE)).toBe("working");
+    // Settled: proved again.
+    h.proven[PANE] = MAIN;
+    h.advance(2500);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["done", "working"]);
+    expect(h.states.hookState(PANE)).toBe("working");
+  });
+
+  it("keeps the proven session through a lookup that answers none mid-turn, for a while (r2 3b)", async () => {
+    const TMUX = "tmux:%1";
+    const h = harness({
+      sessions: [TMUX],
+      markers: { [TMUX]: { tmuxPane: "%1" } },
+      proven: { [TMUX]: MAIN },
+    });
+    report(MAIN, "working", h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+    await h.settle();
+    // The registry answers a lookup that timed out (`ps` too slow) with none.
+    h.proven[TMUX] = null;
+    h.advance(20_000);
+    await h.settle();
+    await h.settle();
+    expect(h.states.hookState(TMUX)).toBe("working");
+    expect(h.states_()).toEqual([`${TMUX} working`]);
+    // Must not fire: a pane that keeps proving none, such as Claude suspended mid-turn, stops
+    // following the session in the end.
+    for (let i = 0; i < 40; i++) {
+      h.advance(2500);
+      await h.settle();
+    }
+    expect(h.states.hookState(TMUX)).toBeNull();
+    expect(h.states_()).toEqual([`${TMUX} working`, `${TMUX} unknown`]);
   });
 });
