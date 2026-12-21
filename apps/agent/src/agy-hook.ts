@@ -55,8 +55,8 @@ export function agyHookLauncher(node: string, script: string, stateDir: string):
 export const AGY_HOOK_SCRIPT = String.raw`"use strict";
 // Installed by Shellbell. Tells Shellbell when Antigravity works or has finished.
 // Remove it with: shellbell agents remove agy
-const fs = require("fs");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
 const FORMAT = "shellbell-agy-state 1";
 const CAP = 16 * 1024 * 1024;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

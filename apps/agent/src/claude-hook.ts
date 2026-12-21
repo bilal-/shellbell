@@ -113,8 +113,8 @@ export const CLAUDE_HOOK_SCRIPT = String.raw`"use strict";
 // started before a turn ended can't land after it.
 const time =
   Number(process.env.SHELLBELL_TEST_HOOK_TIME) || Math.floor(performance.timeOrigin) || Date.now();
-const fs = require("fs");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
 const FORMAT = "shellbell-claude-state 2";
 const CAP = 16 * 1024 * 1024;
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
