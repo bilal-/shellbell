@@ -196,6 +196,7 @@ describe("a dialog shown while the agent's hooks say it works", () => {
     h.state("done");
     await vi.advanceTimersByTimeAsync(0);
     expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    h.delivered.length = 0;
     // A redraw whose read fails, then the same dialog read again.
     h.show(null);
     h.redraw();
