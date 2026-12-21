@@ -944,11 +944,17 @@ describe("with the dialog watch and the event engine", () => {
         states!.refresh();
         await flush();
       },
-      terminal: (state: AgentState) => {
-        const event: AgentStateEvent = { type: "agent-state", sessionId: PANE, state, at: clock };
-        states!.onBackendState(event);
+      terminal: (state: AgentState, agent?: string) => {
+        const event: AgentStateEvent = {
+          type: "agent-state",
+          sessionId: PANE,
+          state,
+          ...(agent !== undefined && { agent }),
+          at: clock,
+        };
         // As the agent passes it on.
-        if (!(state === "unknown" && states!.speaks(PANE))) watch.onAgentState(event);
+        const passed = states!.onBackendState(event);
+        if (!(state === "unknown" && states!.speaks(PANE))) watch.onAgentState(passed);
       },
       stop: () => {
         states!.stop();
@@ -1620,6 +1626,160 @@ describe("with the dialog watch and the event engine", () => {
     }
     expect(h.engine.stateOf(PANE)).toBe("finished");
     expect(h.rings).toHaveLength(1);
+    h.stop();
+  });
+
+  /** A Herdr pane at work on a turn: the hook's start and Herdr's own report of it. */
+  async function herdrTurn(h: ReturnType<typeof engineHarness>) {
+    h.terminal("idle", "agy");
+    await h.settle();
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working", "agy");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+  }
+
+  /** Steps the clock from `from` to `to` every `step` ms, settling at each. */
+  async function run(h: ReturnType<typeof engineHarness>, from: number, to: number, step = 500) {
+    for (let ms = from; ms <= to; ms += step) {
+      h.at(ms);
+      await h.settle();
+    }
+  }
+
+  it("must not fire: a turn cancelled with Esc on Herdr, which reports done soon after, ends without a ring", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    await herdrTurn(h);
+    // Esc at 10 s runs no hook; Herdr calls the pane done two seconds later.
+    h.at(12_000);
+    h.terminal("done");
+    await h.settle();
+    await run(h, 12_500, AGY_BUSY_MS + 5000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings).toEqual([]);
+    h.stop();
+  }, 20_000);
+
+  it.each([
+    ["done a few seconds after Esc", [[12_000, "done"]]],
+    ["nothing after its done on the main loop's Stop", []],
+    [
+      "working, then done once the subagent's start lapsed",
+      [
+        [7000, "working"],
+        [68_000, "done"],
+      ],
+    ],
+  ] as [string, [number, AgentState][]][])(
+    "must not fire: a turn cancelled with Esc on Herdr while a subagent works ends without a ring (Herdr: %s)",
+    async (_, reports) => {
+      const h = engineHarness({ screen: IDLE_BOX });
+      await herdrTurn(h);
+      h.at(5000);
+      h.hook(SUB, "PreInvocation");
+      // The main loop waits on its subagent; Herdr calls the pane done on that Stop.
+      h.at(6000);
+      h.hook(MAIN, "Stop", false);
+      h.at(6050);
+      h.terminal("done");
+      await h.settle();
+      expect(h.engine.stateOf(PANE)).toBe("running");
+      // Esc at 10 s runs no hook.
+      const at = new Map(reports);
+      for (let ms = 6500; ms <= 5000 + AGY_BUSY_MS + 10_000; ms += 500) {
+        h.at(ms);
+        const state = at.get(ms);
+        if (state) h.terminal(state);
+        await h.settle();
+      }
+      expect(h.engine.stateOf(PANE)).toBe("finished");
+      expect(h.rings).toEqual([]);
+      h.stop();
+    },
+    20_000,
+  );
+
+  it.each([
+    ["after", 20_050],
+    ["before", 19_000],
+  ])(
+    "rings a real end on Herdr: the main loop's fully idle Stop, Herdr's done just %s it",
+    async (_, doneAt) => {
+      const h = engineHarness({ screen: IDLE_BOX });
+      await herdrTurn(h);
+      const steps = new Map<number, () => void>([
+        [20_000, () => h.hook(MAIN, "Stop", true)],
+        [doneAt, () => h.terminal("done")],
+      ]);
+      for (let ms = 18_000; ms <= 30_000; ms += 50) {
+        h.at(ms);
+        steps.get(ms)?.();
+        if (steps.has(ms)) await h.settle();
+      }
+      await run(h, 30_000, 35_000);
+      expect(h.engine.stateOf(PANE)).toBe("finished");
+      expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+      h.stop();
+    },
+    20_000,
+  );
+
+  it("rings a real end on Herdr where the main loop's last Stop said pending and its subagent ends after", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    await herdrTurn(h);
+    h.at(5000);
+    h.hook(SUB, "PreInvocation");
+    h.at(6000);
+    h.hook(MAIN, "Stop", false);
+    // Herdr's done within 3 s of the main loop's pending Stop is that Stop's echo, not Esc.
+    h.at(7500);
+    h.terminal("done");
+    await h.settle();
+    await run(h, 8000, 20_000);
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.hook(SUB, "Stop", true);
+    await run(h, 20_500, 20_000 + AGY_QUIET_MS + 3000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("rings a subagent on Herdr longer than the start window whose screen shows the work", async () => {
+    const RULE = "─".repeat(40);
+    const running = (ms: number) => [`⣻  Running command... ${ms / 1000}s`, RULE, "> ", RULE];
+    const h = engineHarness({ screen: running(0) });
+    await herdrTurn(h);
+    h.at(5000);
+    h.hook(SUB, "PreInvocation");
+    h.at(6000);
+    h.hook(MAIN, "Stop", false);
+    h.at(6050);
+    h.terminal("done");
+    for (let ms = 7000; ms <= 90_000; ms += 1000) {
+      h.at(ms);
+      h.show(running(ms));
+      await h.settle();
+      expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "running" });
+    }
+    h.show(IDLE_BOX);
+    h.hook(SUB, "Stop", true);
+    await run(h, 90_500, 90_000 + AGY_QUIET_MS + 2000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("rings a Herdr turn where Antigravity's hook never reported, as before", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    h.terminal("idle");
+    await h.settle();
+    h.terminal("working");
+    await h.settle();
+    h.at(12_000);
+    h.terminal("done");
+    await run(h, 12_500, 20_000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
     h.stop();
   });
 });

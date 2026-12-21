@@ -1103,14 +1103,20 @@ rewrote since it was read is never removed. The folder reading is shared with Cl
 Code's (`hook-state-folder.ts`).
 
 That verdict is a hint to the dialog watch, not a state of its own: terminal reports
-pass through unchanged, and when one says the agent stopped, the watch reads the
+pass through unchanged but for that quiet mark, and when one says the agent stopped, the watch reads the
 screen as before. A question on screen still makes it waiting; otherwise busy keeps it
 working, idle lets the stop through without looking for a spinner or subagent tray,
 and unknown leaves those screen signs (`agentBusy`) to decide; a screen that can't be
 read takes the hook's word alone. A change of verdict reads the screen again. In tmux
 and iTerm2, which report no agent state, a proven hook makes the pane `done` through
 the watch, which the hint turns into working, waiting or done, and the state returns
-to unknown when the hook goes.
+to unknown when the hook goes. A turn cancelled with Esc ends without the finish ring:
+when the hook can no longer vouch for the work and its last word is work that ended with
+no Stop (the main conversation's start, or a subagent still pending when the main loop
+stopped), the stop is quiet. With no terminal report the hook says so itself; on Herdr,
+the pane's idle or done report goes on marked quiet, whether it comes after the hook's
+word lapsed or the hook's busy stands down 3 seconds after it. A real end has the main
+conversation's fully idle Stop, or ends on the quiet rule, and rings.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond
