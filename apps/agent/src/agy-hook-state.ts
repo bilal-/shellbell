@@ -144,6 +144,8 @@ interface Proof {
   root: string | null;
   at: number;
   pending: boolean;
+  /** After a lookup that failed, not tried again before this. */
+  retryAt?: number;
 }
 
 const BUSY_MS = 60_000;
@@ -314,7 +316,9 @@ export class AgyHookStates {
     const proof = this.proofs.get(sessionId);
     const now = this.now();
     const newest = candidates[0]!;
-    if (
+    if (proof && !proof.pending && proof.retryAt !== undefined && now < proof.retryAt)
+      this.recheck(sessionId, proof.retryAt - now);
+    else if (
       !proof ||
       (!proof.pending &&
         (now - proof.at >= (proof.root ? this.proofMs : UNPROVEN_MS) ||
@@ -360,20 +364,34 @@ export class AgyHookStates {
     };
     this.proofs.set(sessionId, proof);
     const abort = new AbortController();
+    const signal = abort.signal;
     this.aborts.add(abort);
     const timer = setTimeout(() => abort.abort(), PROVE_MS);
     timer.unref?.();
     void this.o
-      .reference(sessionId, abort.signal)
-      .catch(() => null)
-      .then((reference) => {
+      .reference(sessionId, signal)
+      .then(
+        (reference) => ({ reference, failed: false }),
+        () => ({ reference: null, failed: true }),
+      )
+      .then(({ reference, failed }) => {
         clearTimeout(timer);
         this.aborts.delete(abort);
         if (this.stopped || this.proofs.get(sessionId) !== proof) return;
         const value = reference?.agent === "agy" ? reference.value.toLowerCase() : "";
+        // A lookup that failed or timed out proves nothing either way: the root it last proved
+        // stands, at its old time, so it still expires on schedule. Overwriting it with none would
+        // tell the pane "unknown" mid-turn and lose that turn's finish ring.
+        if ((failed || signal.aborted) && proof.root) {
+          proof.pending = false;
+          proof.retryAt = this.now() + PROVE_GAP_MS;
+          this.resolve(sessionId);
+          return;
+        }
         proof.root = ID.test(value) ? value : null;
         proof.at = this.now();
         proof.pending = false;
+        delete proof.retryAt;
         this.resolve(sessionId);
       });
   }

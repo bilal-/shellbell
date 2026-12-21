@@ -76,6 +76,7 @@ function harness(
   const proven: Record<string, string | null> = { [PANE]: MAIN, [OTHER_PANE]: null, ...o.proven };
   let proofs = 0;
   let hang = false;
+  let fail = false;
   const states = new AgyHookStates({
     dir,
     sessions: () => [PANE, OTHER_PANE],
@@ -83,6 +84,7 @@ function harness(
     reference: async (id): Promise<ConversationReference | null> => {
       proofs++;
       if (hang) return new Promise(() => {});
+      if (fail) throw new Error("lookup failed");
       const session = proven[id];
       return session ? { agent: "agy", kind: "id", value: session, owner: "o" } : null;
     },
@@ -111,6 +113,10 @@ function harness(
     /** From now on, proving a pane never finishes. */
     hang: () => {
       hang = true;
+    },
+    /** From now on, proving a pane fails. */
+    fail: () => {
+      fail = true;
     },
     advance: (ms: number) => {
       now += ms;
@@ -397,6 +403,29 @@ describe("AgyHookStates", () => {
     await h.settle();
     await h.settle();
     expect(h.proofs()).toBe(2);
+    expect(h.states.busy(PANE)).toBeNull();
+  });
+
+  it("must not fire: a lookup that fails mid-turn keeps the proven conversation until it expires", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    await h.settle();
+    expect(h.delivered.map((e) => e.state)).toEqual(["done"]);
+    expect(h.states.busy(PANE)).toBe(true);
+    // The next proof fails: the pane keeps what it last proved, so no "unknown" mid-turn.
+    h.fail();
+    h.advance(31_000);
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    expect(h.delivered.map((e) => e.state)).toEqual(["done"]);
+    // Failing for longer than a proof lasts still stops it counting.
+    h.advance(5_000);
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    await h.settle();
     expect(h.states.busy(PANE)).toBeNull();
   });
 
