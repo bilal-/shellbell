@@ -451,6 +451,10 @@ describe("Claude Code state hook", () => {
     expect(current()).toMatchObject({ since: 6_005_000 });
     fire("PostToolUse", { tool_name: "mcp__srv__form", tool_use_id: "m1" }, { at: 6_070_000 });
     expect(stateOf()).toBe("working");
+    // Nor is a form notice while Claude's own question is up.
+    fire("PreToolUse", { tool_name: "AskUserQuestion", tool_use_id: "q1" }, { at: 6_080_000 });
+    fire("Notification", { notification_type: "elicitation_dialog" }, { at: 6_081_000 });
+    expect(current()).toMatchObject({ state: "blocked", event: "PreToolUse", since: 6_080_000 });
   });
 
   it("names the Claude process that ran it", () => {

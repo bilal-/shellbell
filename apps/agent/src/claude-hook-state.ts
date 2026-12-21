@@ -291,7 +291,10 @@ export class ClaudeHookStates {
   private readonly saw = new Map<string, number>();
   /** A question the screen showed gone, by when it was asked. */
   private readonly dismissed = new Map<string, number>();
-  /** When each pane was first considered, to tell a question asked since from an old one. */
+  /**
+   * When each pane was first considered, to tell a question asked since from an old one, until
+   * the hook first spoke for it.
+   */
   private readonly firstSeen = new Map<string, number>();
   /** The finished turns each pane's session had counted when last seen. */
   private readonly completions = new Map<string, { session: string; done: number }>();
@@ -647,13 +650,11 @@ export class ClaudeHookStates {
     const agent = this.backend.get(sessionId)?.agent ?? "claude";
     // The first state a pane gets is taken as history and never rings. A question asked since
     // Shellbell first saw the pane, such as before its conversation could be proved in a terminal
-    // with no agent state of its own, is new: it comes after the turn that asked it.
-    if (
-      !was &&
-      next.state === "blocked" &&
-      record &&
-      record.since > (this.firstSeen.get(sessionId) ?? Number.POSITIVE_INFINITY)
-    )
+    // with no agent state of its own, is new: it comes after the turn that asked it. Only the
+    // hook's first word for the pane: a question it already showed doesn't ring again.
+    const first = this.firstSeen.get(sessionId) ?? Number.POSITIVE_INFINITY;
+    if (next.hook) this.firstSeen.set(sessionId, Number.POSITIVE_INFINITY);
+    if (!was && next.state === "blocked" && record && record.since > first)
       this.o.deliver({ type: "agent-state", sessionId, state: "working", agent, at: this.now() });
     if (finished)
       this.o.deliver({

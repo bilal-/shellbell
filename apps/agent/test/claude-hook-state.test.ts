@@ -729,6 +729,58 @@ describe("with the event engine, in a terminal with no agent state", () => {
     states.stop();
   });
 
+  it("must not fire: a question that rang doesn't ring again when its pane is proved again", async () => {
+    const h = harness();
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => 0,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    let proven: string | null = MAIN;
+    const TMUX = "tmux:%1";
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [TMUX],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () =>
+        proven ? { agent: "claude", kind: "id", value: proven, owner: "o" } : null,
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    report(MAIN, "working", h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+    await settle();
+    h.advance(1000);
+    report(MAIN, "blocked", h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    // A re-proof finds no session for a moment, then finds it again: the same question.
+    proven = null;
+    h.advance(21_000);
+    await settle();
+    await settle();
+    expect(engine.stateOf(TMUX)).not.toBe("blocked");
+    proven = MAIN;
+    h.advance(3000);
+    await settle();
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("blocked");
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    states.stop();
+  });
+
   it("must not fire: a question already open when Shellbell first sees the pane doesn't ring", async () => {
     const h = harness();
     const engine = new EventEngine({

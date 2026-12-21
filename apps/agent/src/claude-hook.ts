@@ -374,12 +374,12 @@ function fold(state, e) {
     case "Notification":
       if (e.time < state.closed) return false;
       if (e.kind === "permission_prompt" || e.kind === "elicitation_dialog") {
-        // A reminder of a question already open is not a new one. A form is new unless a form is
-        // open: an approved call's permission question stays open while the call runs.
+        // A reminder of a question already open is not a new one. A form is new while only
+        // permission questions are open: an approved call's stays open while the call runs.
         if (
           e.kind === "permission_prompt"
             ? state.asks.length
-            : state.asks.some((open) => open.event === "Notification")
+            : state.asks.some((open) => open.event !== "PermissionRequest")
         )
           return false;
         ask(state, { at: e.time, by: e.agent, tool: null, event: e.event, ids: [] });
