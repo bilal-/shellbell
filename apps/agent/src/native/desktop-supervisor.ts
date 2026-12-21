@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import type { Writable } from "node:stream";
 import { paths } from "../config.js";
+import { controlGuardHeld } from "../control-guard.js";
 import { ServiceReadiness } from "../service-readiness.js";
 import { inspectBundleRuntime } from "./bundle-runtime.js";
 import {
@@ -36,7 +37,8 @@ export class DesktopSupervisor {
       stopTimeoutMs?: number;
       /**
        * How long a start waits for a service already on the endpoint to go, such as the one of
-       * an app still quitting as this one opens. Within the controller's 60 s for a change.
+       * an app still quitting as this one opens. With the 10 s readiness wait and certifying
+       * after it, well within the controller's 60 s for a change.
        */
       endpointWaitMs?: number;
     },
@@ -135,11 +137,13 @@ export class DesktopSupervisor {
    * service takes it over.
    */
   private async awaitFreeEndpoint(sock: string): Promise<void> {
-    const deadline = this.clock.now() + (this.options.endpointWaitMs ?? 30_000);
+    const deadline = this.clock.now() + (this.options.endpointWaitMs ?? 20_000);
     for (;;) {
       const observed = await this.readiness.observe(sock);
       if (this.closed) throw new NativeControllerError("conflict");
-      if (observed.kind === "absent") return;
+      // An exiting service removes its socket before it releases the endpoint's guard: a new
+      // service started in between would fail to take it.
+      if (observed.kind === "absent" && !controlGuardHeld(sock)) return;
       if (this.clock.now() >= deadline) throw new NativeControllerError("conflict");
       await this.clock.sleep(Math.min(250, Math.max(0, deadline - this.clock.now())));
     }

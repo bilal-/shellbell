@@ -164,6 +164,8 @@ export class DialogWatch {
       // report.
       s.dialog = read ? read.question : shown;
       this.settle(s, read, event.sessionId);
+      // A quiet stop while the screen still shows work isn't the end: the real one rings.
+      if (read?.busy === "busy") s.quiet = false;
       this.o.deliver(
         s.dialog !== null
           ? this.blocked(s, event)
@@ -364,6 +366,10 @@ export class DialogWatch {
       }
       if (s.again) this.schedule(sessionId, s);
       else if (s.busy) this.schedule(sessionId, s, this.busyPollMs);
+      // A dialog kept through a failed read while the hooks say the agent works, as when it was
+      // answered at the computer: read again, as a redraw may never come to prompt it.
+      else if (!read && s.dialog !== null && this.o.hookBusy?.(sessionId) === true)
+        this.schedule(sessionId, s, this.busyPollMs);
     });
   }
 
@@ -390,7 +396,10 @@ export class DialogWatch {
       s.workAt = now;
       s.busy = true;
       s.ending = false;
-    } else if (hook === false && !read) {
+    } else if (hook === false) {
+      // The hooks said it finished: no second read to confirm it, so a next turn starting a
+      // moment later can't swallow this one's end.
+      if (read) s.shown = read.text;
       s.busy = false;
       s.ending = false;
     } else if (read) {
@@ -413,6 +422,8 @@ export class DialogWatch {
       s.busy = false;
       s.ending = false;
     }
+    // Work again after a quiet stop, such as the turn after a cancelled one: its end rings.
+    if (s.busy && !was) s.quiet = false;
   }
 
   /**

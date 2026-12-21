@@ -463,6 +463,48 @@ import XCTest
     c.finish(.success(desktopSnapshot(running: true)))
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
   }
+  func testLaunchStartRefusedAsBusyTriesAgainShortly() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "desktop.start")
+    // The quitting app's controller still holds the owner record for a moment.
+    c.finish(.failure(.busy))
+    while c.commands.last?.0 == "status", c.pending != nil { c.finish(.success(desktopSnapshot(running: false))) }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
+    XCTAssertFalse(scheduled.isEmpty)
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+    }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
+  }
+  func testLaunchRetryWhoseStatusReadFailsReadsAgain() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.conflict))
+    XCTAssertEqual(c.commands.last?.0, "status")
+    c.finish(.failure(.timeout))
+    // Never a start on the stale status read before the conflict.
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
+    XCTAssertFalse(scheduled.isEmpty)
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+    }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
+  }
   func testOrdinaryLaunchNeverWaitsOnARunningService() {
     let c = FixtureConnection()
     var scheduled = 0
