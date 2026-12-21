@@ -266,6 +266,8 @@ export async function processConversationReference(
             kind: "id",
             value: id,
             owner: background.status === "resolved" ? `${owner}:${background.owner}` : owner,
+            // As in Herdr: the terminal's own Claude, and its hook, are not the job's.
+            ...(background.status === "resolved" && { background: true as const }),
           });
         }
       } else {
