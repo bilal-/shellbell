@@ -15,11 +15,17 @@ import XCTest
   var afterEnable: (() -> Void)?
   var reads = 0
   var afterRead: ((Int) -> Void)?
+  /// The next read fails, as `pmset` timing out does.
+  var failNextRead = false
   var time: TimeInterval = 0
   var host = PowerLeaseHost(power: .ac, consoleUID: 501, competingController: false)
   enum Failure: Error { case injected }
   func readEnabled() throws -> Bool {
     reads += 1
+    if failNextRead {
+      failNextRead = false
+      throw Failure.injected
+    }
     let result = enabled
     afterRead?(reads)
     return result
@@ -272,6 +278,59 @@ final class PowerLeaseTests: XCTestCase {
       controller.prepareToQuit { quit = $0 }
       XCTAssertEqual(quit, true)
     }
+  }
+
+  /// Seen on the owner's Mac (build 94): Quit came while a renew was in flight, the helper's
+  /// sleep-setting read timed out so the renew failed, and Quit gave up at once with "Quit
+  /// Shellbell anyway?" though the lease was still held and releasing it would have worked.
+  @MainActor func testQuitReleasesTheLeaseWhenARenewInFlightFails() throws {
+    let f = LeaseFixture()
+    let engine = f.engine()
+    var connection: SessionConnection?
+    let controller = PowerController(
+      preferences: .init(keepAwake: true, allowLidSleep: false),
+      assertions: .init(adapter: LeaseAssertions()), helperAvailable: { true },
+      helperFactory: { let next = SessionConnection(engine: engine); connection = next; return next },
+      eligibility: { .init(power: .ac, desktopServiceVerified: true, statusFresh: true, isLaptop: true) },
+      observation: { .init(snapshot: .init(sleepDisabled: f.enabled, otherIdleSleepRequests: false,
+        otherDisplaySleepRequests: false), capturedAt: f.time) },
+      refreshService: {}, now: { f.time })
+    controller.tick()
+    XCTAssertTrue(controller.lidActive)
+    let helper = try XCTUnwrap(connection)
+    helper.holdNextReply = true
+    f.failNextRead = true
+    f.time = 5
+    controller.tick()  // renew sent; its read fails
+    var quit: Bool?
+    controller.prepareToQuit { quit = $0 }
+    XCTAssertNil(quit, "Quit waits for the renew in flight")
+    helper.deliverHeldReply()
+    XCTAssertEqual(quit, true)
+    XCTAssertFalse(f.enabled)
+    XCTAssertNil(f.journal)
+    XCTAssertEqual(f.writes, [true, false])
+  }
+
+  /// A release that fails is not tried again on its own: Quit reports it.
+  @MainActor func testQuitStillReportsAFailedRelease() throws {
+    let f = LeaseFixture()
+    let engine = f.engine()
+    let controller = PowerController(
+      preferences: .init(keepAwake: true, allowLidSleep: false),
+      assertions: .init(adapter: LeaseAssertions()), helperAvailable: { true },
+      helperFactory: { SessionConnection(engine: engine) },
+      eligibility: { .init(power: .ac, desktopServiceVerified: true, statusFresh: true, isLaptop: true) },
+      observation: { .init(snapshot: .init(sleepDisabled: f.enabled, otherIdleSleepRequests: false,
+        otherDisplaySleepRequests: false), capturedAt: f.time) },
+      refreshService: {}, now: { f.time })
+    controller.tick()
+    XCTAssertTrue(controller.lidActive)
+    f.rejectDisable = true
+    var quit: Bool?
+    controller.prepareToQuit { quit = $0 }
+    XCTAssertEqual(quit, false)
+    XCTAssertEqual(f.writes, [true, false])
   }
 
   @MainActor func testLateInterruptionAfterOffCannotResurfaceAfterRejectedReenable() throws {
