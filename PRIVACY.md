@@ -290,6 +290,14 @@ output, or Claude's reply. Setup also records which hook commands it added, so r
 takes out only those. A file goes when the session ends or its process is gone, and
 removing the hook deletes them all.
 
+For Antigravity, setup adds a named hook to `~/.gemini/config/hooks.json` that keeps one
+small file per conversation in the same place: the conversation and its main
+conversation's IDs, whether the last event was a model call starting or the loop
+stopping, whether Antigravity said it was fully idle, the Antigravity process ID and the
+pane markers. It never stores the prompt or anything else from the hook's input. A file
+goes when its process is gone, and removing the hook deletes them all, along with the
+hook script, its launcher and the record of the commands Shellbell added.
+
 Conversation records and delivery state remain in memory, with bounded computer
 queues and a phone cap of 2,000 entries or 4 MiB. Shellbell does not create a
 conversation archive or add these records to notification payloads or logs.

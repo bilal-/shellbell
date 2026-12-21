@@ -44,7 +44,7 @@ it("finds only the agents whose folders exist, full-history agents first", () =>
   mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   expect(detectAgents(where()).map((a) => [a.kind, a.state])).toEqual([
     ["codex", "needs-setup"],
-    ["agy", "ready"],
+    ["agy", "needs-setup"],
     ["qwen", "coming-soon"],
   ]);
 });
@@ -376,5 +376,164 @@ describe("Claude Code setup", () => {
     setupAgents(where(), ["claude"]);
     expect(readFileSync(join(moved, "settings.json"), "utf8")).toContain("claude-state-hook-");
     expect(existsSync(settings())).toBe(false);
+  });
+});
+
+describe("Antigravity setup", () => {
+  const hooksFile = () => join(home, ".gemini", "config", "hooks.json");
+  const text = () => readFileSync(hooksFile(), "utf8");
+  const script = () => join(home, ".shellbell", "agy-state-hook.sh");
+  const handler = () => ({ type: "command", command: `exec sh '${script()}'`, timeout: 2 });
+  /** The owner's own named hooks, like Herdr's, an MCP sync and sous, 2-space, no last newline. */
+  const owner = {
+    herdr: {
+      PreInvocation: [{ type: "command", command: "sh ~/.gemini/config/hooks/herdr.sh session" }],
+    },
+    "mcp-sync": { PreInvocation: [{ type: "command", command: "mcp-sync", timeout: 5 }] },
+    sous: {
+      PreInvocation: [{ type: "command", command: "sous hook session-start agy" }],
+      Stop: [{ type: "command", command: "sous hook session-end agy" }],
+    },
+  };
+  const agy = (contents?: string) => {
+    mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    if (contents === undefined) return;
+    mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+    writeFileSync(hooksFile(), contents);
+  };
+  const entry = () => detectAgents(where()).find((a) => a.kind === "agy");
+
+  it("is offered until set up, adds its own named hook once, and removes only that", () => {
+    const original = JSON.stringify(owner, null, 2);
+    agy(original);
+    expect(entry()).toMatchObject({ state: "needs-setup", helper: false });
+    expect(agentSetupLine(entry()!)).toContain("really finished");
+    setupAgents(where(), ["agy"]);
+    const once = text();
+    setupAgents(where(), ["agy"]);
+    expect(text()).toBe(once);
+    const added = JSON.parse(once);
+    expect(Object.keys(added)).toEqual(["herdr", "mcp-sync", "sous", "shellbell"]);
+    expect(added.shellbell).toEqual({ PreInvocation: [handler()], Stop: [handler()] });
+    for (const name of ["herdr", "mcp-sync", "sous"] as const)
+      expect(added[name]).toEqual(owner[name]);
+    // Only Shellbell's entry is new text; the owner's stays byte for byte, in its own style.
+    expect(once.startsWith(original.slice(0, -2))).toBe(true);
+    expect(once).toContain(`,\n  "shellbell": {\n    "PreInvocation": [\n      {\n`);
+    expect(once.endsWith("\n}")).toBe(true);
+    expect(statSync(join(home, ".shellbell", "agy-state")).mode & 0o777).toBe(0o700);
+    expect(statSync(script()).mode & 0o777).toBe(0o700);
+    expect(entry()).toMatchObject({ state: "ready", helper: true });
+    removeAgentSetup(where(), "agy");
+    expect(text()).toBe(original);
+    expect(existsSync(script())).toBe(false);
+    expect(existsSync(join(home, ".shellbell", "agy-state"))).toBe(false);
+    expect(existsSync(join(home, ".shellbell", "agy-hooks.json"))).toBe(false);
+  });
+
+  it("keeps a compact or tab-indented file in its own style, wherever its entry sits", () => {
+    const compact = JSON.stringify(owner);
+    agy(compact);
+    setupAgents(where(), ["agy"]);
+    expect(text()).toBe(
+      `${compact.slice(0, -1)},"shellbell":${JSON.stringify({ PreInvocation: [handler()], Stop: [handler()] })}}`,
+    );
+    removeAgentSetup(where(), "agy");
+    expect(text()).toBe(compact);
+    // Shellbell's entry first, in a tab-indented file: removal takes its comma with it.
+    const tabbed = `{\n\t"shellbell": ${JSON.stringify({ PreInvocation: [handler()], Stop: [handler()] }, null, "\t").replaceAll("\n", "\n\t")},\n\t"sous": {}\n}\n`;
+    writeFileSync(hooksFile(), tabbed);
+    removeAgentSetup(where(), "agy");
+    expect(text()).toBe(`{\n\t"sous": {}\n}\n`);
+  });
+
+  it("creates the hooks file when there is none, and leaves it a valid empty object on removal", () => {
+    agy();
+    setupAgents(where(), ["agy"]);
+    expect(JSON.parse(text())).toEqual({
+      shellbell: { PreInvocation: [handler()], Stop: [handler()] },
+    });
+    removeAgentSetup(where(), "agy");
+    expect(JSON.parse(text())).toEqual({});
+    setupAgents(where(), ["agy"]);
+    expect(JSON.parse(text())).toHaveProperty("shellbell");
+  });
+
+  it("brings its own entry from an older helper folder up to date, and only its own", () => {
+    agy(JSON.stringify({ shellbell: { Stop: [{ command: "exec sh '/old/agy-state-hook.sh'" }] } }));
+    // Not recorded as Shellbell's: an entry it didn't add is left alone, even with its name.
+    expect(entry()).toMatchObject({ state: "blocked" });
+    expect(agentSetupLine(entry()!)).toContain("didn't add");
+    expect(() => setupAgents(where(), ["agy"])).not.toThrow();
+    expect(() => removeAgentSetup(where(), "agy")).not.toThrow();
+    expect(JSON.parse(text()).shellbell.Stop[0].command).toBe("exec sh '/old/agy-state-hook.sh'");
+    // Recorded as Shellbell's: replaced in place.
+    mkdirSync(join(home, ".shellbell"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(home, ".shellbell", "agy-hooks.json"),
+      JSON.stringify({ [hooksFile()]: ["exec sh '/old/agy-state-hook.sh'"] }),
+    );
+    expect(entry()).toMatchObject({ state: "needs-setup" });
+    setupAgents(where(), ["agy"]);
+    expect(JSON.parse(text())).toEqual({
+      shellbell: { PreInvocation: [handler()], Stop: [handler()] },
+    });
+  });
+
+  it("keeps its hook while an entry the owner added to still runs it", () => {
+    agy(JSON.stringify(owner));
+    setupAgents(where(), ["agy"]);
+    for (const extra of [{ description: "mine" }, { Stop: [handler(), { type: "http" }] }]) {
+      const added = JSON.parse(text());
+      added.shellbell = { ...added.shellbell, ...extra };
+      writeFileSync(hooksFile(), JSON.stringify(added));
+      expect(entry()).toMatchObject({ state: "blocked" });
+      expect(() => removeAgentSetup(where(), "agy")).toThrow(/didn't add/);
+      expect(existsSync(script())).toBe(true);
+      expect(JSON.parse(text())).toEqual(added);
+    }
+  });
+
+  it("counts its entry as set up whatever the key order, and leaves it be", () => {
+    agy(JSON.stringify(owner));
+    setupAgents(where(), ["agy"]);
+    const sorted = JSON.parse(text());
+    const h = handler();
+    sorted.shellbell = {
+      Stop: [{ timeout: h.timeout, command: h.command, type: h.type }],
+      PreInvocation: [{ timeout: h.timeout, command: h.command, type: h.type }],
+      enabled: true,
+    };
+    const written = JSON.stringify(sorted);
+    writeFileSync(hooksFile(), written);
+    expect(entry()).toMatchObject({ state: "ready" });
+    setupAgents(where(), ["agy"]);
+    expect(text()).toBe(written);
+  });
+
+  it("never edits a file it can't read safely, and leaves its entry off when the owner turned it off", () => {
+    for (const broken of [
+      "{ // comment\n}",
+      "[]",
+      '{"shellbell": 1, "shellbell": 2}',
+      '{"shellbell": {"Stop": [{"command": "mine"}], "Stop": []}}',
+    ]) {
+      agy(broken);
+      expect(entry()).toMatchObject({ state: "blocked" });
+      expect(() => setupAgents(where(), ["agy"])).not.toThrow();
+      expect(text()).toBe(broken);
+      expect(() => removeAgentSetup(where(), "agy")).toThrow(/isn't plain JSON/);
+      expect(text()).toBe(broken);
+    }
+    agy(JSON.stringify(owner));
+    setupAgents(where(), ["agy"]);
+    const off = JSON.parse(text());
+    off.shellbell.enabled = false;
+    writeFileSync(hooksFile(), JSON.stringify(off));
+    expect(entry()).toMatchObject({ state: "hooks-off", helper: true });
+    setupAgents(where(), ["agy"]);
+    expect(JSON.parse(text()).shellbell.enabled).toBe(false);
+    removeAgentSetup(where(), "agy");
+    expect(JSON.parse(text())).toEqual(owner);
   });
 });

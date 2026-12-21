@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { type FSWatcher, readdirSync, readFileSync, statSync, unlinkSync, watch } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import type { AgentState, BackendEvent } from "./backends/types.js";
 import { CLAUDE_HOOK_FORMAT } from "./claude-hook.js";
 import type { ConversationReference } from "./conversation/reference.js";
+import { HookStateFolder } from "./hook-state-folder.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
 /** The states the hook reports. */
@@ -95,7 +95,11 @@ export function parseClaudeHookRecord(
   });
 }
 
-function onPane(record: ClaudeHookRecord, markers: ClaudePaneMarkers): boolean {
+/** Whether a hook's record names this pane, by the marker the terminal knows it by best. */
+export function onPane(
+  record: Pick<ClaudeHookRecord, "herdr" | "tmuxPane" | "iterm">,
+  markers: ClaudePaneMarkers,
+): boolean {
   if (markers.herdr) return record.herdr === markers.herdr;
   if (markers.tmuxPane) return record.tmuxPane === markers.tmuxPane;
   if (markers.iterm) return record.iterm === markers.iterm.toLowerCase();
@@ -111,7 +115,7 @@ function claudeSession(reference: ConversationReference | null): string | null {
   return SESSION.test(value) ? value : null;
 }
 
-function processExists(pid: number): boolean {
+export function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -257,7 +261,7 @@ export class ClaudeHookStates {
   private readonly workingMs: number;
   private readonly blockedMs: number;
   private records: readonly ClaudeHookRecord[] = [];
-  private cache = new Map<string, { stamp: string; record: ClaudeHookRecord | null }>();
+  private readonly folder: HookStateFolder<ClaudeHookRecord>;
   private readonly backend = new Map<string, Backend>();
   private readonly proofs = new Map<string, Proof>();
   private readonly shown = new Map<string, Shown>();
@@ -286,8 +290,6 @@ export class ClaudeHookStates {
   /** The finished turns each pane's session had counted when last seen. */
   private readonly completions = new Map<string, { session: string; done: number }>();
   private poll: ReturnType<typeof setInterval> | null = null;
-  private watcher: FSWatcher | null = null;
-  private pending: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private readonly aborts = new Set<AbortController>();
 
@@ -298,6 +300,7 @@ export class ClaudeHookStates {
     this.graceMs = o.graceMs ?? GRACE_MS;
     this.workingMs = o.workingMs ?? WORKING_MS;
     this.blockedMs = o.blockedMs ?? BLOCKED_MS;
+    this.folder = new HookStateFolder(o.dir, FILE, parseClaudeHookRecord, RECORD_BYTES);
   }
 
   start(): void {
@@ -314,10 +317,7 @@ export class ClaudeHookStates {
     this.stopped = true;
     if (this.poll) clearInterval(this.poll);
     this.poll = null;
-    if (this.pending) clearTimeout(this.pending);
-    this.pending = null;
-    this.watcher?.close();
-    this.watcher = null;
+    this.folder.close();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.checks.clear();
@@ -364,7 +364,7 @@ export class ClaudeHookStates {
   refresh(): void {
     if (this.stopped) return;
     this.records = this.load();
-    this.ensureWatch();
+    if (this.o.watch !== false) this.folder.watch(() => this.refresh());
     const ids = new Set<string>();
     for (const [id, shown] of this.shown) if (shown.hook) ids.add(id);
     if (this.records.length)
@@ -375,63 +375,8 @@ export class ClaudeHookStates {
     for (const id of ids) this.resolve(id);
   }
 
-  private ensureWatch(): void {
-    if (this.watcher || this.o.watch === false || this.stopped) return;
-    try {
-      this.watcher = watch(this.o.dir, { persistent: false }, () => this.soon());
-      this.watcher.on("error", () => {
-        this.watcher?.close();
-        this.watcher = null;
-      });
-    } catch {
-      // No folder yet: the hook isn't set up. The next poll looks again.
-      this.watcher = null;
-    }
-  }
-
-  /** One read for a burst of changes. */
-  private soon(): void {
-    if (this.pending || this.stopped) return;
-    this.pending = setTimeout(() => {
-      this.pending = null;
-      this.refresh();
-    }, 25);
-    this.pending.unref?.();
-  }
-
   private load(): readonly ClaudeHookRecord[] {
-    let names: string[];
-    try {
-      const stat = statSync(this.o.dir);
-      if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) return [];
-      names = readdirSync(this.o.dir).filter((name) => FILE.test(name));
-    } catch {
-      // Removed, such as by `shellbell agents remove claude`: a watch on it sees no new folder.
-      this.watcher?.close();
-      this.watcher = null;
-      this.cache.clear();
-      return [];
-    }
-    const cache = new Map<string, { stamp: string; record: ClaudeHookRecord | null }>();
-    const records: ClaudeHookRecord[] = [];
-    for (const name of names.slice(0, RECORDS * 4)) {
-      const path = join(this.o.dir, name);
-      try {
-        const stat = statSync(path);
-        if (!stat.isFile() || stat.size > RECORD_BYTES) continue;
-        if (process.getuid && stat.uid !== process.getuid()) continue;
-        const stamp = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
-        const known = this.cache.get(name);
-        const record =
-          known?.stamp === stamp
-            ? known.record
-            : parseClaudeHookRecord(name, readFileSync(path, "utf8"), stat.mtimeMs);
-        cache.set(name, { stamp, record });
-        if (record) records.push(record);
-      } catch {
-        // A file removed or replaced while reading is simply not a record.
-      }
-    }
+    const records = [...this.folder.read().values()];
     // One Claude process runs one session at a time: an older file of the same process is a
     // session it has left, such as before `/clear` or `/resume`. A process that has exited
     // leaves its files behind when Claude can't run its last hook.
@@ -442,17 +387,11 @@ export class ClaudeHookStates {
       const gone = latest.has(record.pid) || !this.alive(record.pid);
       latest.add(record.pid);
       if (gone || kept.length >= RECORDS) {
-        try {
-          unlinkSync(join(this.o.dir, `${record.session}.state`));
-        } catch {
-          // Already gone.
-        }
-        cache.delete(`${record.session}.state`);
+        this.folder.remove(`${record.session}.state`);
         continue;
       }
       kept.push(record);
     }
-    this.cache = cache;
     return kept;
   }
 

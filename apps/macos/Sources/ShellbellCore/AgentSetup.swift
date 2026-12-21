@@ -60,12 +60,18 @@ public struct AgentSetup: Equatable, Sendable, Identifiable {
           "Ready. Codex sessions started from now on show their full history. If Codex asks, trust Shellbell's helper."
       case "gemini": return "Ready. Gemini sessions started from now on show their full history."
       case "claude": return "Ready. Your phone knows the moment Claude asks you something or finishes."
+      case "agy": return "Ready. Your phone knows when Antigravity has really finished, subagents and all."
       default: return "Ready."
       }
     case .needsSetup:
-      return kind == "claude"
-        ? "Needs a small helper so your phone knows the moment Claude asks you something or finishes."
-        : "Needs a small helper for full history on your phone."
+      switch kind {
+      case "claude":
+        return "Needs a small helper so your phone knows the moment Claude asks you something or finishes."
+      case "agy":
+        return
+          "Needs a small helper so your phone knows when Antigravity has really finished, subagents and all."
+      default: return "Needs a small helper for full history on your phone."
+      }
     case .hooksOff:
       switch kind {
       case "gemini":
@@ -74,6 +80,9 @@ public struct AgentSetup: Equatable, Sendable, Identifiable {
       case "claude":
         return
           "Claude Code hooks are turned off (disableAllHooks in its settings.json), so Shellbell reads its state from the screen."
+      case "agy":
+        return
+          "Shellbell's Antigravity hook is turned off (\"enabled\": false in ~/.gemini/config/hooks.json), so Shellbell reads its state from the screen."
       default:
         return
           "Codex hooks are turned off (hooks = false in Codex's config.toml), so its sessions open as a terminal."

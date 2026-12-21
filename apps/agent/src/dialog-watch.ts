@@ -20,6 +20,11 @@ export interface DialogWatchOptions {
   busyPollMs?: number;
   /** How long a screen showing work, unchanged, still counts as work. */
   busyStaleMs?: number;
+  /**
+   * What the agent's own hooks say of its work, ahead of the screen's signs of it: `true` still
+   * at work, `false` finished, `null` or absent when they can't say (`AgyHookStates.busy`).
+   */
+  hookBusy?(sessionId: string): boolean | null;
 }
 
 interface Watched {
@@ -94,7 +99,9 @@ const BUSY_STALE_MS = 3 * 60_000;
  * which retries a read that failed. The stop then waits for evidence it is real: a frame that
  * can't say, such as one half drawn, keeps the work; the screen must show the agent idle on two
  * reads `gapMs` apart; and a screen unchanged for `busyStaleMs` no longer counts as work, as a
- * hung tray would otherwise hold the session working for ever.
+ * hung tray would otherwise hold the session working for ever. Where the agent's own hooks say
+ * whether it still works (`hookBusy`), their word stands in for the screen's signs of work, and
+ * counts even when the screen can't be read.
  */
 export class DialogWatch {
   private readonly sessions = new Map<string, Watched>();
@@ -153,7 +160,7 @@ export class DialogWatch {
       // idle report stays through the next, so does work seen going on), else the terminal's own
       // report.
       s.dialog = read ? read.question : shown;
-      this.settle(s, read);
+      this.settle(s, read, event.sessionId);
       this.o.deliver(
         s.dialog !== null
           ? this.blocked(s, event)
@@ -185,6 +192,13 @@ export class DialogWatch {
     // A dialog drawn before the growth was seen redraws no more: read once now too.
     s.watchUntil = Math.max(s.watchUntil, this.now() + this.watchMs);
     if (s.dialog === null && s.asked !== null) s.turned = true;
+    this.read(sessionId, s);
+  }
+
+  /** The agent's hooks changed their word on its work: read its screen again if it stopped. */
+  onHookChanged(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
     this.read(sessionId, s);
   }
 
@@ -312,7 +326,7 @@ export class DialogWatch {
       // A failed read changes nothing but the age of the work last seen; a later redraw reads
       // again, or, while work shows, the poll.
       if (read) s.dialog = read.question;
-      this.settle(s, read);
+      this.settle(s, read, sessionId);
       const state = s.backend;
       const event = (next: AgentState): AgentStateEvent => ({
         type: "agent-state",
@@ -322,8 +336,9 @@ export class DialogWatch {
         at: this.now(),
       });
       if (!read) {
-        // Work last seen too long ago ended without a screen to show it.
-        if (busy && !s.busy) this.o.deliver(event(state));
+        // Work last seen too long ago ended without a screen to show it, or the agent's hooks
+        // said it began or ended.
+        if (busy !== s.busy) this.o.deliver(event(s.busy ? "working" : state));
       } else {
         const question = read.question;
         if (was === null && question !== null) this.o.deliver(this.blocked(s, event(state)));
@@ -357,10 +372,21 @@ export class DialogWatch {
   private settle(
     s: Watched,
     read: { question: string | null; busy: "busy" | "idle" | "unknown"; text: string } | undefined,
+    sessionId: string,
   ): void {
     const now = this.now();
     const was = s.busy;
-    if (read) {
+    // The hooks' word is fresh each time: work they report counts as work just seen.
+    const hook = read?.question != null ? null : (this.o.hookBusy?.(sessionId) ?? null);
+    if (hook === true) {
+      if (read) s.shown = read.text;
+      s.workAt = now;
+      s.busy = true;
+      s.ending = false;
+    } else if (hook === false && !read) {
+      s.busy = false;
+      s.ending = false;
+    } else if (read) {
       const changed = read.text !== s.shown;
       s.shown = read.text;
       if (read.busy === "busy" && (changed || !was)) s.workAt = now;
@@ -396,9 +422,16 @@ export class DialogWatch {
       const screen = await this.o.read(sessionId);
       if (!screen) return undefined;
       const dialog = promptDialog(screen);
+      const hook = dialog ? null : (this.o.hookBusy?.(sessionId) ?? null);
       return {
         question: dialog ? dialogQuestion(dialog) : null,
-        busy: dialog ? "idle" : agentActivity(agent, screen),
+        busy: dialog
+          ? "idle"
+          : hook === null
+            ? agentActivity(agent, screen)
+            : hook
+              ? "busy"
+              : "idle",
         text: screen.lines.map((line) => line.r.map((run) => run.t).join("")).join("\n"),
       };
     } catch {

@@ -60,9 +60,27 @@ const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  * folder is gone, such as after the app moved: Claude must never see a failing hook.
  */
 export function claudeHookLauncher(node: string, script: string, stateDir: string): string {
+  return hookLauncher(
+    "Tells Shellbell when Claude Code works, asks you something or finishes,\n# so your phone knows at once. Remove it with: shellbell agents remove claude",
+    node,
+    script,
+    stateDir,
+  );
+}
+
+/**
+ * The launcher for any agent's state hook (`about` says what it does, as `#` comment lines): it
+ * runs the hook with the given Node, its parent still the agent, and quietly does nothing once
+ * that Node or the state folder is gone.
+ */
+export function hookLauncher(
+  about: string,
+  node: string,
+  script: string,
+  stateDir: string,
+): string {
   return `#!/bin/sh
-# Installed by Shellbell. Tells Shellbell when Claude Code works, asks you something or finishes,
-# so your phone knows at once. Remove it with: shellbell agents remove claude
+# Installed by Shellbell. ${about}
 node=${quote(node)}
 dir=${quote(stateDir)}
 [ -x "$node" ] && [ -d "$dir" ] || exit 0
