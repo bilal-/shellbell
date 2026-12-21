@@ -283,6 +283,60 @@ describe("a dialog answered at the computer, then a failed read", () => {
   });
 });
 
+describe("a turn ended quietly", () => {
+  it("must not fire: the hooks then saying finished, for another conversation, keep it quiet", async () => {
+    let busy: boolean | null = true;
+    const h = harness(COMPOSER, { hookBusy: () => busy });
+    h.state("done", "agy");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    // Esc: the start of work lapses and the hook ends the turn quietly; the screen's first read
+    // shows it idle, and the second is a gap later.
+    busy = null;
+    h.watch.onAgentState({
+      type: "agent-state",
+      sessionId: SESSION,
+      state: "done",
+      agent: "agy",
+      quiet: true,
+      at: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // The pane is proved to run an earlier conversation, whose last turn ended fully idle.
+    busy = false;
+    h.watch.onHookChanged(SESSION);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings).toEqual([]);
+  });
+
+  it("must not fire: a tray left frozen on screen after the quiet stop keeps it quiet", async () => {
+    const RULE = "─".repeat(40);
+    const tray = ["⣻  Running command... 5s", RULE, "> ", RULE].join("\n");
+    const h = harness(tray, { hookBusy: () => null });
+    h.state("working", "agy");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done", "agy");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    // Esc: the hook ends the turn quietly; the tray stays drawn, unchanged, then goes.
+    h.watch.onAgentState({
+      type: "agent-state",
+      sessionId: SESSION,
+      state: "done",
+      agent: "agy",
+      quiet: true,
+      at: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    h.show([RULE, "> ", RULE].join("\n"));
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings).toEqual([]);
+  });
+});
+
 describe("screens that must not show an agent as waiting", () => {
   const cases: [string, string][] = [
     ["a numbered checklist in a reply", fixture("claude-2.1.353-reply-checklist.txt")],

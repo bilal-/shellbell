@@ -391,6 +391,7 @@ export class DialogWatch {
   ): void {
     const now = this.now();
     const was = s.busy;
+    const before = s.shown;
     // The hooks' word is fresh each time: work they report counts as work just seen. A dialog
     // shown, read now or kept through a failed read, is waiting whatever they say.
     const hook =
@@ -426,10 +427,12 @@ export class DialogWatch {
       s.busy = false;
       s.ending = false;
     }
-    // Work again after a quiet stop, such as the turn after a cancelled one, or the screen or the
-    // hooks showing work or a real end after it (a quiet stop while work still shows isn't the
-    // end, even when the read made with it failed): the real end rings.
-    if ((s.busy && !was) || hook !== null || read?.busy === "busy") s.quiet = false;
+    // Work again after a quiet stop, such as the turn after a cancelled one, or the hooks or the
+    // screen showing work going on after it (a quiet stop while work still shows isn't the end,
+    // even when the read made with it failed; a tray frozen since the last read is no work): the
+    // real end rings. The hooks saying finished don't, as that may be another conversation's.
+    if ((s.busy && !was) || hook === true || (read?.busy === "busy" && read.text !== before))
+      s.quiet = false;
   }
 
   /**
