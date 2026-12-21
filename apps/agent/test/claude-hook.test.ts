@@ -374,6 +374,7 @@ describe("Claude Code state hook", () => {
   });
 
   it("drops pane markers it can't trust and reads a large input quickly", () => {
+    fire("UserPromptSubmit", { prompt: "go" });
     const started = Date.now();
     const result = run(
       {
@@ -391,6 +392,65 @@ describe("Claude Code state hook", () => {
     expect(result.status).toBe(0);
     expect(Date.now() - started).toBeLessThan(3000);
     expect(current()).toMatchObject({ state: "working", tmuxPane: "%3", iterm: "", herdr: "" });
+  });
+
+  it("does nothing, and prints nothing, once the hook script itself is gone (Gemini 1)", () => {
+    const launcher = /exec sh '([^']+)'/.exec(commands.Stop!)![1]!;
+    const script = /exec "\$node" '([^']+)'/.exec(readFileSync(launcher, "utf8"))![1]!;
+    rmSync(script);
+    expect(run({ ...base(), hook_event_name: "UserPromptSubmit" })).toMatchObject({
+      status: 0,
+      stdout: "",
+      stderr: "",
+    });
+    expect(readdirSync(state)).toEqual([]);
+  });
+
+  it("stamps an event with when its process started, not when Node got round to it (Gemini 4a)", () => {
+    const launcher = /exec sh '([^']+)'/.exec(commands.Stop!)![1]!;
+    const script = /exec "\$node" '([^']+)'/.exec(readFileSync(launcher, "utf8"))![1]!;
+    // A slow start, as when the machine is busy: 400 ms before the hook's own code runs.
+    const slow = join(dir, "slow.cjs");
+    writeFileSync(slow, "const t = Date.now(); while (Date.now() - t < 400);\n");
+    const started = Date.now();
+    const result = spawnSync(process.execPath, ["-r", slow, script, state], {
+      input: JSON.stringify({ ...base(), hook_event_name: "UserPromptSubmit", prompt: "go" }),
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HERDR_PANE_ID: "w1:p2" },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    expect(current()!.since).toBeLessThan(started + 300);
+  });
+
+  it("must not fire: a late event from a session that ended doesn't bring its file back (Gemini 4b)", () => {
+    fire("SessionStart", { source: "startup" }, { at: 5_000_000 });
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 5_000_100 });
+    pre("t1");
+    // /clear: the old session ends and a new one starts in the same Claude process, then the
+    // old session's background hooks land.
+    fire("SessionEnd", { reason: "clear" }, { at: 5_010_000 });
+    fire("SessionStart", { source: "clear" }, { session: OTHER, at: 5_010_010 });
+    fire("PostToolUse", { tool_name: "Bash", tool_use_id: "t1" }, { at: 5_009_000 });
+    fire("PreToolUse", { tool_name: "Bash", tool_use_id: "t2" }, { at: 5_009_500 });
+    fire("PermissionRequest", { tool_name: "Bash" }, { at: 5_009_600 });
+    fire("Notification", { notification_type: "elicitation_dialog" }, { at: 5_009_700 });
+    expect(readdirSync(state)).toEqual([`${OTHER}.state`]);
+  });
+
+  it("a form asked while an approved call runs is a new question (Gemini 3a)", () => {
+    fire("UserPromptSubmit", { prompt: "go" }, { at: 6_000_000 });
+    fire("PreToolUse", { tool_name: "mcp__srv__form", tool_use_id: "m1" }, { at: 6_000_010 });
+    fire("PermissionRequest", { tool_name: "mcp__srv__form" }, { at: 6_000_020 });
+    expect(current()).toMatchObject({ state: "blocked", event: "PermissionRequest" });
+    // The owner approves; no hook says so. The call runs and its server asks for a form.
+    fire("Notification", { notification_type: "elicitation_dialog" }, { at: 6_005_000 });
+    expect(current()).toMatchObject({ state: "blocked", event: "Notification", since: 6_005_000 });
+    // A reminder of that form is still not a new question.
+    fire("Notification", { notification_type: "elicitation_dialog" }, { at: 6_065_000 });
+    expect(current()).toMatchObject({ since: 6_005_000 });
+    fire("PostToolUse", { tool_name: "mcp__srv__form", tool_use_id: "m1" }, { at: 6_070_000 });
+    expect(stateOf()).toBe("working");
   });
 
   it("names the Claude process that ran it", () => {
