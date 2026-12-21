@@ -769,8 +769,9 @@ describe("with the dialog watch and the event engine", () => {
       lines: rows.map((t) => ({ r: [{ t }] })),
     });
     let states: AgyHookStates | null = null;
+    let unreadable = false;
     const watch = new DialogWatch({
-      read: async () => screen() as never,
+      read: async () => (unreadable ? null : (screen() as never)),
       deliver: (e) => engine.onBackendEvent(e),
       now: () => clock,
       gapMs: o.gapMs ?? 0,
@@ -799,6 +800,10 @@ describe("with the dialog watch and the event engine", () => {
       /** The time, in milliseconds from the start, that the hook and the engine see. */
       at: (ms: number) => {
         clock = ms;
+      },
+      /** Whether reads of the pane's screen fail from now on. */
+      unreadable: (fails: boolean) => {
+        unreadable = fails;
       },
       /** What the pane's screen shows from now on. */
       show: (next: string[]) => {
@@ -1151,6 +1156,32 @@ describe("with the dialog watch and the event engine", () => {
     }
     expect(h.engine.stateOf(PANE)).toBe("running");
     h.show(IDLE_BOX);
+    h.hook(MAIN, "Stop", true);
+    for (let ms = 90_500; ms <= 95_000; ms += 500) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("rings a step longer than the start window whose screen couldn't be read as it lapsed", async () => {
+    const RULE = "─".repeat(40);
+    const running = (ms: number) => [`⣻  Running command... ${ms / 1000}s`, RULE, "> ", RULE];
+    const h = engineHarness({ screen: running(0) });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    for (let ms = 1000; ms <= 90_000; ms += 1000) {
+      h.at(ms);
+      h.show(running(ms));
+      // The read made as the start of work lapses fails; later ones show the work going on.
+      h.unreadable(ms === AGY_BUSY_MS);
+      await h.settle();
+    }
+    h.unreadable(false);
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.show(IDLE_SCREEN);
     h.hook(MAIN, "Stop", true);
     for (let ms = 90_500; ms <= 95_000; ms += 500) {
       h.at(ms);
