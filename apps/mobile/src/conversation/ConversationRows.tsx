@@ -1,6 +1,5 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
 import * as Clipboard from "expo-clipboard";
-import * as Linking from "expo-linking";
 import {
   createContext,
   memo,
@@ -10,10 +9,9 @@ import {
   useMemo,
   useState,
 } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { type AgentStyle, agentStyle } from "../agents/registry";
 import { FONT, tokens } from "../theme/tokens";
-import { LocalLinkContext } from "../web/link-context";
 import { formatElapsed } from "./agentStatus";
 import {
   type ConversationRow,
@@ -32,6 +30,15 @@ import {
   stepState,
   titleCut,
 } from "./conversation-rows";
+import {
+  FileLink,
+  FileLinkContext,
+  Linked,
+  useFileTarget,
+  useHasLinks,
+  WebLink,
+} from "./LinkedText";
+import { webLink } from "./links";
 import { type MarkdownInline, markdownBlocks } from "./markdown";
 import { BreathingDot, Expand, Resizes } from "./motion";
 import { tableLines } from "./table";
@@ -181,14 +188,6 @@ export const OpenQuestionContext = createContext<{
 /** The waiting card is up below the conversation, answering the agent's menu. */
 export const WaitingCardContext = createContext(false);
 
-function openLink(url: string) {
-  // Show the address first; nothing an agent writes opens without the owner choosing it.
-  Alert.alert("Open link?", url, [
-    { text: "Cancel", style: "cancel" },
-    { text: "Open", onPress: () => void Linking.openURL(url).catch(() => {}) },
-  ]);
-}
-
 /**
  * A terminal line: a one-character marker in a fixed gutter, then its content. Beside prose the
  * marker takes the prose line height, so it sits on the first line of text.
@@ -214,9 +213,28 @@ function Line({
   );
 }
 
+/** A Markdown link to a file: opens in the viewer, or reads as code where it can't. */
+function MarkdownFileLink({
+  part,
+  style,
+}: {
+  part: { text: string; target: string };
+  style: object;
+}) {
+  const target = useFileTarget(part.target);
+  return (
+    <FileLink
+      target={target}
+      text={part.text}
+      style={
+        target ? style : { ...style, color: tokens.terminal16[6], backgroundColor: tokens.surface2 }
+      }
+    />
+  );
+}
+
 /** Prose inlines: bold and italic in the system face, code in the terminal's. */
 function Inline({ parts }: { parts: readonly MarkdownInline[] }) {
-  const localLink = useContext(LocalLinkContext);
   const { inlineCode } = useType();
   return parts.map((part, index) => {
     const key = `${index}`;
@@ -233,35 +251,39 @@ function Inline({ parts }: { parts: readonly MarkdownInline[] }) {
             backgroundColor: tokens.surface2,
           }}
         >
-          {part.text}
+          <Linked text={part.text} />
         </Text>
       );
     if (part.kind === "bold")
       return (
         <Text key={key} style={{ fontWeight: "700" }}>
-          {part.text}
+          <Linked text={part.text} />
         </Text>
       );
     if (part.kind === "italic")
       return (
         <Text key={key} style={{ fontStyle: "italic", ...strong }}>
-          {part.text}
+          <Linked text={part.text} />
         </Text>
       );
     if (part.kind === "link")
-      return (
-        <Text
-          key={key}
-          accessibilityRole="link"
-          onPress={() => {
-            if (!localLink?.(part.url)) openLink(part.url);
-          }}
-          style={{ color: tokens.terminal16[4], textDecorationLine: "underline", ...strong }}
-        >
+      // The same checks as a bare address: `[localhost](https://localhost@evil.example)` stays text.
+      return webLink(part.url) ? (
+        <WebLink key={key} url={part.url} text={part.text} style={strong ?? undefined} />
+      ) : (
+        <Text key={key} style={strong}>
           {part.text}
         </Text>
       );
-    return part.text;
+    if (part.kind === "file")
+      return (
+        <MarkdownFileLink
+          key={key}
+          part={part}
+          style={{ ...inlineCode, ...(bold && { fontFamily: FONT.bold }) }}
+        />
+      );
+    return <Linked key={key} text={part.text} />;
   });
 }
 
@@ -292,7 +314,7 @@ function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
         style={{ marginRight: COPY_WIDTH }}
       >
         <Text selectable style={{ ...text, paddingVertical: 8, paddingLeft: 10, paddingRight: 4 }}>
-          {all ? code : lines.slice(0, CODE_LINES).join("\n")}
+          <Linked text={all ? code : lines.slice(0, CODE_LINES).join("\n")} />
         </Text>
       </ScrollView>
       <Pressable
@@ -495,10 +517,14 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const agent = useContext(AgentNameContext);
   // What the owner typed when refusing a step: their words, with what they were for.
   const instead = entry.declined ? `Told ${agent} instead` : null;
+  // One stop for a screen reader, unless it holds links, which must stay reachable on their own.
+  const links = useHasLinks(entry.text);
   return (
     <View
-      accessible
-      accessibilityLabel={`You${entry.declined ? `, told ${agent} instead` : ""}: ${entry.text}`}
+      accessible={!links}
+      accessibilityLabel={
+        links ? undefined : `You${entry.declined ? `, told ${agent} instead` : ""}: ${entry.text}`
+      }
       style={{ alignItems: "flex-end", paddingHorizontal: 12, marginVertical: lineHeight / 2 }}
     >
       <Text style={{ ...note, color: colors.you, fontWeight: "700" }}>You</Text>
@@ -514,7 +540,7 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
         }}
       >
         <Text selectable style={prose}>
-          {entry.text}
+          <Linked text={entry.text} />
         </Text>
         <Shortened entry={entry} />
       </View>
@@ -593,7 +619,7 @@ function Output({ text: output, shortened }: { text: string; shortened: boolean 
     <Line marker="⎿" color={tokens.textFaint}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <Text selectable style={muted}>
-          {all ? output : lines.slice(-OUTPUT_LINES).join("\n")}
+          <Linked text={all ? output : lines.slice(-OUTPUT_LINES).join("\n")} />
         </Text>
       </ScrollView>
       {all ? null : (
@@ -636,7 +662,7 @@ function Diff({ text: diff, shortened = false }: { text: string; shortened?: boo
                   backgroundColor: added ? `${green}29` : removed ? `${red}29` : undefined,
                 }}
               >
-                {line || " "}
+                {line ? <Linked text={line} /> : " "}
               </Text>
             );
           })}
@@ -715,8 +741,46 @@ function Counts({ title }: { title: string }) {
   ) : null;
 }
 
-/** `Bash · npm test` with the tool name in its kind's colour, and an edit's `+n −m` in green and red. */
-function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
+/**
+ * `Bash · npm test` with the tool name in its kind's colour, and an edit's `+n −m` in green and
+ * red. `linked`, for a step shown whole: its file, addresses and paths are links.
+ */
+/** The file a read or edit step names in its title, as written; null for other steps. */
+function stepFilePath(title: string, kind: StepKind): string {
+  if (kind !== "read" && kind !== "edit") return "";
+  const body = diffCounts(title)?.title ?? title;
+  const split = body.indexOf(" · ");
+  return split < 0 ? "" : (STEP_FILE.exec(body.slice(split))?.[2] ?? "");
+}
+
+/**
+ * A step's summary after its tool name, with links. A read or edit names its file first, even a
+ * bare `README.md` the prose detector would pass over; a folder elided to `…/` can't be placed.
+ */
+const STEP_FILE = /^( · )([^\s…]*[./][^\s…]*)(.*)$/s;
+
+function StepSummary({ summary, kind }: { summary: string; kind: StepKind }) {
+  const file = kind === "read" || kind === "edit" ? STEP_FILE.exec(summary) : null;
+  const target = useFileTarget(file?.[2] ?? "");
+  if (!file || !target) return <Linked text={summary} />;
+  return (
+    <>
+      {file[1]}
+      <FileLink target={target} text={file[2]!} />
+      <Linked text={file[3]!} />
+    </>
+  );
+}
+
+function StepTitle({
+  title: whole,
+  kind,
+  linked = false,
+}: {
+  title: string;
+  kind: StepKind;
+  linked?: boolean;
+}) {
   const title = diffCounts(whole)?.title ?? whole;
   const split = title.indexOf(" · ");
   const tail = <Counts title={whole} />;
@@ -730,7 +794,7 @@ function StepTitle({ title: whole, kind }: { title: string; kind: StepKind }) {
   return (
     <>
       <Text style={{ color: STEP_COLORS[kind] }}>{title.slice(0, split)}</Text>
-      {title.slice(split)}
+      {linked ? <StepSummary summary={title.slice(split)} kind={kind} /> : title.slice(split)}
       {tail}
     </>
   );
@@ -847,6 +911,11 @@ function Step({
   const foreign = resultDiff && detailsDiff && !patch && !sameChange(details!, output!);
   const outputDiff = patch;
   const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
+  // Its file opens from the row: with a tap when there is nothing to expand, and as a screen
+  // reader action either way, as links inside a row that is one stop can't be reached.
+  const files = useContext(FileLinkContext);
+  const file = useFileTarget(stepFilePath(title, kind));
+  const openFile = file && files ? () => files.open(file) : null;
   // Its ticking time says it still runs; only a step with no time reads `…`, which beside a
   // time would look like its command was cut short.
   const shown = quiet && running && !time ? ongoing(title) : title;
@@ -865,18 +934,25 @@ function Step({
   return (
     <View>
       <Pressable
-        accessibilityRole={more ? "button" : "text"}
+        accessibilityRole={more ? "button" : openFile ? "link" : "text"}
         accessibilityState={more ? { expanded: open } : undefined}
         accessibilityLabel={`${title}${STATE_LABELS[state]}${time ? `, ${time}` : ""}`}
-        disabled={!more}
-        onPress={() => setOpen((value) => !value)}
+        {...(openFile &&
+          more && {
+            accessibilityActions: [{ name: "openFile", label: "Open file" }],
+            onAccessibilityAction: (event: { nativeEvent: { actionName: string } }) => {
+              if (event.nativeEvent.actionName === "openFile") openFile();
+            },
+          })}
+        disabled={!more && !openFile}
+        onPress={() => (more ? setOpen((value) => !value) : openFile?.())}
         style={{ minHeight: Math.max(lineHeight, STEP_TARGET), justifyContent: "center" }}
       >
         <View style={{ flexDirection: "row" }}>
           <StatusDot state={state} />
           {open ? (
             <Text style={{ ...(quiet ? muted : text), flex: 1 }}>
-              <StepTitle title={shown} kind={kind} />
+              <StepTitle title={shown} kind={kind} linked />
               {marks}
             </Text>
           ) : (
@@ -887,7 +963,9 @@ function Step({
       {outcome ? (
         <View style={{ paddingLeft: gutter }}>
           <Line marker="⎿" color={tokens.textFaint}>
-            <Text style={muted}>{outcome}</Text>
+            <Text style={muted}>
+              <Linked text={outcome} />
+            </Text>
           </Line>
         </View>
       ) : null}

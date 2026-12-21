@@ -8,6 +8,7 @@ export * from "./crypto.js";
 export * from "./ctrl.js";
 export * from "./direct-network.js";
 export * from "./envelope.js";
+export * from "./file-wire.js";
 export * from "./inner.js";
 export * from "./keys.js";
 export * from "./loose.js";

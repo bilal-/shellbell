@@ -32,6 +32,7 @@ import {
   runningNow,
   runningWork,
 } from "./conversation-rows";
+import { FileLinkContext, type FileOpener } from "./LinkedText";
 import { RiseIn } from "./motion";
 
 /** How long after arriving a row still rises in when its cell first mounts. */
@@ -72,20 +73,20 @@ export function conversationUnavailable(
  * the conversation only needs to when its own props change.
  */
 export const ConversationView = memo(function ConversationView({
-  snapshot,
-  onLoadOlder,
-  working = false,
-  idle = false,
-  screenBackground = null,
-  screenRunning = null,
-  agent,
-  accent = tokens.accents.emerald,
-  liveTail = null,
-  onPickAnswer,
-  waitingCard = false,
-  receipt = null,
-  receiptUnder = null,
-}: {
+  files = null,
+  ...props
+}: ConversationViewProps & {
+  /** Opens files the agent names; without it, paths stay plain text. */
+  files?: FileOpener | null;
+}) {
+  return (
+    <FileLinkContext.Provider value={files}>
+      <Conversation {...props} />
+    </FileLinkContext.Provider>
+  );
+});
+
+interface ConversationViewProps {
   snapshot: Readonly<MobileConversationSnapshot>;
   onLoadOlder: () => void;
   /** The agent is running, so a step still without a result shows as running. */
@@ -109,7 +110,23 @@ export const ConversationView = memo(function ConversationView({
   /** A send's receipt, shown under the owner's message it is for: `receiptUnder`, its entry. */
   receipt?: ReactNode;
   receiptUnder?: string | null;
-}) {
+}
+
+function Conversation({
+  snapshot,
+  onLoadOlder,
+  working = false,
+  idle = false,
+  screenBackground = null,
+  screenRunning = null,
+  agent,
+  accent = tokens.accents.emerald,
+  liveTail = null,
+  onPickAnswer,
+  waitingCard = false,
+  receipt = null,
+  receiptUnder = null,
+}: ConversationViewProps) {
   // Only once caught up: a reply of the owner's not yet loaded may already have answered it.
   const questionId = useMemo(
     () => (snapshot.caughtUp !== true ? null : openQuestion(snapshot.entries)),
@@ -423,4 +440,4 @@ export const ConversationView = memo(function ConversationView({
       </WaitingCardContext.Provider>
     </OpenQuestionContext.Provider>
   );
-});
+}

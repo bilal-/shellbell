@@ -440,9 +440,9 @@ it("reads inline code, italics and links inside bold text", async () => {
     ),
   ).toEqual([
     { kind: "text", text: "- " },
-    { kind: "code", text: "f1.ts" },
+    { kind: "file", text: "f1.ts", target: "file:///tmp/p/f1.ts" },
     { kind: "text", text: ": one, " },
-    { kind: "code", text: "b.ts" },
+    { kind: "file", text: "b.ts", target: "src/b.ts#L3" },
     { kind: "text", text: " and [x](javascript:void)" },
   ]);
   expect(markdownInline("__see [docs](https://a.dev) and *this*__")).toEqual([

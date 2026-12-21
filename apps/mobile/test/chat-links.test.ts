@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+import { fileLinkTarget, findLinks, webLink } from "../src/conversation/links";
+
+const here = { relative: true } as const;
+const nowhere = { relative: false } as const;
+/** The text of each link found, with what it opens. */
+const found = (text: string, options: { relative: boolean } = here) =>
+  findLinks(text, options).map((link) => ({
+    text: text.slice(link.start, link.end),
+    ...(link.kind === "web"
+      ? { url: link.url }
+      : {
+          path: link.path,
+          ...(link.line !== undefined && { line: link.line }),
+          ...(link.column !== undefined && { column: link.column }),
+        }),
+  }));
+
+describe("web links", () => {
+  it("finds bare addresses in prose", () => {
+    expect(found("Docs at https://shellbell.dev/docs and http://localhost:5173/app.")).toEqual([
+      { text: "https://shellbell.dev/docs", url: "https://shellbell.dev/docs" },
+      { text: "http://localhost:5173/app", url: "http://localhost:5173/app" },
+    ]);
+  });
+
+  it("leaves the sentence's punctuation and brackets out", () => {
+    expect(found("(see https://x.y/a_(b))")).toEqual([
+      { text: "https://x.y/a_(b)", url: "https://x.y/a_(b)" },
+    ]);
+    expect(found("Go to https://x.y.")).toEqual([{ text: "https://x.y", url: "https://x.y" }]);
+    expect(found("[https://x.y/a], {https://x.y/b}; https://x.y/c?q=1!")).toEqual([
+      { text: "https://x.y/a", url: "https://x.y/a" },
+      { text: "https://x.y/b", url: "https://x.y/b" },
+      { text: "https://x.y/c?q=1", url: "https://x.y/c?q=1" },
+    ]);
+    expect(found('"https://x.y/q" <https://x.y/r>')).toEqual([
+      { text: "https://x.y/q", url: "https://x.y/q" },
+      { text: "https://x.y/r", url: "https://x.y/r" },
+    ]);
+  });
+
+  it("refuses addresses that mislead or aren't web", () => {
+    expect(webLink("https://localhost@evil.example/")).toBeNull();
+    expect(webLink("https://")).toBeNull();
+    expect(found("javascript:alert(1) ftp://x.y/a file:///etc/hosts")).toEqual([]);
+    expect(found("https://user@evil.example/")).toEqual([]);
+    expect(found(`https://x.y/${"a".repeat(2000)}`)).toEqual([]);
+  });
+
+  it("doesn't read a path inside an address", () => {
+    expect(found("https://github.com/owner/repo/blob/main/src/a.ts")).toHaveLength(1);
+  });
+});
+
+describe("file links", () => {
+  it("finds absolute, home and relative paths, with lines", () => {
+    expect(
+      found(
+        "Edited /Users/me/p/src/a.ts:12, ~/notes/todo.md and src/b.tsx:3:7. Also ./run and ../x/y.",
+      ),
+    ).toEqual([
+      { text: "/Users/me/p/src/a.ts:12", path: "/Users/me/p/src/a.ts", line: 12 },
+      { text: "~/notes/todo.md", path: "~/notes/todo.md" },
+      { text: "src/b.tsx:3:7", path: "src/b.tsx", line: 3, column: 7 },
+      { text: "./run", path: "./run" },
+      { text: "../x/y", path: "../x/y" },
+    ]);
+  });
+
+  it("finds paths in brackets, quotes and after an equals sign", () => {
+    expect(found("(apps/mobile/app.json) `docs/README.md` --config=tsconfig/base.json")).toEqual([
+      { text: "apps/mobile/app.json", path: "apps/mobile/app.json" },
+      { text: "docs/README.md", path: "docs/README.md" },
+      { text: "tsconfig/base.json", path: "tsconfig/base.json" },
+    ]);
+    expect(found("src/a.ts:12-20 and /etc/hosts")).toEqual([
+      { text: "src/a.ts:12-20", path: "src/a.ts", line: 12 },
+      { text: "/etc/hosts", path: "/etc/hosts" },
+    ]);
+  });
+
+  it("links relative paths only where the session's folder is known", () => {
+    expect(found("src/a.ts and ./b", nowhere)).toEqual([]);
+    expect(found("/Users/me/a.ts and ~/b.md", nowhere)).toHaveLength(2);
+  });
+
+  // Must not fire: slashes in plain words, numbers, routes, hosts and versions.
+  it.each([
+    "and/or",
+    "Use either read/write or TCP/IP here.",
+    "Half is 1/2, then 3/4 and 24/7, at 60 km/h, w/o fail, I/O bound.",
+    "A/B testing on 2026/12/21.",
+    "Version 1.2.3, v22.1.0 and node/v22.1.0 or 1.2/3.4",
+    "GET /api/v1/users returns /help and /status.",
+    "Clone github.com/owner/repo.git or example.com/a/b.html",
+    "The client/server split, ~ alone, / alone, // and a//b.ts",
+    "foo.ts and README.md without a folder",
+    "…/apps/mobile/src/conversation/links.ts",
+    "abc/def.ts:xyz and x:/a/b.ts",
+    "C:\\Users\\me\\a.ts",
+    "e.g./i.e. and s/foo/bar/g",
+  ])("finds nothing in %j", (text) => {
+    expect(found(text)).toEqual([]);
+  });
+
+  it("takes a long run in linear time", () => {
+    const text = "a/".repeat(50_000);
+    const start = performance.now();
+    findLinks(text, here);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+});
+
+describe("Markdown link targets", () => {
+  it("reads files, lines and file URLs", () => {
+    expect(fileLinkTarget("src/b.ts#L3", here)).toEqual({ path: "src/b.ts", line: 3 });
+    expect(fileLinkTarget("src/b.ts#L3C4-L9", here)).toEqual({
+      path: "src/b.ts",
+      line: 3,
+      column: 4,
+    });
+    expect(fileLinkTarget("file:///tmp/p/f1.ts", here)).toEqual({ path: "/tmp/p/f1.ts" });
+    expect(fileLinkTarget("file:///tmp/a%20b.md", here)).toEqual({ path: "/tmp/a b.md" });
+    expect(fileLinkTarget("./a.ts:12:3", here)).toEqual({ path: "./a.ts", line: 12, column: 3 });
+    expect(fileLinkTarget("~/x.md", nowhere)).toEqual({ path: "~/x.md" });
+  });
+
+  it("refuses anchors, unplaceable paths and bad escapes", () => {
+    expect(fileLinkTarget("#intro", here)).toBeNull();
+    expect(fileLinkTarget("src/b.ts", nowhere)).toBeNull();
+    expect(fileLinkTarget("%E0%A4%A", here)).toBeNull();
+    expect(fileLinkTarget("~root/x", here)).toBeNull();
+    expect(fileLinkTarget("/a%00b", here)).toBeNull();
+  });
+});
+
+describe("review follow-ups", () => {
+  it("strips the sentence's brackets but keeps a route's own", () => {
+    expect(found("(src/a.ts) [docs/b.md]. app/c/[fp]/file.tsx and app/(tabs)/x.tsx")).toEqual([
+      { text: "src/a.ts", path: "src/a.ts" },
+      { text: "docs/b.md", path: "docs/b.md" },
+      { text: "app/c/[fp]/file.tsx", path: "app/c/[fp]/file.tsx" },
+      { text: "app/(tabs)/x.tsx", path: "app/(tabs)/x.tsx" },
+    ]);
+  });
+
+  it("reads diff lines: no marker in the path, no git a/ b/ prefixes", () => {
+    const diff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "+import x from 'lib/x.ts';",
+      "-see docs/old.md",
+      "+apps/agent/src/file-read.ts",
+    ].join("\n");
+    expect(found(diff).map((link) => ("path" in link ? link.path : null))).toEqual([
+      "src/a.ts",
+      "src/a.ts",
+      "src/a.ts",
+      "src/a.ts",
+      "lib/x.ts",
+      "docs/old.md",
+      "apps/agent/src/file-read.ts",
+    ]);
+  });
+
+  it("stays linear on long runs of brackets", () => {
+    const start = performance.now();
+    findLinks(`https://x.y/${")".repeat(16_000)}`, here);
+    findLinks(`(${"[".repeat(16_000)}src/a.ts`, here);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
+  it("reads Markdown ranges and refuses other schemes", () => {
+    expect(fileLinkTarget("src/app.ts:10-50", here)).toEqual({ path: "src/app.ts", line: 10 });
+    expect(fileLinkTarget("https://example.com/x", here)).toBeNull();
+    expect(fileLinkTarget("mailto:a@b", here)).toBeNull();
+    expect(fileLinkTarget('"README.md"', here)).toEqual({ path: "README.md" });
+    expect(fileLinkTarget("README.md:3", here)).toEqual({ path: "README.md", line: 3 });
+  });
+});

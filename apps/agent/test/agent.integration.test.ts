@@ -1992,6 +1992,39 @@ describe("Agent end to end (fake relay, fake backend)", () => {
       error: "unsupported",
     });
 
+    // --- a file the agent named is read for the phone's viewer, and a folder is refused ---
+    const files = realpathSync(mkdtempSync(join(tmpdir(), "shellbell-file-")));
+    writeFileSync(join(files, "notes.md"), "# notes\n");
+    ph.send(
+      ph.phone.seal({
+        type: "file.read",
+        reqId: "f1",
+        sessionId: "iterm2:S1",
+        path: join(files, "notes.md"),
+        offset: 0,
+        length: 1024,
+      }),
+    );
+    ph.send(
+      ph.phone.seal({
+        type: "file.read",
+        reqId: "f2",
+        sessionId: "iterm2:S1",
+        path: files,
+        offset: 0,
+        length: 1024,
+      }),
+    );
+    await waitFor(() => ph.inner.some((m) => m.type === "file.error" && m.reqId === "f2"));
+    await waitFor(() => ph.inner.some((m) => m.type === "file.data" && m.reqId === "f1"));
+    expect(ph.inner.find((m) => m.type === "file.data")).toMatchObject({
+      kind: "text",
+      size: 8,
+      path: join(files, "notes.md"),
+    });
+    expect(ph.inner.find((m) => m.type === "file.error")).toMatchObject({ error: "directory" });
+    rmSync(files, { recursive: true, force: true });
+
     // --- a mismatched windowId is acked bad-window, not "failed" ---
     ph.send(
       ph.phone.seal({
