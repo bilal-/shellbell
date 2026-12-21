@@ -511,12 +511,18 @@ export class AgyHookStates {
       // followed before the folder was read: it finishes now, before anything else is said, so
       // it rings even when the screen can't show its end. A turn already going on again then
       // goes on as the terminal, or the hook through the dialog watch, says.
-      const done: AgentStateEvent = { type: "agent-state", sessionId, state: "done", agent: "agy" };
-      this.o.deliver({ ...done, finished: true, at });
+      const done: AgentStateEvent = {
+        type: "agent-state",
+        sessionId,
+        state: "done",
+        agent: "agy",
+        at,
+      };
+      this.o.deliver({ ...done, finished: true });
       if (next !== "idle") {
         const terminal = this.backend.get(sessionId)?.state;
-        if (terminal !== undefined) this.o.deliver({ ...done, state: terminal, at });
-        else if (this.spoken.has(sessionId)) this.o.deliver({ ...done, at });
+        if (terminal !== undefined) this.o.deliver({ ...done, state: terminal });
+        else if (this.spoken.has(sessionId)) this.o.deliver(done);
       }
     }
     if (!this.backend.has(sessionId)) {
