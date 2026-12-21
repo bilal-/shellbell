@@ -548,4 +548,14 @@ describe("Claude Code state hook: review r2", () => {
     fire("SubagentStop", { agent_type: "Explore" });
     expect(stateOf()).toBe("blocked");
   });
+
+  it("does nothing, and prints nothing, once its launcher is gone (r2 8)", () => {
+    const launcher = /exec sh '([^']+)'/.exec(commands.Stop!)![1]!;
+    rmSync(launcher);
+    expect(run({ ...base(), hook_event_name: "UserPromptSubmit" })).toMatchObject({
+      status: 0,
+      stdout: "",
+      stderr: "",
+    });
+  });
 });

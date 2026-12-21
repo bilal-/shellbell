@@ -239,7 +239,9 @@ describe("Claude Code setup", () => {
   const entry = () => detectAgents(where()).find((a) => a.kind === "claude");
   /** The command Shellbell puts in a settings file: that profile's own launcher. */
   const ourCommand = (text: string) =>
-    /"command": "(exec sh '[^']*claude-state-hook-[0-9a-f]{12}\.sh')"/.exec(text)?.[1];
+    /"command": "(\[ ! -f '([^']*claude-state-hook-[0-9a-f]{12}\.sh)' \] \|\| exec sh '\2')"/.exec(
+      text,
+    )?.[1];
 
   it("is offered until set up, adds its hook after the owner's once, and removes only its own", () => {
     const text = JSON.stringify(owner, null, 2);
@@ -256,7 +258,9 @@ describe("Claude Code setup", () => {
     expect(added.hooks.Stop[0]).toEqual(iterm);
     expect(added.hooks.PreToolUse.slice(0, 2)).toEqual([iterm, scoped]);
     const command = ourCommand(readFileSync(settings(), "utf8"))!;
-    expect(command).toMatch(new RegExp(`^exec sh '${join(home, ".shellbell")}/claude-state-hook-`));
+    expect(command).toMatch(
+      new RegExp(`^\\[ ! -f '${join(home, ".shellbell")}/claude-state-hook-[0-9a-f]{12}\\.sh' \\]`),
+    );
     // Turn events run in order; tool events in the background, so Claude never waits on them.
     expect(added.hooks.Stop[1]).toEqual({ hooks: [{ type: "command", command, timeout: 5 }] });
     expect(added.hooks.PreToolUse[2]).toEqual({

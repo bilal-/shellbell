@@ -984,7 +984,8 @@ throwaway logging runs). Tool events (PreToolUse, PermissionRequest,
 PermissionDenied, PostToolUse(Failure), Notification, SubagentStop) run with
 `async: true`, so Claude never waits on them; the events that start, stop or end a
 turn run in order with a 5 second timeout. The settings name a per-profile launcher,
-`exec sh '…/claude-state-hook-<hash>.sh'`, which `exec`s the Node that set it up on
+`[ ! -f L ] || exec sh L` for `L` = `…/claude-state-hook-<hash>.sh` (so Claude sessions
+still running after `agents remove claude` skip it quietly), which `exec`s the Node that set it up on
 `claude-state-hook.cjs` (so its parent is Claude itself) and exits quietly if that
 Node or the state folder is gone; the service rewrites the launchers with its own
 Node when it starts. The hook parses its whole input as JSON and reads only
