@@ -6,6 +6,7 @@ import { AGY_HOOK_FORMAT } from "../src/agy-hook.js";
 import {
   AGY_BUSY_MS,
   AGY_PENDING_MS,
+  AGY_QUIET_MS,
   type AgyHookRecord,
   AgyHookStates,
   agyHookVerdict,
@@ -158,12 +159,14 @@ describe("parseAgyHookRecord", () => {
       done: 0,
       doneAt: 0,
     });
-    expect(
-      parseAgyHookRecord(`${MAIN}.state`, `${text}done=3\ndone_at=1234\n`, 5),
-    ).toMatchObject({ done: 3, doneAt: 1234 });
-    expect(
-      parseAgyHookRecord(`${MAIN}.state`, `${text}done=-1\ndone_at=x\n`, 5),
-    ).toMatchObject({ done: 0, doneAt: 0 });
+    expect(parseAgyHookRecord(`${MAIN}.state`, `${text}done=3\ndone_at=1234\n`, 5)).toMatchObject({
+      done: 3,
+      doneAt: 1234,
+    });
+    expect(parseAgyHookRecord(`${MAIN}.state`, `${text}done=-1\ndone_at=x\n`, 5)).toMatchObject({
+      done: 0,
+      doneAt: 0,
+    });
     // A fully idle mark on anything but a Stop means nothing.
     expect(
       parseAgyHookRecord(`${SUB}.state`, text.replace("event=Stop", "event=PreInvocation"), 5)
@@ -253,12 +256,24 @@ describe("agyHookVerdict", () => {
     expect(agyHookVerdict([])).toBe("unknown");
   });
 
-  it("must not fire: a subagent's fully idle Stop never idles the turn by itself", () => {
+  it("must not fire: a subagent's fully idle Stop never idles the turn by itself at once", () => {
     // The main loop parked (not fully idle) waiting on its subagent, which then stops fully
-    // idle: the main loop may still wake to use its result.
+    // idle: the main loop may still wake to use its result, so only a quiet spell after it
+    // ends the turn (the main loop judged itself while its last subagent was still closing).
     const records = [record(MAIN, "Stop", 10, false), record(SUB, "Stop", 20, true)];
     expect(agyHookVerdict(records)).toBe("busy");
-    expect(agyHookVerdict(records, { now: 10 + PENDING })).toBe("unknown");
+    expect(agyHookVerdict(records, { now: 20 + AGY_QUIET_MS - 1 })).toBe("busy");
+    expect(agyHookVerdict(records, { now: 20 + AGY_QUIET_MS })).toBe("idle");
+    // The main loop woke within the quiet spell: busy again.
+    const woke = [...records, record(MAIN, "PreInvocation", 20 + AGY_QUIET_MS - 1)].slice(1);
+    expect(agyHookVerdict(woke, { now: 20 + AGY_QUIET_MS })).toBe("busy");
+    // A subagent whose last Stop still says work is pending keeps it pending.
+    const pending = [...records, record(SUB2, "Stop", 15, false)];
+    expect(agyHookVerdict(pending, { now: 20 + AGY_QUIET_MS })).toBe("busy");
+    expect(agyHookVerdict(pending, { now: 15 + PENDING })).toBe("unknown");
+    // Every subagent stopped fully idle, but before the main loop's own Stop: not this rule.
+    const before = [record(MAIN, "Stop", 30, false), record(SUB, "Stop", 20, true)];
+    expect(agyHookVerdict(before, { now: 30 + AGY_QUIET_MS })).toBe("busy");
     // Even when the main loop's own last Stop said fully idle, before the subagent's.
     const later = [record(MAIN, "Stop", 10, true), record(SUB, "Stop", 20, true)];
     expect(agyHookVerdict(later)).toBe("unknown");
@@ -814,6 +829,88 @@ describe("with the dialog watch and the event engine", () => {
     await h.settle();
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
     expect(h.engine.stateOf(PANE)).toBe("running");
+    h.stop();
+  });
+
+  it("replays a live end where the last subagent stops after the main loop: one ring, soon", async () => {
+    // agy build 93, two subagents; seconds from the prompt. The main loop's last Stop says work
+    // is pending (it judged itself while subagent A was still closing); A's fully idle Stop
+    // lands a second later (11:10:05), B's last was earlier (11:09:48); then nothing.
+    type Step = [conversation: string, event: "PreInvocation" | "Stop", idle?: boolean];
+    const timeline: [number, Step[]][] = [
+      [500, [[MAIN, "PreInvocation"]]],
+      [
+        5600,
+        [
+          [SUB, "PreInvocation"],
+          [SUB2, "PreInvocation"],
+          [MAIN, "PreInvocation"],
+        ],
+      ],
+      [9100, [[MAIN, "Stop", false]]],
+      [30_000, [[SUB2, "PreInvocation"]]],
+      [48_000, [[SUB2, "Stop", true]]],
+      [48_100, [[MAIN, "PreInvocation"]]],
+      [52_000, [[SUB, "PreInvocation"]]],
+      [64_000, [[MAIN, "Stop", false]]],
+      [65_000, [[SUB, "Stop", true]]],
+    ];
+    const h = engineHarness();
+    h.terminal("idle");
+    await h.settle();
+    const events = new Map(timeline);
+    let rungAt: number | null = null;
+    for (let ms = 500; ms <= 72_000; ms += 100) {
+      h.at(ms);
+      const steps = events.get(ms) ?? [];
+      for (const [conversation, event, idle] of steps) h.hook(conversation, event, idle);
+      const main = steps.find(([conversation]) => conversation === MAIN);
+      if (main) {
+        h.at(ms + 50);
+        h.terminal(main[1] === "Stop" ? "done" : "working");
+      }
+      await h.settle();
+      if (rungAt === null && h.rings.length) rungAt = ms;
+      if (ms < 65_000)
+        expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "running" });
+    }
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(rungAt).not.toBeNull();
+    expect(rungAt!).toBeGreaterThanOrEqual(65_000 + AGY_QUIET_MS);
+    expect(rungAt!).toBeLessThanOrEqual(65_000 + AGY_QUIET_MS + 1000);
+    // Nothing more when the 45 s pending window would have run out.
+    for (const ms of [80_000, 110_000, 120_000]) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.rings).toHaveLength(1);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    h.stop();
+  });
+
+  it("must not fire: a main loop that wakes within the quiet spell works on, one ring at the end", async () => {
+    const h = engineHarness();
+    h.terminal("idle");
+    await h.settle();
+    const steps: [number, () => void][] = [
+      [500, () => h.hook(MAIN, "PreInvocation")],
+      [5000, () => (h.hook(SUB, "PreInvocation"), h.hook(MAIN, "Stop", false))],
+      [20_000, () => h.hook(SUB, "Stop", true)],
+      // The main loop wakes on the result 4.9 s later, works, and ends for real.
+      [24_900, () => h.hook(MAIN, "PreInvocation")],
+      [40_000, () => h.hook(MAIN, "Stop", true)],
+    ];
+    const at = new Map(steps);
+    for (let ms = 500; ms <= 60_000; ms += 100) {
+      h.at(ms);
+      at.get(ms)?.();
+      if (ms === 500) h.terminal("working");
+      if (ms === 5000) h.terminal("done");
+      await h.settle();
+      if (ms < 40_000)
+        expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "running" });
+    }
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
     h.stop();
   });
 

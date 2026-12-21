@@ -89,6 +89,16 @@ export const AGY_BUSY_MS = 60_000;
  * (seen once in four runs) leaves it to the screen within 45 s.
  */
 export const AGY_PENDING_MS = 45_000;
+/**
+ * How long all must stay quiet after the main loop's not-fully-idle Stop is outlived by its last
+ * subagent's fully idle one before the turn counts as over. Antigravity's main loop decides
+ * whether it is fully idle while its last subagent is still closing (2 of ~5 live runs), so its
+ * final Stop says work is pending and the subagent's fully idle Stop lands a second later, with
+ * nothing after. When work really is pending, the main loop wakes on a subagent's result within
+ * about 0.1 s in every logged run, so 5 s leaves wide room. A main loop that wakes later than
+ * this anyway works on as a new piece of work, and its end rings again.
+ */
+export const AGY_QUIET_MS = 5000;
 
 export interface AgyHookVerdictOptions {
   /** When the main conversation last said all its work was done, as seen before. */
@@ -97,6 +107,7 @@ export interface AgyHookVerdictOptions {
   now?: number;
   busyMs?: number;
   pendingMs?: number;
+  quietMs?: number;
 }
 
 /**
@@ -125,7 +136,9 @@ function currentTurn(records: readonly AgyHookRecord[], done: number): AgyHookRe
  * - idle when every conversation's last event is a Stop that says fully idle and the main
  *   conversation's own is no older than any (a subagent's fully idle Stop alone never idles the
  *   turn: the main loop may still wake to use its result; and a subagent's event in the same
- *   millisecond as the main's Stop must say fully idle too);
+ *   millisecond as the main's Stop must say fully idle too); or when the main loop's last Stop
+ *   said work is pending but every subagent has since stopped fully idle, one after the main's
+ *   Stop, and all stayed quiet for `quietMs` (`agyQuietUntil`);
  * - unknown otherwise, for the screen to decide, such as a pending Stop older than `pendingMs`
  *   (once in four runs the main's last Stop said not idle though nothing ran after it).
  */
@@ -136,6 +149,7 @@ export function agyHookVerdict(
   const current = currentTurn(records, o.done ?? -1);
   if (!current.length) return "unknown";
   const now = o.now ?? Math.max(...current.map((record) => record.time));
+  if (now >= agyQuietUntil(current, o)) return "idle";
   if (current.some((record) => now < agyBusyUntil(record, o))) return "busy";
   const main = current.find((record) => record.conversation === record.root);
   if (
@@ -144,6 +158,26 @@ export function agyHookVerdict(
   )
     return "idle";
   return "unknown";
+}
+
+/**
+ * When the current turn's records count as over though the main loop's last Stop said work was
+ * pending: every subagent's last event is a fully idle Stop, one of them newer than the main
+ * loop's Stop, and nothing came for `quietMs` (`AGY_QUIET_MS`) after the newest. Infinity when
+ * that doesn't hold.
+ */
+export function agyQuietUntil(current: readonly AgyHookRecord[], o: AgyHookVerdictOptions): number {
+  const main = current.find((record) => record.conversation === record.root);
+  const subagents = current.filter((record) => record.conversation !== record.root);
+  if (
+    main?.event !== "Stop" ||
+    main.idle ||
+    !subagents.length ||
+    !subagents.every((record) => record.event === "Stop" && record.idle) ||
+    !subagents.some((record) => record.time > main.time)
+  )
+    return Infinity;
+  return Math.max(...current.map((record) => record.time)) + (o.quietMs ?? AGY_QUIET_MS);
 }
 
 /** Until when a record holds its root busy: never for a fully idle Stop. */
@@ -411,8 +445,10 @@ export class AgyHookStates {
     if (verdict !== "busy") return verdict;
     // Antigravity runs no hook when interrupted, so each record holds the root busy only a
     // while (`agyBusyUntil`): read the verdict again when the next one lets go.
-    const until = mine
-      .map((record) => agyBusyUntil(record, limits))
+    const until = [
+      ...mine.map((record) => agyBusyUntil(record, limits)),
+      agyQuietUntil(currentTurn(mine, this.done.get(root!) ?? -1), limits),
+    ]
       .filter((time) => time > now)
       .reduce((a, b) => Math.min(a, b), Infinity);
     if (until !== Infinity) this.recheck(sessionId, until - now);
