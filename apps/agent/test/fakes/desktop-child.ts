@@ -1,6 +1,6 @@
 // Disposable terminal-free subprocess: real FD 3 and real status socket.
-import { createReadStream, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createReadStream, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 
 const dir = process.env.SHELLBELL_DIR!;
@@ -51,7 +51,18 @@ owner.on("data", (chunk) => {
   if (value.instance !== process.env.SHELLBELL_SERVICE_INSTANCE) process.exit(3);
   if (settings.behavior !== "unready") {
     started = true;
-    server.listen(join(dir, "agent.sock"));
+    // As the real control endpoint does: a socket file no process listens on is taken over.
+    const sock = join(dir, "agent.sock");
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EADDRINUSE") throw error;
+      const probe = connect(sock);
+      probe.once("connect", () => process.exit(4));
+      probe.once("error", () => {
+        unlinkSync(sock);
+        server.listen(sock);
+      });
+    });
+    server.listen(sock);
   }
 });
 owner.on("end", () => {

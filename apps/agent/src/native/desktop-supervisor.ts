@@ -34,6 +34,11 @@ export class DesktopSupervisor {
       readiness?: ServiceReadiness;
       clock?: { now(): number; sleep(ms: number): Promise<void> };
       stopTimeoutMs?: number;
+      /**
+       * How long a start waits for a service already on the endpoint to go, such as the one of
+       * an app still quitting as this one opens. Within the controller's 60 s for a change.
+       */
+      endpointWaitMs?: number;
     },
   ) {
     this.readiness = options.readiness ?? new ServiceReadiness();
@@ -73,8 +78,7 @@ export class DesktopSupervisor {
     const runtime = await (this.options.admitBundle ?? inspectBundleRuntime)(selection.bundlePath);
     if (runtime.agentVersion !== selection.agentVersion || this.closed)
       throw new NativeControllerError("conflict");
-    const before = await this.readiness.observe(paths(selection.stateDir).sock);
-    if (before.kind !== "absent" || this.closed) throw new NativeControllerError("conflict");
+    await this.awaitFreeEndpoint(paths(selection.stateDir).sock);
     const child = spawn(runtime.nodePath, [runtime.servicePath, "desktop"], {
       cwd: this.options.homeDir,
       env: sanitizeNativeEnvironment(selection, this.options.homeDir, process.env),
@@ -122,6 +126,22 @@ export class DesktopSupervisor {
     } catch (error) {
       await this.stopOwned(owned);
       throw error;
+    }
+  }
+  /**
+   * Waits until nothing answers on the endpoint. A service still there may be an earlier app's,
+   * stopping now that its app quit; one still there after `endpointWaitMs` is someone else's
+   * live service, and a conflict. A socket file no process listens on counts as free: the new
+   * service takes it over.
+   */
+  private async awaitFreeEndpoint(sock: string): Promise<void> {
+    const deadline = this.clock.now() + (this.options.endpointWaitMs ?? 30_000);
+    for (;;) {
+      const observed = await this.readiness.observe(sock);
+      if (this.closed) throw new NativeControllerError("conflict");
+      if (observed.kind === "absent") return;
+      if (this.clock.now() >= deadline) throw new NativeControllerError("conflict");
+      await this.clock.sleep(Math.min(250, Math.max(0, deadline - this.clock.now())));
     }
   }
   async stop(expect: NativeExpected): Promise<void> {

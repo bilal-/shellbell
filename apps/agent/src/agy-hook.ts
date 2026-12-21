@@ -47,6 +47,10 @@ export function agyHookLauncher(node: string, script: string, stateDir: string):
  *
  * A conversation's hooks run one at a time, and each conversation has its own file, so writes
  * need no lock: a main conversation and its subagents never write the same file.
+ *
+ * The main conversation's file also counts its fully idle Stops (`done`) and keeps when the last
+ * one was (`done_at`), carried from its last file: a reader that only sees the next turn's start,
+ * such as one queued at once, still knows a turn finished in between, and when.
  */
 export const AGY_HOOK_SCRIPT = String.raw`"use strict";
 // Installed by Shellbell. Tells Shellbell when Antigravity works or has finished.
@@ -104,6 +108,25 @@ function run(text) {
   if (typeof root !== "string" || !ID.test(root)) return;
   const idle = event === "Stop" && input.fullyIdle === true;
   const name = conversation.toLowerCase();
+  const file = path.join(dir, name + ".state");
+  let done = 0;
+  let doneAt = 0;
+  if (name === root.toLowerCase()) {
+    try {
+      const last = fs.readFileSync(file, "utf8").split("\n");
+      if (last[0] === FORMAT)
+        for (const line of last) {
+          if (/^done=\d{1,9}$/.test(line)) done = Number(line.slice(5));
+          if (/^done_at=\d{1,15}$/.test(line)) doneAt = Number(line.slice(8));
+        }
+    } catch {
+      // The conversation's first event.
+    }
+    if (idle) {
+      done = (done + 1) % 1e9;
+      doneAt = Date.now();
+    }
+  }
   const body = [
     FORMAT,
     "root=" + root.toLowerCase(),
@@ -113,12 +136,14 @@ function run(text) {
     "tmux_pane=" + marker(process.env.TMUX_PANE),
     "iterm=" + marker(process.env.ITERM_SESSION_ID),
     "herdr_pane=" + marker(process.env.HERDR_PANE_ID),
+    "done=" + done,
+    "done_at=" + doneAt,
     "",
   ].join("\n");
   const tmp = path.join(dir, "." + name + "." + process.pid + ".tmp");
   try {
     fs.writeFileSync(tmp, body, { mode: 0o600 });
-    fs.renameSync(tmp, path.join(dir, name + ".state"));
+    fs.renameSync(tmp, file);
   } finally {
     try {
       fs.unlinkSync(tmp);

@@ -85,6 +85,31 @@ function commandsOf(value: unknown): { commands: string[]; other: boolean } {
   return { commands, other };
 }
 
+/**
+ * Whether a hooks file still runs any of these commands, under any name. A file that can't be
+ * read as JSON counts if its text names one, so a hook it may still run is never taken away.
+ */
+function runsAny(hooksFile: string, commands: ReadonlySet<string>): boolean {
+  let text: string | null;
+  try {
+    text = readText(hooksFile);
+  } catch {
+    return true;
+  }
+  if (text === null) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return [...commands].some((c) => text.includes(c) || text.includes(JSON.stringify(c)));
+  }
+  const walk = (node: unknown): boolean =>
+    typeof node === "string"
+      ? commands.has(node)
+      : typeof node === "object" && node !== null && Object.values(node).some(walk);
+  return walk(value);
+}
+
 /** Whether a node, or any object in it, names a key twice. */
 function duplicateKeys(node: JsonNode): boolean {
   if (node.kind === "object")
@@ -258,10 +283,23 @@ export function uninstallAgyIntegration(p: AgyIntegrationPaths): AgyIntegrationS
         `The "${AGY_HOOK_NAME}" hook in ${p.hooks} has commands Shellbell didn't add, so Shellbell's hook stays. Take your own commands out of it, then run shellbell agents remove agy.`,
       );
     if (hooks.ours && !replaceIfUnchanged(p.hooks, before, edit(before, null))) continue;
-    rmSync(launcherPath(p), { force: true });
-    rmSync(scriptPath(p), { force: true });
-    rmSync(manifestPath(p), { force: true });
+    // One hook and launcher serve every hooks file that names them, such as another home's
+    // sharing this helper folder, or this one with Shellbell's entry renamed: while any still
+    // runs it, it stays, or Antigravity would fail that hook on every model call.
+    const manifest = readManifest(manifestPath(p));
+    const key = resolve(p.hooks);
+    for (const file of Object.keys(manifest))
+      if (!runsAny(file, file === key ? ourCommands(p) : new Set(manifest[file])))
+        delete manifest[file];
+    if (Object.keys(manifest).length) {
+      writeManifest(manifestPath(p), manifest);
+      return agyIntegrationStatus(p);
+    }
+    // The state folder first: a launcher run meanwhile finds it gone and does nothing.
     rmSync(agyStateDir(p.helperDir), { recursive: true, force: true });
+    rmSync(scriptPath(p), { force: true });
+    rmSync(launcherPath(p), { force: true });
+    rmSync(manifestPath(p), { force: true });
     return agyIntegrationStatus(p);
   }
   throw changedWhileEditing(p);

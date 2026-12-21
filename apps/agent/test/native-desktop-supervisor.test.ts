@@ -40,6 +40,60 @@ function fixture(behavior = "normal") {
   owners.push(supervisor);
   return { ...f, supervisor };
 }
+/** A second app's supervisor on the same state folder, as when a new build opens. */
+function nextApp(f: ReturnType<typeof fixture>, endpointWaitMs?: number) {
+  const supervisor = new DesktopSupervisor({
+    uid: process.getuid!(),
+    homeDir: f.dir,
+    admitBundle: async () => ({
+      ...(await f.inspectBundle()),
+      nodePath: process.execPath,
+      servicePath: fileURLToPath(new URL("./fakes/desktop-child.ts", import.meta.url)),
+    }),
+    stopTimeoutMs: 1000,
+    ...(endpointWaitMs !== undefined && { endpointWaitMs }),
+  });
+  owners.push(supervisor);
+  const selection = { ...f.selection, serviceInstance: randomUUID() };
+  selection.environment = {
+    ...selection.environment,
+    SHELLBELL_SERVICE_INSTANCE: selection.serviceInstance,
+  };
+  return { supervisor, selection };
+}
+it("starts once an earlier app's service, still stopping as the new app opens, has gone", async () => {
+  const f = fixture();
+  const old = await f.supervisor.start(f.selection);
+  const next = nextApp(f);
+  const starting = next.supervisor.start(next.selection);
+  // The earlier app finishes quitting 5 s later; its service stops with it.
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  await f.supervisor.close();
+  const job = await starting;
+  expect(job.loaded).toBe(true);
+  expect(job.pid).not.toBe(old.pid);
+  expect(processAlive(old.pid!)).toBe(false);
+}, 20_000);
+it("still refuses a live service that doesn't go", async () => {
+  const f = fixture();
+  const old = await f.supervisor.start(f.selection);
+  const next = nextApp(f, 1500);
+  await expect(next.supervisor.start(next.selection)).rejects.toMatchObject({ code: "conflict" });
+  expect((await f.supervisor.inspect(f.selection)).pid).toBe(old.pid);
+  expect(processAlive(old.pid!)).toBe(true);
+});
+it("takes over a socket file left by a service that died", async () => {
+  const f = fixture();
+  const old = await f.supervisor.start(f.selection);
+  process.kill(old.pid!, "SIGKILL");
+  await vi.waitFor(() => expect(processAlive(old.pid!)).toBe(false));
+  expect(existsSync(join(f.stateDir, "agent.sock"))).toBe(true);
+  const next = nextApp(f, 1500);
+  const job = await next.supervisor.start(next.selection);
+  expect(job.loaded).toBe(true);
+  // The new service goes first: the earlier supervisor's own stop checks the endpoint is free.
+  await next.supervisor.close();
+});
 it("certifies a real child then stops it by closing only the private owner pipe", async () => {
   const f = fixture();
   const job = await f.supervisor.start(f.selection);
