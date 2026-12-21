@@ -231,6 +231,128 @@ describe("a dialog answered at the computer while the agent's hooks say it works
   });
 });
 
+describe("a dialog answered at the computer, then a failed read", () => {
+  it("reads again when the hooks already say the turn finished", async () => {
+    let busy: boolean | null = true;
+    const h = harness(MULTI, { hookBusy: () => busy });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    // Answered, and the agent finished before the read the hooks' change prompted; it fails.
+    busy = false;
+    h.show(null);
+    h.watch.onHookChanged(SESSION);
+    await vi.advanceTimersByTimeAsync(600);
+    // The idle composer can be read again, but nothing redraws to say so.
+    h.show(COMPOSER);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+  });
+
+  it("reads again after the terminal's own stop, whose read failed", async () => {
+    const h = harness(MULTI, { hookBusy: () => true });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+    // Answered; the main loop stops to wait on a subagent and the read with that stop fails.
+    h.show(null);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.show(COMPOSER);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+  });
+
+  it("must not fire: reads that keep failing after the hooks said finished stop a while later", async () => {
+    let busy: boolean | null = true;
+    const h = harness(MULTI, { hookBusy: () => busy });
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    busy = false;
+    h.show(null);
+    h.watch.onHookChanged(SESSION);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const reads = h.reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads()).toBe(reads);
+  });
+
+  it("must not fire: with no hooks a failed read keeps the dialog and reads no more", async () => {
+    const h = harness(MULTI);
+    h.state("working");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done");
+    await vi.advanceTimersByTimeAsync(0);
+    h.show(null);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(600);
+    const reads = h.reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads()).toBe(reads);
+    expect(h.engine.stateOf(SESSION)).toBe("blocked");
+  });
+});
+
+describe("a turn ended quietly", () => {
+  it("must not fire: the hooks then saying finished, for another conversation, keep it quiet", async () => {
+    let busy: boolean | null = true;
+    const h = harness(COMPOSER, { hookBusy: () => busy });
+    h.state("done", "agy");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    // Esc: the start of work lapses and the hook ends the turn quietly; the screen's first read
+    // shows it idle, and the second is a gap later.
+    busy = null;
+    h.watch.onAgentState({
+      type: "agent-state",
+      sessionId: SESSION,
+      state: "done",
+      agent: "agy",
+      quiet: true,
+      at: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // The pane is proved to run an earlier conversation, whose last turn ended fully idle.
+    busy = false;
+    h.watch.onHookChanged(SESSION);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings).toEqual([]);
+  });
+
+  it("must not fire: a tray left frozen on screen after the quiet stop keeps it quiet", async () => {
+    const RULE = "─".repeat(40);
+    const tray = ["⣻  Running command... 5s", RULE, "> ", RULE].join("\n");
+    const h = harness(tray, { hookBusy: () => null });
+    h.state("working", "agy");
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.state("done", "agy");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    // Esc: the hook ends the turn quietly; the tray stays drawn, unchanged, then goes.
+    h.watch.onAgentState({
+      type: "agent-state",
+      sessionId: SESSION,
+      state: "done",
+      agent: "agy",
+      quiet: true,
+      at: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    h.show([RULE, "> ", RULE].join("\n"));
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings).toEqual([]);
+  });
+});
+
 describe("screens that must not show an agent as waiting", () => {
   const cases: [string, string][] = [
     ["a numbered checklist in a reply", fixture("claude-2.1.353-reply-checklist.txt")],

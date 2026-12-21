@@ -374,7 +374,11 @@ export class Agent {
           // And the other way round.
           deliver: (e) =>
             this.safe("claude-hooks", () => {
-              if (e.state === "unknown" && this.agyHooks?.busy(e.sessionId) != null) return;
+              if (
+                e.state === "unknown" &&
+                (this.agyHooks?.busy(e.sessionId) != null || this.agyHooks?.speaks(e.sessionId))
+              )
+                return;
               this.agentState(e);
             }),
         })
@@ -1238,7 +1242,8 @@ export class Agent {
     if (e.type === "agent-state") {
       this.agyHooks?.onBackendState(e);
       if (this.claudeHooks) this.claudeHooks.onBackendState(e);
-      else this.agentState(e);
+      // A pane Antigravity's hook speaks for keeps its state through the terminal's `unknown`.
+      else if (!(e.state === "unknown" && this.agyHooks?.speaks(e.sessionId))) this.agentState(e);
       return;
     }
     this.events.onBackendEvent(e);

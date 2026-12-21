@@ -164,8 +164,6 @@ export class DialogWatch {
       // report.
       s.dialog = read ? read.question : shown;
       this.settle(s, read, event.sessionId);
-      // A quiet stop while the screen still shows work isn't the end: the real one rings.
-      if (read?.busy === "busy") s.quiet = false;
       this.o.deliver(
         s.dialog !== null
           ? this.blocked(s, event)
@@ -174,7 +172,8 @@ export class DialogWatch {
             : event,
       );
       if (s.again) this.schedule(event.sessionId, s);
-      else if (s.busy) this.schedule(event.sessionId, s, this.busyPollMs);
+      else if (s.busy || this.retries(event.sessionId, s, read))
+        this.schedule(event.sessionId, s, this.busyPollMs);
     });
   }
 
@@ -204,6 +203,9 @@ export class DialogWatch {
   onHookChanged(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s || (s.backend !== "idle" && s.backend !== "done")) return;
+    // As after a stop the terminal reports: screen changes are read, and failed reads tried
+    // again, for the next `watchMs`.
+    s.watchUntil = Math.max(s.watchUntil, this.now() + this.watchMs);
     this.read(sessionId, s);
   }
 
@@ -365,12 +367,20 @@ export class DialogWatch {
           this.o.deliver(event(s.busy ? "working" : state));
       }
       if (s.again) this.schedule(sessionId, s);
-      else if (s.busy) this.schedule(sessionId, s, this.busyPollMs);
-      // A dialog kept through a failed read while the hooks say the agent works, as when it was
-      // answered at the computer: read again, as a redraw may never come to prompt it.
-      else if (!read && s.dialog !== null && this.o.hookBusy?.(sessionId) === true)
+      else if (s.busy || this.retries(sessionId, s, read))
         this.schedule(sessionId, s, this.busyPollMs);
     });
+  }
+
+  /**
+   * A dialog kept through a failed read while the agent's hooks say it works, or say it finished
+   * within `watchMs` of a stop or of their change, as when it was answered at the computer: read
+   * again, as a redraw may never come to prompt it.
+   */
+  private retries(sessionId: string, s: Watched, read: unknown): boolean {
+    if (read || s.dialog === null) return false;
+    const hook = this.o.hookBusy?.(sessionId);
+    return hook === true || (hook === false && this.now() < s.watchUntil);
   }
 
   /**
@@ -387,6 +397,7 @@ export class DialogWatch {
   ): void {
     const now = this.now();
     const was = s.busy;
+    const before = s.shown;
     // The hooks' word is fresh each time: work they report counts as work just seen. A dialog
     // shown, read now or kept through a failed read, is waiting whatever they say.
     const hook =
@@ -422,8 +433,12 @@ export class DialogWatch {
       s.busy = false;
       s.ending = false;
     }
-    // Work again after a quiet stop, such as the turn after a cancelled one: its end rings.
-    if (s.busy && !was) s.quiet = false;
+    // Work again after a quiet stop, such as the turn after a cancelled one, or the hooks or the
+    // screen showing work going on after it (a quiet stop while work still shows isn't the end,
+    // even when the read made with it failed; a tray frozen since the last read is no work): the
+    // real end rings. The hooks saying finished don't, as that may be another conversation's.
+    if ((s.busy && !was) || hook === true || (read?.busy === "busy" && read.text !== before))
+      s.quiet = false;
   }
 
   /**

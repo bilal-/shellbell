@@ -361,6 +361,10 @@ public enum ControllerPhase: Equatable, Sendable {
           } else {
             self.disconnectPairingOwner()
           }
+        } else if self.keepsConnection(error), !self.pendingReads.isEmpty {
+          // Reads queued behind this one, such as a launch retry's status, still go out. With
+          // none, nothing else runs on the status this read couldn't refresh.
+          self.drainFollowup()
         }
       }
     }
@@ -753,7 +757,8 @@ public enum ControllerPhase: Equatable, Sendable {
     status = value
     lastRefresh = now()
     statusUnreadable = false
-    launchRetryNeedsStatus = false
+    // A read still queued is the one the retry waits for: this one began before it asked.
+    if !pendingReads.contains("status") { launchRetryNeedsStatus = false }
     if Self.serving(value) {
       serviceKeepsStopping = false
     } else if wasServing, !stoppedOnPurpose, !manualStopRequested, quitCompletion == nil,
@@ -845,6 +850,10 @@ public enum ControllerPhase: Equatable, Sendable {
       stoppedOnPurpose = true
     }
     if ["ownership.convert", "service.stop", "service.remove"].contains(command) {
+      // The owner's own choice: a launch start waiting to be tried again no longer is.
+      launchHandled = true
+      launchRequested = false
+      cancelLaunchRetry()
       powerEpoch &+= 1
       powerResumeBusy = false
       powerPaused = false
@@ -887,7 +896,10 @@ public enum ControllerPhase: Equatable, Sendable {
           self.after(1) { [weak self] in
             guard let self, self.launchRetryEpoch == epoch else { return }
             retry()
-            self.refresh()
+            // Queued even behind a status read still out, which began before this pause: the
+            // retry starts only on one read after it.
+            self.pendingReads.insert("status")
+            self.drainFollowup()
           }
         }
       }

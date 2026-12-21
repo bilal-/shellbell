@@ -555,6 +555,108 @@ import XCTest
     }
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
   }
+  /// A background status read in flight when the retry's own read is due, which then fails,
+  /// must not leave that read queued with nothing to send it.
+  func testLaunchRetryReadQueuedBehindAFailedBackgroundReadIsSent() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.conflict))
+    c.finish(.failure(.timeout))
+    XCTAssertEqual(m.phase, .conflict)
+    XCTAssertEqual(scheduled.count, 1)
+    m.refreshInBackground()
+    XCTAssertNotNil(c.pending)
+    scheduled.removeFirst()()
+    c.finish(.failure(.timeout))
+    XCTAssertEqual(c.commands.last?.0, "status")
+    XCTAssertNotNil(c.pending)
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
+  }
+  /// A status read that began before the busy refusal's pause is not the retry's fresh status.
+  func testLaunchRetryAfterBusyReadsStatusAgainAfterTheReadInFlight() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.busy))
+    // The status read sent with the refusal is still out when the pause ends.
+    XCTAssertEqual(c.commands.last?.0, "status")
+    XCTAssertEqual(scheduled.count, 1)
+    scheduled.removeFirst()()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "status")
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
+  }
+  /// The read after the pause failing is the retry's read failing: never a start on the one
+  /// before the pause.
+  func testLaunchRetryAfterBusyWhoseOwnReadFailsReadsAgain() {
+    for failure in [BridgeFailure.timeout, .busy] {
+      let c = FixtureConnection()
+      var scheduled: [@MainActor () -> Void] = []
+      let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+      m.launchDesktopIfConsented()
+      m.connect()
+      c.finish(.success(desktopSnapshot(running: false)))
+      c.finish(.failure(.busy))
+      scheduled.removeFirst()()
+      c.finish(.success(desktopSnapshot(running: false)))
+      XCTAssertEqual(c.commands.last?.0, "status")
+      c.finish(.failure(failure))
+      XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1, "\(failure)")
+      while !scheduled.isEmpty {
+        scheduled.removeFirst()()
+        while c.pending != nil, c.commands.last?.0 == "status" {
+          c.finish(.success(desktopSnapshot(running: false)))
+        }
+      }
+      XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2, "\(failure)")
+    }
+  }
+  /// A background read that fails with nothing queued behind it starts nothing on the status it
+  /// couldn't refresh.
+  func testFailedBackgroundReadWithNothingQueuedLeavesTheLaunchWaiting() {
+    let c = FixtureConnection()
+    let m = ControllerModel(connection: c)
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    m.refreshInBackground()
+    m.launchDesktopIfConsented()
+    c.finish(.failure(.timeout))
+    XCTAssertNil(c.pending)
+    m.refresh()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "desktop.start")
+  }
+  /// Stopping the service in the pause after a busy refusal cancels the launch's retry.
+  func testServiceStopDuringABusyLaunchPauseCancelsTheRetry() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.busy))
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertNil(c.pending)
+    m.stop()
+    XCTAssertEqual(c.commands.last?.0, "service.stop")
+    c.finish(.success(desktopSnapshot(running: false)))
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+    }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
+  }
   func testOrdinaryLaunchNeverWaitsOnARunningService() {
     let c = FixtureConnection()
     var scheduled = 0
