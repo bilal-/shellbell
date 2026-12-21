@@ -88,8 +88,8 @@ export type BackendEvent =
        */
       renew?: true;
       /**
-       * Set only by Claude Code's hook states: Claude itself said this turn finished, so the
-       * dialog watch passes it on without reading the screen first.
+       * Set only by Claude Code's hook states: Claude itself said this turn finished, or was
+       * stopped, so the dialog watch passes it on without reading the screen first.
        */
       finished?: true;
       /** Set only by Claude Code's hook states: the owner stopped the turn, so its end doesn't ring. */

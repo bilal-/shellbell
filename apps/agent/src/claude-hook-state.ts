@@ -731,8 +731,11 @@ export class ClaudeHookStates {
       ...(renew && { renew: true as const }),
       // Claude itself said the turn finished: no screen read can hold it back or lose it.
       ...(next.state === "done" && record?.state === "done" && { finished: true as const }),
-      // The owner stopped the turn: it ends without a ring.
-      ...(next.state === "idle" && record?.event === "Interrupt" && { quiet: true as const }),
+      // The owner stopped the turn: it ends without a ring, and a dialog the screen may still
+      // show as Claude tears it down asks nothing.
+      ...(next.state === "idle" &&
+        record?.state === "idle" &&
+        record.event === "Interrupt" && { quiet: true as const, finished: true as const }),
       at: this.now(),
     });
   }

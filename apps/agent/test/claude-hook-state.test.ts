@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1131,5 +1139,68 @@ describe("ClaudeHookStates: review r2", () => {
     await settle();
     expect(rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked", "agent-blocked"]);
     states.stop();
+  });
+
+  it("must not fire: a dialog still drawn as Claude says it was interrupted doesn't make it wait (r2 9)", async () => {
+    const h = harness();
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => h.now(),
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    // Esc lands, the hook runs, and the screen is read before Claude redraws without the dialog.
+    const dialog = readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+      ),
+      "utf8",
+    ).split("\n");
+    let last = dialog.length - 1;
+    while (last > 0 && !dialog[last]!.trim()) last--;
+    const screen = {
+      cursor: { x: 0, y: last },
+      lines: dialog.map((t) => ({ r: t ? [{ t }] : [] })),
+    };
+    const watch = new DialogWatch({
+      read: async () => screen as never,
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+    });
+    const TMUX = "tmux:%1";
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [TMUX],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => watch.onAgentState(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    report(MAIN, "working", h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+    await settle();
+    h.advance(2000);
+    report(MAIN, "blocked", h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("blocked");
+    h.advance(2000);
+    report(MAIN, "idle", h.now(), { pane: "", tmux: "%1", event: "Interrupt" });
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("finished");
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    states.stop();
+    watch.stop();
   });
 });

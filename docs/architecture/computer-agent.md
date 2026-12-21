@@ -1036,7 +1036,9 @@ counts as finished that the reader never saw as `done` (a queued prompt started 
 next one within one read) is delivered as `done`, straight past the dialog watch,
 before the new state, so it still rings; every `done` from the hook carries
 `finished`, so no screen read can hold it back, a new question in place of one shown
-carries `renew`, and an interrupted turn's `idle` carries `quiet` and doesn't ring. A terminal report that Claude stopped, made after the
+carries `renew` (as does a question read straight after a stopped turn or another
+session), and an interrupted turn's `idle` carries `quiet` and `finished`: it doesn't
+ring, and a dialog still drawn as Claude tears it down doesn't hold it back. A terminal report that Claude stopped, made after the
 hook's last event, wins once the hook has been silent for 3 seconds; a terminal
 calling a done or idle Claude working, or done while Claude said it stopped with
 subagents running, wins only after 5 silent minutes, as Claude starts every turn with
