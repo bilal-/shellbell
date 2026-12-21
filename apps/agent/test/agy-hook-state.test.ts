@@ -32,6 +32,12 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+/** The main conversations' finished-turn counts, carried from file to file as the hook does. */
+let counts = new Map<string, { done: number; doneAt: number }>();
+beforeEach(() => {
+  counts = new Map();
+});
+
 /** Writes a conversation's file as the hook would, at a given time in milliseconds. */
 function report(
   conversation: string,
@@ -40,9 +46,16 @@ function report(
   { root = MAIN, idle = false, pane = "w1:p1", pid = 100 } = {},
 ) {
   const path = join(dir, `${conversation}.state`);
+  const count = { done: 0, doneAt: 0, ...counts.get(conversation) };
+  if (conversation === root && event === "Stop" && idle) {
+    count.done++;
+    count.doneAt = at;
+  }
+  if (conversation === root) counts.set(conversation, count);
+  else count.done = count.doneAt = 0;
   writeFileSync(
     path,
-    `${AGY_HOOK_FORMAT}\nroot=${root}\nevent=${event}\nidle=${idle ? 1 : 0}\npid=${pid}\ntmux_pane=\niterm=\nherdr_pane=${pane}\n`,
+    `${AGY_HOOK_FORMAT}\nroot=${root}\nevent=${event}\nidle=${idle ? 1 : 0}\npid=${pid}\ntmux_pane=\niterm=\nherdr_pane=${pane}\ndone=${count.done}\ndone_at=${count.doneAt}\n`,
   );
   utimesSync(path, at / 1000, at / 1000);
 }
@@ -63,6 +76,8 @@ const record = (
   tmuxPane: "",
   iterm: "",
   herdr: "",
+  done: 0,
+  doneAt: 0,
 });
 
 function harness(
@@ -140,7 +155,15 @@ describe("parseAgyHookRecord", () => {
       tmuxPane: "%3",
       iterm: "abcd-ef",
       herdr: "w1:p1",
+      done: 0,
+      doneAt: 0,
     });
+    expect(
+      parseAgyHookRecord(`${MAIN}.state`, `${text}done=3\ndone_at=1234\n`, 5),
+    ).toMatchObject({ done: 3, doneAt: 1234 });
+    expect(
+      parseAgyHookRecord(`${MAIN}.state`, `${text}done=-1\ndone_at=x\n`, 5),
+    ).toMatchObject({ done: 0, doneAt: 0 });
     // A fully idle mark on anything but a Stop means nothing.
     expect(
       parseAgyHookRecord(`${SUB}.state`, text.replace("event=Stop", "event=PreInvocation"), 5)
@@ -428,6 +451,29 @@ describe("AgyHookStates", () => {
     expect(h.states.busy(PANE)).toBeNull();
   });
 
+  it("must not fire: a subagent killed in a turn whose fully idle Stop was never read holds nothing", async () => {
+    const h = harness();
+    report(MAIN, "PreInvocation", h.now());
+    report(SUB, "PreInvocation", h.now());
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // The turn ends fully idle and the next starts before the folder is read again.
+    h.advance(1000);
+    report(MAIN, "Stop", h.now(), { idle: true });
+    h.advance(10);
+    report(MAIN, "PreInvocation", h.now());
+    await h.settle();
+    h.advance(1000);
+    report(MAIN, "Stop", h.now(), { idle: false });
+    await h.settle();
+    expect(h.states.busy(PANE)).toBe(true);
+    // The main conversation's pending Stop lets go after its window; the killed subagent's
+    // start, from the turn before, holds nothing beyond it.
+    h.advance(AGY_PENDING_MS);
+    await h.settle();
+    expect(h.states.busy(PANE)).toBeNull();
+  });
+
   it("believes a terminal that reports it stopped after an Esc, which runs no hook", async () => {
     const h = harness();
     report(MAIN, "PreInvocation", h.now());
@@ -570,7 +616,7 @@ describe("AgyHookStates", () => {
 
 describe("with the dialog watch and the event engine", () => {
   /** The hook, the dialog watch and the event engine wired as the agent wires them. */
-  function engineHarness() {
+  function engineHarness(o: { gapMs?: number } = {}) {
     const base = 1_000_000;
     let clock = 0;
     const engine = new EventEngine({
@@ -588,7 +634,7 @@ describe("with the dialog watch and the event engine", () => {
       read: async () => composer as never,
       deliver: (e) => engine.onBackendEvent(e),
       now: () => clock,
-      gapMs: 0,
+      gapMs: o.gapMs ?? 0,
       busyPollMs: 1,
       hookBusy: (id) => states?.busy(id) ?? null,
     });
@@ -664,6 +710,62 @@ describe("with the dialog watch and the event engine", () => {
     await h.settle();
     expect(h.engine.stateOf(PANE)).toBe("finished");
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  });
+
+  it("rings a turn the next one followed before the folder was read, then works on", async () => {
+    const h = engineHarness();
+    h.terminal("idle");
+    await h.settle();
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working");
+    await h.settle();
+    // The turn ends fully idle and a queued prompt starts the next at once: the service reads
+    // the folder only after the next turn's start overwrote the Stop. Herdr says working still.
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    h.at(20_020);
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(40_000);
+    h.hook(MAIN, "Stop", true);
+    h.terminal("done");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished", "agent-finished"]);
+    h.stop();
+  });
+
+  it("rings a turn whose next one starts within the screen's two reads", async () => {
+    const h = engineHarness({ gapMs: 500 });
+    h.terminal("idle");
+    await h.settle();
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working");
+    await h.settle();
+    // Herdr calls it done while a subagent runs: the screen's reads keep it working.
+    h.at(5000);
+    h.hook(SUB, "PreInvocation");
+    h.hook(MAIN, "Stop");
+    h.terminal("done");
+    await h.settle();
+    h.at(15_000);
+    h.hook(SUB, "Stop", true);
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    await h.settle();
+    // The follow-up starts before the second read could confirm the end.
+    h.at(20_300);
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working");
+    await h.settle();
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    expect(h.engine.stateOf(PANE)).toBe("running");
     h.stop();
   });
 

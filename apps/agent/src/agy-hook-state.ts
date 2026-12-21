@@ -23,6 +23,10 @@ export interface AgyHookRecord {
   /** iTerm2's session UUID, lower case. */
   readonly iterm: string;
   readonly herdr: string;
+  /** The main conversation's count of fully idle Stops so far; 0 for a subagent. */
+  readonly done: number;
+  /** When the main conversation last stopped fully idle, by the hook's clock; 0 for never. */
+  readonly doneAt: number;
 }
 
 /**
@@ -66,7 +70,13 @@ export function parseAgyHookRecord(name: string, text: string, time: number): Ag
     // `$ITERM_SESSION_ID` is `w0t1p0:UUID`; the API names a session by the UUID.
     iterm: (fields.get("iterm") ?? "").split(":").pop()!.toLowerCase(),
     herdr: fields.get("herdr_pane") ?? "",
+    done: count(fields.get("done"), 9),
+    doneAt: count(fields.get("done_at"), 15),
   });
+}
+
+function count(value: string | undefined, digits: number): number {
+  return value !== undefined && new RegExp(`^\\d{1,${digits}}$`).test(value) ? Number(value) : 0;
 }
 
 /** How long a start of work (PreInvocation) stands with no later event from its conversation. */
@@ -231,7 +241,12 @@ export class AgyHookStates {
   /** When each main conversation last said all its work was done, as seen by this service. */
   private readonly done = new Map<string, number>();
   /** When each terminal last reported an agent's state, and whether it said it stopped. */
-  private readonly backend = new Map<string, { stopped: boolean; at: number; workingAt: number }>();
+  private readonly backend = new Map<
+    string,
+    { state: AgentStateEvent["state"]; stopped: boolean; at: number; workingAt: number }
+  >();
+  /** The main conversation's finished-turn count last accounted for, per session. */
+  private readonly completions = new Map<string, { root: string; pid: number; done: number }>();
   private readonly proofs = new Map<string, Proof>();
   /** The verdict last made known per session; null when the hook had nothing to say. */
   private readonly shown = new Map<string, AgyHookVerdict | null>();
@@ -292,6 +307,7 @@ export class AgyHookStates {
     const at = this.now();
     const workingAt = this.backend.get(event.sessionId)?.workingAt ?? 0;
     this.backend.set(event.sessionId, {
+      state: event.state,
       stopped,
       at,
       workingAt: event.state === "working" || event.state === "blocked" ? at : workingAt,
@@ -312,6 +328,7 @@ export class AgyHookStates {
     this.proofs.delete(sessionId);
     this.shown.delete(sessionId);
     this.spoken.delete(sessionId);
+    this.completions.delete(sessionId);
     const held = this.timers.get(sessionId);
     if (held) clearTimeout(held.timer);
     this.timers.delete(sessionId);
@@ -342,8 +359,11 @@ export class AgyHookStates {
         this.folder.remove(name);
       else kept.push(record);
     for (const record of kept)
-      if (record.conversation === record.root && record.event === "Stop" && record.idle)
-        this.done.set(record.root, Math.max(this.done.get(record.root) ?? -1, record.time));
+      if (record.conversation === record.root) {
+        // Its last fully idle Stop, even when the next turn's start overwrote it before a read.
+        const at = record.event === "Stop" && record.idle ? record.time : record.doneAt || -1;
+        this.done.set(record.root, Math.max(this.done.get(record.root) ?? -1, at));
+      }
     for (const root of this.done.keys())
       if (!kept.some((record) => record.root === root)) this.done.delete(root);
     return kept;
@@ -445,6 +465,26 @@ export class AgyHookStates {
       });
   }
 
+  /**
+   * Whether the session's proven main conversation counted another turn done since this last
+   * looked. The first look, and an Antigravity started again, set where counting starts.
+   */
+  private finished(sessionId: string): boolean {
+    const markers = this.o.markers(sessionId);
+    const root = this.proofs.get(sessionId)?.root;
+    const main =
+      markers && root
+        ? this.records.find(
+            (record) =>
+              record.conversation === root && onPane(record, markers) && this.alive(record.pid),
+          )
+        : undefined;
+    if (!main) return false;
+    const seen = this.completions.get(sessionId);
+    this.completions.set(sessionId, { root: main.root, pid: main.pid, done: main.done });
+    return seen?.root === main.root && seen.pid === main.pid && main.done > seen.done;
+  }
+
   private recheck(sessionId: string, delayMs: number): void {
     if (this.stopped) return;
     const due = this.now() + Math.max(0, delayMs) + 1;
@@ -466,6 +506,19 @@ export class AgyHookStates {
     if (next === null) this.shown.delete(sessionId);
     else this.shown.set(sessionId, next);
     const at = this.now();
+    if (next !== null && this.finished(sessionId)) {
+      // The main conversation counted a turn done since the last look, perhaps one the next turn
+      // followed before the folder was read: it finishes now, before anything else is said, so
+      // it rings even when the screen can't show its end. A turn already going on again then
+      // goes on as the terminal, or the hook through the dialog watch, says.
+      const done: AgentStateEvent = { type: "agent-state", sessionId, state: "done", agent: "agy" };
+      this.o.deliver({ ...done, finished: true, at });
+      if (next !== "idle") {
+        const terminal = this.backend.get(sessionId)?.state;
+        if (terminal !== undefined) this.o.deliver({ ...done, state: terminal, at });
+        else if (this.spoken.has(sessionId)) this.o.deliver({ ...done, at });
+      }
+    }
     if (!this.backend.has(sessionId)) {
       // No terminal state of its own: the hook's word makes the agent `done`, which the dialog
       // watch turns into working or waiting; when the hook goes, the state is unknown again.

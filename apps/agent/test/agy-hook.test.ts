@@ -112,6 +112,25 @@ describe("Antigravity hook", () => {
     expect(files()).toEqual([`${SUB}.state`, `${MAIN}.state`].sort());
   });
 
+  it("counts the main conversation's finished turns, carried through its next events", () => {
+    run(pre(), "PreInvocation");
+    expect(record()).toMatchObject({ done: 0, doneAt: 0 });
+    const before = Date.now();
+    run(stop(MAIN, MAIN, true));
+    const first = record()!;
+    expect(first.done).toBe(1);
+    expect(first.doneAt).toBeGreaterThanOrEqual(before);
+    run(pre(), "PreInvocation");
+    expect(record()).toMatchObject({ event: "PreInvocation", done: 1, doneAt: first.doneAt });
+    run(stop(MAIN, MAIN, false));
+    expect(record()).toMatchObject({ done: 1 });
+    run(stop(MAIN, MAIN, true));
+    expect(record()?.done).toBe(2);
+    // A subagent counts nothing.
+    run(stop(SUB, MAIN, true));
+    expect(record(SUB)).toMatchObject({ done: 0, doneAt: 0 });
+  });
+
   it("never stores the prompt or anything else from the event", () => {
     run({ ...stop(), lastUserInput: "secret-prompt-text" });
     const text = readFileSync(join(state, `${MAIN}.state`), "utf8");
