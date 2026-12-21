@@ -605,6 +605,46 @@ describe("lean session header", () => {
       }
     });
 
+    it("shows Sent under its own message when a newer one lands with it", async () => {
+      const { m, store, acks, send } = await chatWithConnection();
+      const older = { id: "older", kind: "user", text: "typed on the computer" };
+      try {
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: { ...conversationReady.snapshot, entries: [older] },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+        void send("r1");
+        await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: {
+                ...conversationReady.snapshot,
+                entries: [
+                  older,
+                  { id: "mine", kind: "user", text: "hello" },
+                  { id: "newer", kind: "user", text: "and another from the computer" },
+                ],
+              },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+        // Handed to the conversation to show under its own row, not after the newer one.
+        expect(conversationRenders.last?.receiptUnder).toBe("mine");
+        expect(conversationRenders.last?.receipt).toBeTruthy();
+        expect(receiptText(m.root)).toBeNull();
+      } finally {
+        await m.close();
+      }
+    });
+
     it("still shows Sent for a busy agent whose chat never shows the message", async () => {
       vi.useFakeTimers();
       const { m, store, acks, send } = await chatWithConnection();

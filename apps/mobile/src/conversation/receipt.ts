@@ -10,6 +10,11 @@ export const RECEIPT_SENT_FADE_MS = 5000;
  * queue, before "Sent" shows anyway.
  */
 export const RECEIPT_LAND_GRACE_MS = 4000;
+/**
+ * The longest "Sent" waits for its message at all, queued or not: past this it shows anyway, so
+ * a message the agent holds or never shows can't keep it hidden.
+ */
+export const RECEIPT_WAIT_MAX_MS = 120_000;
 
 /** The message a receipt is for, so "Sent" can wait to show under it rather than an older one. */
 export interface SentMessage {
@@ -18,6 +23,26 @@ export interface SentMessage {
   readonly after: string | null;
   /** The agent was working, so the message is likely queued before it lands. */
   readonly busy: boolean;
+  /** Messages already queued with the same words when it was sent, which aren't this one. */
+  readonly queued?: number;
+}
+
+/**
+ * What a send keeps to find its message in the chat later. A secret keeps nothing: its text
+ * must not outlive the Secret input it was typed in.
+ */
+export function sentMessage(
+  text: string,
+  context: {
+    secret?: boolean;
+    after: string | null;
+    busy: boolean;
+    queued: readonly Readonly<ConversationQueued>[] | undefined;
+  },
+): SentMessage | undefined {
+  if (context.secret) return undefined;
+  const queued = context.queued?.filter((item) => !!item.text && sameMessage(text, item.text));
+  return { text, after: context.after, busy: context.busy, queued: queued?.length ?? 0 };
 }
 
 /** The latest send from Chat: one receipt. */
@@ -104,36 +129,67 @@ export function settleReceipt(current: SendReceipt | null, next: SendReceipt): S
   return current.message && !next.message ? { ...next, message: current.message } : next;
 }
 
-const folded = (text: string) => text.replace(/\s+/g, " ").trim().replace(/…$/, "").trimEnd();
-/** The same message, allowing for the computer keeping only the start of a long one. */
-export function sameMessage(sent: string, seen: string): boolean {
+const spaced = (text: string) => text.replace(/\s+/g, " ").trim();
+const folded = (text: string) => spaced(text).replace(/…$/, "").trimEnd();
+/**
+ * The same message: the same words, or the start the computer kept of a long one, when it says
+ * it cut it (`cut`, or a closing `…`). A whole message that only starts the same, such as a
+ * longer follow-up typed on the computer, is another message.
+ */
+export function sameMessage(sent: string, seen: string, cut = false): boolean {
   const a = folded(sent);
   const b = folded(seen);
   if (!a || !b) return false;
   if (a === b) return true;
-  const [short, long] = a.length < b.length ? [a, b] : [b, a];
-  return short.length >= 40 && long.startsWith(short);
+  const shortened = cut || spaced(seen).endsWith("…");
+  return shortened && b.length >= 40 && a.length > b.length && a.startsWith(b);
+}
+
+export interface ReceiptChat {
+  queued: readonly Readonly<ConversationQueued>[] | undefined;
+  entries: readonly {
+    readonly id: string;
+    readonly kind: string;
+    readonly text: string;
+    readonly truncated?: boolean;
+  }[];
+  /** `RECEIPT_LAND_GRACE_MS` has passed since the computer confirmed it. */
+  graceOver: boolean;
+  /** `RECEIPT_WAIT_MAX_MS` has passed since the computer confirmed it. */
+  waitOver?: boolean;
 }
 
 /**
- * Whether a confirmed send's "Sent" waits rather than showing under an older message: while
- * its message is queued for the agent, and, for a busy agent, until it lands in the chat or
- * `graceOver` (see `RECEIPT_LAND_GRACE_MS`). Other receipts show at once.
+ * Where a confirmed send's "Sent" shows. Once its message lands in the chat, under it (`under`),
+ * even when newer messages follow. Until then it waits (`held`) rather than show under an older
+ * message: while its own copy is queued for the agent, and, for a busy agent, until
+ * `graceOver`. A copy queued before it was sent can't be told from it, so that waits only until
+ * `graceOver`, and nothing waits past `waitOver`. Other receipts show at once, at the end.
  */
-export function receiptHeld(
+export function receiptPlace(
   receipt: SendReceipt | null,
-  chat: {
-    queued: readonly Readonly<ConversationQueued>[] | undefined;
-    entries: readonly { readonly id: string; readonly kind: string; readonly text: string }[];
-    graceOver: boolean;
-  },
-): boolean {
+  chat: ReceiptChat,
+): { held: boolean; under: string | null } {
+  const shown = { held: false, under: null };
   const message = receipt?.state === "sent" ? receipt.message : undefined;
-  if (!message) return false;
-  if (chat.queued?.some((item) => !!item.text && sameMessage(message.text, item.text))) return true;
-  if (!message.busy || chat.graceOver) return false;
+  if (!message) return shown;
   const anchor = message.after ? chat.entries.findIndex((entry) => entry.id === message.after) : -1;
-  // Without its anchor on this page, only the latest rows can be it.
-  const recent = anchor >= 0 ? chat.entries.slice(anchor + 1) : chat.entries.slice(-5);
-  return !recent.some((entry) => entry.kind === "user" && sameMessage(message.text, entry.text));
+  // Without its anchor on this page, only the latest rows can be it, and only maybe.
+  const known = message.after === null || anchor >= 0;
+  const recent = known ? chat.entries.slice(anchor + 1) : chat.entries.slice(-5);
+  const landed = recent.find(
+    (entry) => entry.kind === "user" && sameMessage(message.text, entry.text, entry.truncated),
+  );
+  if (landed) return { held: false, under: known ? landed.id : null };
+  if (chat.waitOver) return shown;
+  const copies =
+    chat.queued?.filter((item) => !!item.text && sameMessage(message.text, item.text)).length ?? 0;
+  if (copies > (message.queued ?? 0)) return { held: true, under: null };
+  if ((copies > 0 || message.busy) && !chat.graceOver) return { held: true, under: null };
+  return shown;
+}
+
+/** Whether "Sent" waits for its message rather than showing yet; see `receiptPlace`. */
+export function receiptHeld(receipt: SendReceipt | null, chat: ReceiptChat): boolean {
+  return receiptPlace(receipt, chat).held;
 }
