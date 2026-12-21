@@ -620,6 +620,21 @@ import XCTest
       XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2, "\(failure)")
     }
   }
+  /// A background read that fails with nothing queued behind it starts nothing on the status it
+  /// couldn't refresh.
+  func testFailedBackgroundReadWithNothingQueuedLeavesTheLaunchWaiting() {
+    let c = FixtureConnection()
+    let m = ControllerModel(connection: c)
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    m.refreshInBackground()
+    m.launchDesktopIfConsented()
+    c.finish(.failure(.timeout))
+    XCTAssertNil(c.pending)
+    m.refresh()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "desktop.start")
+  }
   /// Stopping the service in the pause after a busy refusal cancels the launch's retry.
   func testServiceStopDuringABusyLaunchPauseCancelsTheRetry() {
     let c = FixtureConnection()
