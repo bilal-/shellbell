@@ -59,6 +59,7 @@ import { configRevision } from "./config-values.js";
 import { QuestionWatch } from "./conversation/question-watch.js";
 import { DialogWatch } from "./dialog-watch.js";
 import { EventEngine } from "./events.js";
+import { FileReads } from "./file-read.js";
 import { hostPlatform } from "./host-platform.js";
 import { LOCAL_CONTROL_VERSION, type LocalRuntime, type LocalStatus } from "./local-status.js";
 import { type Logger, safeErrorName } from "./log.js";
@@ -187,6 +188,8 @@ export class Agent {
   private pairings: Pairing[];
   private readonly pairRequests = new Map<string, PairedRequestLedger>();
   private sessions: SessionInfo[] = [];
+  /** Each phone link's file reads, bounded per link. */
+  private readonly fileReads = new WeakMap<ConnectedPhoneLink, FileReads>();
   /** When screen activity last caused a session list, so activity times stay roughly current. */
   private activityPublished = 0;
   /** When phones on the direct route were last told this computer still answers. */
@@ -994,6 +997,20 @@ export class Agent {
     if (msg.type.startsWith("web.")) {
       const owned = this.viewLeases.get(link);
       if (owned?.generation === generation) owned.web?.receive(msg as WebMessage, innerBytes);
+      return;
+    }
+    if (msg.type === "file.read") {
+      // Read-only and stateless: answered on the route that asked, never logged with its path.
+      let reads = this.fileReads.get(link);
+      if (!reads) {
+        reads = new FileReads();
+        this.fileReads.set(link, reads);
+      }
+      const cwd = this.sessions.find((session) => session.id === msg.sessionId)?.cwd;
+      const reply = await reads.read(msg, cwd);
+      if (reply.type === "file.error" && reply.error === "failed")
+        this.log.warn("file read failed", { error: reply.error });
+      if (this.ownsHandshake(link, generation)) link.send(reply);
       return;
     }
     if (msg.type.startsWith("conversation.")) {

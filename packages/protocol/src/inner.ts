@@ -4,6 +4,7 @@ import { ProtocolError } from "./codec.js";
 import { ConversationMessageSchema } from "./conversation-wire.js";
 import { EventKindSchema } from "./ctrl.js";
 import { Bytes } from "./envelope.js";
+import { FileMessageSchema } from "./file-wire.js";
 import { NamedKeySchema } from "./keys.js";
 import { NotificationFeaturesSchema, NotificationGenerationSchema } from "./notification.js";
 import { ANSWER_TEXT_MAX } from "./prompt-answer.js";
@@ -593,6 +594,7 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
   ...StreamMessageSchema.options,
   ...ConversationMessageSchema.options,
   ...WebMessageSchema.options,
+  ...FileMessageSchema.options,
 ]);
 export type InnerMessage = z.infer<typeof InnerMessageSchema>;
 export type InnerMessageOf<T extends InnerMessage["type"]> = Extract<InnerMessage, { type: T }>;

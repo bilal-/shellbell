@@ -131,6 +131,19 @@ Catalogs, icons, HTTP and WebSocket records use only the encrypted direct route.
 Icon chunks share its bounded web connection window. No new relay storage or
 plaintext tool metadata is introduced.
 
+## Files opened from Chat
+
+Chat turns file paths the agent names into links to a read-only viewer. The phone
+asks for one bounded piece at a time (`file.read`); the computer resolves `~` and
+relative paths against the session's known folder, opens the real path without
+following a late symlink, and serves regular files only, checked on the open file
+descriptor, so links to devices, pipes and sockets are refused. Pictures over
+10 MB are refused before reading; text stops at 1 MB; a NUL byte makes a file
+binary. There is no folder listing, and neither paths nor content are logged. A
+paired phone already has a shell, so this adds a view, not a capability. Pieces
+travel only on the direct route and carry the file's version, so a file that
+changes mid-transfer is reported rather than mixed.
+
 ## Threat boundary
 
 | Threat | Intended defense or limit |
