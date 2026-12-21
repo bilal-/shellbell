@@ -231,6 +231,8 @@ public enum ControllerPhase: Equatable, Sendable {
   private var launchStartRetries = 0
   /// The launch's start met a conflict and waits to start again.
   private var launchRetrying = false
+  /// No status has been read since the retry began: the one held is from before the start.
+  private var launchRetryNeedsStatus = false
   private var stopWaitScheduled = false
   /// A desktop.start was sent and hasn't been answered either way. The connection's failure
   /// reaches the request before the loss is reported, so `phase` can't be used for this.
@@ -742,6 +744,7 @@ public enum ControllerPhase: Equatable, Sendable {
     status = value
     lastRefresh = now()
     statusUnreadable = false
+    launchRetryNeedsStatus = false
     if Self.serving(value) {
       serviceKeepsStopping = false
     } else if wasServing, !stoppedOnPurpose, !manualStopRequested, quitCompletion == nil,
@@ -853,13 +856,29 @@ public enum ControllerPhase: Equatable, Sendable {
       // earlier app's still stopping: wait for it again, a few times, then leave it.
       let launchStart = command == "desktop.start" && self.launchStarting
       if command == "desktop.start" { self.launchStarting = false }
-      if launchStart, result.failureValue == .conflict, self.launchStartRetries < 3 {
+      // A start refused as busy, such as while the quitting app's controller still holds the
+      // owner record, is tried again a second later, on a fresh status.
+      if launchStart, [.conflict, .busy].contains(result.failureValue),
+        self.launchStartRetries < 5
+      {
         self.launchStartRetries += 1
-        // Not `launchRequested`: a refused start is still not remote access to restore.
-        self.launchRetrying = true
-        self.stopWaits = 0
-        self.stopWaitsAfterLoss = false
-        self.pendingReads.insert("status")
+        let retry = { [weak self] in
+          guard let self else { return }
+          // Not `launchRequested`: a refused start is still not remote access to restore.
+          self.launchRetrying = true
+          self.launchRetryNeedsStatus = true
+          self.stopWaits = 0
+          self.stopWaitsAfterLoss = false
+        }
+        if result.failureValue == .conflict {
+          retry()
+          self.pendingReads.insert("status")
+        } else {
+          self.after(1) { [weak self] in
+            retry()
+            self?.refresh()
+          }
+        }
       }
       switch result {
       case .success(let data):
@@ -1053,6 +1072,22 @@ public enum ControllerPhase: Equatable, Sendable {
     }
     if (launchRequested && !launchHandled || launchRetrying) && status != .null {
       if powerSuspended && powerPaused { return }
+      if launchRetrying && launchRetryNeedsStatus {
+        // The status read for the retry failed: read again shortly, a bounded number of times.
+        guard !stopWaitScheduled else { return }
+        let waits = stopWaits ?? 0
+        guard waits < 120 else {
+          launchRetrying = false
+          return
+        }
+        stopWaits = waits + 1
+        stopWaitScheduled = true
+        after(0.5) { [weak self] in
+          self?.stopWaitScheduled = false
+          self?.refresh()
+        }
+        return
+      }
       // A service shutting down still answers as running. After a loss, about 15 seconds covers
       // its own 10-second stop limit; after that it is treated as running. The new controller
       // did not start it, so it may also report it as someone else's. On any launch, a service
@@ -1089,6 +1124,7 @@ public enum ControllerPhase: Equatable, Sendable {
       if status["ownership"]["transition"] == .null, status["transition"] == .null {
         launchStarting = true
         startDesktop()
+        if phase != .busy("desktop.start") { launchStarting = false }
       } else if interruptedDesktopStart {
         // The app or its controller stopped part-way through starting remote access. Continuing
         // the recorded start is what Continue Setup does; a change of mode still waits for it.
