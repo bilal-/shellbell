@@ -273,8 +273,8 @@ const POLL_MS = 1000;
  * `true`, still at work, whatever the screen shows (a question on screen still makes it waiting);
  * `false`, really finished; `null`, nothing the hook can vouch for, so the screen's own signs of
  * work decide (`agentBusy`), as before there were hooks. Terminal reports themselves pass through
- * unchanged, but a stop that ends a turn cancelled with Esc goes on quiet, so it doesn't ring;
- * for a pane whose terminal reports none, a proven hook report makes it `done` through the dialog
+ * unchanged; a turn cancelled with Esc that the terminal reports stopped then ends with a quiet
+ * stop of the hook's own (`cancelled`), so it doesn't ring. For a pane whose terminal reports none, a proven hook report makes it `done` through the dialog
  * watch, which turns it into working or waiting as the hint and the screen say.
  *
  * A record counts for a pane only when its markers name the pane, the pane's own Antigravity
@@ -301,7 +301,19 @@ export class AgyHookStates {
   /** When each terminal last reported an agent's state, and whether it said it stopped. */
   private readonly backend = new Map<
     string,
-    { state: AgentStateEvent["state"]; stopped: boolean; at: number; workingAt: number }
+    {
+      state: AgentStateEvent["state"];
+      stopped: boolean;
+      at: number;
+      workingAt: number;
+      /**
+       * When it last went from another state it reported to stopped (0 for a first report, as at
+       * startup): idle after done is the same stop.
+       */
+      stoppedAt: number;
+      /** Whether that stop followed a report of work, which may be a real end yet to be read. */
+      fromWork: boolean;
+    }
   >();
   /** The main conversation's finished-turn count last accounted for, per session. */
   private readonly completions = new Map<string, { root: string; pid: number; done: number }>();
@@ -315,8 +327,8 @@ export class AgyHookStates {
   /** Sessions with no terminal state of their own that this made `done`. */
   private readonly spoken = new Set<string>();
   /**
-   * Per session, the terminal's stop report and the main conversation's record last ended quietly
-   * as a cancel, so that pair is said only once.
+   * Per session, the terminal's stop and the main conversation's record last ended quietly as a
+   * cancel, so that pair is said only once.
    */
   private readonly quieted = new Map<string, string>();
   private readonly timers = new Map<
@@ -376,9 +388,10 @@ export class AgyHookStates {
   }
 
   /**
-   * A terminal's report of an agent's state, returned to go on: unchanged, except a stop that
-   * ends a turn the owner cancelled (`cancelled`), which goes on quiet. An `unknown` says the
-   * terminal reports nothing for the pane (dropped while `speaks`).
+   * A terminal's report of an agent's state, returned to go on: unchanged, except another report
+   * of a stop already ended quietly as a cancel (`cancelled`), such as Herdr's idle after its
+   * done, which stays quiet. An `unknown` says the terminal reports nothing for the pane (dropped
+   * while `speaks`).
    */
   onBackendState(event: AgentStateEvent): AgentStateEvent {
     if (this.stopped) return event;
@@ -392,16 +405,21 @@ export class AgyHookStates {
     }
     const stopped = event.state === "idle" || event.state === "done";
     const at = this.now();
-    const workingAt = this.backend.get(event.sessionId)?.workingAt ?? 0;
+    const was = this.backend.get(event.sessionId);
     this.backend.set(event.sessionId, {
       state: event.state,
       stopped,
       at,
-      workingAt: event.state === "working" || event.state === "blocked" ? at : workingAt,
+      workingAt:
+        event.state === "working" || event.state === "blocked" ? at : (was?.workingAt ?? 0),
+      stoppedAt: !stopped || !was ? 0 : was.stopped ? was.stoppedAt : at,
+      fromWork: !stopped || !was ? false : was.stopped ? was.fromWork : was.state === "working",
     });
     // The terminal speaks for this pane now.
     this.spoken.delete(event.sessionId);
-    return this.resolve(event.sessionId, true) ? { ...event, quiet: true } : event;
+    this.resolve(event.sessionId);
+    const key = stopped && this.cancelKey(event.sessionId);
+    return key && this.quieted.get(event.sessionId) === key ? { ...event, quiet: true } : event;
   }
 
   /** The pane may run another conversation now: prove it again before believing a hook. */
@@ -521,7 +539,16 @@ export class AgyHookStates {
     const backend = this.backend.get(sessionId);
     // The terminal saw the agent at work after the hook last said it finished: a hook missed.
     if (verdict === "idle") return backend && backend.workingAt > last ? "unknown" : "idle";
+    if (verdict === "unknown" && this.stopUnsettled(sessionId)) {
+      // A stop the terminal reported just as the hook's word for the work lapsed may be a real
+      // end whose fully idle Stop isn't read yet, or an Esc: busy for the moment either takes.
+      this.recheck(sessionId, backend!.stoppedAt + this.graceMs - now);
+      return "busy";
+    }
     if (verdict !== "busy") return verdict;
+    // A stop already ended quietly as a cancel, said again (Herdr's idle after its done): over.
+    const cancel = backend?.stopped && this.cancelKey(sessionId);
+    if (cancel && this.quieted.get(sessionId) === cancel) return "unknown";
     // Antigravity runs no hook when interrupted, so each record holds the root busy only a
     // while (`agyBusyUntil`): read the verdict again when the next one lets go.
     const until = [
@@ -686,13 +713,8 @@ export class AgyHookStates {
     this.timers.set(sessionId, { timer, due });
   }
 
-  /**
-   * Settles a session's verdict and says what follows from it. Returns whether the terminal's
-   * report being made (`reporting`) ends a cancelled turn, to go on quiet; otherwise that end is
-   * delivered here.
-   */
-  private resolve(sessionId: string, reporting = false): boolean {
-    if (this.stopped) return false;
+  private resolve(sessionId: string): void {
+    if (this.stopped) return;
     const next = this.verdict(sessionId);
     const was = this.shown.get(sessionId) ?? null;
     const wasRoot = this.shownRoot.get(sessionId);
@@ -753,43 +775,73 @@ export class AgyHookStates {
           quiet: true,
           at,
         });
-        return false;
+        return;
       }
       // No terminal state of its own: the hook's word makes the agent `done`, which the dialog
       // watch turns into working or waiting; when the hook goes, the state is unknown again.
       if (next !== null && !this.spoken.has(sessionId)) {
         this.spoken.add(sessionId);
         this.o.deliver({ type: "agent-state", sessionId, state: "done", agent: "agy", at });
-        return false;
+        return;
       }
       if (next === null && this.spoken.delete(sessionId)) {
         this.o.deliver({ type: "agent-state", sessionId, state: "unknown", agent: "agy", at });
-        return false;
+        return;
       }
-    } else if (this.cancelled(sessionId, next)) {
-      if (reporting) return true;
+    } else if (next === "unknown" && this.cancelled(sessionId)) {
+      // The terminal's stop ends a turn cancelled with Esc: said again quietly, so the dialog
+      // watch lets it through without the finish ring.
       const { state } = this.backend.get(sessionId)!;
       this.o.deliver({ type: "agent-state", sessionId, state, agent: "agy", quiet: true, at });
-      return false;
+      return;
     }
     if (next !== was) this.o.changed(sessionId);
-    return false;
   }
 
   /**
-   * Whether the terminal's report that the agent stopped ends, unseen until now, a turn the owner
-   * cancelled with Esc: the hook can't vouch for the work (`unknown`, as once the report has stood
-   * `graceMs`, or the work's own start has lapsed) and its last word is work that ended with no
-   * Stop (`lapsedStart`). Herdr reports such a pane idle or done like any other, and a real end
-   * has a fully idle Stop, or ends on the quiet rule. Said once per report and main record.
+   * The key of a terminal's stop, made after the main conversation's last record, while the hook's
+   * last word is work that ended with no Stop (`lapsedStart`); or null. Herdr reports a pane idle
+   * or done after Esc like after a real end, which has a fully idle Stop, or ends on the quiet
+   * rule. A stop from before the main conversation's last record, such as the turn before's that
+   * Herdr never followed with working, is none.
    */
-  private cancelled(sessionId: string, next: AgyHookVerdict | null): boolean {
+  private cancelKey(sessionId: string): string | null {
     const terminal = this.backend.get(sessionId);
     const main = this.mainRecord(sessionId);
-    if (!terminal?.stopped || next !== "unknown" || !main || !this.lapsedStart(sessionId))
-      return false;
-    const key = `${terminal.at}:${main.time}`;
-    if (this.quieted.get(sessionId) === key) return false;
+    if (!terminal?.stopped || !main || terminal.stoppedAt <= main.time) return null;
+    // Herdr's late report of the turn before's fully idle Stop, landing after a queued prompt
+    // started the next, is no Esc.
+    if (main.doneAt > 0 && terminal.stoppedAt - main.doneAt <= this.graceMs) return null;
+    if (!this.lapsedStart(sessionId)) return null;
+    return `${terminal.stoppedAt}:${main.root}:${main.time}`;
+  }
+
+  /** `cancelKey`, unless that stop already ended quietly. */
+  private cancelStop(sessionId: string): string | null {
+    const key = this.cancelKey(sessionId);
+    return key && this.quieted.get(sessionId) !== key ? key : null;
+  }
+
+  /**
+   * Whether such a stop, made from work, was reported less than `graceMs` ago: it may yet prove a
+   * real end whose fully idle Stop isn't read yet.
+   */
+  private stopUnsettled(sessionId: string): boolean {
+    const terminal = this.backend.get(sessionId);
+    return (
+      !!terminal?.fromWork &&
+      this.now() - terminal.stoppedAt < this.graceMs &&
+      !!this.cancelStop(sessionId)
+    );
+  }
+
+  /**
+   * Whether the hook, no longer vouching for the work, says the terminal's stop ends a turn the
+   * owner cancelled with Esc (`cancelStop`), once that stop has stood `graceMs`. Said once.
+   */
+  private cancelled(sessionId: string): boolean {
+    const key = this.cancelStop(sessionId);
+    if (!key || this.stopUnsettled(sessionId)) return false;
     this.quieted.set(sessionId, key);
     return true;
   }

@@ -1240,7 +1240,7 @@ export class Agent {
     // An agent's state reaches the engine through the dialog watch, which may read its screen
     // first; everything else goes straight there.
     if (e.type === "agent-state") {
-      // Antigravity's hook may mark a stop quiet: the end of a turn the owner cancelled.
+      // Antigravity's hook keeps a stop it ended quietly, as a cancel, quiet when said again.
       const event = this.agyHooks?.onBackendState(e) ?? e;
       if (this.claudeHooks) this.claudeHooks.onBackendState(event);
       // A pane Antigravity's hook speaks for keeps its state through the terminal's `unknown`.

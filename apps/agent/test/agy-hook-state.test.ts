@@ -1769,6 +1769,118 @@ describe("with the dialog watch and the event engine", () => {
     h.stop();
   }, 20_000);
 
+  it("rings a step longer than the start window on Herdr whose done lands before its Stop is read", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    await herdrTurn(h);
+    await run(h, 1000, 65_000, 1000);
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    // The step ends at 65 s: Herdr's done comes before the folder read sees the fully idle Stop.
+    h.at(65_010);
+    h.terminal("done", "agy");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    h.at(65_040);
+    h.hook(MAIN, "Stop", true);
+    await run(h, 65_100, 70_000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("must not fire: Herdr's done from the turn before doesn't silence the next turn's end", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    await herdrTurn(h);
+    h.at(5000);
+    h.hook(MAIN, "Stop", true);
+    h.terminal("done", "agy");
+    await run(h, 5500, 8000);
+    expect(h.rings).toHaveLength(1);
+    // The next turn, which Herdr never reports as working, has a step longer than the start window.
+    h.at(10_000);
+    h.hook(MAIN, "PreInvocation");
+    await run(h, 10_000, 75_000, 1000);
+    h.hook(MAIN, "Stop", true);
+    await run(h, 75_500, 80_000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    // It rings: the screen alone ends it once the start lapses, as before the hook.
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished", "agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("must not fire: Herdr's done then idle after Esc, at once or later, ring nothing", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    await herdrTurn(h);
+    await run(h, 1000, AGY_BUSY_MS + 2000, 1000);
+    // Esc once the start lapsed; Herdr says done, then idle in the same millisecond.
+    h.terminal("done", "agy");
+    h.terminal("idle", "agy");
+    await run(h, AGY_BUSY_MS + 2500, AGY_BUSY_MS + 8000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    // The owner looks at the pane later: Herdr's done becomes idle, the same stop.
+    h.terminal("done", "agy");
+    await h.settle();
+    h.terminal("idle", "agy");
+    await run(h, AGY_BUSY_MS + 8500, AGY_BUSY_MS + 14_000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings).toEqual([]);
+    h.stop();
+  }, 20_000);
+
+  it("must not fire: Herdr's idle after its done, while the screen confirms the quiet end, rings nothing", async () => {
+    const h = engineHarness({ gapMs: 500, screen: IDLE_BOX });
+    await herdrTurn(h);
+    h.at(12_000);
+    h.terminal("done", "agy");
+    await run(h, 12_500, 15_000);
+    // The quiet end is being confirmed by the screen's second read when Herdr's done turns idle.
+    h.at(15_100);
+    await h.settle();
+    h.terminal("idle", "agy");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await run(h, 15_500, 20_000);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings).toEqual([]);
+    h.stop();
+  }, 20_000);
+
+  it("rings a queued turn after Herdr's late done of the turn before, which it never followed with working", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    await herdrTurn(h);
+    // The turn ends and a queued prompt starts the next before the folder is read; Herdr's done
+    // of the first lands after.
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    h.at(20_050);
+    h.hook(MAIN, "PreInvocation");
+    h.at(20_075);
+    await h.settle();
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.at(20_400);
+    h.terminal("done", "agy");
+    // Herdr's done after the hook's last event stands as before: the screen decides, so this one
+    // may ring early, but never goes quiet.
+    await run(h, 20_500, 35_000);
+    h.hook(MAIN, "Stop", true);
+    await run(h, 35_500, 38_000);
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished", "agent-finished"]);
+    h.stop();
+  }, 20_000);
+
+  it("must not fire: a pane left by an Esc long ago, first seen idle, doesn't show working", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    h.hook(MAIN, "PreInvocation");
+    h.at(120_000);
+    h.terminal("idle", "agy");
+    for (let ms = 120_000; ms <= 125_000; ms += 250) {
+      h.at(ms);
+      await h.settle();
+      expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "finished" });
+    }
+    expect(h.rings).toEqual([]);
+    h.stop();
+  }, 20_000);
+
   it("rings a Herdr turn where Antigravity's hook never reported, as before", async () => {
     const h = engineHarness({ screen: IDLE_BOX });
     h.terminal("idle");
