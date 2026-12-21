@@ -84,7 +84,12 @@ describe("Codex window titles", () => {
     expect(codexTitleParts("●")).toBeNull();
     expect(codexTitleParts(" | shellbell")).toBeNull();
     expect(codexTitleParts("[ ! ] Action Required | shellbell")).toBeNull();
-    expect(codexTitleParts("[ . ] Working")).toBeNull();
+    expect(codexTitleParts("[ . ] Action Required")).toBeNull();
+    // Must not fire: only Codex's own status label is dropped.
+    expect(codexTitleParts("[ ! ] Recheck | Fix crash | shellbell")).toEqual({
+      name: "[ ! ] Recheck | Fix crash",
+      project: "shellbell",
+    });
     // Must not fire: the owner's own brackets are part of the name.
     expect(codexTitleParts("[WIP] fix login | shellbell")).toEqual({
       name: "[WIP] fix login",
@@ -130,6 +135,32 @@ describe("binding a Codex window to the session its title names", () => {
     f.name(LOGIN, "Fix the login");
     expect(f.threads.find("Fix the login | shellbell", "/work/other/shellbell")).toBeNull();
     expect(f.threads.find("Fix the login | sous")).toBeNull();
+  });
+
+  it("keeps an owner's bracketed name that only looks like Codex's status", () => {
+    const f = codexHome();
+    f.session(LOGIN, "/work/shellbell");
+    f.session(OTHER, "/work/shellbell");
+    f.name(LOGIN, "[ ! ] Recheck | Fix crash");
+    f.name(OTHER, "Fix crash");
+    // Codex's only status label is Action Required; `Recheck` is part of the name.
+    expect(f.threads.find("[ ! ] Recheck | Fix crash | shellbell", "/work/shellbell")).toBe(LOGIN);
+    expect(f.threads.find("Fix crash | shellbell", "/work/shellbell")).toBe(OTHER);
+  });
+
+  it("refuses a title whose status could be Codex's or part of another session's name", () => {
+    const f = codexHome();
+    f.session(LOGIN, "/work/shellbell");
+    f.session(OTHER, "/work/shellbell");
+    f.name(LOGIN, "[ ! ] Action Required | Fix crash");
+    f.name(OTHER, "Fix crash");
+    const title = "[ ! ] Action Required | Fix crash | shellbell";
+    expect(f.threads.find(title, "/work/shellbell")).toBeNull();
+    // Must not fire: with no session named like the whole title, the status is Codex's.
+    const g = codexHome();
+    g.session(OTHER, "/work/shellbell");
+    g.name(OTHER, "Fix crash");
+    expect(g.threads.find(title, "/work/shellbell")).toBe(OTHER);
   });
 
   it("refuses two sessions with one name in one project", () => {

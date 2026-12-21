@@ -30,10 +30,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAME_CHARS = 48;
 const PROJECT_CHARS = 24;
 const SPINNER = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /;
-/** Codex's status lead: `[ ! ] Action Required | `, `[ . ] Working | `; never `[WIP] `. */
-const ACTION_REQUIRED = /^\[ [!.] \] [^|[\]]{1,40}? \| /;
+/**
+ * Codex's status lead, blinking between `[ ! ]` and `[ . ]`. Action Required is the only label
+ * Codex 0.173 writes there, so any other bracketed lead, `[ ! ] Recheck | `, is the owner's name.
+ */
+const ACTION_REQUIRED = /^\[ [!.] \] Action Required \| /;
 /** The same status alone, when no name or project follows it. */
-const STATUS_ONLY = /^\[ [!.] \] [^|[\]]{1,40}$/;
+const STATUS_ONLY = /^\[ [!.] \] Action Required$/;
 const INDEX_BYTES = 4 * 1024 * 1024;
 const META_BYTES = 1024 * 1024;
 const MISSING_MS = 10_000;
@@ -51,17 +54,25 @@ interface SessionMeta {
  * A Codex title without its activity marks: the dot listening for speech adds, a spinner frame,
  * and a status such as `[ ! ] Action Required | `. Empty when the title is only marks.
  */
-export function codexTitleText(title: string): string {
+export function codexTitleText(title: string, keepStatus = false): string {
   let rest = title.trim();
   if (rest.startsWith("● ")) rest = rest.slice(2);
   else if (rest === "●") return "";
-  rest = rest.replace(SPINNER, "").replace(ACTION_REQUIRED, "");
+  rest = rest.replace(SPINNER, "");
+  if (keepStatus) return rest;
+  rest = rest.replace(ACTION_REQUIRED, "");
   return STATUS_ONLY.test(rest) ? "" : rest;
 }
 
-/** A title's session name and project, without Codex's activity marks, or null. */
-export function codexTitleParts(title: string): { name: string; project: string } | null {
-  const rest = codexTitleText(title);
+/**
+ * A title's session name and project, without Codex's activity marks, or null. `keepStatus`
+ * reads a leading `[ ! ] Action Required | ` as part of the name, as the owner could have typed.
+ */
+export function codexTitleParts(
+  title: string,
+  keepStatus = false,
+): { name: string; project: string } | null {
+  const rest = codexTitleText(title, keepStatus);
   if (!rest) return null;
   const at = rest.lastIndexOf(" | ");
   if (at <= 0) return null;
@@ -140,26 +151,45 @@ export class CodexThreads {
    */
   find(title: string | undefined, cwd?: string): string | null {
     const parts = title ? codexTitleParts(title) : null;
-    if (!parts) return null;
+    if (!title || !parts) return null;
     try {
       const names = this.load();
       if (!names) return null;
-      const found = new Map<string, SessionMeta>();
-      for (const [id, name] of names) {
-        if (shortened(name, NAME_CHARS) !== parts.name) continue;
-        const meta = this.meta(id);
-        // A session with this name whose folder can't be read yet might be the one shown.
-        if (!meta) return null;
-        if (cwd !== undefined && !sameFolder(meta.cwd, cwd)) continue;
-        if (!projectNames(meta.cwd, this.exists).has(parts.project)) continue;
-        found.set(id, meta);
+      const found = this.named(names, parts, cwd);
+      // A session the owner named `[ ! ] Action Required | Fix crash` has the same title as a
+      // `Fix crash` window waiting for them; when both readings name a session, neither is sure.
+      const literal = codexTitleParts(title, true);
+      if (literal && literal.name !== parts.name) {
+        const other = this.named(names, literal, cwd);
+        if (other === undefined || (other !== null && other !== found)) return null;
       }
-      for (const [id, meta] of found) if (meta.sideOf && found.has(meta.sideOf)) found.delete(id);
-      return found.size === 1 ? ([...found.keys()][0] ?? null) : null;
+      return found ?? null;
     } catch {
       // Codex's files can be mid-write or unreadable; that proves nothing.
       return null;
     }
+  }
+
+  /**
+   * The one session with this name and project, null when none or several, or undefined when a
+   * session with the name has a folder that can't be read yet, so it might be the one shown.
+   */
+  private named(
+    names: Map<string, string>,
+    parts: { name: string; project: string },
+    cwd: string | undefined,
+  ): string | null | undefined {
+    const found = new Map<string, SessionMeta>();
+    for (const [id, name] of names) {
+      if (shortened(name, NAME_CHARS) !== parts.name) continue;
+      const meta = this.meta(id);
+      if (!meta) return undefined;
+      if (cwd !== undefined && !sameFolder(meta.cwd, cwd)) continue;
+      if (!projectNames(meta.cwd, this.exists).has(parts.project)) continue;
+      found.set(id, meta);
+    }
+    for (const [id, meta] of found) if (meta.sideOf && found.has(meta.sideOf)) found.delete(id);
+    return found.size === 1 ? ([...found.keys()][0] ?? null) : null;
   }
 
   /**
