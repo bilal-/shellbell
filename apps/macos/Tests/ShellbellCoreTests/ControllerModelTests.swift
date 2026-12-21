@@ -577,6 +577,24 @@ import XCTest
     c.finish(.success(desktopSnapshot(running: false)))
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
   }
+  /// A status read that began before the busy refusal's pause is not the retry's fresh status.
+  func testLaunchRetryAfterBusyReadsStatusAgainAfterTheReadInFlight() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.busy))
+    // The status read sent with the refusal is still out when the pause ends.
+    XCTAssertEqual(c.commands.last?.0, "status")
+    XCTAssertEqual(scheduled.count, 1)
+    scheduled.removeFirst()()
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.last?.0, "status")
+    c.finish(.success(desktopSnapshot(running: false)))
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 2)
+  }
   func testOrdinaryLaunchNeverWaitsOnARunningService() {
     let c = FixtureConnection()
     var scheduled = 0

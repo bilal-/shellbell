@@ -890,7 +890,10 @@ public enum ControllerPhase: Equatable, Sendable {
           self.after(1) { [weak self] in
             guard let self, self.launchRetryEpoch == epoch else { return }
             retry()
-            self.refresh()
+            // Queued even behind a status read still out, which began before this pause: the
+            // retry starts only on one read after it.
+            self.pendingReads.insert("status")
+            self.drainFollowup()
           }
         }
       }
