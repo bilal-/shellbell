@@ -569,6 +569,30 @@ export class AgyHookStates {
       : undefined;
   }
 
+  /**
+   * Whether the work the hook last said went on ended with no Stop, as Esc leaves it: the main
+   * conversation's own start of work, or, while the main loop waited on them, a subagent's that
+   * was still pending when the main loop stopped. A main loop's Stop saying work is pending with
+   * every subagent stopped fully idle is no such thing: that turn really ended.
+   */
+  private lapsedStart(sessionId: string): boolean {
+    const main = this.mainRecord(sessionId);
+    const markers = this.o.markers(sessionId);
+    if (!main || !markers) return false;
+    if (main.event === "PreInvocation") return true;
+    if (main.idle) return false;
+    const limits = { busyMs: this.busyMs, pendingMs: this.pendingMs };
+    const mine = this.records.filter(
+      (record) => record.root === main.root && onPane(record, markers) && this.alive(record.pid),
+    );
+    return currentTurn(mine, this.done.get(main.root) ?? -1).some(
+      (record) =>
+        record.conversation !== record.root &&
+        !(record.event === "Stop" && record.idle) &&
+        agyBusyUntil(record, limits) > main.time,
+    );
+  }
+
   /** Whether the hook says a turn of this root is going on in the session's pane. */
   private midTurn(sessionId: string, root: string | null): boolean {
     const markers = this.o.markers(sessionId);
@@ -646,7 +670,7 @@ export class AgyHookStates {
         was === "busy" &&
         next === "unknown" &&
         this.spoken.has(sessionId) &&
-        this.mainRecord(sessionId)?.event === "PreInvocation"
+        this.lapsedStart(sessionId)
       ) {
         this.o.deliver({
           type: "agent-state",

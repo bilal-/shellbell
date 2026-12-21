@@ -1117,6 +1117,51 @@ describe("with the dialog watch and the event engine", () => {
     h.stop();
   });
 
+  it("must not fire: a turn cancelled with Esc while a subagent works, with no terminal, ends without a ring", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    h.at(5000);
+    h.hook(SUB, "PreInvocation");
+    h.at(6000);
+    // The main loop waits on its subagent; Esc at 10 s runs no hook.
+    h.hook(MAIN, "Stop", false);
+    for (let ms = 7000; ms <= 5000 + AGY_BUSY_MS + 2000; ms += 1000) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings).toEqual([]);
+    h.stop();
+  });
+
+  it("rings a subagent longer than the start window whose screen shows the work, with no terminal", async () => {
+    const RULE = "─".repeat(40);
+    const running = (ms: number) => [`⣻  Running command... ${ms / 1000}s`, RULE, "> ", RULE];
+    const h = engineHarness({ screen: running(0) });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    h.at(5000);
+    h.hook(SUB, "PreInvocation");
+    h.at(6000);
+    h.hook(MAIN, "Stop", false);
+    for (let ms = 7000; ms <= 90_000; ms += 1000) {
+      h.at(ms);
+      h.show(running(ms));
+      await h.settle();
+      expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "running" });
+    }
+    h.show(IDLE_BOX);
+    h.hook(SUB, "Stop", true);
+    for (let ms = 90_500; ms <= 90_000 + AGY_QUIET_MS + 2000; ms += 500) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  }, 20_000);
+
   it("rings the turn after a cancelled one that ends on the quiet rule, with no terminal", async () => {
     const h = engineHarness({ screen: IDLE_BOX });
     h.hook(MAIN, "PreInvocation");
