@@ -164,6 +164,8 @@ export class DialogWatch {
       // report.
       s.dialog = read ? read.question : shown;
       this.settle(s, read, event.sessionId);
+      // A quiet stop while the screen still shows work isn't the end: the real one rings.
+      if (read?.busy === "busy") s.quiet = false;
       this.o.deliver(
         s.dialog !== null
           ? this.blocked(s, event)
@@ -390,7 +392,10 @@ export class DialogWatch {
       s.workAt = now;
       s.busy = true;
       s.ending = false;
-    } else if (hook === false && !read) {
+    } else if (hook === false) {
+      // The hooks said it finished: no second read to confirm it, so a next turn starting a
+      // moment later can't swallow this one's end.
+      if (read) s.shown = read.text;
       s.busy = false;
       s.ending = false;
     } else if (read) {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -738,6 +738,9 @@ describe("AgyHookStates", () => {
   });
 });
 
+/** Antigravity's idle input box, which the screen alone reads as idle. */
+const IDLE_SCREEN = ["─".repeat(40), "> ", "─".repeat(40)];
+
 describe("with the dialog watch and the event engine", () => {
   /** The hook, the dialog watch and the event engine wired as the agent wires them. */
   function engineHarness(o: { gapMs?: number; screen?: string[] } = {}) {
@@ -867,6 +870,71 @@ describe("with the dialog watch and the event engine", () => {
     await h.settle();
     expect(h.engine.stateOf(PANE)).toBe("finished");
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished", "agent-finished"]);
+    h.stop();
+  });
+
+  it("must not fire: a subagent started right after the main loop's fully idle Stop rings once", async () => {
+    const h = engineHarness();
+    h.terminal("idle");
+    await h.settle();
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working");
+    await h.settle();
+    // Both land between two reads of the folder.
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    h.hook(SUB, "PreInvocation");
+    h.terminal("done");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(30_000);
+    h.hook(SUB, "Stop", true);
+    h.hook(MAIN, "PreInvocation");
+    h.terminal("working");
+    await h.settle();
+    h.at(40_000);
+    h.hook(MAIN, "Stop", true);
+    h.terminal("done");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  });
+
+  it("a question on screen when the turn stops fully idle rings as a question, not a finish", async () => {
+    const question = readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-ask-multi.txt",
+      ),
+      "utf8",
+    )
+      .replace(/\n$/, "")
+      .split("\n");
+    const h = engineHarness({ screen: IDLE_SCREEN });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    h.at(20_000);
+    h.show(question);
+    h.hook(MAIN, "Stop", true);
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("blocked");
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    h.stop();
+  });
+
+  it("the turn after one that finished unread works on where the terminal can't say", async () => {
+    const h = engineHarness();
+    h.terminal("unknown");
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    h.at(20_000);
+    h.hook(MAIN, "Stop", true);
+    h.at(20_020);
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
     h.stop();
   });
 

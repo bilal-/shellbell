@@ -597,11 +597,16 @@ export class AgyHookStates {
     if (next === null) this.shown.delete(sessionId);
     else this.shown.set(sessionId, next);
     const at = this.now();
-    if (next !== null && this.finished(sessionId)) {
-      // The main conversation counted a turn done since the last look, perhaps one the next turn
-      // followed before the folder was read: it finishes now, before anything else is said, so
-      // it rings even when the screen can't show its end. A turn already going on again then
-      // goes on as the terminal, or the hook through the dialog watch, says.
+    // Counted every time, so a count seen once never rings later.
+    const finished = next !== null && this.finished(sessionId);
+    if (finished && next !== "idle" && this.mainRecord(sessionId)?.event === "PreInvocation") {
+      // The main conversation counted a turn done since the last look and has already started
+      // the next, such as a queued prompt, before the folder was read: the finished turn ends
+      // now, before anything else is said, so it rings. The next then goes on as the terminal
+      // says when it reports work, or else through the dialog watch, which the hook makes
+      // working. A turn that is simply over ends the usual way, through the dialog watch,
+      // which also reads a question on screen; and a subagent started just after the main
+      // loop's fully idle Stop keeps the same turn going, to ring once at its end.
       const done: AgentStateEvent = {
         type: "agent-state",
         sessionId,
@@ -610,11 +615,10 @@ export class AgyHookStates {
         at,
       };
       this.o.deliver({ ...done, finished: true });
-      if (next !== "idle") {
-        const terminal = this.backend.get(sessionId)?.state;
-        if (terminal !== undefined) this.o.deliver({ ...done, state: terminal });
-        else if (this.spoken.has(sessionId)) this.o.deliver(done);
-      }
+      const terminal = this.backend.get(sessionId)?.state;
+      if (terminal === "working" || terminal === "blocked")
+        this.o.deliver({ ...done, state: terminal });
+      else if (terminal !== undefined || this.spoken.has(sessionId)) this.o.deliver(done);
     }
     if (!this.backend.has(sessionId)) {
       // A start of work that lapsed with no Stop after it: Esc, which runs no hook. With no
