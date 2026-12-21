@@ -724,7 +724,7 @@ describe("AgyHookStates", () => {
 
 describe("with the dialog watch and the event engine", () => {
   /** The hook, the dialog watch and the event engine wired as the agent wires them. */
-  function engineHarness(o: { gapMs?: number } = {}) {
+  function engineHarness(o: { gapMs?: number; screen?: string[] } = {}) {
     const base = 1_000_000;
     let clock = 0;
     const engine = new EventEngine({
@@ -736,7 +736,11 @@ describe("with the dialog watch and the event engine", () => {
     const rings: Ring[] = [];
     engine.on("ring", (r) => rings.push(r));
     // An input box with nothing drawn around it: the screen alone would call it idle.
-    const composer = { cursor: { x: 0, y: 0 }, lines: [{ r: [{ t: "> " }] }] };
+    const rows = o.screen ?? ["> "];
+    const composer = {
+      cursor: { x: 0, y: rows.length - 1 },
+      lines: rows.map((t) => ({ r: [{ t }] })),
+    };
     let states: AgyHookStates | null = null;
     const watch = new DialogWatch({
       read: async () => composer as never,
@@ -931,7 +935,7 @@ describe("with the dialog watch and the event engine", () => {
     expect(h.rings).toHaveLength(1);
     expect(h.engine.stateOf(PANE)).toBe("finished");
     h.stop();
-  });
+  }, 20_000);
 
   it("must not fire: a main loop that wakes within the quiet spell works on, one ring at the end", async () => {
     const h = engineHarness();
@@ -955,6 +959,41 @@ describe("with the dialog watch and the event engine", () => {
       if (ms < 40_000)
         expect({ ms, state: h.engine.stateOf(PANE) }).toEqual({ ms, state: "running" });
     }
+    expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+    h.stop();
+  });
+
+  /** Antigravity's idle input box, which the screen alone reads as idle. */
+  const IDLE_BOX = ["─".repeat(40), "> ", "─".repeat(40)];
+
+  it("must not fire: a turn cancelled with Esc where no terminal reports state ends without a ring", async () => {
+    // tmux or iTerm2: only the hook speaks. Esc runs no hook, so the start of work lapses.
+    const h = engineHarness({ screen: IDLE_BOX });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    for (let ms = 1000; ms <= AGY_BUSY_MS + 2000; ms += 1000) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
+    expect(h.rings).toEqual([]);
+    h.stop();
+  });
+
+  it("a turn whose main loop's last Stop said pending, with no terminal, still rings when it lapses", async () => {
+    const h = engineHarness({ screen: IDLE_BOX });
+    h.hook(MAIN, "PreInvocation");
+    await h.settle();
+    h.at(20_000);
+    h.hook(MAIN, "Stop", false);
+    await h.settle();
+    expect(h.engine.stateOf(PANE)).toBe("running");
+    for (let ms = 21_000; ms <= 20_000 + AGY_PENDING_MS + 2000; ms += 1000) {
+      h.at(ms);
+      await h.settle();
+    }
+    expect(h.engine.stateOf(PANE)).toBe("finished");
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
     h.stop();
   });

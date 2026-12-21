@@ -521,6 +521,18 @@ export class AgyHookStates {
       });
   }
 
+  /** The live record of the main conversation the session's pane was proven to run. */
+  private mainRecord(sessionId: string): AgyHookRecord | undefined {
+    const markers = this.o.markers(sessionId);
+    const root = this.proofs.get(sessionId)?.root;
+    return markers && root
+      ? this.records.find(
+          (record) =>
+            record.conversation === root && onPane(record, markers) && this.alive(record.pid),
+        )
+      : undefined;
+  }
+
   /** Whether the hook says a turn of this root is going on in the session's pane. */
   private midTurn(sessionId: string, root: string | null): boolean {
     const markers = this.o.markers(sessionId);
@@ -540,15 +552,7 @@ export class AgyHookStates {
    * looked. The first look, and an Antigravity started again, set where counting starts.
    */
   private finished(sessionId: string): boolean {
-    const markers = this.o.markers(sessionId);
-    const root = this.proofs.get(sessionId)?.root;
-    const main =
-      markers && root
-        ? this.records.find(
-            (record) =>
-              record.conversation === root && onPane(record, markers) && this.alive(record.pid),
-          )
-        : undefined;
+    const main = this.mainRecord(sessionId);
     if (!main) return false;
     const seen = this.completions.get(sessionId);
     this.completions.set(sessionId, { root: main.root, pid: main.pid, done: main.done });
@@ -596,6 +600,24 @@ export class AgyHookStates {
       }
     }
     if (!this.backend.has(sessionId)) {
+      // A start of work that lapsed with no Stop after it: Esc, which runs no hook. With no
+      // terminal to say so, the turn ends quietly, without the finish ring a real end gets.
+      if (
+        was === "busy" &&
+        next === "unknown" &&
+        this.spoken.has(sessionId) &&
+        this.mainRecord(sessionId)?.event === "PreInvocation"
+      ) {
+        this.o.deliver({
+          type: "agent-state",
+          sessionId,
+          state: "done",
+          agent: "agy",
+          quiet: true,
+          at,
+        });
+        return;
+      }
       // No terminal state of its own: the hook's word makes the agent `done`, which the dialog
       // watch turns into working or waiting; when the hook goes, the state is unknown again.
       if (next !== null && !this.spoken.has(sessionId)) {
