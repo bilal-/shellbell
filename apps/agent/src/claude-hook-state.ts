@@ -302,6 +302,8 @@ export class ClaudeHookStates {
    * the hook first spoke for it.
    */
   private readonly firstSeen = new Map<string, number>();
+  /** The question each pane last showed from the hook, which rang or was taken as history. */
+  private readonly asked = new Map<string, { session: string; since: number }>();
   /** The finished turns each pane's session had counted when last seen. */
   private readonly completions = new Map<string, { session: string; done: number }>();
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -376,6 +378,7 @@ export class ClaudeHookStates {
     this.dismissed.delete(sessionId);
     this.saw.delete(sessionId);
     this.completions.delete(sessionId);
+    this.asked.delete(sessionId);
     this.firstSeen.delete(sessionId);
     const held = this.timers.get(sessionId);
     if (held) clearTimeout(held.timer);
@@ -708,13 +711,17 @@ export class ClaudeHookStates {
         at: this.now(),
       });
     // A new question in place of one shown, such as the next call's permission read together
-    // with the last one's answer: still waiting, but it rings.
+    // with the last one's answer: still waiting, but it rings. So does one read straight after a
+    // turn that stopped, or after another session in the pane, with no work read in between.
+    const last = this.asked.get(sessionId);
     const renew =
       next.state === "blocked" &&
-      was?.state === "blocked" &&
       record !== undefined &&
-      was.record !== undefined &&
-      record.since !== was.record.since;
+      (was?.state === "blocked"
+        ? was.record !== undefined && record.since !== was.record.since
+        : last !== undefined && (last.session !== record.session || last.since !== record.since));
+    if (next.state === "blocked" && record)
+      this.asked.set(sessionId, { session: record.session, since: record.since });
     if (!finished && !renew && was && was.state === next.state) return;
     this.o.deliver({
       type: "agent-state",

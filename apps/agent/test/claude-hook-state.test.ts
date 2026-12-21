@@ -1070,4 +1070,66 @@ describe("ClaudeHookStates: review r2", () => {
     expect(h.states.hookState(TMUX)).toBeNull();
     expect(h.states_()).toEqual([`${TMUX} working`, `${TMUX} unknown`]);
   });
+
+  it("rings for a new question read straight after a stopped turn or another session (r2 7a)", async () => {
+    const h = harness();
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => h.now(),
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    let proven = MAIN;
+    const TMUX = "tmux:%1";
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [TMUX],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: proven, owner: "o" }),
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+      alive: () => true,
+      startedAt: () => null,
+      pollMs: 0,
+      watch: false,
+    });
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    const at = (session: string, state: ClaudeHookState, event: string) => {
+      h.advance(1000);
+      report(session, state, h.now(), { pane: "", tmux: "%1", event });
+    };
+    at(MAIN, "working", "UserPromptSubmit");
+    await settle();
+    at(MAIN, "blocked", "PermissionRequest");
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    // Esc: the turn stops. The next turn's question is read before its work ever was.
+    at(MAIN, "idle", "Interrupt");
+    await settle();
+    at(MAIN, "blocked", "PermissionRequest");
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked"]);
+    // Must not fire: the same question read again rings no more.
+    h.advance(1000);
+    await settle();
+    expect(rings).toHaveLength(2);
+    // Claude exits; another session in the same pane asks first thing.
+    rmSync(join(dir, `${MAIN}.state`));
+    h.advance(1000);
+    await settle();
+    expect(engine.stateOf(TMUX)).toBe("unknown");
+    proven = NESTED;
+    at(NESTED, "blocked", "PermissionRequest");
+    await settle();
+    await settle();
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked", "agent-blocked", "agent-blocked"]);
+    states.stop();
+  });
 });
