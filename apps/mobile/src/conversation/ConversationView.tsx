@@ -25,6 +25,7 @@ import {
 } from "./ConversationRows";
 import {
   type ConversationRow,
+  cardQuestion,
   conversationRows,
   endedWork,
   openQuestion,
@@ -105,8 +106,11 @@ interface ConversationViewProps {
   liveTail?: readonly string[] | null;
   /** Sends a choice of the agent's open question as the owner's next message; whether it went. */
   onPickAnswer?: (choice: string) => Promise<boolean>;
-  /** The waiting card is up below, so a question it answers shows here as one line. */
-  waitingCard?: boolean;
+  /**
+   * The words of the waiting card up below, or null while none is: the question it shows is
+   * drawn here as one line.
+   */
+  waitingQuestion?: string | null;
   /** A send's receipt, shown under the owner's message it is for: `receiptUnder`, its entry. */
   receipt?: ReactNode;
   receiptUnder?: string | null;
@@ -123,7 +127,7 @@ function Conversation({
   accent = tokens.accents.emerald,
   liveTail = null,
   onPickAnswer,
-  waitingCard = false,
+  waitingQuestion = null,
   receipt = null,
   receiptUnder = null,
 }: ConversationViewProps) {
@@ -186,6 +190,7 @@ function Conversation({
   const turn = useMemo(() => ({ working, idle }), [working, idle]);
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;
+  const cardShows = useMemo(() => cardQuestion(rows, waitingQuestion), [rows, waitingQuestion]);
   const running = useMemo(
     () => runningNow(runningWork(rows).reverse(), screenRunning, endedWork(rows)),
     [rows, screenRunning],
@@ -272,7 +277,7 @@ function Conversation({
                 : "Earlier messages haven’t been loaded.";
   return (
     <OpenQuestionContext.Provider value={question}>
-      <WaitingCardContext.Provider value={waitingCard}>
+      <WaitingCardContext.Provider value={cardShows}>
         <ChatColorsContext.Provider value={colors}>
           <LiveTailContext.Provider value={liveTail}>
             <TurnContext.Provider value={turn}>
