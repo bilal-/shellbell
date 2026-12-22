@@ -131,6 +131,33 @@ describe("screenActivity on real tmux screens", () => {
     const prompt = CODEX_IDLE.findIndex((row) => row.startsWith("› "));
     const draft = CODEX_IDLE.map((row, i) => (i === prompt ? "› 1. Move the shared flags" : row));
     expect(codexActivity(draft)).toBe("idle");
+    const last = CODEX_IDLE.map((row, i) => (i === prompt ? "› 3. Delete the old script" : row));
+    expect(codexActivity(last)).toBe("idle");
+  });
+
+  it("must not read a Codex dialog or picker as idle with its last choice highlighted", () => {
+    /** The screen with the highlight moved to choice `n`, as the arrow keys move it. */
+    const highlight = (lines: readonly string[], n: number) =>
+      lines.map((row) => {
+        const choice = /^(?:\u203a| ) (\d)\. (.*)$/u.exec(row);
+        if (!choice) return row;
+        return `${choice[1] === String(n) ? "\u203a" : " "} ${choice[1]}. ${choice[2]}`;
+      });
+    for (const name of ["codex-0.173-exec-curl.txt", "codex-0.173-rate-limit-model.txt"]) {
+      const screen = rows(PROMPTS, name);
+      for (const n of [1, 2, 3])
+        expect(codexActivity(highlight(screen, n)), `${name} ${n}`).toBe("unknown");
+    }
+    // A picker with no numbers, its hint under it.
+    expect(
+      codexActivity([
+        "  Select Model",
+        "\u203a gpt-6 (current)",
+        "  gpt-6-luna",
+        "",
+        "  Press enter to confirm or esc to go back",
+      ]),
+    ).toBe("unknown");
   });
 
   it("must not read a shell prompt as an agent at its prompt", () => {

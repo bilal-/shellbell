@@ -120,11 +120,20 @@ const CODEX_ITEM = /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7\u26a0\u203a]|>_)/u;
 const CODEX_STATUS =
   /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7]\s+)?\S.{0,160}?\s\((?:\d{1,3}[hm]\s)*\d{1,2}s\s\u2022\s[^()]{1,40}?\bto interrupt\)(?:\s\u00b7\s.*)?$/u;
 /**
- * A numbered choice Codex highlights in a dialog or picker, drawn with the same `›`, with the
- * next choice indented under it. A draft typed as one numbered line is still the input row.
+ * A numbered choice Codex highlights in a dialog or picker, drawn with the same `›`, with its
+ * sibling choices indented right under or over it. A draft typed as one numbered line is still
+ * the input row.
  */
 const CODEX_CHOICE = /^\u203a\s+\d+\.\s/u;
 const CODEX_NEXT_CHOICE = /^\s+\d+\.\s/u;
+/** How many rows of choices, wrapped ones included, may sit right over the highlighted one. */
+const CODEX_CHOICES_ABOVE = 8;
+/**
+ * The hint under a Codex dialog or picker, `Press enter to confirm or esc to cancel`, `enter
+ * select · esc back`: never under its input row.
+ */
+const CODEX_MENU_HINT =
+  /\b(?:press enter to (?:confirm|continue|select)|enter (?:to )?select|esc to (?:cancel|go back)|esc back)\b/i;
 /** How far above the input row the status may sit, with queued messages between. */
 const CODEX_STATUS_ROWS = 12;
 
@@ -148,12 +157,15 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
     }
   // Below the input row only its own wrapped draft, popups and footer, all indented, and at
   // least the footer: a shell's `› codex` before Codex draws has none. A highlighted numbered
-  // choice is a dialog or picker, which can't say.
+  // choice is a dialog or picker, which can't say, whichever of its choices is highlighted, and
+  // so is any row over a dialog's or picker's own hint, numbered or not.
   const below = rows.slice(prompt + 1, end);
   if (
     prompt < 0 ||
     (CODEX_CHOICE.test(rows[prompt]!) &&
-      below.slice(0, 3).some((row) => CODEX_NEXT_CHOICE.test(row))) ||
+      (below.slice(0, 3).some((row) => CODEX_NEXT_CHOICE.test(row)) ||
+        choiceAbove(rows, prompt))) ||
+    below.some((row) => CODEX_MENU_HINT.test(row)) ||
     !below.some((row) => row) ||
     below.some((row) => row && !/^\s/.test(row))
   )
@@ -164,4 +176,14 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
     if (CODEX_ITEM.test(row)) return "idle";
   }
   return "idle";
+}
+
+/**
+ * Whether a sibling choice sits right over the highlighted one, as when the last is highlighted:
+ * Codex's input row always has a blank row over it.
+ */
+function choiceAbove(rows: readonly string[], at: number): boolean {
+  for (let i = at - 1; i >= Math.max(0, at - CODEX_CHOICES_ABOVE) && rows[i]; i--)
+    if (CODEX_NEXT_CHOICE.test(rows[i]!)) return true;
+  return false;
 }
