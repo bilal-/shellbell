@@ -14,7 +14,12 @@ A launch start that fails is tried again, a minute apart at most, until it works
 the owner stops or quits; meanwhile the menu-bar icon turns orange and the menu and
 Settings say so. Only failures the owner must resolve (approval, upgrade, invalid
 settings) are not retried. Each launch step is logged under the `power` category
-as `event=launch`.
+as `event=launch`. The controller records why a start failed (the step, the error
+code, the service's exit code or signal, a ready timeout) and how long a start that
+worked took, in the service's `agent.log` (with the last few stderr lines of a
+service that failed, home folder removed) and, as metadata only, in the unified log
+under the `controller` category. A spawned service has 30 seconds to answer, with
+the whole start held to 50, inside the controller's 60 for a change.
 The setup card lists, in plain words, what macOS may ask next and why
 (`PermissionGuide`), and the bundle's usage descriptions repeat those reasons in
 macOS's own dialogs; see [what macOS may ask you](../install-agent.md#what-macos-may-ask-you).

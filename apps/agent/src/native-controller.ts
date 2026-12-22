@@ -9,6 +9,7 @@ import { inspectBundleRuntime } from "./native/bundle-runtime.js";
 import { NativeCoordinator } from "./native/coordinator.js";
 import { createNativePlatform } from "./native/platform.js";
 import { NativeRecordStore } from "./native/record-store.js";
+import { controllerStartDiagnostics } from "./native/start-diagnostics.js";
 
 async function main() {
   if (process.argv.length === 3 && ["--help", "--version"].includes(process.argv[2]!)) {
@@ -38,6 +39,7 @@ async function main() {
     homeDir: account.homedir,
     agentVersion: pkg.version,
     defaultStateDir: join(account.homedir, ".shellbell"),
+    diagnostics: controllerStartDiagnostics(),
   });
   const bridge = runNativeBridge(process.stdin, process.stdout, coordinator, {
     agentVersion: pkg.version,

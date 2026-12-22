@@ -5,11 +5,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
 import { paths } from "./config.js";
-import { createLogger, type Logger, nativeServiceLogger } from "./log.js";
+import { createLogger, type Logger, nativeServiceLogger, safeErrorName } from "./log.js";
 import { inspectBundleRuntime } from "./native/bundle-runtime.js";
 import { NativeExecutionKindSchema } from "./native/protocol.js";
 import { runNativeService, sanitizeNativeEnvironment } from "./native/service-entry.js";
+import { failureCode } from "./native/start-diagnostics.js";
 
+/** Where startup got to, for the one line written to stderr if it fails. */
+let stage = "arguments";
 async function main() {
   if (process.argv.length === 3 && ["--help", "--version"].includes(process.argv[2]!)) {
     process.stdout.write(
@@ -30,8 +33,12 @@ async function main() {
   // Set once the service knows its state folder, so the reason it stops is on record.
   let serviceLog: Logger | undefined;
   const bundlePath = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+  stage = "bundle-check";
+  const bundleCheckStarted = performance.now();
   const runtime = await inspectBundleRuntime(bundlePath);
+  const bundleCheckMs = Math.round(performance.now() - bundleCheckStarted);
   if (runtime.agentVersion !== pkg.version) throw new Error();
+  stage = "owner";
   const root = join(account.homedir, "Library/Application Support/Shellbell");
   const owner = await runNativeService(mode, {
     ...(mode === "desktop"
@@ -55,6 +62,7 @@ async function main() {
     root,
     uid: account.uid,
     async start(selection) {
+      stage = "start";
       if (selection.agentVersion !== runtime.agentVersion) throw new Error();
       const environment = sanitizeNativeEnvironment(selection, account.homedir, process.env);
       for (const key of Object.keys(process.env)) delete process.env[key];
@@ -67,7 +75,8 @@ async function main() {
         sink = createLogger({ file: p.log, stdout: false });
       const log = nativeServiceLogger(sink);
       serviceLog = log;
-      log.info("service starting");
+      // Numbers only, so straight to the file: the filtered logger keeps no fields but `err`.
+      sink.info("service starting", { bundleCheckMs });
       const engine = await buildAgent(log, undefined, false, {
         paths: p,
         serviceInstance: selection.serviceInstance,
@@ -110,7 +119,10 @@ async function main() {
   process.once("SIGINT", stop);
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
-  void main().catch(() => {
-    process.stderr.write("Shellbell service unavailable\n");
+  void main().catch((error: unknown) => {
+    // Read by the controller for a failed start's record: a stage and a code, never a message.
+    process.stderr.write(
+      `Shellbell service unavailable: stage=${stage} code=${failureCode(error)} error=${safeErrorName(error)}\n`,
+    );
     process.exitCode = 1;
   });

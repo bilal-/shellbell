@@ -47,6 +47,7 @@ import {
 } from "./protocol.js";
 import type { NativeRecordStore } from "./record-store.js";
 import { admitNativeState } from "./service-entry.js";
+import { failureCode, type StartDiagnostics } from "./start-diagnostics.js";
 export interface NativeCoordinatorOptions {
   desktop?: Pick<DesktopSupervisor, "start" | "stop" | "inspect" | "close">;
   store: NativeRecordStore;
@@ -57,6 +58,8 @@ export interface NativeCoordinatorOptions {
   agentVersion: string;
   defaultStateDir: string;
   readiness?: ServiceReadiness;
+  /** Records why starting remote access failed, step by step. */
+  diagnostics?: StartDiagnostics;
   connect?: typeof connectControlV2;
   newId?: () => string;
   diagnose?: (stateDir: string) => Promise<Check[]>;
@@ -78,6 +81,7 @@ export class NativeCoordinator {
         homeDir: options.homeDir,
         readiness: options.readiness,
         admitBundle: options.inspectBundle,
+        diagnostics: options.diagnostics,
       });
     this.readiness = options.readiness ?? new ServiceReadiness();
     this.newId = options.newId ?? randomUUID;
@@ -502,12 +506,43 @@ export class NativeCoordinator {
   private async ownership(
     request: Extract<NativeRequest, { cmd: `desktop.${string}` | `ownership.${string}` }>,
   ): Promise<NativeStatus> {
+    const starts = ["desktop.start", "desktop.setup", "ownership.recover"].includes(request.cmd);
+    if (!starts || !this.options.diagnostics) return this.ownershipChange(request, () => {});
+    const began = performance.now();
+    const progress = { stage: "status", stateDir: null as string | null };
+    try {
+      return await this.ownershipChange(request, (stage, stateDir) => {
+        progress.stage = stage;
+        if (stateDir) progress.stateDir = stateDir;
+      });
+    } catch (error) {
+      this.options.diagnostics({
+        stateDir: progress.stateDir,
+        level: "warn",
+        msg: "remote access start failed",
+        fields: {
+          cmd: request.cmd,
+          stage: progress.stage,
+          code: failureCode(error),
+          elapsedMs: Math.round(performance.now() - began),
+        },
+      });
+      throw error;
+    }
+  }
+  /** `step` names each stage as it begins, so a failure can say where it happened. */
+  private async ownershipChange(
+    request: Extract<NativeRequest, { cmd: `desktop.${string}` | `ownership.${string}` }>,
+    step: (stage: string, stateDir?: string) => void,
+  ): Promise<NativeStatus> {
     const initial = await this.status();
+    step("expect");
     this.expect(initial, request.args.expect);
     const record = this.options.store.inspect();
     if ((record?.revision ?? null) !== initial.revision)
       throw new NativeControllerError("conflict");
     const stateDir = this.stateDirectory(record, initial.legacy.stateDir);
+    step("owner-lock", stateDir);
     const store = new ServiceOwnerStore({ stateDir, uid: this.options.uid });
     if (
       (request.cmd === "desktop.start" || request.cmd === "desktop.stop") &&
@@ -517,9 +552,11 @@ export class NativeCoordinator {
     return store.mutate(request.args.ownerRevision, async (owner) =>
       this.options.store.mutate(request.args.expect.revision, async (tx) =>
         this.options.platform.withLegacyGuard(async (manager) => {
+          step("locked-status");
           const legacy = await manager.inspect(),
             status = await this.observe(tx.current, legacy);
           this.expect(status, request.args.expect);
+          step("admission");
           if (request.cmd === "desktop.login.set") {
             if (owner.current?.mode !== "desktop" || !owner.current.consented)
               throw new NativeControllerError("conflict");
@@ -581,9 +618,11 @@ export class NativeCoordinator {
               : "desktop";
           if (target === "headless")
             return this.convertToHeadless(owner, tx, manager, legacy, status, stateDir, recovering);
+          step("bundle-check");
           await this.admitBundle(this.options.bundlePath);
           if (["foreign", "unverified"].includes(status.local.kind))
             throw new NativeControllerError("conflict");
+          step("state-check");
           const identity = admitNativeState(
             stateDir,
             this.options.uid,
@@ -674,11 +713,13 @@ export class NativeCoordinator {
           };
           await runOwnershipTransition(owner, intent, {
             preflight: async () => {
+              step("preflight-bundle-check");
               if (!NativeSelectionSchema.safeParse(destination).success)
                 throw new NativeControllerError("unsafe-state");
               await this.admitBundle(destination.bundlePath);
             },
             stopSource: async () => {
+              step("stop-source");
               if (intent.source === "headless" && owner.current?.startupEnabled)
                 await this.options.platform.setLogin(this.options.bundlePath, true);
               if (!prior) {
@@ -753,6 +794,7 @@ export class NativeCoordinator {
               }
             },
             verifyAbsent: async () => {
+              step("verify-absent");
               if (await readyDestination()) return;
               const observed = await this.observe(tx.current, await manager.inspect());
               if (
@@ -769,11 +811,14 @@ export class NativeCoordinator {
             startDestination: async () => {
               if (await readyDestination()) return;
               this.phase(tx, "destination-start-requested", { selection: destination });
+              step("start-service");
               await this.desktop.start(destination);
+              step("certify");
               await this.certify(destination);
               this.phase(tx, "destination-ready");
             },
             complete: async () => {
+              step("complete");
               this.publish(tx, { selection: destination, transition: null });
             },
           });
