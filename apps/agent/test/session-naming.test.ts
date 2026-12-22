@@ -335,6 +335,21 @@ describe("terminal naming", () => {
     });
     expect(iterm("claude", "claude --resume (claude)").agent).toEqual({ kind: "claude" });
     expect(iterm("codex", "codex --full-auto").agent).toEqual({ kind: "codex" });
+    // Must not fire: Codex's own idle or waiting title, whatever its task's first word.
+    expect(iterm("codex", "set up OAuth | sb-loop (codex)").agent).toEqual({
+      kind: "codex",
+      task: "set up OAuth",
+    });
+    expect(iterm("codex", "[ ! ] Action Required | clear stale cache | sb-loop").agent).toEqual({
+      kind: "codex",
+      task: "clear stale cache",
+    });
+    expect(iterm("pi", "π - time the build - sb-loop").agent).toEqual({
+      kind: "pi",
+      task: "time the build",
+    });
+    // A pipe typed at the shell is still a command line.
+    expect(iterm("codex", "cat notes.md | codex").agent).toEqual({ kind: "codex" });
     // Must not fire: a task that starts with an agent's name, written as words.
     expect(iterm("claude", "Claude fixes the login (claude)").agent).toEqual({
       kind: "claude",
