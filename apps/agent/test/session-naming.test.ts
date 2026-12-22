@@ -329,6 +329,17 @@ describe("terminal naming", () => {
       agent: { kind: "agy" },
     });
     expect(iterm("claude", "export X=1 && claude (claude)").agent).toEqual({ kind: "claude" });
+    // A variable set for the command, whose value must never show, and the agent's own flags.
+    expect(iterm("codex", "OPENAI_API_KEY=sk-example codex (codex)").agent).toEqual({
+      kind: "codex",
+    });
+    expect(iterm("claude", "claude --resume (claude)").agent).toEqual({ kind: "claude" });
+    expect(iterm("codex", "codex --full-auto").agent).toEqual({ kind: "codex" });
+    // Must not fire: a task that starts with an agent's name, written as words.
+    expect(iterm("claude", "Claude fixes the login (claude)").agent).toEqual({
+      kind: "claude",
+      task: "Claude fixes the login",
+    });
     // Codex titles an idle terminal with its folder: no task either.
     expect(iterm("codex", "sb-loop (codex)")).toEqual({
       project: "sb-loop",

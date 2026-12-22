@@ -164,10 +164,20 @@ const SETUP_COMMANDS: ReadonlySet<string> = new Set([
   "unset",
 ]);
 
-/** A title that is a typed command line: it starts with a setup word, or chains commands. */
+/**
+ * A title that is a typed command line: it starts with a setup word, a variable set for the
+ * command (`KEY=value codex`, whose value must never show as a task), or an agent's own command
+ * as typed (`claude --resume`), or it chains commands.
+ */
 function commandLineTitle(text: string): boolean {
   const first = text.trim().split(/\s+/, 1)[0] ?? "";
-  return SETUP_COMMANDS.has(first) || SHELL_COMMANDS.has(first) || /;|&&|\|\|/.test(text);
+  return (
+    SETUP_COMMANDS.has(first) ||
+    SHELL_COMMANDS.has(first) ||
+    /^[A-Za-z_]\w*=/.test(first) ||
+    (first === first.toLowerCase() && canonicalAgent(first) !== undefined) ||
+    /;|&&|\|\|/.test(text)
+  );
 }
 
 function taskText(
