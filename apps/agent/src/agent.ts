@@ -75,6 +75,7 @@ import { PageHost } from "./web/page-host.js";
 
 type ConnectedPhoneLink = V2PhoneLink;
 
+import { agentHelperDir } from "./conversation/agent-sessions.js";
 import { ChatStatus } from "./conversation/chat-status.js";
 import {
   ConversationCoordinator,
@@ -1055,7 +1056,11 @@ export class Agent {
       // Read-only and stateless: answered on the route that asked, never logged with its path.
       let reads = this.fileReads.get(link.phoneFp);
       if (!reads) {
-        reads = new FileReads({ slots: this.fileSlots });
+        reads = new FileReads({
+          slots: this.fileSlots,
+          // Its keys, pairings and agent hook scripts: never shown on a phone.
+          refused: [this.o.paths.dir, agentHelperDir(this.o.paths.dir)],
+        });
         this.fileReads.set(link.phoneFp, reads);
       }
       const cwd = this.sessions.find((session) => session.id === msg.sessionId)?.cwd;

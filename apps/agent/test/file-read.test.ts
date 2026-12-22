@@ -214,6 +214,53 @@ describe("readFilePiece", () => {
     }
   });
 
+  it("never shows Shellbell's own folders, however the path reaches them", async () => {
+    const state = join(dir, ".shellbell");
+    const helpers = join(dir, ".shellbell-agents");
+    mkdirSync(join(state, "keys"), { recursive: true });
+    mkdirSync(helpers);
+    writeFileSync(join(state, "identity.json"), "{}");
+    writeFileSync(join(state, "keys", "pairings.json"), "{}");
+    writeFileSync(join(helpers, "claude-session-hook.sh"), "#!/bin/sh");
+    const project = join(dir, "project");
+    mkdirSync(project);
+    // A tracked file that is really a link into the state folder, and one to the folder itself.
+    symlinkSync(join(state, "identity.json"), join(project, "arch.md"));
+    symlinkSync(state, join(project, "docs"));
+    writeFileSync(join(dir, ".shellbell-notes.md"), "# mine");
+    writeFileSync(join(project, "README.md"), "# hi");
+    const refused = [state, helpers];
+    const readAs = (path: string, cwd = project) =>
+      readFilePiece(request(path), { cwd, home: dir }, { refused });
+    for (const path of [
+      "~/.shellbell/identity.json",
+      `${state}/keys/../identity.json`,
+      "~/.shellbell/keys/pairings.json",
+      "~/.shellbell-agents/claude-session-hook.sh",
+      "arch.md",
+      "docs/identity.json",
+      "../.shellbell/identity.json",
+    ])
+      expect(await readAs(path)).toMatchObject({ type: "file.error", error: "denied" });
+    if (process.platform === "darwin")
+      expect(await readAs("~/.SHELLBELL/identity.json")).toMatchObject({ error: "denied" });
+    // Everything else reads as before, including a name that only starts like the state folder.
+    expect(await readAs("README.md")).toMatchObject({ type: "file.data", kind: "text" });
+    expect(await readAs("~/.shellbell-notes.md")).toMatchObject({ type: "file.data" });
+  });
+
+  it("refuses Shellbell's folder through FileReads too", async () => {
+    const state = join(dir, ".shellbell");
+    mkdirSync(state);
+    writeFileSync(join(state, "identity.json"), "{}");
+    writeFileSync(join(dir, "notes.md"), "# hi");
+    const reads = new FileReads({ home: dir, refused: [state] });
+    expect(await reads.read(request("~/.shellbell/identity.json"), undefined)).toMatchObject({
+      error: "denied",
+    });
+    expect(await reads.read(request("~/notes.md"), undefined)).toMatchObject({ type: "file.data" });
+  });
+
   it("never blocks on a named pipe", async () => {
     const { execFileSync } = await import("node:child_process");
     execFileSync("mkfifo", [join(dir, "pipe")]);

@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -2126,6 +2134,24 @@ describe("Agent end to end (fake relay, fake backend)", () => {
       path: join(files, "notes.md"),
     });
     expect(ph.inner.find((m) => m.type === "file.error")).toMatchObject({ error: "directory" });
+    // Shellbell's own keys and pairings are never shown, even through a link that looks harmless.
+    symlinkSync(join(agentPaths.dir, "identity.json"), join(files, "arch.md"));
+    ph.send(
+      ph.phone.seal({
+        type: "file.read",
+        reqId: "f3",
+        sessionId: "iterm2:S1",
+        path: join(files, "arch.md"),
+        offset: 0,
+        length: 1024,
+      }),
+    );
+    const f3 = () => ph.inner.find((m) => "reqId" in m && m.reqId === "f3");
+    await waitFor(() => !!f3());
+    expect(f3()).toMatchObject({
+      type: "file.error",
+      error: "denied",
+    });
     rmSync(files, { recursive: true, force: true });
 
     // --- a mismatched windowId is acked bad-window, not "failed" ---
