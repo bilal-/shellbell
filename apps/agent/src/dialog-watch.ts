@@ -1,6 +1,7 @@
 import { dialogQuestion, type PromptScreen, promptDialog } from "@shellbell/protocol";
 import { agentActivity } from "./agent-busy.js";
 import type { AgentState, BackendEvent } from "./backends/types.js";
+import { SUSPEND_GAP_MS } from "./events.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
 
@@ -317,6 +318,10 @@ export class DialogWatch {
     s.timerAt = at;
     s.timer = setTimeout(() => {
       s.timer = null;
+      // Long overdue: the computer slept. Work seen going on before it didn't age while asleep,
+      // so a tray not yet redrawn on wake is no frozen one, whose stop would ring as a finish.
+      const late = this.now() - s.timerAt;
+      if (late > SUSPEND_GAP_MS) s.workAt += late;
       this.recheck(sessionId, s);
     }, ms);
     s.timer.unref?.();
