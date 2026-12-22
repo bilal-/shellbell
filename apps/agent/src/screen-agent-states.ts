@@ -352,5 +352,10 @@ function leadCodePoints(screen: PromptScreen): number[] {
   const line = screen.lines[screen.cursor.y];
   if (!line) return [];
   const text = line.r.map((run) => run.t).join("");
-  return [...Array.from(text).slice(0, 2).map((ch) => ch.codePointAt(0) ?? 0), line.r.length];
+  return [
+    ...Array.from(text)
+      .slice(0, 2)
+      .map((ch) => ch.codePointAt(0) ?? 0),
+    line.r.length,
+  ];
 }
