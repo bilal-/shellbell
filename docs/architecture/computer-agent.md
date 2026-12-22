@@ -957,6 +957,15 @@ at least 10,000 ms; quiet output after 30,000 ms with at least 1,500 ms activity
 one local ring per session per 60 seconds. Existing explicit settings are preserved.
 iTerm2 can report actual completion, tmux quietness is a heuristic, and Herdr can
 report blocked state. Known semantic states suppress the unknown-state quiet heuristic.
+The quiet heuristic runs on a one-second tick in
+[`events.ts`](../../apps/agent/src/events.ts). A gap of more than 10 seconds since
+the last tick means the computer slept (or the service was stopped). Activity from
+before that gap then never rings as quiet, because nobody was waiting at the
+computer. Without this rule, the first tick after a wake rang once for every
+session that had been active before the sleep. Time asleep also doesn't count
+toward a command's or an agent turn's run time. Activity and completions after the
+wake ring as usual. In the same way, the dialog watch's limit on an unchanged
+work tray leaves out the time the computer slept.
 Herdr reports some Claude Code dialogs, such as a multi-select question, as
 `done`. [`dialog-watch.ts`](../../apps/agent/src/dialog-watch.ts) holds each
 `idle`/`done` report for one bounded screen read and shows an answerable dialog

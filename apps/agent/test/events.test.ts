@@ -21,10 +21,12 @@ function engine() {
     events.push(`${ev.kind}:${ev.sessionId}:${ev.exitCode ?? ""}:${ev.durationMs ?? ""}`),
   );
   e.on("ring", (r) => rings.push(`${r.kind}:${r.sessionId}`));
-  /** Advance the clock AND run the 1 s sweep. */
+  /** Advance the clock AND run the 1 s sweep, every second as the agent does. */
   const advance = (ms: number) => {
-    t += ms;
-    e.tick();
+    for (const end = t + ms; t < end; ) {
+      t = Math.min(end, t + 1000);
+      e.tick();
+    }
   };
   /** Advance the clock WITHOUT sweeping — models time passing between ticks. */
   const jump = (ms: number) => {
@@ -345,5 +347,84 @@ describe("Notifier", () => {
     });
     // The 60 s per-session limit covers blocked exactly like every other kind.
     expect(n.ring({ sessionId: "herdr:term_a", kind: "blocked" })).toBe(false);
+  });
+});
+
+describe("EventEngine after the computer sleeps", () => {
+  const SLEEP_MS = 9 * 60_000;
+
+  /** Sessions whose screens changed for a while, the last change just before the lid closed. */
+  function activeBeforeSleep(n: number) {
+    const h = engine();
+    const ids = Array.from({ length: n }, (_, i) => `S${i}`);
+    for (const id of ids) h.e.onBackendEvent({ type: "screen-changed", sessionId: id });
+    h.advance(1000);
+    for (const id of ids) h.e.onBackendEvent({ type: "screen-changed", sessionId: id });
+    h.advance(1000);
+    for (const id of ids) h.e.onBackendEvent({ type: "screen-changed", sessionId: id });
+    h.advance(1000);
+    return { ...h, ids };
+  }
+
+  it("must fire: with steady ticks, a quiet spell after activity still rings", () => {
+    const { rings, events, advance } = activeBeforeSleep(3);
+    advance(5000);
+    expect(rings).toEqual(["idle:S0", "idle:S1", "idle:S2"]);
+    expect(events).toEqual(["idle:S0::2000", "idle:S1::2000", "idle:S2::2000"]);
+  });
+
+  it("must not fire: the first tick after a sleep rings for none of the sessions active before it", () => {
+    const { rings, events, advance, jump } = activeBeforeSleep(14);
+    jump(SLEEP_MS);
+    advance(1000);
+    expect(rings).toEqual([]);
+    expect(events).toEqual([]);
+    // Nor the ticks after it: the quiet spell across the sleep never rings.
+    advance(60_000);
+    expect(rings).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it("must not fire: a redraw on wake, seen before the first tick, does not join the activity before the sleep", () => {
+    const { e, rings, ids, advance, jump } = activeBeforeSleep(4);
+    jump(SLEEP_MS);
+    for (const id of ids) e.onBackendEvent({ type: "screen-changed", sessionId: id });
+    advance(60_000);
+    expect(rings).toEqual([]);
+  });
+
+  it("must fire: activity after the wake that goes quiet rings as usual", () => {
+    const { e, rings, events, advance, jump } = activeBeforeSleep(2);
+    jump(SLEEP_MS);
+    advance(1000);
+    e.onBackendEvent({ type: "screen-changed", sessionId: "S1" });
+    advance(2000);
+    e.onBackendEvent({ type: "screen-changed", sessionId: "S1" });
+    advance(5000);
+    expect(rings).toEqual(["idle:S1"]);
+    expect(events).toEqual(["idle:S1::2000"]);
+  });
+
+  it("time asleep is no command's or agent's run time", () => {
+    const { e, rings, events, advance, jump, now } = engine();
+    advance(1000);
+    e.onBackendEvent({ type: "command-start", sessionId: "short", command: "ls", at: now() });
+    e.onBackendEvent({ type: "command-start", sessionId: "long", command: "make", at: now() });
+    e.onBackendEvent({ type: "agent-state", sessionId: "A", state: "idle", at: now() });
+    e.onBackendEvent({ type: "agent-state", sessionId: "A", state: "working", at: now() });
+    advance(3000);
+    jump(SLEEP_MS);
+    advance(1000);
+    // A short command and a short agent turn the sleep interrupted finish after the wake: no ring.
+    e.onBackendEvent({ type: "command-end", sessionId: "short", exitCode: 0, at: now() });
+    e.onBackendEvent({ type: "agent-state", sessionId: "A", state: "done", at: now() });
+    expect(rings).toEqual([]);
+    // (The second in which the computer went to sleep counts as asleep too.)
+    expect(events).toEqual(["prompt:short:0:3000", "prompt:A::3000"]);
+    // A long one still rings when it really ends, its time asleep left out.
+    advance(10_000);
+    e.onBackendEvent({ type: "command-end", sessionId: "long", exitCode: 0, at: now() });
+    expect(rings).toEqual(["prompt:long"]);
+    expect(events[2]).toBe("prompt:long:0:13000");
   });
 });

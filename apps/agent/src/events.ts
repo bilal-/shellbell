@@ -35,9 +35,17 @@ interface S {
 
 const PROMPT_DEDUPE_MS = 5000;
 
+/**
+ * Ticks come every second, so a gap this long since the last one means the process did not run:
+ * the computer slept, or the process was stopped. Exported for the other timers that judge time.
+ */
+export const SUSPEND_GAP_MS = 10_000;
+
 export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]; ring: [Ring] }> {
   private readonly s = new Map<string, S>();
   private readonly now: () => number;
+  /** When `tick` last ran, or the engine last caught up after a suspension; null before. */
+  private tickAt: number | null = null;
 
   constructor(private readonly opts: EventEngineOptions) {
     super();
@@ -96,8 +104,31 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
     return x;
   }
 
-  onBackendEvent(e: BackendEvent): void {
+  /** The time now, once whatever a suspension since the last tick left behind is set aside. */
+  private clock(): number {
     const now = this.now();
+    if (this.tickAt !== null && now - this.tickAt > SUSPEND_GAP_MS) this.resumed(now);
+    return now;
+  }
+
+  /**
+   * The computer slept (or the process was stopped) since the last tick. Nobody waited at it, so
+   * activity from before is no quiet spell to ring for: without this, the first tick after a wake
+   * found every session active before the sleep quiet at once and rang for each. Time asleep isn't
+   * a command's or an agent's run time either. What happens after the wake rings as usual.
+   */
+  private resumed(now: number): void {
+    const asleep = now - (this.tickAt ?? now);
+    for (const x of this.s.values()) {
+      x.activeSince = null;
+      if (x.commandStartedAt !== null) x.commandStartedAt += asleep;
+      if (x.workingSince !== null) x.workingSince += asleep;
+    }
+    this.tickAt = now;
+  }
+
+  onBackendEvent(e: BackendEvent): void {
+    const now = this.clock();
     switch (e.type) {
       case "screen-changed": {
         const x = this.get(e.sessionId);
@@ -233,7 +264,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
 
   /** Call once per second. */
   tick(): void {
-    const now = this.now();
+    const now = this.clock();
+    this.tickAt = now;
     for (const [id, x] of this.s) {
       // Ruling R44: a session with a KNOWN (non-"unknown") agent state is fully covered by
       // `agent-state` rings (working/blocked/idle/done) -- the screen-quiet heuristic below is for

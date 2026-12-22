@@ -849,6 +849,32 @@ describe("Antigravity's work evidence when its screen goes quiet or half drawn",
     expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
   });
 
+  it("must not fire: a sleep longer than the tray's limit doesn't end the work on wake", async () => {
+    const h = await delegating();
+    await vi.advanceTimersByTimeAsync(60_000);
+    // The lid closes: no timer runs for nine minutes, then the poll is long overdue.
+    vi.setSystemTime(Date.now() + 9 * 60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    expect(h.rings).toEqual([]);
+    // Awake again, the tray clears when the work really ends: that rings.
+    h.show(AGY_IDLE);
+    h.redraw();
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+  });
+
+  it("must fire: a tray frozen for minutes after a wake still stops counting", async () => {
+    const h = await delegating();
+    vi.setSystemTime(Date.now() + 9 * 60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.engine.stateOf(SESSION)).toBe("running");
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(h.engine.stateOf(SESSION)).toBe("finished");
+    expect(h.rings.map((r) => r.reason)).toEqual(["quiet"]);
+  });
+
   it("must not finish work whose tray keeps changing, however long it runs", async () => {
     const h = await delegating();
     for (let s = 0; s < 600; s += 5) {
