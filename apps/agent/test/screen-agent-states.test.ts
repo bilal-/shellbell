@@ -358,7 +358,8 @@ describe("ScreenAgentStates", () => {
     screens.set("tmux:%1", AGY_IDLE);
     states.onScreenChanged("tmux:%1");
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(said()).toEqual(["tmux:%1 agy idle"]);
+    // What it said is withdrawn once, so nothing keeps it after Antigravity leaves the pane.
+    expect(said()).toEqual(["tmux:%1 agy idle", "tmux:%1 agy unknown"]);
     // A dialog meanwhile is still the dialog watch's to read.
     screens.set("tmux:%1", CODEX_ASKS);
     states.onScreenChanged("tmux:%1");
@@ -369,6 +370,6 @@ describe("ScreenAgentStates", () => {
     deferred.clear();
     states.wake("tmux:%1");
     await vi.advanceTimersByTimeAsync(0);
-    expect(said()).toEqual(["tmux:%1 agy idle", "tmux:%1 agy idle"]);
+    expect(said()).toEqual(["tmux:%1 agy idle", "tmux:%1 agy unknown", "tmux:%1 agy idle"]);
   });
 });

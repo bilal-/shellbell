@@ -229,7 +229,16 @@ export class ScreenAgentStates {
       dialog === null && screen !== null && promptEvidence(blockedPrompt(screen)) !== null;
     if (this.o.defers?.(sessionId, s.agent)) {
       // Another source speaks: nothing to say, nor to poll for; a dialog it may not have seen is
-      // still the dialog watch's to read.
+      // still the dialog watch's to read. What the screen said before is withdrawn, so no one
+      // keeps it after the agent leaves (the other source's word stands over an `unknown`).
+      if (s.shown !== null)
+        this.o.deliver({
+          type: "agent-state",
+          sessionId,
+          state: "unknown",
+          agent: s.agent,
+          at: now,
+        });
       s.shown = null;
       s.endingAt = null;
       s.retries = 0;
