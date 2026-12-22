@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FILE_LIMITS, type FileMessageOf } from "@shellbell/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FileReads, readFilePiece, resolveFilePath } from "../src/file-read.js";
+import { FileReads, ReadSlots, readFilePiece, resolveFilePath } from "../src/file-read.js";
 
 let dir: string;
 beforeEach(() => {
@@ -194,5 +194,29 @@ describe("FileReads", () => {
     release();
     for (const reply of await Promise.all(pending)) expect(reply.type).toBe("file.data");
     expect((await reads.read(request("~/a.txt"), undefined)).type).toBe("file.data");
+  });
+
+  it("serves at most three reads at once across every phone, leaving a file thread free", async () => {
+    writeFileSync(join(dir, "a.txt"), "a");
+    let release!: () => void;
+    const gate = new Promise<void>((done) => {
+      release = done;
+    });
+    // Reads stuck, as on a dead network share: two phones' worth.
+    const slots = new ReadSlots();
+    const one = new FileReads({ home: dir, before: () => gate, slots });
+    const two = new FileReads({ home: dir, before: () => gate, slots });
+    const pending = [
+      one.read(request("~/a.txt", { reqId: "a" }), undefined),
+      one.read(request("~/a.txt", { reqId: "b" }), undefined),
+      two.read(request("~/a.txt", { reqId: "c" }), undefined),
+    ];
+    for (const reads of [one, two])
+      expect(await reads.read(request("~/a.txt", { reqId: "over" }), undefined)).toMatchObject({
+        error: "busy",
+      });
+    release();
+    for (const reply of await Promise.all(pending)) expect(reply.type).toBe("file.data");
+    expect((await two.read(request("~/a.txt"), undefined)).type).toBe("file.data");
   });
 });

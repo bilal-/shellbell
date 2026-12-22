@@ -142,7 +142,9 @@ descriptor, so links to devices, pipes and sockets are refused. Pictures over
 binary. There is no folder listing, and neither paths nor content are logged. A
 paired phone already has a shell, so this adds a view, not a capability. Pieces
 travel only on the direct route and carry the file's version, so a file that
-changes mid-transfer is reported rather than mixed.
+changes mid-transfer is reported rather than mixed. The computer serves at most
+three reads at once across all phones, so a read stuck on a dead network share
+can't take every one of Node's file threads; more are answered busy.
 
 ## Threat boundary
 
