@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { paths } from "../config.js";
+import { agentHelperDir, paths } from "../config.js";
 
 /**
  * Which terminal pane started which agent session, for agents that keep no record of the process
@@ -52,14 +52,7 @@ export interface AgentSessionRecord {
   readonly process: { readonly pid: number; readonly start: string; readonly tty: string };
 }
 
-/**
- * Where agent setup keeps its helper scripts, records and choices. On Linux, host admission
- * accepts only Shellbell's own private files in the state folder, and an uninitialized one must
- * not exist yet, so helpers live beside it instead. On macOS they stay in the state folder.
- */
-export function agentHelperDir(stateDir = paths().dir, platform = process.platform): string {
-  return platform === "linux" ? `${stateDir}-agents` : stateDir;
-}
+export { agentHelperDir };
 
 /** The records one agent's hook writes, in a helper folder. */
 export function agentRecordsDir(helperDir: string, agent: HookAgent): string {

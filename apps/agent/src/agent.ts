@@ -49,6 +49,7 @@ import { ClaudeHookStates } from "./claude-hook-state.js";
 import {
   type AgentConfig,
   AgentConfigSchema,
+  agentHelperDir,
   inspectConfig,
   loadPairings,
   type Pairing,
@@ -75,7 +76,6 @@ import { PageHost } from "./web/page-host.js";
 
 type ConnectedPhoneLink = V2PhoneLink;
 
-import { agentHelperDir } from "./conversation/agent-sessions.js";
 import { ChatStatus } from "./conversation/chat-status.js";
 import {
   ConversationCoordinator,
