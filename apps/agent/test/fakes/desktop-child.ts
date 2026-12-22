@@ -1,11 +1,15 @@
 // Disposable terminal-free subprocess: real FD 3 and real status socket.
-import { createReadStream, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 
 const dir = process.env.SHELLBELL_DIR!;
 const settings = JSON.parse(readFileSync(join(dir, "desktop-fixture.json"), "utf8"));
-if (settings.behavior === "early") process.exit(2);
+if (settings.behavior === "early") {
+  // As a failed real service does, plus a path under the home folder the record must not keep.
+  writeSync(2, `Shellbell service unavailable: stage=bundle-check code=unsafe-state\n${dir}/x\n`);
+  process.exit(2);
+}
 const owner = createReadStream("", { fd: 3 });
 let bytes = "";
 let started = false;

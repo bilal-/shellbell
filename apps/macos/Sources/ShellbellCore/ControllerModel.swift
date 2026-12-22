@@ -53,6 +53,10 @@ public enum ControllerPhase: Equatable, Sendable {
       return
         "Shellbell is still open because shutdown could not be verified. Retry Quit, or reconnect in Advanced."
     }
+    if launchFailures > 0 {
+      return
+        "Remote access didn’t start, so Shellbell is trying again. If this stays, quit and reopen Shellbell."
+    }
     if serviceError == .startupUnavailable {
       return
         "This app build cannot enable automatic startup. You can still open Shellbell manually. Install a properly signed build to start at login."
@@ -88,7 +92,7 @@ public enum ControllerPhase: Equatable, Sendable {
   public var remoteAccessRunning: Bool {
     !manualStopRequested
       && (powerPaused || (launchRequested && !launchHandled) || desktopStartUnsettled
-        || (!stoppedOnPurpose && Self.serving(status)))
+        || launchFailures > 0 || (!stoppedOnPurpose && Self.serving(status)))
   }
   /// The desktop service is running and answering.
   static func serving(_ status: JSONValue) -> Bool {
@@ -212,6 +216,7 @@ public enum ControllerPhase: Equatable, Sendable {
   public func launchDesktopIfConsented(afterLoss: Bool = false) {
     guard !launchHandled else { return }
     launchRequested = true
+    powerDiagnostics?.record(.launch, "phase=requested afterLoss=\(afterLoss)")
     if powerSuspended && !manualStopRequested {
       powerPaused = true
       powerDiagnostics?.record(.powerService, "phase=parkStartup resumeWanted=true")
@@ -239,6 +244,23 @@ public enum ControllerPhase: Equatable, Sendable {
     // A start still in flight is no longer the launch's: its refusal isn't retried.
     launchStarting = false
     launchRetryEpoch &+= 1
+    launchFailures = 0
+  }
+  /// The launch's start of remote access has failed this many times in a row and is being tried
+  /// again. Without this, a start that failed outright (seen after a wake) left the app with no
+  /// service, no further status reads and nothing on screen.
+  @Published public private(set) var launchFailures = 0
+  /// Failures only the owner can resolve. Their own notices say what to do; retrying can't help.
+  private static let launchFailuresForOwner: Set<BridgeFailure> = [
+    .approvalRequired, .upgradeRequired, .invalidConfig, .startupUnavailable, .deliveryUnknown,
+  ]
+  /// A conflict or busy refusal usually means an earlier app's service or controller is still
+  /// going: the first few are retried at once or after a second. Anything else, and those once
+  /// they keep coming, waits longer each time, up to a minute, and keeps trying.
+  static func launchRetryDelay(_ failure: BridgeFailure, attempt: Int) -> TimeInterval {
+    if attempt < 5, failure == .conflict { return 0 }
+    if attempt < 5, failure == .busy { return 1 }
+    return min(60, pow(2, Double(min(attempt, 6))))
   }
   /// No status has been read since the retry began: the one held is from before the start.
   private var launchRetryNeedsStatus = false
@@ -761,6 +783,10 @@ public enum ControllerPhase: Equatable, Sendable {
     if !pendingReads.contains("status") { launchRetryNeedsStatus = false }
     if Self.serving(value) {
       serviceKeepsStopping = false
+      if launchFailures > 0 {
+        powerDiagnostics?.record(.launch, "phase=running failuresBefore=\(launchFailures)")
+      }
+      launchFailures = 0
     } else if wasServing, !stoppedOnPurpose, !manualStopRequested, quitCompletion == nil,
       value["ownership"]["mode"] == .string("desktop"), value["local"]["kind"] == .string("absent"),
       value["desktop"]["loaded"] != .bool(true), value["ownership"]["transition"] == .null,
@@ -872,14 +898,23 @@ public enum ControllerPhase: Equatable, Sendable {
       }
       // A service that appeared between the launch's status read and its start, such as an
       // earlier app's still stopping: wait for it again, a few times, then leave it.
-      let launchStart = command == "desktop.start" && self.launchStarting
-      if command == "desktop.start" { self.launchStarting = false }
+      let launchCommand = command == "desktop.start" || command == "ownership.recover"
+      let launchStart = launchCommand && self.launchStarting
+      if launchCommand { self.launchStarting = false }
       // A start refused as busy, such as while the quitting app's controller still holds the
-      // owner record, is tried again a second later, on a fresh status.
-      if launchStart, [.conflict, .busy].contains(result.failureValue),
-        self.launchStartRetries < 5
+      // owner record, is tried again a second later, on a fresh status. A start that failed any
+      // other way is tried again too, more slowly, and the app says so meanwhile.
+      if launchStart, let failure = result.failureValue,
+        !Self.launchFailuresForOwner.contains(failure)
       {
+        let attempt = self.launchStartRetries
         self.launchStartRetries += 1
+        let delay = Self.launchRetryDelay(failure, attempt: attempt)
+        if ![.conflict, .busy].contains(failure) || attempt >= 5 { self.launchFailures += 1 }
+        self.powerDiagnostics?.record(
+          .launch,
+          "phase=startFailed command=\(command) failure=\(failure.rawValue) attempt=\(attempt + 1) "
+            + "retryIn=\(Int(delay))")
         let epoch = self.launchRetryEpoch
         let retry = { [weak self] in
           guard let self, self.launchRetryEpoch == epoch else { return }
@@ -889,11 +924,11 @@ public enum ControllerPhase: Equatable, Sendable {
           self.stopWaits = 0
           self.stopWaitsAfterLoss = false
         }
-        if result.failureValue == .conflict {
+        if delay == 0 {
           retry()
           self.pendingReads.insert("status")
         } else {
-          self.after(1) { [weak self] in
+          self.after(delay) { [weak self] in
             guard let self, self.launchRetryEpoch == epoch else { return }
             retry()
             // Queued even behind a status read still out, which began before this pause: the
@@ -1128,6 +1163,12 @@ public enum ControllerPhase: Equatable, Sendable {
         stillStopping
       {
         guard !stopWaitScheduled else { return }
+        if waits % 10 == 0 {
+          powerDiagnostics?.record(
+            .launch,
+            "phase=waitForEarlierService kind=\(kind ?? "none") waits=\(waits) "
+              + "afterLoss=\(stopWaitsAfterLoss)")
+        }
         stopWaits = waits + 1
         stopWaitScheduled = true
         after(0.5) { [weak self] in
@@ -1140,19 +1181,34 @@ public enum ControllerPhase: Equatable, Sendable {
       launchRequested = false
       launchRetrying = false
       stopWaits = nil
-      guard status["ownership"]["mode"] == .string("desktop"),
-        status["ownership"]["consented"] == .bool(true),
-        status["local"]["kind"] == .string("absent")
-      else { return }
-      if status["ownership"]["transition"] == .null, status["transition"] == .null {
+      let decision: String
+      if status["ownership"]["mode"] != .string("desktop")
+        || status["ownership"]["consented"] != .bool(true)
+      {
+        decision = "notDesktop"
+      } else if status["local"]["kind"] != .string("absent") {
+        decision = "serviceAlreadyThere"
+      } else if status["ownership"]["transition"] == .null, status["transition"] == .null {
+        decision = "start"
         launchStarting = true
         startDesktop()
         if phase != .busy("desktop.start") { launchStarting = false }
       } else if interruptedDesktopStart {
         // The app or its controller stopped part-way through starting remote access. Continuing
         // the recorded start is what Continue Setup does; a change of mode still waits for it.
+        decision = "continueStart"
+        launchStarting = true
         recoverOwnership()
+        if phase != .busy("ownership.recover") { launchStarting = false }
+      } else {
+        decision = "otherChangeInProgress"
       }
+      powerDiagnostics?.record(
+        .launch,
+        "phase=decide decision=\(decision) kind=\(status["local"]["kind"].string ?? "none") "
+          + "sent=\(launchStarting) failures=\(launchFailures)")
+      // Nothing left to start, or nothing this launch may start: no retry is pending any more.
+      if !launchStarting { launchFailures = 0 }
     }
   }
   /// Failures that leave the connection, and the service on it, as they were.

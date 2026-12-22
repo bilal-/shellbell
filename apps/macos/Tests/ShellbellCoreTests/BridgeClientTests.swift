@@ -351,3 +351,18 @@ import XCTest
     OwnedProcesses.reopenForTests()
   }
 }
+
+final class ControllerDiagnosticsTests: XCTestCase {
+  func testKeepsOnlyBoundedPrefixedLines() {
+    var lines: [String] = []
+    let diagnostics = ControllerDiagnostics { lines.append($0) }
+    diagnostics.receive(Data("Shellbell controller unavailable\nshellbell-diag {\"msg\":\"servi".utf8))
+    diagnostics.receive(Data("ce start failed\",\"reason\":\"ready-timeout\"}\n".utf8))
+    diagnostics.receive(Data("shellbell-diag \u{7}bell\n".utf8))
+    diagnostics.receive(Data(("shellbell-diag " + String(repeating: "x", count: 2000) + "\n").utf8))
+    XCTAssertEqual(
+      lines, ["Controller {\"msg\":\"service start failed\",\"reason\":\"ready-timeout\"}"])
+    for _ in 0..<300 { diagnostics.receive(Data("shellbell-diag {}\n".utf8)) }
+    XCTAssertEqual(lines.count, ControllerDiagnostics.countLimit)
+  }
+}
