@@ -1145,8 +1145,10 @@ its input row (`›`, with its footer under it) with no status over it is idle; 
 row with a live timer and the interrupt hint, `• Working (1m 05s • esc to interrupt)`,
 right above the input row (queued messages may sit between) is working. The first
 history item above the input row ends the search, and an answer's row ending in a time
-such as `(12s)` is no status, so conversation text never reads as work. Antigravity
-uses the spinner and subagent tray reader above. A screen with no input row, such as a
+such as `(12s)` is no status, so conversation text never reads as work. A narrow pane
+wraps Codex's footer, draft, dialog hint and status onto several rows, and can clip the
+status after its timer; each is read across its rows. Antigravity uses the spinner and
+subagent tray reader above, with a spinner label that wraps read whole. A screen with no input row, such as a
 shell's before the agent draws, a dialog or picker, a half-drawn frame or a full-screen
 view, says nothing. The screen is read once when a session starts running such an
 agent, then on screen changes at most once a second, and every 5 seconds while the

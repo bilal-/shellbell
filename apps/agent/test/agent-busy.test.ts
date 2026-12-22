@@ -169,6 +169,198 @@ describe("screenActivity on real tmux screens", () => {
     ).toBe("unknown");
   });
 
+  describe("in a narrow pane, where Codex wraps its rows", () => {
+    /** Words wrapped as Codex wraps them: at most `width` columns, later rows indented. */
+    const wrap = (text: string, width: number, indent = "  "): string[] => {
+      const out: string[] = [];
+      const lead = /^ */.exec(text)![0];
+      let row = lead;
+      for (const word of text.slice(lead.length).split(" ")) {
+        const next = row.trim() ? `${row} ${word}` : `${row}${word}`;
+        if (row.trim() && next.length > width) {
+          out.push(row);
+          row = `${indent}${word}`;
+        } else row = next;
+      }
+      return [...out, row];
+    };
+    const FOOTER = "GPT-6.2-Astra high · ~/projects/example · main · No changes · Context 0% used";
+    /** Codex at its prompt in a pane `width` columns wide, with `above` over its input row. */
+    const codexAt = (width: number, above: string[] = [], draft = "Ask Codex to do anything") => [
+      "  >_ OpenAI Codex (v0.173.0)",
+      "     ~/projects/example",
+      "",
+      ...wrap(
+        "⚠ Heads up, you have less than 5% of your weekly limit left. Run /status for a breakdown.",
+        width,
+      ),
+      "",
+      ...above,
+      ...(above.length ? [""] : []),
+      ...wrap(`› ${draft}`, width),
+      "",
+      ...wrap(`  ${FOOTER}`, width),
+      `  ← for agents · ? for shortcuts${" ".repeat(Math.max(1, width - 57))}⚠ 2 warnings · f2 to view`.slice(
+        0,
+        width,
+      ),
+    ];
+    const WIDTHS = [40, 60, 80, 100];
+
+    it("reads the real iTerm2 screen at 80 columns idle, its footer on two rows", () => {
+      const real = rows(SCREENS, "codex-0.173-idle-80col.txt");
+      expect(codexActivity(real)).toBe("idle");
+      expect(screenActivity("codex", screen(real))).toBe("idle");
+      // As the pane shows it: only its last 25 rows.
+      expect(codexActivity(real.slice(-25))).toBe("idle");
+    });
+
+    it("reads Codex idle with its footer and placeholder wrapped", () => {
+      for (const width of [...WIDTHS, 24]) {
+        const lines = codexAt(width);
+        expect(codexActivity(lines), lines.join("\n")).toBe("idle");
+      }
+      // The placeholder itself wraps in a very narrow pane.
+      expect(codexAt(20)).toContain("  anything");
+      expect(codexActivity(codexAt(20))).toBe("idle");
+    });
+
+    it("reads a typed numbered draft as idle, wrapped over several rows", () => {
+      for (const width of WIDTHS) {
+        const draft = codexAt(
+          width,
+          [],
+          "1. Move the shared flags into the config loader 2. Keep the wrappers",
+        );
+        expect(codexActivity(draft), String(width)).toBe("idle");
+      }
+    });
+
+    it("reads Codex working with its status wrapped or clipped", () => {
+      const status = "◦ Running the parser tests in packages/protocol (1m 05s • esc to interrupt)";
+      for (const width of WIDTHS) {
+        // Wrapped, with or without an indent on the rows it wrapped onto.
+        for (const indent of ["", "  "]) {
+          const lines = codexAt(width, wrap(status, width, indent));
+          expect(codexActivity(lines), lines.join("\n")).toBe("busy");
+        }
+        // With queued messages wrapped under it.
+        const queued = wrap("↳ and then run the whole suite again once the parser passes", width);
+        expect(codexActivity(codexAt(width, [...wrap(status, width), "", ...queued]))).toBe("busy");
+      }
+      // Clipped at the pane's edge, after its timer.
+      for (const width of [58, 60, 64, 70])
+        expect(codexActivity(codexAt(width, [status.slice(0, width)])), String(width)).toBe("busy");
+      expect(
+        codexActivity(
+          codexAt(60, [status.slice(0, 59) + "…", "  └ pnpm -F @shellbell/protocol test"]),
+        ),
+      ).toBe("busy");
+      // Wrapped just before its hint's bullet, and inside its timer.
+      expect(
+        codexActivity(
+          codexAt(50, ["◦ Running the parser tests in packages (1m 05s", "• esc to interrupt)"]),
+        ),
+      ).toBe("busy");
+      expect(
+        codexActivity(
+          codexAt(50, ["◦ Running the parser tests in packages (1m", "05s • esc to interrupt)"]),
+        ),
+      ).toBe("busy");
+    });
+
+    it("must not read Codex working from a narrow conversation", () => {
+      // An answer that names the status, wrapped right after the timer's bullet.
+      expect(
+        codexActivity(
+          codexAt(40, [
+            "• While it works Codex shows (5s • esc to",
+            "  interrupt) over its input row.",
+          ]),
+        ),
+      ).toBe("idle");
+      // An answer whose first row leaves a parenthesis open, wrapped onto the next.
+      expect(codexActivity(codexAt(40, ["• All 42 tests passed (in", "  12s)"]))).toBe("idle");
+      expect(codexActivity(codexAt(40, ["• Finished (1m", "  05s total)"]))).toBe("idle");
+    });
+
+    it("must not read a narrow dialog or picker as idle", () => {
+      const exec = rows(PROMPTS, "codex-0.173-exec-curl.txt");
+      const hint = exec.findIndex((row) => row.includes("Press enter to confirm"));
+      for (const split of [
+        ["  Press enter to confirm or esc", "  to cancel"],
+        ["  Press enter to", "  confirm or esc to cancel"],
+        ["  Press enter", "  to confirm or", "  esc to cancel"],
+      ])
+        expect(
+          codexActivity([...exec.slice(0, hint), ...split, ...exec.slice(hint + 1)]),
+          split.join("|"),
+        ).toBe("unknown");
+      // Its choices wrapped too.
+      const choices = [
+        "› 1. Yes, proceed (y)",
+        "  2. Yes, and don't ask again for commands that",
+        "     start with `curl -sI https://example.com` (p)",
+        "  3. No, and tell Codex what to do differently",
+        "     (esc)",
+        "",
+        "  Press enter to confirm or esc to cancel",
+      ];
+      expect(
+        codexActivity([
+          ...exec.slice(
+            0,
+            exec.findIndex((r) => r.startsWith("›")),
+          ),
+          ...choices,
+        ]),
+      ).toBe("unknown");
+      // A picker whose hint wraps so no row of it is the whole hint.
+      expect(
+        codexActivity([
+          "  Select Model",
+          "› 1. gpt-6 (current)",
+          "  2. gpt-6-luna",
+          "",
+          "  Press enter to",
+          "  confirm or esc to go",
+          "  back",
+        ]),
+      ).toBe("unknown");
+      expect(
+        codexActivity([
+          "  Approaching rate limits",
+          "› 1. Switch to gpt-6-luna",
+          "  2. Keep current model",
+          "  enter select ·",
+          "  esc back",
+        ]),
+      ).toBe("unknown");
+    });
+
+    it("reads Antigravity working with its spinner's label wrapped, and not from a lone row", () => {
+      const rule = AGY_IDLE.findIndex((row) => row.startsWith("────"));
+      const at = (...extra: string[]) => [
+        ...AGY_IDLE.slice(0, rule),
+        ...extra,
+        ...AGY_IDLE.slice(rule),
+      ];
+      expect(
+        antigravityBusy(
+          at("⣟  Reading apps/agent/test/fixtures/agent-screens/", "agy-1.6.1-idle.txt... 5s"),
+        ),
+      ).toBe(true);
+      expect(
+        antigravityBusy(
+          at("⣟  Running command in a very long", "folder name that wraps... 1m 5s", "└ pnpm test"),
+        ),
+      ).toBe(true);
+      // A spinner's row with words under it that don't end as a spinner does.
+      expect(antigravityBusy(at("⣻  Delegating to", "the reviewer"))).toBe(false);
+      expect(antigravityBusy(at("⣻  Delegating...", "done..."))).toBe(false);
+    });
+  });
+
   it("must not read a shell prompt as an agent at its prompt", () => {
     expect(screenActivity("codex", screen(SHELL))).toBe("unknown");
     // A shell whose own prompt is `›`, as Codex starts and before it draws.
