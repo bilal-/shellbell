@@ -109,6 +109,10 @@ describe("web targets", () => {
       port: 80,
     });
     expect(parseLocalOrigin("http://[::1]:8888")?.host).toEqual({ kind: "ipv6" });
+    expect(parseLocalOrigin("http://127.0.0.2:3000")?.host).toEqual({
+      kind: "ipv4",
+      address: "127.0.0.2",
+    });
     expect(parseLocalOrigin("http://Alice.LOCALHOST:3000")?.authority).toBe("alice.localhost:3000");
     expect(parseLocalOrigin("http://0.0.0.0:3000")?.authority).toBe("localhost:3000");
     expect(parseLocalOrigin("http://[::]:3000")?.authority).toBe("localhost:3000");
@@ -116,7 +120,7 @@ describe("web targets", () => {
       "https://localhost:5173",
       "http://localhost:5173/",
       "http://example.com",
-      "http://127.0.0.2",
+      "http://127.1",
       "http://user@localhost",
       "http://localhost:0",
       "http://localhost:65536",
@@ -140,6 +144,78 @@ describe("web targets", () => {
     expect(classifyWebLink("javascript:alert(1)").kind).toBe("refused");
   });
 
+  it("reads every spelling of the computer's loopback as the computer", () => {
+    const authority = (url: string) => {
+      const link = classifyWebLink(url);
+      return link.kind === "local" ? link.origin.authority : link.kind;
+    };
+    expect(authority("http://127.0.0.2:3000/")).toBe("127.0.0.2:3000");
+    expect(authority("http://127.255.255.254")).toBe("127.255.255.254");
+    expect(authority("http://127.1:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://127.0.1:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://2130706433:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://0x7f000001:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://0177.0.0.1:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://0x7F.1:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://127.0.0.1.:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://127.0.0.0x")).toBe("127.0.0.0");
+    expect(authority("http://localhost.:3000/a")).toBe("localhost:3000");
+    expect(authority("http://LOCALHOST.:3000/a")).toBe("localhost:3000");
+    expect(authority("http://app.localhost.:3000")).toBe("app.localhost:3000");
+    expect(authority("http://0:3000")).toBe("localhost:3000");
+    expect(authority("http://[0:0:0:0:0:0:0:1]:3000")).toBe("[::1]:3000");
+    expect(authority("http://[::0:1]:3000")).toBe("[::1]:3000");
+    expect(authority("http://[0000::0001]:3000")).toBe("[::1]:3000");
+    expect(authority("http://[0:0:0:0:0:0:0:0]:3000")).toBe("localhost:3000");
+    expect(authority("http://[::ffff:127.0.0.1]:3000")).toBe("127.0.0.1:3000");
+    expect(authority("http://[::FFFF:7f00:2]:3000")).toBe("127.0.0.2:3000");
+    expect(authority("http://[0:0:0:0:0:ffff:127.0.0.1]:3000")).toBe("127.0.0.1:3000");
+    expect(classifyWebLink("https://127.1").kind).toBe("secure-local");
+    expect(classifyWebLink("https://[::0:1]").kind).toBe("secure-local");
+    // Still a person's misreading, whatever the spelling.
+    expect(classifyWebLink("http://example.com@127.1").kind).toBe("refused");
+  });
+
+  it("keeps public hosts public, and refuses what no browser reads as a host", () => {
+    for (const url of [
+      "http://example.com",
+      "https://128.0.0.1",
+      "http://126.255.255.255",
+      "http://10.0.0.1:3000",
+      "http://192.168.1.10",
+      "http://1.2.3.4",
+      "http://8.8.8.8",
+      "http://0x80000001",
+      "http://127.example.com",
+      "http://localhost.example.com",
+      "http://example.localhost.com",
+      "http://notlocalhost",
+      "http://localhost..",
+      "http://[::2]",
+      "http://[::1:0]",
+      "http://[1::1]",
+      "http://[fe80::1]",
+      "http://[::ffff:128.0.0.1]",
+      "http://[::ffff:10.0.0.1]",
+      "http://[2001:db8::1]",
+      "http://[::127.0.0.1]",
+    ])
+      expect(classifyWebLink(url).kind, url).toBe("public");
+    for (const url of [
+      "http://127.0.0.256",
+      "http://127.0.0.1.5",
+      "http://256.1",
+      "http://08.0.0.1",
+      "http://foo.1",
+      "http://[::1::1]",
+      "http://[1:2:3:4:5:6:7:8:9]",
+      "http://[::ffff:127.0.0.300]",
+      "http://[fe80::1%25en0]",
+      "http://[::1",
+    ])
+      expect(classifyWebLink(url).kind, url).toBe("refused");
+  });
+
   it("keeps address families and tries names on both", () => {
     const local = (origin: string) => {
       const parsed = parseLocalOrigin(origin);
@@ -161,5 +237,14 @@ describe("web targets", () => {
     expect(sameLocalPage(alice, 4, local("http://alice.localhost:3000"))).toBe(true);
     expect(sameLocalPage(alice, 4, local("http://bob.localhost:3000"))).toBe(false);
     expect(sameLocalPage(alice, 4, local("http://localhost:3000"))).toBe(false);
+    expect(connectAddresses(local("http://127.0.0.2").host)).toEqual([
+      { address: "127.0.0.2", family: 4 },
+    ]);
+    const second = local("http://127.0.0.2:3000");
+    expect(sameLocalPage(second, 4, local("http://127.0.0.2:3000"))).toBe(true);
+    expect(sameLocalPage(second, 4, local("http://127.0.0.1:3000"))).toBe(false);
+    expect(sameLocalPage(second, 4, local("http://localhost:3000"))).toBe(false);
+    expect(sameLocalPage(page, 4, local("http://127.0.0.2:3000"))).toBe(false);
+    expect(sameLocalPage(local("http://127.0.0.1:3000"), 4, page)).toBe(true);
   });
 });
