@@ -1,5 +1,17 @@
 # @shellbell/protocol
 
+## 0.7.0
+
+### Minor Changes
+
+- 59949bd: Chat makes web addresses and file paths tappable. A web address asks before it opens, and one on your computer opens through Pages. A file the agent names, such as `src/app.ts:12` or `~/notes.md`, opens in a read-only viewer: text jumps to its line, and PNG, JPEG, GIF and WebP pictures fit the screen. Folders, missing files and files Shellbell can't show say why in plain words.
+
+### Patch Changes
+
+- d24d009: When you answer an agent's "No, and tell it what to do differently" from Chat, your words are typed only into the agent's own message prompt, and only after a fresh check that the agent is still running there. If the agent quits right after the No, your words are never typed into the terminal's shell.
+- 69a1887: A link Shellbell won't open now says so instead of opening in the phone's browser, and Chat no longer makes a link of an address with a backslash, a hidden user name or a control character in it. Every way of writing the computer's own loopback address (any `127.x.x.x`, `127.1`, `localhost.`, `[::ffff:127.0.0.1]` and other spellings of `[::1]`) opens on the computer, not on the phone. Link words, the "Open link?" address and the waiting card no longer carry bidirectional characters that could make them read as something else. A file link opened while App Lock is on waits for the unlock before reading anything from the computer. For a request taller than the terminal, the waiting card points to the step above only when Chat holds it whole, and otherwise asks you to read it in the terminal before answering.
+- a1523e3: On a question that takes several choices, you can now type your own answer for "Type something else" in the card, and it is sent with the boxes you ticked. Before, the card told you to answer that part in the terminal.
+
 ## 0.6.0
 
 ### Minor Changes

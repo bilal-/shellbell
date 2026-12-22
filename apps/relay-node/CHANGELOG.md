@@ -1,5 +1,16 @@
 # @shellbell/relay-node
 
+## 0.4.3
+
+### Patch Changes
+
+- Updated dependencies [d24d009]
+- Updated dependencies [59949bd]
+- Updated dependencies [69a1887]
+- Updated dependencies [a1523e3]
+  - @shellbell/protocol@0.7.0
+  - @shellbell/relay-core@0.4.3
+
 ## 0.4.2
 
 ### Patch Changes
