@@ -22,6 +22,11 @@ export interface ScreenStateTrace {
   rows?: number;
   inputRow?: number;
   cursorRow?: number;
+  /**
+   * With no input row found: the first two code points on the cursor's row and their cell count,
+   * as one number each, to tell what the reader missed without logging the row's text.
+   */
+  cursorLead?: number[];
   /** The state said for the session after the read; null while none was. */
   shown: AgentState | null;
   retries: number;
@@ -312,6 +317,7 @@ export class ScreenAgentStates {
         rows: screen.lines.length,
         inputRow: verdict?.inputRow ?? -1,
         cursorRow: screen.cursor.y,
+        ...(verdict?.inputRow === -1 && { cursorLead: leadCodePoints(screen) }),
       }),
     });
     if (s.again) this.schedule(sessionId, s, this.gapMs);
@@ -339,4 +345,12 @@ export class ScreenAgentStates {
     s.shown = state;
     this.o.deliver({ type: "agent-state", sessionId, state, agent: s.agent, at: this.now() });
   }
+}
+
+/** The cursor row's first two code points and how many runs it has, as numbers only. */
+function leadCodePoints(screen: PromptScreen): number[] {
+  const line = screen.lines[screen.cursor.y];
+  if (!line) return [];
+  const text = line.r.map((run) => run.t).join("");
+  return [...Array.from(text).slice(0, 2).map((ch) => ch.codePointAt(0) ?? 0), line.r.length];
 }

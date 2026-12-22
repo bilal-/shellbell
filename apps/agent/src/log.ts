@@ -72,6 +72,9 @@ const DIAGNOSTIC_FIELDS = [
   "layoutRows",
   "inputRow",
   "cursorRow",
+  "cursorLead0",
+  "cursorLead1",
+  "cursorRuns",
   "retries",
 ] as const;
 const DIAGNOSTIC_WORD = /^[a-z][a-z-]{0,23}$/;

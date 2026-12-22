@@ -1524,6 +1524,12 @@ export class Agent {
     this.o.log.info("screen state", {
       session: sessionId.slice(0, 16),
       ...trace,
+      ...(trace.cursorLead && {
+        cursorLead: undefined,
+        cursorLead0: trace.cursorLead[0],
+        cursorLead1: trace.cursorLead[1],
+        cursorRuns: trace.cursorLead[2],
+      }),
       ...(failure && { failure }),
     });
   }
