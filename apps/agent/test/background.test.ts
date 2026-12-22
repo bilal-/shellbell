@@ -6,6 +6,7 @@ import {
   describeBackground,
   installBackground,
   MACOS_SERVICE_PROMPTS,
+  startBackground,
 } from "../src/background-commands.js";
 import { resolveLinuxPaths } from "../src/host-paths.js";
 import { inspectLinuxState } from "../src/host-state.js";
@@ -102,6 +103,29 @@ describe("macOS background", () => {
     const moved = fakeLaunchd(running("2.0.0"), { ...runtime, cliPath: "/old/dist/cli.js" });
     await moved.background.install("2.0.0");
     expect(moved.calls).toEqual(["install"]);
+  });
+
+  it("start runs this version when the background copy is another, as after an npm update", async () => {
+    const f = fakeLaunchd(running("1.9.0"));
+    const afterInstall = vi.fn(async () => {});
+    const { lines, out } = capture();
+    expect(
+      await startBackground(
+        { background: () => f.background, version: "2.0.0", afterInstall },
+        false,
+        out,
+      ),
+    ).toBe(0);
+    expect(f.calls).toEqual(["install"]);
+    expect(lines.join("\n")).toMatch(/2\.0\.0 is running in the background/);
+    // Not a first install: pairing isn't offered again.
+    expect(afterInstall).not.toHaveBeenCalled();
+    // Must not fire: the same version is left running as it is.
+    const same = fakeLaunchd(running("2.0.0"));
+    expect(
+      await startBackground({ background: () => same.background, version: "2.0.0" }, false, out),
+    ).toBe(0);
+    expect(same.calls).toEqual([]);
   });
 
   it("turns start-at-login back on without restarting", async () => {

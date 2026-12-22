@@ -178,12 +178,25 @@ async function change(
   }
 }
 
-/** `start` when Shellbell runs in the background already; other cases stay with the caller. */
-export const startBackground = (
+/**
+ * `start` when Shellbell runs in the background already; other cases stay with the caller. A
+ * background copy older or newer than this command, as after `npm install -g shellbell`, is
+ * installed again so this version runs.
+ */
+export async function startBackground(
   deps: BackgroundCommandDeps,
   json: boolean,
   out: CommandOutput = consoleOutput,
-) => change(deps, json, out, "start");
+): Promise<number> {
+  try {
+    const s = await deps.background().status();
+    if (s.running && s.version && s.version !== deps.version)
+      return await installBackground({ ...deps, afterInstall: undefined }, json, out);
+  } catch {
+    // `change` reports why the background copy can't be read.
+  }
+  return change(deps, json, out, "start");
+}
 
 export function addBackgroundCommands(root: Command, deps: BackgroundCommandDeps): void {
   const json = () => Boolean(root.opts<{ json?: boolean }>().json);
