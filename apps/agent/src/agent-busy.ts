@@ -259,6 +259,11 @@ function codexStatus(rows: readonly string[], at: number, prompt: number): boole
 const MARKED_CHOICE = /^\s*[\u276f\u203a\u25b6\u27a4\u25b8]\s*[1-9][.)]\s+\S/u;
 /** An agent's input row: its prompt mark, then a draft or nothing. */
 const INPUT_ROW = /^\s*[\u203a\u276f>](?:\s|$)/u;
+/**
+ * A row that starts an item of an agent's history at the left edge: Antigravity's and Claude's
+ * `●`/`⏺`, Codex's `•`. A menu's own rows never do: its choices and hint are indented or marked.
+ */
+const HISTORY_ITEM = /^[\u25cf\u23fa\u2022]\s/u;
 
 /**
  * Whether the screen ends in an agent's menu waiting for an answer, by the agent's own hint under
@@ -266,6 +271,12 @@ const INPUT_ROW = /^\s*[\u203a\u276f>](?:\s|$)/u;
  * agent's anywhere down to the screen's end. Conversation history always has the input row under
  * it, and a numbered draft is in the input row, with no hint under it; neither counts. For a
  * menu the dialog watch can't read whole, such as one too tall to match or with its top cut off.
+ *
+ * The hint belongs to the choices only when nothing else comes between them: no two blank rows
+ * in a row, and no history item. A full-screen view, such as of the conversation, can show a
+ * numbered list far above its own footer's `esc to go back`. A frame caught half drawn, with an
+ * agent's reply quoting a menu and its input box not drawn yet, reads the same as a menu; the
+ * screen's reader holds a menu read off a screen that can't say until it stays.
  */
 export function menuWaiting(screen: PromptScreen): boolean {
   const rows = screen.lines.map((line) =>
@@ -282,8 +293,12 @@ export function menuWaiting(screen: PromptScreen): boolean {
     }
   if (marked < 0) return false;
   const below = rows.slice(marked + 1);
+  const hint = below.findIndex((row) => MENU_HINT.test(row));
+  if (hint < 0 || below.some((row) => INPUT_ROW.test(row) && !MARKED_CHOICE.test(row)))
+    return false;
+  const between = below.slice(0, hint);
   return (
-    below.some((row) => MENU_HINT.test(row)) &&
-    !below.some((row) => INPUT_ROW.test(row) && !MARKED_CHOICE.test(row))
+    !between.some((row) => HISTORY_ITEM.test(row)) &&
+    !between.some((row, i) => !row.trim() && i > 0 && !between[i - 1]!.trim())
   );
 }

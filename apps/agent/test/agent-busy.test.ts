@@ -5,6 +5,7 @@ import {
   agentActivity,
   antigravityBusy,
   codexActivity,
+  menuWaiting,
   screenActivity,
   screenVerdict,
 } from "../src/agent-busy.js";
@@ -407,5 +408,110 @@ describe("screenVerdict", () => {
     expect(verdict("agy", ["● Ran (ls)", RULE, "> "])).toBe("unknown no-box-bottom 2");
     expect(verdict("agy", ["Allow this command?"])).toBe("unknown no-input-box -1");
     expect(screenVerdict("claude", screen(["› hi"]))).toBeNull();
+  });
+});
+
+describe("menuWaiting", () => {
+  const PROMPTS = join(
+    import.meta.dirname,
+    "../../../packages/protocol/test/fixtures/prompt-screens",
+  );
+  const fixture = (name: string) =>
+    readFileSync(join(PROMPTS, name), "utf8").replace(/\n$/, "").split("\n");
+  const screen = (lines: readonly string[]) =>
+    ({
+      cursor: { x: 0, y: Math.max(0, lines.length - 1) },
+      lines: lines.map((t) => ({ r: t ? [{ t }] : [] })),
+    }) as never;
+  const waiting = (lines: readonly string[]) => menuWaiting(screen(lines));
+  const AGY_IDLE = readFileSync(
+    join(import.meta.dirname, "fixtures/agent-screens/agy-1.6.1-idle.txt"),
+    "utf8",
+  )
+    .replace(/\n$/, "")
+    .split("\n");
+  const AGY_RULE = AGY_IDLE.findIndex((row) => row.startsWith("────"));
+
+  it("reads a menu the dialog watch can't read whole, by its hint under it", () => {
+    for (const name of [
+      "codex-0.173-exec-curl.txt",
+      "codex-0.173-rate-limit-model.txt",
+      "claude-2.1.353-bash.txt",
+      "claude-2.1.353-ask.txt",
+      "claude-2.1.353-plan.txt",
+      "claude-2.1.353-bash-tall.txt",
+    ])
+      expect([name, waiting(fixture(name))]).toEqual([name, true]);
+    // Its top cut off by a short pane: the choices and the hint are enough.
+    expect(waiting(fixture("codex-0.173-exec-curl.txt").slice(-8))).toBe(true);
+    // A menu in an Antigravity pane, in place of its input box.
+    expect(
+      waiting([
+        ...AGY_IDLE.slice(0, AGY_RULE),
+        "",
+        "❯ 1. Allow once",
+        "  2. Deny",
+        "",
+        "Esc to cancel",
+      ]),
+    ).toBe(true);
+  });
+
+  it("must not fire: numbered text that is no menu", () => {
+    for (const name of [
+      "codex-0.173-reply-numbered-list.txt",
+      "codex-0.173-user-numbered-list.txt",
+      "codex-0.173-exec-curl-cancelled.txt",
+      "claude-2.1.353-user-numbered-list.txt",
+      "claude-2.1.353-reply-checklist.txt",
+    ])
+      expect([name, waiting(fixture(name))]).toEqual([name, false]);
+    // A highlighted choice with no hint under it, and a hint with no choice above it.
+    expect(waiting(["❯ 1. Yes", "  2. No"])).toBe(false);
+    expect(waiting(["1. Yes", "2. No", "Esc to cancel"])).toBe(false);
+    expect(waiting([])).toBe(false);
+  });
+
+  // A frame caught half drawn, a reply quoting a menu over an input box not drawn yet, reads as
+  // a menu by its text alone: `ScreenAgentStates` holds such a read until it stays.
+  describe("must not fire on a full-screen Antigravity view (agy)", () => {
+    const cases: [string, readonly string[]][] = [
+      [
+        "a full-screen view of the conversation, its own hint in the footer",
+        [
+          "● Here is the plan:",
+          "",
+          "  ❯ 1. Read the parser",
+          "    2. Write the tests",
+          "    3. Fix what fails",
+          "",
+          "● Ran (pnpm test)",
+          "  └ 12 passed",
+          "",
+          "● Done: all three steps.",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "↑/↓ to scroll · esc to go back",
+        ],
+      ],
+      [
+        "a full-screen view with a long gap between list and hint",
+        [
+          "  ▸ 1. src/agent-busy.ts",
+          "    2. src/screen-agent-states.ts",
+          "",
+          "",
+          "",
+          "  Press enter to confirm",
+        ],
+      ],
+    ];
+    it.each(cases)("%s", (_name, lines) => {
+      expect(screenActivity("agy", screen(lines))).toBe("unknown");
+      expect(waiting(lines)).toBe(false);
+    });
   });
 });

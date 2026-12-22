@@ -174,9 +174,12 @@ export interface ClaudeHookStatesOptions {
    * then reports the agent stopped is believed once the hook has said nothing for this long.
    */
   graceMs?: number;
-  /** How long a `working` report stands with no further hook event. */
+  /**
+   * How long a `working` report stands with no further hook event, when the process's start
+   * time can't be read to prove it is still the Claude that ran the hook.
+   */
   workingMs?: number;
-  /** How long a `blocked` report stands with no further hook event. */
+  /** The same for a `blocked` report. */
   blockedMs?: number;
   /**
    * Whether the pane's screen shows a question Shellbell can read, or null when unread. Claude
@@ -263,8 +266,10 @@ const ASKED = 16;
  *   pane's terminal), is that very session: a nested `claude -p` or another window's session
  *   inherits the markers but not the proof;
  * - the Claude process that ran the hook still runs;
- * - it isn't stale: `working` for `workingMs`, `blocked` for `blockedMs` after the hook last ran.
- *   Idle and done stand while Claude runs.
+ * - its process is that very Claude, not another that took its ID since. Every state stands
+ *   while it runs, however long a tool call or a question lasts. Only when its start time can't
+ *   be read is a report stale with time: `working` after `workingMs`, `blocked` after `blockedMs`
+ *   since the hook last ran.
  *
  * Otherwise the terminal's own report is delivered unchanged, so a dead or removed hook can't pin
  * a state. A terminal report made after the hook's last event wins once the hook has stayed
@@ -447,13 +452,19 @@ export class ClaudeHookStates {
   }
 
   private live(record: ClaudeHookRecord): boolean {
-    const age = this.now() - record.time;
-    if (record.state === "working" && age >= this.workingMs) return false;
-    if (record.state === "blocked" && age >= this.blockedMs) return false;
     if (!this.alive(record.pid)) return false;
     // Another process that took the ID since; `ps` gives start times to the second.
     const started = this.started(record.pid);
-    return started === null || started <= record.time + 1000;
+    if (started !== null && started > record.time + 1000) return false;
+    // The very Claude process that ran the hook still runs: its word stands however long a tool
+    // call or a question lasts, as no hook runs until it ends. Claude runs one when the owner
+    // interrupts it, and when it exits; a crash leaves no process. Only when the process can't
+    // be told from another that took its ID does a turn or a question go stale with time.
+    if (started !== null) return true;
+    const age = this.now() - record.time;
+    if (record.state === "working" && age >= this.workingMs) return false;
+    if (record.state === "blocked" && age >= this.blockedMs) return false;
+    return true;
   }
 
   private started(pid: number): number | null {

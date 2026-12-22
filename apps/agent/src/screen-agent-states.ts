@@ -74,6 +74,11 @@ interface Tracked {
   shown: AgentState | null;
   /** When reads began to show the agent stopped after work; null while they don't. */
   endingAt: number | null;
+  /**
+   * When reads began to show a menu on a screen that can't say, for an agent that draws its
+   * frames in pieces (`holdsMenus`); null while they don't.
+   */
+  askingAt: number | null;
   /** The dialog on screen at the last read (`dialogQuestion`); null for none. */
   dialog: string | null;
   reading: boolean;
@@ -101,7 +106,8 @@ const RETRIES = 6;
  * works. A stop after work stands only once reads have shown it for `confirmMs`, so a frame
  * between two steps never ends the turn; a dialog on screen ends it at once. A question the phone
  * can't answer, such as a menu cut off by a short pane or a dialog too tall to match whole, is
- * still one: the agent is shown waiting on it straight away. A screen that can't
+ * still one: the agent is shown waiting on it straight away, or for Antigravity, which draws its
+ * frames in pieces, once reads have shown it for `confirmMs`. A screen that can't
  * say, such as one half drawn, changes nothing. A quiet idle pane is not read again. When the
  * agent leaves the pane its state goes back to unknown.
  */
@@ -139,6 +145,7 @@ export class ScreenAgentStates {
         agent: kind,
         shown: null,
         endingAt: null,
+        askingAt: null,
         dialog: null,
         reading: false,
         again: false,
@@ -186,6 +193,7 @@ export class ScreenAgentStates {
     if (this.stopped || !s) return;
     s.shown = null;
     s.endingAt = null;
+    s.askingAt = null;
     s.retries = 0;
     if (s.reading) s.again = true;
     else this.schedule(sessionId, s, 0);
@@ -271,6 +279,7 @@ export class ScreenAgentStates {
         });
       s.shown = null;
       s.endingAt = null;
+      s.askingAt = null;
       s.retries = 0;
       if (newDialog) this.o.dialogShown?.(sessionId);
       this.trace(sessionId, s, {
@@ -286,9 +295,18 @@ export class ScreenAgentStates {
     // A question the dialog watch can't read whole, as it reads only dialogs the phone can
     // answer: the screen shows it as waiting itself. Only on a screen that shows the agent
     // neither at work nor at its input row, and only with the menu's own hint under it.
-    const asks =
+    const menu =
       dialog === null && screen !== null && activity === "unknown" && menuWaiting(screen);
-    if (asks) {
+    // Antigravity draws a frame in pieces: one caught half drawn, its reply quoting a menu over
+    // an input box not drawn yet, reads as a menu. It counts once reads have shown it for
+    // `confirmMs`, as a menu waiting for an answer stays.
+    if (menu && holdsMenus(s.agent)) s.askingAt ??= now;
+    else if (!menu) s.askingAt = null;
+    const asks = menu && (s.askingAt === null || now - s.askingAt >= this.confirmMs);
+    if (menu && !asks) {
+      s.endingAt = null;
+      if (!s.again) this.schedule(sessionId, s, s.askingAt! + this.confirmMs - now);
+    } else if (asks) {
       s.endingAt = null;
       if (s.shown !== "blocked") this.deliver(sessionId, s, "blocked");
     } else if (activity === "busy") {
@@ -345,6 +363,12 @@ export class ScreenAgentStates {
     s.shown = state;
     this.o.deliver({ type: "agent-state", sessionId, state, agent: s.agent, at: this.now() });
   }
+}
+
+/** Whether a menu read off this agent's screen counts only once it stays (`Tracked.askingAt`). */
+function holdsMenus(agent: string): boolean {
+  const name = agent.trim().toLowerCase();
+  return name === "agy" || name === "antigravity";
 }
 
 /** The cursor row's first two code points and how many runs it has, as numbers only. */

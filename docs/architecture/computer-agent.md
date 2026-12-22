@@ -1040,9 +1040,12 @@ folder (and reads it every second) and sits in front of the dialog watch. A file
 counts for a pane only when its markers name the pane, the pane's own conversation,
 proved natively as for Chat, is that session (so a nested `claude -p` or another
 window's session that inherited the markers changes nothing), its Claude process
-still runs and didn't start after the file was written (a reused process ID), and
-it isn't stale: `working` stands 10 minutes and `blocked` 30 minutes without a
-further hook event. A proof stands 20 seconds, then the pane is proved again, so a
+still runs and didn't start after the file was written (a reused process ID). While
+that process runs, its state stands however long a tool call or a question lasts, so
+a long turn in tmux or iTerm2 still ends in a finished ring; a crashed or killed
+Claude leaves no process, and its file stops counting. Only when the process's start
+time can't be read does a file go stale with time: `working` after 10 minutes and
+`blocked` after 30 minutes without a further hook event. A proof stands 20 seconds, then the pane is proved again, so a
 Claude suspended to the shell stops counting; a pane proved to run no session, or
 whose proof failed, is tried again after 2, 4, 8… seconds, at most once a minute,
 while a live file names it. A lookup that fails, times out, or finds none while the
@@ -1078,8 +1081,11 @@ commands it added in `agy-hooks.json` and replaces the file only if it is unchan
 for Claude Code). agy 1.6.1 runs it on PreInvocation and Stop (checked with throwaway
 runs in a private folder). Every event carries `conversationId` and
 `rootConversationId` (equal for the main conversation; a subagent has its own ID under
-its parent's root), and Stop carries `fullyIdle`. The command runs the same kind of
-launcher as Claude Code's, which runs a small Node script, `agy-state-hook.cjs`.
+its parent's root), and Stop carries `fullyIdle`. The command is the same kind of
+guarded launcher as Claude Code's, `[ ! -f L ] || exec sh L` for `L` =
+`…/agy-state-hook.sh` (so Antigravity sessions still running after `agents remove agy`
+skip it quietly; an entry with the older unguarded `exec sh L` reads as not current, so
+setup rewrites it), which runs a small Node script, `agy-state-hook.cjs`.
 Antigravity waits for each hook, so it only parses its input, writes one file and
 exits, in about 25 ms, with a 2-second limit; it prints nothing and always exits 0. It
 parses the whole input with `JSON.parse` and reads only top-level fields, and input
@@ -1166,9 +1172,13 @@ reads have shown it for 1.5 seconds; a dialog on screen stops it at once, and on
 appears while the agent shows stopped has the dialog watch read the screen again. A
 question the phone can't answer, such as a menu whose top a short pane cuts off or a
 dialog too tall to match whole, still shows the agent waiting at once, and rings, but
-only with the menu's own hint (`Press enter to confirm or esc to cancel`) under it, no
-input row below it, and the screen showing the agent neither working nor idle: a
-numbered list in the conversation or a numbered draft never counts. The
+only with the menu's own hint (`Press enter to confirm or esc to cancel`) under it, with
+no two blank rows in a row and no history item between them, no input row below it, and
+the screen showing the agent neither working nor idle: a numbered list in the
+conversation, a numbered draft, or a full-screen view's list far above its own footer
+hint never counts. Antigravity draws a frame in pieces, so a reply quoting a menu, read
+before its input box is drawn, looks the same: for Antigravity the menu counts only once
+reads have shown it for 1.5 seconds. The
 states go to the dialog watch as a terminal's own report would, so it and the event
 engine treat them as Herdr's, but not to Antigravity's hooks: once those speak for the
 pane's Antigravity they decide and the screen says nothing, and when they fall silent the
