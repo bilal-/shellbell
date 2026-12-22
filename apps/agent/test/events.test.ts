@@ -6,13 +6,14 @@ import { createLogger } from "../src/log.js";
 import { Notifier } from "../src/notifier.js";
 import { FakeBackend } from "./fakes/fake-backend.js";
 
-function engine() {
+function engine(readsAgentState?: (sessionId: string) => boolean) {
   let t = 1_000_000;
   const now = () => t;
   const e = new EventEngine({
     notifyMinCommandMs: 10_000,
     idleQuietMs: 4000,
     idleMinActiveMs: 1500,
+    ...(readsAgentState && { readsAgentState }),
     now,
   });
   const events: string[] = [];
@@ -282,6 +283,56 @@ describe("EventEngine", () => {
     advance(1500);
     expect(events).toEqual(["idle:H::2000"]);
     expect(rings).toEqual(["idle:H"]);
+  });
+
+  describe("an agent whose state is read off its screen, such as Codex on iTerm2", () => {
+    const busyThenQuiet = (e: EventEngine, advance: (ms: number) => void, id: string) => {
+      e.onBackendEvent({ type: "screen-changed", sessionId: id });
+      advance(1000);
+      e.onBackendEvent({ type: "screen-changed", sessionId: id });
+      advance(1000);
+      e.onBackendEvent({ type: "screen-changed", sessionId: id });
+      advance(6000);
+    };
+
+    it("must not ring as quiet while its state is still unknown, as after typing at it", () => {
+      const reads = new Set(["iterm2:codex"]);
+      const { e, events, rings, advance } = engine((id) => reads.has(id));
+      busyThenQuiet(e, advance, "iterm2:codex");
+      e.onBackendEvent({
+        type: "agent-state",
+        sessionId: "iterm2:codex",
+        state: "unknown",
+        at: 0,
+      });
+      busyThenQuiet(e, advance, "iterm2:codex");
+      expect(events).toEqual([]);
+      expect(rings).toEqual([]);
+    });
+
+    it("must fire: a plain shell beside it still rings when it goes quiet", () => {
+      const reads = new Set(["iterm2:codex"]);
+      const { e, rings, advance } = engine((id) => reads.has(id));
+      busyThenQuiet(e, advance, "iterm2:codex");
+      busyThenQuiet(e, advance, "iterm2:shell");
+      expect(rings).toEqual(["idle:iterm2:shell"]);
+    });
+
+    it("must fire: once the agent leaves, the shell's own quiet spell rings, not the agent's", () => {
+      const reads = new Set(["iterm2:a"]);
+      const { e, events, rings, advance } = engine((id) => reads.has(id));
+      e.onBackendEvent({ type: "screen-changed", sessionId: "iterm2:a" });
+      advance(2000);
+      e.onBackendEvent({ type: "screen-changed", sessionId: "iterm2:a" });
+      // The agent quits while its pane is still busy: what it drew is no shell's activity.
+      advance(1000);
+      reads.delete("iterm2:a");
+      advance(6000);
+      expect(rings).toEqual([]);
+      busyThenQuiet(e, advance, "iterm2:a");
+      expect(events).toEqual(["idle:iterm2:a::2000"]);
+      expect(rings).toEqual(["idle:iterm2:a"]);
+    });
   });
 });
 

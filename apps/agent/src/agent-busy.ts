@@ -40,9 +40,27 @@ export function screenActivity(
   agent: string | undefined,
   screen: PromptScreen,
 ): "busy" | "idle" | "unknown" | null {
+  return screenVerdict(agent, screen)?.activity ?? null;
+}
+
+/**
+ * `screenActivity` with why the screen reads that way, for diagnostics: a short fixed code, and
+ * the input row's index when one was found. Never any of the screen's text.
+ */
+export interface ScreenVerdict {
+  activity: "busy" | "idle" | "unknown";
+  why: string;
+  /** The agent's input row, counted from the top; -1 when none was found. */
+  inputRow: number;
+}
+
+export function screenVerdict(
+  agent: string | undefined,
+  screen: PromptScreen,
+): ScreenVerdict | null {
   const rows = () => screen.lines.map((line) => line.r.map((run) => run.t).join(""));
-  if (isAntigravity(agent)) return antigravityActivity(rows());
-  if (isCodex(agent)) return codexActivity(rows());
+  if (isAntigravity(agent)) return antigravityVerdict(rows());
+  if (isCodex(agent)) return codexVerdict(rows());
   return null;
 }
 
@@ -75,6 +93,10 @@ export function antigravityBusy(raw: readonly string[]): boolean {
 }
 
 function antigravityActivity(raw: readonly string[]): "busy" | "idle" | "unknown" {
+  return antigravityVerdict(raw).activity;
+}
+
+function antigravityVerdict(raw: readonly string[]): ScreenVerdict {
   const rows = raw.map((row) => row.trim());
   let end = rows.length;
   while (end > 0 && !rows[end - 1]) end--;
@@ -86,13 +108,14 @@ function antigravityActivity(raw: readonly string[]): "busy" | "idle" | "unknown
       prompt = i;
       break;
     }
-  if (prompt < 0) return "unknown";
+  if (prompt < 0) return { activity: "unknown", why: "no-input-box", inputRow: -1 };
   const top = prompt - 1;
   // Its spinner: right above the box, with at most its own `└` detail lines between. In a narrow
   // pane a long label wraps, so its last row is no spinner: read it with the rows it began on.
   for (let i = top - 1; i >= Math.max(start, top - 8); i--) {
     const row = rows[i]!;
-    if (SPINNER.test(row) || wrappedSpinner(rows, i, start)) return "busy";
+    if (SPINNER.test(row) || wrappedSpinner(rows, i, start))
+      return { activity: "busy", why: "spinner", inputRow: prompt };
     if (row && !row.startsWith("└")) break;
   }
   // Its tray: under the box's lower rule.
@@ -102,9 +125,10 @@ function antigravityActivity(raw: readonly string[]): "busy" | "idle" | "unknown
       bottom = i;
       break;
     }
-  if (bottom < 0) return "unknown";
-  for (let i = bottom + 1; i < end; i++) if (SUBAGENT.test(rows[i]!)) return "busy";
-  return "idle";
+  if (bottom < 0) return { activity: "unknown", why: "no-box-bottom", inputRow: prompt };
+  for (let i = bottom + 1; i < end; i++)
+    if (SUBAGENT.test(rows[i]!)) return { activity: "busy", why: "subagent", inputRow: prompt };
+  return { activity: "idle", why: "input-box", inputRow: prompt };
 }
 
 /** A spinner's first row, cut short: one that would read as a spinner whole doesn't wrap. */
@@ -170,6 +194,10 @@ const CODEX_STATUS_ROWS = 20;
  * draft, a dialog's hint and its status may each take several rows.
  */
 export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknown" {
+  return codexVerdict(raw).activity;
+}
+
+function codexVerdict(raw: readonly string[]): ScreenVerdict {
   const rows = raw.map((row) => row.trimEnd());
   let end = rows.length;
   while (end > 0 && !rows[end - 1]) end--;
@@ -186,20 +214,22 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
   // can't say. A numbered draft, one line or several, has Codex's footer under it instead. In a
   // narrow pane the hint wraps, so it is read across its rows too.
   const below = rows.slice(prompt + 1, end);
+  const unknown = (why: string): ScreenVerdict => ({ activity: "unknown", why, inputRow: prompt });
+  if (prompt < 0) return unknown("no-input-row");
   if (
-    prompt < 0 ||
     below.some((row) => MENU_HINT.test(row)) ||
-    MENU_HINT.test(below.map((row) => row.trim()).join(" ")) ||
-    !below.some((row) => row) ||
-    below.some((row) => row && !/^\s/.test(row))
+    MENU_HINT.test(below.map((row) => row.trim()).join(" "))
   )
-    return "unknown";
+    return unknown("menu-hint");
+  if (!below.some((row) => row)) return unknown("nothing-below");
+  if (below.some((row) => row && !/^\s/.test(row))) return unknown("unindented-below");
   for (let i = prompt - 1; i >= Math.max(0, prompt - CODEX_STATUS_ROWS); i--) {
     const row = rows[i]!;
-    if (codexStatus(rows, i, prompt)) return "busy";
-    if (CODEX_ITEM.test(row) && !CODEX_STATUS_TAIL.test(row)) return "idle";
+    if (codexStatus(rows, i, prompt)) return { activity: "busy", why: "status", inputRow: prompt };
+    if (CODEX_ITEM.test(row) && !CODEX_STATUS_TAIL.test(row))
+      return { activity: "idle", why: "history-item", inputRow: prompt };
   }
-  return "idle";
+  return { activity: "idle", why: "no-status", inputRow: prompt };
 }
 
 /**

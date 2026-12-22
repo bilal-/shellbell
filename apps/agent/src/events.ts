@@ -14,6 +14,12 @@ export interface EventEngineOptions {
   notifyMinCommandMs: number;
   idleQuietMs: number;
   idleMinActiveMs: number;
+  /**
+   * Whether a session runs an agent whose state Shellbell reads itself, such as Codex on tmux or
+   * iTerm2 read off its screen: no plain shell, so its quiet spells don't ring even while that
+   * state is still unknown.
+   */
+  readsAgentState?: (sessionId: string) => boolean;
   now?: () => number;
 }
 
@@ -274,6 +280,12 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
       // and must still get the idle heuristic, just like a plain shell.
       if (x.agentState !== null && x.agentState !== "unknown") continue;
       if (x.activeSince === null) continue;
+      // Nor for an agent whose state is read but not known yet: its own states will say when it
+      // stops, and typing at it is no shell going quiet. Its activity is no shell's after it.
+      if (this.opts.readsAgentState?.(id)) {
+        x.activeSince = null;
+        continue;
+      }
       if (now - x.lastChangeAt < this.opts.idleQuietMs) continue;
       if (x.lastChangeAt - x.activeSince < this.opts.idleMinActiveMs) {
         x.activeSince = null;
