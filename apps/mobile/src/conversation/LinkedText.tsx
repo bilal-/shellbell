@@ -2,7 +2,9 @@ import * as Linking from "expo-linking";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Alert, Text } from "react-native";
 import { tokens } from "../theme/tokens";
+import { withoutBidi } from "../util/bidi";
 import { LocalLinkContext } from "../web/link-context";
+import { refuseLink } from "../web/refused";
 import { type FileTarget, fileLinkTarget, findLinks, type LinkOptions } from "./links";
 
 /** Opens a file the agent named in the in-app viewer; set by the session's screen. */
@@ -16,7 +18,7 @@ const LINK_STYLE = { color: LINK_COLOR, textDecorationLine: "underline" } as con
 
 function openWebLink(url: string) {
   // Show the address first; nothing an agent writes opens without the owner choosing it.
-  Alert.alert("Open link?", url, [
+  Alert.alert("Open link?", withoutBidi(url), [
     { text: "Cancel", style: "cancel" },
     { text: "Open", onPress: () => void Linking.openURL(url).catch(() => {}) },
   ]);
@@ -26,7 +28,8 @@ function openWebLink(url: string) {
 export function useWebLink(): (url: string) => void {
   const localLink = useContext(LocalLinkContext);
   return (url) => {
-    if (!localLink?.(url)) openWebLink(url);
+    // A refused address is refused here too, where no computer's screen handles links.
+    if (!localLink?.(url) && !refuseLink(url)) openWebLink(url);
   };
 }
 
@@ -38,15 +41,17 @@ export function fileLabel(target: FileTarget): string {
 /** A web address as a link inside a run of text. */
 export function WebLink({ url, text, style }: { url: string; text: string; style?: object }) {
   const open = useWebLink();
+  // Bidirectional controls could make the words read as another address.
+  const shown = withoutBidi(text);
   return (
     <Text
       accessibilityRole="link"
       // The words shown, then where they go when that differs; the role already says "link".
-      accessibilityLabel={text === url ? url : `${text}, ${url}`}
+      accessibilityLabel={shown === url ? url : `${shown}, ${withoutBidi(url)}`}
       onPress={() => open(url)}
       style={{ ...LINK_STYLE, ...style }}
     >
-      {text}
+      {shown}
     </Text>
   );
 }

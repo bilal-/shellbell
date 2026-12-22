@@ -30,6 +30,7 @@ import {
   DIALOG_MIN_HEIGHT,
   dialogMaxHeight,
   moreBelow,
+  requestAbove,
   WaitingCard,
 } from "../src/conversation/WaitingCard";
 
@@ -53,7 +54,11 @@ function captured(name: string) {
 async function mount(
   name: string,
   change = (d: CardDialog) => d,
-  extra: { onTyping?: (typing: boolean) => void; maxDialogHeight?: number } = {},
+  extra: {
+    onTyping?: (typing: boolean) => void;
+    maxDialogHeight?: number;
+    stepAbove?: boolean;
+  } = {},
 ) {
   const answers: PromptAnswer[] = [];
   const root = createRoot();
@@ -214,10 +219,61 @@ describe("the waiting card's controls for each kind of question", () => {
     }
   });
 
-  it("answers a permission taller than the terminal, and says only its end shows", async () => {
+  it("sends the owner to the terminal for a tall request Chat's step doesn't hold whole", async () => {
+    // Chat clips a long step, or has no step for it: it can't promise the whole request is there.
     const card = await mount("claude-2.1.353-bash-tall.txt");
     try {
+      const cut = card.byId("waiting-cut")!.children.join("");
+      expect(cut).toContain("26 more lines are above");
+      expect(cut).toContain("Open the terminal and scroll up to read the whole request");
+      expect(cut).not.toContain("step above");
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("counts on the step above only when it is a call Chat holds whole", () => {
+    expect(requestAbove({ kind: "tool-call" })).toBe(true);
+    expect(requestAbove({ kind: "tool-call", truncated: false })).toBe(true);
+    expect(requestAbove({ kind: "tool-call", truncated: true })).toBe(false);
+    expect(requestAbove({ kind: "assistant" })).toBe(false);
+    expect(requestAbove({ kind: "tool-result" })).toBe(false);
+    expect(requestAbove(undefined)).toBe(false);
+  });
+
+  it("says nothing of hidden lines when the whole dialog fits", async () => {
+    const card = await mount("claude-2.1.353-ask-multi.txt", undefined, { stepAbove: false });
+    try {
+      expect(card.byId("waiting-cut")).toBeUndefined();
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("draws the request without bidirectional controls, and answers by its digit", async () => {
+    const card = await mount("claude-2.1.353-bash-tall.txt", (d) => ({
+      ...d,
+      body: [...d.body.slice(0, -1), "rm -rf ./\u202Etxt.important"],
+      options: d.options.map((o, i) => (i === 0 ? { ...o, label: `${o.label}\u2066` } : o)),
+    }));
+    try {
+      const shown = card.texts().join("\n");
+      expect(shown).toContain("rm -rf ./txt.important");
+      expect(shown).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
+      await card.press("answer-1");
+      expect(card.answers).toEqual([{ kind: "choose", digit: "1" }]);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("answers a permission taller than the terminal, and says only its end shows", async () => {
+    const card = await mount("claude-2.1.353-bash-tall.txt", undefined, { stepAbove: true });
+    try {
       expect(card.byId("waiting-cut")!.children.join("")).toContain("26 more lines are above");
+      expect(card.byId("waiting-cut")!.children.join("")).toContain(
+        "The whole request is in the step above.",
+      );
       expect(card.texts().join("\n")).toContain("touch out-40.txt");
       await card.press("answer-amend");
       await act(async () => card.byId("answer-field")!.props.onChangeText("one per file"));

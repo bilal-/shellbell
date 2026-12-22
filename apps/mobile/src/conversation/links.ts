@@ -5,6 +5,8 @@
  * home folder, a well-known top-level folder, `./` or `../`, or ending in a file extension.
  */
 
+import { hasBidi } from "../util/bidi";
+
 export interface FileTarget {
   readonly path: string;
   readonly line?: number;
@@ -66,9 +68,15 @@ function trimUrl(raw: string): string {
   return raw.slice(0, end);
 }
 
-/** A web address worth opening: http(s), a host, and no `user@` in front of it to mislead. */
+/**
+ * A web address worth opening: http(s), a host, and no `user@` in front of it to mislead. No
+ * backslash, which a browser reads as `/` (`http://localhost:3000\x` is `localhost:3000/x`
+ * there), and no control or bidirectional character, which can make it read as another address.
+ */
 export function webLink(url: string): string | null {
   if (url.length > MAX_URL) return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: an address with controls is refused.
+  if (/[\\\s\u0000-\u001f\u007f]/.test(url) || hasBidi(url)) return null;
   const match = /^https?:\/\/([^/?#]*)/i.exec(url);
   if (!match) return null;
   const authority = match[1]!;

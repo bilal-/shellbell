@@ -103,6 +103,43 @@ describe("review follow-ups in Chat", () => {
     expect(links).toHaveLength(0);
   });
 
+  it("keeps a Markdown address with a backslash or a user as plain text", async () => {
+    for (const text of [
+      "[Open Dev Preview](http://localhost:3000\\reset)",
+      "[Dashboard](http://localhost@evil.example/login)",
+      "[docs](https://a.dev/x\u202e)",
+    ]) {
+      const { links } = await render(text);
+      expect(links, text).toHaveLength(0);
+    }
+  });
+
+  it("shows a link's words without bidirectional controls", async () => {
+    const { links } = await render("[https://github.com/org/\u202Egpj.exe](https://a.dev/x)");
+    expect(linkText(links[0]!)).toBe("https://github.com/org/gpj.exe");
+    expect(links[0]!.props.accessibilityLabel).toBe(
+      "https://github.com/org/gpj.exe, https://a.dev/x",
+    );
+  });
+
+  it("refuses an address the computer won't open, without the phone's browser", async () => {
+    for (const url of ["http://localhost:0/", "http://bad_label.localhost:3000/"]) {
+      alert.mockClear();
+      openURL.mockClear();
+      const { links } = await render(`Try ${url} now`);
+      links[0]!.props.onPress();
+      expect(alert).toHaveBeenCalledTimes(1);
+      expect(alert.mock.calls[0]![0]).toBe("Can't open this link");
+      expect(alert.mock.calls[0]![2]).toBeUndefined();
+      expect(openURL).not.toHaveBeenCalled();
+    }
+    // Must not fire: a public address still asks to open in the browser.
+    alert.mockClear();
+    const { links } = await render("Try https://example.com/a now");
+    links[0]!.props.onPress();
+    expect(alert.mock.calls[0]![0]).toBe("Open link?");
+  });
+
   it("names the words and the address for a labelled link", async () => {
     const { links } = await render("[docs](https://a.dev/x)");
     expect(links[0]!.props.accessibilityLabel).toBe("docs, https://a.dev/x");

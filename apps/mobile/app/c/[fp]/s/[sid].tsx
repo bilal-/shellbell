@@ -75,7 +75,11 @@ import {
   sentMessage,
   settleReceipt,
 } from "../../../../src/conversation/receipt";
-import { dialogMaxHeight, WaitingCard } from "../../../../src/conversation/WaitingCard";
+import {
+  dialogMaxHeight,
+  requestAbove,
+  WaitingCard,
+} from "../../../../src/conversation/WaitingCard";
 import { agentWaiting } from "../../../../src/conversation/waiting";
 import { agentName, blockedPrompt } from "../../../../src/input/agentPrompt";
 import {
@@ -1240,6 +1244,7 @@ function SessionScreen() {
                   question={waiting.question}
                   dialog={dialog}
                   clipped={waiting.clipped === true}
+                  stepAbove={requestAbove(newestEntry)}
                   answerable={answerable}
                   onAnswer={answer}
                   onEscape={sendEscape}
