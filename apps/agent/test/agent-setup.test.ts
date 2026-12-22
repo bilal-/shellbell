@@ -197,6 +197,77 @@ it("refuses a helper folder that isn't this user's private folder", () => {
   expect(existsSync(join(home, ".codex", "hooks.json"))).toBe(false);
 });
 
+describe("a helper folder others could make again", () => {
+  /** A folder anyone may add to, as /tmp is: sticky and open to all. */
+  const shared = () => {
+    const dir = join(home, "tmp");
+    mkdirSync(dir);
+    chmodSync(dir, 0o1777);
+    return dir;
+  };
+  afterEach(() => {
+    if (existsSync(join(home, "tmp"))) chmodSync(join(home, "tmp"), 0o700);
+  });
+
+  it("isn't set up under a folder anyone may add to, as /tmp", () => {
+    mkdirSync(join(home, ".codex"));
+    mkdirSync(join(home, ".claude"));
+    const state = join(shared(), "sb-test");
+    expect(() => setupAgents(agentSetupPaths(state, home, "darwin"))).toThrow(
+      /other people on this computer can change .*tmp/,
+    );
+    // Nothing made, and no agent's own settings point there.
+    expect(existsSync(state)).toBe(false);
+    expect(existsSync(join(home, ".codex", "hooks.json"))).toBe(false);
+    expect(existsSync(join(home, ".claude", "settings.json"))).toBe(false);
+  });
+
+  it("isn't set up under a folder its group may write to, even if the folder exists already", () => {
+    mkdirSync(join(home, ".codex"));
+    const team = join(home, "team");
+    mkdirSync(join(team, "state"), { recursive: true, mode: 0o700 });
+    chmodSync(team, 0o775);
+    chmodSync(join(team, "state"), 0o700);
+    expect(() => setupAgents(agentSetupPaths(join(team, "state"), home, "darwin"))).toThrow(
+      /can change .*team/,
+    );
+    expect(existsSync(join(home, ".codex", "hooks.json"))).toBe(false);
+  });
+
+  it("is refused by its real path, through a link from a safe place", () => {
+    mkdirSync(join(home, ".codex"));
+    const dir = shared();
+    mkdirSync(join(dir, "real"), { mode: 0o700 });
+    symlinkSync(dir, join(home, "safe"), "dir");
+    expect(() => setupAgents(agentSetupPaths(join(home, "safe", "real"), home, "darwin"))).toThrow(
+      /other people/,
+    );
+  });
+
+  it("still sets up in a private folder, and still removes from a shared one", () => {
+    mkdirSync(join(home, ".codex"));
+    // The usual place, in a private home folder, and the test's own temporary folder.
+    const done = setupAgents(where());
+    expect(done.find((a) => a.kind === "codex")).toMatchObject({ state: "ready" });
+    // Helpers set up before the folder above became shared can still be taken out.
+    const dir = join(home, "tmp");
+    mkdirSync(dir);
+    const state = join(dir, "sb-test");
+    const p = agentSetupPaths(state, home, "darwin");
+    setupAgents(p, ["codex"]);
+    chmodSync(dir, 0o1777);
+    removeAgentSetup(p, "codex");
+    expect(readFileSync(join(home, ".codex", "hooks.json"), "utf8")).not.toContain(state);
+  });
+});
+
+it("finds /tmp shared and a fresh private temporary folder safe", async () => {
+  const { sharedAncestor } = await import("../src/host-files.js");
+  const uid = process.getuid?.() ?? -1;
+  expect(sharedAncestor("/tmp/sb-test/agents", uid)).toMatch(/^(?:\/private)?\/tmp$/);
+  expect(sharedAncestor(join(home, ".shellbell"), uid)).toBeUndefined();
+});
+
 it("neither refreshes nor removes helpers in a folder that isn't private", async () => {
   const { refreshAgentHooks } = await import("../src/agent-setup.js");
   mkdirSync(join(home, ".codex"));
