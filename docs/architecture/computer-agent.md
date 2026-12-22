@@ -1026,8 +1026,9 @@ under a per-session lock: the state, the event, when the state began, a count of
 finished turns, the Claude process (the hook's parent), the pane markers
 (`$HERDR_PANE_ID`, `$TMUX_PANE`, `$ITERM_SESSION_ID`), and for the open questions and
 running calls only tool names and Claude's opaque call and subagent IDs. Background
-events can land out of order, so each is folded in by the time its process started:
-nothing older than the last start, stop or end of a turn can reopen it, and a call
+events can land out of order, so each is folded in by the time its process started
+(read from Node's own process clock, never from the environment, so a variable a
+project sets can't push every later event out): nothing older than the last start, stop or end of a turn can reopen it, and a call
 that ended before its start was seen never counts as running. UserPromptSubmit starts
 `working`, as does a main-session PreToolUse after Claude said it stopped (another
 Stop hook sent it on); a call's end never does, as one landing after the stop belongs
