@@ -48,6 +48,25 @@ describe("web links", () => {
     expect(found(`https://x.y/${"a".repeat(2000)}`)).toEqual([]);
   });
 
+  it("refuses an address with a backslash, a control or a bidirectional character", () => {
+    // A browser reads `\` as `/`: this would open localhost:3000/reset on the phone.
+    expect(webLink("http://localhost:3000\\reset")).toBeNull();
+    expect(webLink("https://example.com\\@evil.example/")).toBeNull();
+    expect(webLink("https://example.com/a\u0001b")).toBeNull();
+    expect(webLink("https://example.com/a b")).toBeNull();
+    for (const bidi of ["\u202e", "\u202a", "\u2066", "\u2069", "\u200e", "\u200f", "\u061c"])
+      expect(webLink(`https://github.com/org${bidi}/moc.live`), bidi).toBeNull();
+    expect(found("See https://github.com/org\u202Egpj.exe now")).toEqual([]);
+    // Must not fire: ordinary addresses, with queries, fragments, escapes and non-Latin paths.
+    for (const url of [
+      "https://example.com/a?b=c&d=%20#top",
+      "http://localhost:3000/reset",
+      "https://ar.wikipedia.org/wiki/عربي",
+      "https://example.com/~user/a_(b)",
+    ])
+      expect(webLink(url), url).toBe(url);
+  });
+
   it("doesn't read a path inside an address", () => {
     expect(found("https://github.com/owner/repo/blob/main/src/a.ts")).toHaveLength(1);
   });

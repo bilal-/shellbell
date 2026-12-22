@@ -900,6 +900,31 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it("reads no file under App Lock, and reads it once the phone unlocks", async () => {
+    const pair = await scriptedPair((message, agent) => {
+      if (message.type === "file.read")
+        agent.send({ type: "file.error", reqId: message.reqId, error: "missing" });
+    });
+    try {
+      setControlLocked(true);
+      await expect(
+        pair.c.readFile({ sessionId: "iterm2:s", path: "/tmp/a.txt", offset: 0, length: 1024 }),
+      ).rejects.toBeInstanceOf(DeliveryUnknownError);
+      expect(pair.c.send({ type: "subscribe", sessionId: "iterm2:s" })).toBe(true);
+      await waitFor(() => pair.first.received.length === 1);
+      expect(pair.first.received.map((m) => m.type)).toEqual(["subscribe"]);
+
+      setControlLocked(false);
+      await expect(
+        pair.c.readFile({ sessionId: "iterm2:s", path: "/tmp/a.txt", offset: 0, length: 1024 }),
+      ).resolves.toMatchObject({ type: "file.error", error: "missing" });
+      expect(pair.first.received.map((m) => m.type)).toEqual(["subscribe", "file.read"]);
+    } finally {
+      setControlLocked(false);
+      pair.c.close();
+    }
+  });
+
   it("refuses page requests under App Lock, lets cleanup through, and ends page streams with the route", async () => {
     const pair = await scriptedPair();
     const open: WebOpen = {

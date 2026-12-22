@@ -4,6 +4,7 @@ import net from "node:net";
 import type zlib from "node:zlib";
 import {
   connectAddresses,
+  hostText,
   isWebChargedType,
   type LocalOrigin,
   parseLocalOrigin,
@@ -622,6 +623,5 @@ function acceptEncoding(message: WebMessageOf<"web.open">): string | undefined {
 
 /** Cookies belong to the host name, not the port (RFC 6265). */
 function cookieHost(target: LocalOrigin): string {
-  const host = target.host;
-  return host.kind === "ipv4" ? "127.0.0.1" : host.kind === "ipv6" ? "[::1]" : host.name;
+  return hostText(target.host);
 }

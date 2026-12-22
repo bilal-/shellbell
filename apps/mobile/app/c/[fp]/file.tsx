@@ -23,6 +23,7 @@ import {
   wrapsByDefault,
 } from "../../../src/files/file-load";
 import { connectionManager } from "../../../src/net/manager";
+import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
 import { FONT, tokens } from "../../../src/theme/tokens";
 import { sidFromRoute } from "../../../src/util/routes";
@@ -59,9 +60,17 @@ export default function FileScreen() {
   const name = computerName(fp);
   const [load, setLoad] = useState<FileLoad | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // A link can open this screen while App Lock is on, under the lock screen: nothing is read
+  // from the computer until the phone is unlocked. A file already shown stays, as Terminal does.
+  const locked = useAppLock((s) => s.locked);
+  const [unlocked, setUnlocked] = useState(!locked);
+  useEffect(() => {
+    if (!locked) setUnlocked(true);
+  }, [locked]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` reloads on Try again.
   useEffect(() => {
+    if (!unlocked) return;
     let cancelled = false;
     setLoad(null);
     const connection = connectionManager.get(fp);
@@ -80,7 +89,7 @@ export default function FileScreen() {
     return () => {
       cancelled = true;
     };
-  }, [fp, sid, path, attempt]);
+  }, [fp, sid, path, attempt, unlocked]);
 
   const shownPath = load?.ok ? load.file.path : path;
   const [wrap, setWrap] = useState(() => wrapsByDefault(path));

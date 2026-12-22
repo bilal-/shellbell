@@ -1,5 +1,5 @@
 import type { DialogOption, PromptAnswer, PromptDialog } from "@shellbell/protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Keyboard,
   type NativeScrollEvent,
@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { agentName } from "../input/agentPrompt";
 import { FONT, tokens } from "../theme/tokens";
+import { withoutBidi } from "../util/bidi";
 import { BreathingDot } from "./motion";
 
 /** Amber, for "waiting for you", in the bar and this card alike. */
@@ -41,6 +42,14 @@ export function moreBelow(offset: number, shown: number, content: number): boole
   return content - (offset + shown) > 4;
 }
 
+/**
+ * Whether Chat's newest step holds the agent's request whole: a call it waits on, not clipped to
+ * Chat's limit for a step's detail. A long command can be, past what the terminal shows too.
+ */
+export function requestAbove(newest: { kind: string; truncated?: boolean } | undefined): boolean {
+  return newest?.kind === "tool-call" && newest.truncated !== true;
+}
+
 /** What the card shows of a dialog. */
 export type CardDialog = Pick<
   PromptDialog,
@@ -54,6 +63,25 @@ export type CardDialog = Pick<
   | "hiddenAbove"
   | "editing"
 >;
+
+/**
+ * The dialog as the card draws it: no bidirectional controls, which would reorder a command or
+ * a path on the phone where the terminal shows them in order. Answers go by digit, not words.
+ */
+function withoutBidiDialog(dialog: CardDialog): CardDialog {
+  return {
+    ...dialog,
+    body: dialog.body.map(withoutBidi),
+    options: dialog.options.map((option) => ({
+      ...option,
+      label: withoutBidi(option.label),
+      ...(option.description !== undefined && { description: withoutBidi(option.description) }),
+    })),
+    ...(dialog.steps && {
+      steps: dialog.steps.map((step) => ({ ...step, label: withoutBidi(step.label) })),
+    }),
+  };
+}
 
 /** The same question, wherever the terminal's highlight is or whichever boxes it ticked. */
 function questionOf(dialog: CardDialog): string {
@@ -75,8 +103,9 @@ function ticked(dialog: CardDialog): Set<string> {
 export function WaitingCard({
   agent,
   question,
-  dialog = null,
+  dialog: drawn = null,
   clipped = false,
+  stepAbove = false,
   answerable = false,
   onAnswer,
   onEscape,
@@ -90,6 +119,11 @@ export function WaitingCard({
   dialog?: CardDialog | null;
   /** The agent's choices run off the terminal's screen, so not all of them can be read. */
   clipped?: boolean;
+  /**
+   * The step just above in Chat holds the agent's request whole, not clipped to Chat's limit, so
+   * a dialog taller than the terminal can be read there.
+   */
+  stepAbove?: boolean;
   /** The choices take a tap: shown a moment already, and not answered from here yet. */
   answerable?: boolean;
   onAnswer?: (answer: PromptAnswer) => void;
@@ -100,6 +134,7 @@ export function WaitingCard({
   /** At most this tall, the dialog and its choices, such as while the keyboard is up. */
   maxDialogHeight?: number;
 }) {
+  const dialog = useMemo(() => (drawn ? withoutBidiDialog(drawn) : null), [drawn]);
   // On a dialog Chat answers, Esc waits like the choices: a tap meant for the card before
   // can't cancel a new one.
   const escapeReady = dialog === null || answerable;
@@ -430,7 +465,11 @@ export function WaitingCard({
                 <Text testID="waiting-cut" style={{ color: WAITING_COLOR, fontSize: 12 }}>
                   {`Only the end fits on the terminal: ${dialog.hiddenAbove} more ${
                     dialog.hiddenAbove === 1 ? "line is" : "lines are"
-                  } above. The whole request is in the step above.`}
+                  } above. ${
+                    stepAbove
+                      ? "The whole request is in the step above."
+                      : "Open the terminal and scroll up to read the whole request before you answer."
+                  }`}
                 </Text>
               ) : null}
               {dialog.kind === "plan" ? (

@@ -20,7 +20,8 @@ export function controlLocked(): boolean {
  * Page requests count as control too: a request can change something on the computer, and must
  * not queue up and run unseen later. `web.reset`, `web.credit` and `web.view {open: false}` only
  * acknowledge or reduce, so they always get through; `web.view {open: true}` keeps a page's
- * server running, so it doesn't.
+ * server running, so it doesn't. A file read is the same kind of request: one the owner asks
+ * for with a tap, not traffic that keeps a screen current, so nothing asks for one under the lock.
  */
 export function isControlMessage(
   msg: Pick<InnerMessageLoose, "type"> & { open?: unknown },
@@ -32,6 +33,7 @@ export function isControlMessage(
     msg.type === "session.focus" ||
     msg.type === "web.open" ||
     msg.type === "web.data" ||
-    msg.type === "web.end"
+    msg.type === "web.end" ||
+    msg.type === "file.read"
   );
 }
