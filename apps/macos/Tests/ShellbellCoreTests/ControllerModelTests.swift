@@ -657,6 +657,156 @@ import XCTest
     }
     XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
   }
+  /// Seen after a wake: the launch's start failed outright, and the app sat with no service, no
+  /// further status reads and nothing on screen. A failed launch start is tried again, more
+  /// slowly each time, and says so while it keeps failing.
+  func testLaunchStartThatFailsIsTriedAgainAndSaysSo() {
+    for failure in [BridgeFailure.unavailable, .unsafeState, .operationFailed, .recoveryRequired] {
+      let c = FixtureConnection()
+      var delays: [TimeInterval] = []
+      var scheduled: [@MainActor () -> Void] = []
+      let m = ControllerModel(
+        connection: c, after: { delay, action in
+          delays.append(delay)
+          scheduled.append(action)
+        })
+      m.launchDesktopIfConsented()
+      m.connect()
+      c.finish(.success(desktopSnapshot(running: false)))
+      XCTAssertEqual(c.commands.last?.0, "desktop.start")
+      c.finish(.failure(failure))
+      // A failure that asks for a fresh status gets one at once; it isn't the retry's.
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+      XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1, "\(failure)")
+      XCTAssertEqual(m.launchFailures, 1, "\(failure)")
+      XCTAssertNotNil(m.notice, "\(failure)")
+      XCTAssertTrue(m.notice?.contains("trying again") == true, "\(failure)")
+      XCTAssertEqual(scheduled.count, 1, "\(failure)")
+      // Fails a few more times, each pause longer than the last.
+      for attempt in 2...4 {
+        scheduled.removeFirst()()
+        XCTAssertEqual(c.commands.last?.0, "status", "\(failure)")
+        c.finish(.success(desktopSnapshot(running: false)))
+        XCTAssertEqual(c.commands.last?.0, "desktop.start", "\(failure)")
+        c.finish(.failure(failure))
+        while c.pending != nil, c.commands.last?.0 == "status" {
+          c.finish(.success(desktopSnapshot(running: false)))
+        }
+        XCTAssertEqual(m.launchFailures, attempt, "\(failure)")
+      }
+      XCTAssertEqual(delays, delays.sorted(), "\(failure)")
+      XCTAssertGreaterThan(delays.last ?? 0, delays.first ?? 0, "\(failure)")
+      // Then it works: the notice goes.
+      scheduled.removeFirst()()
+      c.finish(.success(desktopSnapshot(running: false)))
+      XCTAssertEqual(c.commands.last?.0, "desktop.start")
+      c.finish(.success(desktopSnapshot(running: true)))
+      XCTAssertEqual(m.launchFailures, 0, "\(failure)")
+      XCTAssertNil(m.notice, "\(failure)")
+      XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 5, "\(failure)")
+    }
+  }
+  /// Never gives up on a launch start while nothing stops it: the pause stops growing at a minute.
+  func testLaunchStartKeepsTryingAtAMinuteApart() {
+    for failure in [BridgeFailure.unavailable, .conflict, .busy] {
+      let c = FixtureConnection()
+      var delays: [TimeInterval] = []
+      var scheduled: [@MainActor () -> Void] = []
+      let m = ControllerModel(
+        connection: c, after: { delay, action in
+          delays.append(delay)
+          scheduled.append(action)
+        })
+      m.launchDesktopIfConsented()
+      m.connect()
+      c.finish(.success(desktopSnapshot(running: false)))
+      for _ in 0..<15 {
+        XCTAssertEqual(c.commands.last?.0, "desktop.start", "\(failure)")
+        c.finish(.failure(failure))
+        while c.pending == nil, !scheduled.isEmpty { scheduled.removeFirst()() }
+        while c.pending != nil, c.commands.last?.0 == "status" {
+          c.finish(.success(desktopSnapshot(running: false)))
+          while c.pending == nil, !scheduled.isEmpty { scheduled.removeFirst()() }
+        }
+      }
+      XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 16, "\(failure)")
+      XCTAssertEqual(delays.max(), 60, "\(failure)")
+      XCTAssertGreaterThan(m.launchFailures, 0, "\(failure)")
+      XCTAssertNotNil(m.notice, "\(failure)")
+    }
+  }
+  /// A failure the owner has to act on isn't retried; its own notice says what to do.
+  func testLaunchStartNeedingTheOwnerIsNotRetried() {
+    for failure in [BridgeFailure.approvalRequired, .upgradeRequired, .invalidConfig] {
+      let c = FixtureConnection()
+      var scheduled = 0
+      let m = ControllerModel(connection: c, after: { _, _ in scheduled += 1 })
+      m.launchDesktopIfConsented()
+      m.connect()
+      c.finish(.success(desktopSnapshot(running: false)))
+      c.finish(.failure(failure))
+      XCTAssertEqual(scheduled, 0, "\(failure)")
+      XCTAssertEqual(m.launchFailures, 0, "\(failure)")
+    }
+  }
+  /// The failed start left its change recorded part-way: the retry continues it.
+  func testLaunchRetryContinuesAStartTheFailureLeftPartWay() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.unavailable))
+    scheduled.removeFirst()()
+    c.finish(.success(interruptedStart()))
+    XCTAssertEqual(c.commands.last?.0, "ownership.recover")
+    c.finish(.failure(.unavailable))
+    XCTAssertEqual(m.launchFailures, 2)
+    XCTAssertEqual(scheduled.count, 1)
+    scheduled.removeFirst()()
+    c.finish(.success(interruptedStart()))
+    XCTAssertEqual(c.commands.last?.0, "ownership.recover")
+    c.finish(.success(desktopSnapshot(running: true)))
+    XCTAssertEqual(m.launchFailures, 0)
+  }
+  /// A launch still trying to start remote access is remote access to restore after a loss.
+  func testLossDuringFailedLaunchRetryStillRestoresRemoteAccess() {
+    let c = FixtureConnection()
+    let m = ControllerModel(connection: c, after: { _, _ in })
+    var reports: [Bool] = []
+    m.onConnectionLost = { reports.append($0) }
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.unavailable))
+    c.isReady = false
+    c.close()
+    XCTAssertEqual(reports, [true])
+  }
+  /// Stopping remote access on purpose ends the retries and their notice.
+  func testStopDuringFailedLaunchRetryEndsIt() {
+    let c = FixtureConnection()
+    var scheduled: [@MainActor () -> Void] = []
+    let m = ControllerModel(connection: c, after: { _, action in scheduled.append(action) })
+    m.launchDesktopIfConsented()
+    m.connect()
+    c.finish(.success(desktopSnapshot(running: false)))
+    c.finish(.failure(.unavailable))
+    XCTAssertEqual(m.launchFailures, 1)
+    m.stopDesktop()
+    XCTAssertEqual(m.launchFailures, 0)
+    while c.pending != nil { c.finish(.success(desktopSnapshot(running: false))) }
+    while !scheduled.isEmpty {
+      scheduled.removeFirst()()
+      while c.pending != nil, c.commands.last?.0 == "status" {
+        c.finish(.success(desktopSnapshot(running: false)))
+      }
+    }
+    XCTAssertEqual(c.commands.filter { $0.0 == "desktop.start" }.count, 1)
+  }
   func testOrdinaryLaunchNeverWaitsOnARunningService() {
     let c = FixtureConnection()
     var scheduled = 0

@@ -10,6 +10,11 @@ and [release qualification](../before-first-release.md).
 
 A desktop service is a supervised child with a private inherited owner pipe.
 First use requires consent; later app launches can start the consented service.
+A launch start that fails is tried again, a minute apart at most, until it works or
+the owner stops or quits; meanwhile the menu-bar icon turns orange and the menu and
+Settings say so. Only failures the owner must resolve (approval, upgrade, invalid
+settings) are not retried. Each launch step is logged under the `power` category
+as `event=launch`.
 The setup card lists, in plain words, what macOS may ask next and why
 (`PermissionGuide`), and the bundle's usage descriptions repeat those reasons in
 macOS's own dialogs; see [what macOS may ask you](../install-agent.md#what-macos-may-ask-you).
