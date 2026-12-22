@@ -235,7 +235,10 @@ read, delivery and input proves ownership again. Each conversation (the agent's
 native session id or transcript path) gets a random `id` that is never derived from
 native IDs. The native owner is not part of it: a renewed native watch, such as every
 Herdr pane's after any tab opens or closes, starts a new ownership generation for
-readers but keeps the chat's `id`, so the phone keeps its rows while they reload. An
+readers but keeps the chat's `id`, so the phone keeps its rows while they reload. A
+Chat stream whose proof is missing, however long, keeps the phone's rows, older pages
+included, and proves the source again at a backed-off rate; only a proof naming another
+conversation, consent turned off or an unsupported format clears them. An
 agent that names its session but has no transcript yet, such as a new Claude Code
 before its first message, is `none` with `not-started` and an `id` for that
 session. Input from Chat names that id in `expect.chat` and gets the
@@ -267,6 +270,29 @@ conversation; the native owner bounds readers only. Otherwise the ack says
 `conversation-changed`, `waiting-for-you` or `unchecked`, nothing is typed and
 later input still runs. A changed proof also ends the generation, so the status gets a new
 `id`. Input without `expect` is unchanged.
+
+An answer to the agent's dialog from Chat (`input.answer`) says what the owner
+chose, not keys: a choice, Esc, words for a "Type something" choice, a No with
+words where the dialog offers "tab to amend", or the boxes ticked on a
+multi-select. Inside the input queue the computer reads the screen fresh and
+types only if `promptDialog` shows the same whole dialog the phone answered, and
+the answer fits it (`answerFits` in `packages/protocol/src/prompt-answer.ts`).
+`typeAnswer` then works out the keys from that dialog: a digit or Esc is one key;
+anything longer moves the highlight one row at a time, reads the screen after
+every key, pastes words as one bracketed paste, and types Enter only as the last
+key after a final check, so a multi-select moves on only when the owner pressed
+its Next or Submit. Each key rechecks the session, backend and chat. A stop
+before any key says `prompt-changed`; after one, `delivery-unknown`.
+
+A No that only cancels, such as Codex's "No, and tell Codex what to do
+differently", is Esc followed by the owner's words as the next message. The words
+wait for the agent's own message prompt, framed the way only that agent frames it
+(Codex's `›` row above its status line, or Claude Code's `❯` row between its
+rules), so a shell prompt such as `❯ ` or `> ` never counts. Before the words are
+pasted and again before the Enter that sends them, the computer asks the backend
+afresh which agent runs in the pane (`ChatStatus.check`), not its cached status:
+if the agent quit after Esc, nothing more is typed and the answer ends with
+`delivery-unknown`.
 
 The separate transcript locator accepts exact UUIDs or explicit paths only in
 the supported Claude `projects/<project>/<id>.jsonl` and Codex dated rollout
@@ -363,9 +389,19 @@ Antigravity CLI (`agy`) keeps each conversation in its own SQLite database under
 `~/.gemini/antigravity-cli/conversations`, one protobuf row per step and no published
 schema. Its adapter (`src/conversation/antigravity.ts`) reads only the fields its
 fixture pins: the owner's text, the visible reply, announced tool calls, each tool run's
-summary argument, output and failure text, API errors and background-task notices. The
-model's private reasoning field is never read into a row. Herdr proves the binding
-(`agent_session` from its `antigravity_cli` integration). Because the database changes
+summary argument and its own tool name (beside its call ID), output and failure text,
+API errors and background-task notices. The model's private reasoning field is never
+read into a row. Herdr proves the binding
+(`agent_session` from its `antigravity_cli` integration), but that names the
+conversation whose hook ran last, which can be a background task's own conversation.
+So when the pane's `agy` process holds exactly one other `presence/<id>.lock`, that
+conversation, the one on screen, is followed instead. A report alone, often a subagent's,
+never moves Chat: with no lock for a moment, or several, the conversation last proven
+stands, and the lock a proof found is remembered only once that proof stands. With no
+lock at all, a subagent's conversation leads to its top-level parent through the
+`invoke_subagent` step that names it. A report no parent claims yet keeps the bound
+conversation, proved again every 2 seconds, and counts as a new top-level conversation
+only after 30 seconds; a parent chain over four links deep, or a loop, binds nothing new. Because the database changes
 in place, the follower hands these sessions to `AntigravityReader`, which opens the file
 read-only through Node's built-in SQLite (Node 22.13 or later; older runtimes keep the
 Terminal view). It proves the binding before opening the file and once after every
@@ -375,7 +411,9 @@ metadata query: a step's payload is fetched and decoded again only when its stat
 size or last bytes changed, within the newest 2,000 steps and 16 MiB. Outside Herdr,
 Antigravity is bound by the presence lock it holds, so an idle `agy` that has
 released it shows Terminal until it takes the lock again.
-There are no older pages; a longer conversation shows that earlier steps aren't loaded.
+Older pages are read by step index, before the anchor row's step and position, at most
+128 steps and 2 MiB of payload each, so scrolling up reaches the first message however
+long the conversation is.
 `pnpm --filter shellbell conversation:fixture:agy` makes an anonymised fixture.
 
 Herdr reports which conversation a pane runs. tmux and iTerm2 don't, so for them the
@@ -403,14 +441,24 @@ project. The name must match exactly one named session in `session_index.jsonl`,
 that session's first record must put it in a folder with that project name and, when
 the pane reports a folder, in the pane's folder. Anything less certain, such as a
 session not named yet, a custom title or two sessions with one name, keeps the
-Terminal view. Gemini runs settings hooks
-only in trusted folders, so an untrusted folder keeps the Terminal view. The
+Terminal view. That shared process keeps the environment of the window that started
+it, so in Herdr its hooks can name another window's session for this pane, even one in
+another folder. For a Herdr pane running Codex, a session its title names wins over
+Herdr's report and the hook's record; either of those is taken only when the session
+started in the pane's folder, or its file isn't written yet or the pane reports no
+folder. Rollouts the shared process holds open bind nothing: it holds every window's.
+Gemini runs settings hooks
+only in trusted folders, so an untrusted folder keeps the Terminal view. Claude Code
+needs no hook for its history; setup adds one so the phone hears its state first-hand
+(see notifications below), and one to Antigravity so the phone hears when its work,
+subagents included, is really done. The
 Mac app offers it when Shellbell first starts and lists it under Settings →
 General → Coding agents; headless and Linux installs ask at the first `shellbell
 install`, `start` or `run` in a terminal, and `shellbell agents
 setup` adds it later. All three use `agent-setup.ts`. A skipped agent is recorded
 in `agent-setup.json` and not offered again. They
-whitelist presentation fields, omit reasoning and internal context, represent
+whitelist presentation fields, omit internal context and reasoning (except Claude
+Code's thinking, shown collapsed as its own transcript view shows it), represent
 unknown content with a fixed placeholder, and bound text, tool previews and
 serialized entries. A line over 128 KiB is never buffered whole. It is streamed
 and kept only down to the fields its adapter reads, with long text replaced by a
@@ -454,7 +502,17 @@ order, which harness context such as AGENTS.md does not. Legacy forks include th
 history. Legacy user-message events supply displayed user text because
 user-role model-context records also carry internal harness instructions. Those
 context records and inherited or delivered harness messages are omitted. Codex
-inter-agent activity has a collapsed placeholder without interpreting its payload;
+0.17x runs its tools inside one `exec` script whose input is JavaScript. Its
+`item_completed` records say what each tool did: commands with their exit code and
+output tail, read/search/list commands named as the terminal's Explored lines, file
+edits with their diffs, MCP calls, web searches, viewed images, agents finishing
+and code reviews. Those become one-line steps, a failed one marked `failed`. A
+running script stays as a waiting call so the phone shows what runs; once it ends
+having run steps, its call and output are hidden and only the steps remain. A
+failed script, and scripts that overlap so their steps can't be told apart, stay
+whole. A turn that ends in a usage limit or overload shows Codex's message instead
+of how long it took; other turn errors show only that the turn failed. `update_plan` is a `checklist` step. Agent
+messages show who wrote to whom; turn bookkeeping between agents shows nothing;
 unrecognized subagent formats remain unsupported. Summaries remain grouped. Recognized legacy
 rollback events invalidate the projection because their instruction-boundary
 semantics cannot safely be reconstructed by counting displayed user messages.
@@ -553,9 +611,14 @@ for older phones and the phone's notification title cache.
   `node`, version-numbered or unknown foreground whose title starts with an agent status glyph
   (Braille spinner, quarter circle, Claude Code star, middle dot or asterisk). Shells and other
   programs are never agents.
-- `agent.task`: Herdr's pane `label`, else its stripped terminal title; elsewhere the pane title or
-  session name. The leading glyph run, Codex's trailing ` | <project>` and iTerm2's trailing
-  ` (<job>)` are removed. Text that only repeats the agent's name is omitted.
+- `agent.task`: Herdr's pane `label`, else its stripped terminal title (a Codex pane reads its
+  raw terminal title unless the owner relabelled it, since Herdr's stripping cuts into Codex's
+  `[ ! ]` status); elsewhere the pane title or session name. The leading glyph run, Codex's
+  `[ ! ] Action Required | ` status and trailing ` | <project>`, and iTerm2's trailing
+  ` (<job>)` are removed. Text that only repeats the agent's name is omitted. tmux pane titles
+  and iTerm2 session names can be what the shell left before the agent started, so unless the
+  agent set the title itself, a typed command line (`env -u X agy`, `KEY=value codex`,
+  `npx …`, `claude --resume`) or the folder name is no task.
 
 All values are bounded single lines without control or bidi characters; path- or origin-like
 text is omitted. Git runs only through the bounded, cached notification-context reader, never
@@ -583,6 +646,21 @@ remain retryable and do not claim that history has ended. Legacy trimmed
 reads also require matching visible-tail evidence; inconsistent short buffers
 and cursors outside the native fetch window remain unavailable. Legacy paging
 retains its existing relative coordinates; new phones use capture-bound streams.
+
+Herdr 0.9.5 can stop an ANSI `recent` read at the screen. Probed on an idle Claude Code pane
+(alternate screen, `max_offset_from_bottom` 0, 48 rows), `pane.read` with `format: "ansi"`
+returned the 48 screen rows whatever `lines` asked for, while `format: "text"` returned the
+requested rows ending in the same 48; `recent_unwrapped` behaved the same. An idle agent's seed
+then carried no transcript, so the phone's history shrank to the screen whenever the agent
+finished. Completeness is therefore decided per read, never from the Herdr version: when the
+ANSI read returns fewer rows than asked (and than Herdr's facts say exist, where they can say),
+the adapter makes a text read of the same range and takes only the rows above the ANSI ones from
+it. The text read is used only when its last rows equal every ANSI row's text, after dropping at
+most the screen's trimmed blank tail; a mismatch makes the frame unsettled (or a page read
+unavailable), so no row is ever shown on the wrong line. Screen rows stay ANSI; older rows from
+the text read have no colour. A refused text read leaves the ANSI rows as before, and a complete
+ANSI read never triggers a text read. The same rule serves seeds, polls and both history paging
+paths, inside their existing before/after facts checks.
 
 Recent history reads are bounded to 1,000 native rows, with visible content
 consuming part of that window. Herdr clamps `pane.read` and exposes no history cursor or
@@ -685,7 +763,12 @@ snapshots and probes stay fenced by the existing epochs. After the clear for a
 changed source, interim Checking or Unavailable statuses are held for up to five
 seconds, and a batch goes before the ready status that follows it, so the next
 conversation frame after the clear is the new generation's first page. The phone
-can keep the old rows dimmed and swap them for that page in one render. An unsupported transcript
+can keep the old rows dimmed and swap them for that page in one render. After a
+changed-source clear or its own recovery (a revision gap or malformed frame), the phone
+keeps the rows it showed: when the new first page carries on from them and the
+generation's ready status names the same chat, the rows above it stay on screen and
+older pages are asked for at once until each kept row has loaded again under the new
+generation; a row that differs, another chat or a failed page drops them. An unsupported transcript
 format waits for a source change or manual refresh. A reader that cannot progress
 for five seconds reports Checking; it keeps its physical admission until outstanding
 work and descriptor cleanup actually finish.
@@ -889,6 +972,232 @@ at least 10,000 ms; quiet output after 30,000 ms with at least 1,500 ms activity
 one local ring per session per 60 seconds. Existing explicit settings are preserved.
 iTerm2 can report actual completion, tmux quietness is a heuristic, and Herdr can
 report blocked state. Known semantic states suppress the unknown-state quiet heuristic.
+So does an agent whose state the service reads off its screen (Codex or Antigravity on
+tmux or iTerm2), even while that state is still unknown: typing at it and stopping is no
+shell going quiet. A plain shell, or an agent with no state source, still rings.
+The quiet heuristic runs on a one-second tick in
+[`events.ts`](../../apps/agent/src/events.ts). A gap of more than 10 seconds since
+the last tick means the computer slept (or the service was stopped). Activity from
+before that gap then never rings as quiet, because nobody was waiting at the
+computer. Without this rule, the first tick after a wake rang once for every
+session that had been active before the sleep. Time asleep also doesn't count
+toward a command's or an agent turn's run time. Activity and completions after the
+wake ring as usual. In the same way, the dialog watch's limit on an unchanged
+work tray leaves out the time the computer slept.
+Herdr reports some Claude Code dialogs, such as a multi-select question, as
+`done`. [`dialog-watch.ts`](../../apps/agent/src/dialog-watch.ts) holds each
+`idle`/`done` report for one bounded screen read and shows an answerable dialog
+(the same reader that answers it from Chat) as `blocked`, so it rings once as a
+question. After that it reads only on screen changes, at most twice a second,
+for 10 seconds after the agent stopped or while the dialog stays up; a working
+or quiet idle pane is never read. Herdr can also report a whole new turn as
+`done`, so with conversations on,
+[`question-watch.ts`](../../apps/agent/src/conversation/question-watch.ts)
+watches the transcript of each stopped Claude Code or Codex session (one file
+watch, one 64 KiB tail read per burst of appends). An append re-opens the
+10-second window; an AskUserQuestion, ExitPlanMode or `request_user_input` call
+with no answer yet keeps screen changes read until it is answered or the turn
+ends. Only a dialog on screen makes the agent waiting. A different question
+after the transcript showed a new turn rings again even though the terminal
+never reported work; redraws, tab changes and the same question do not.
+
+Claude Code says its own state through hooks, once agent setup added Shellbell's
+(`claude-hook.ts`, settings edits in `claude-integration.ts`). Claude Code 2.1.353
+runs it on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest,
+PermissionDenied, PostToolUse, PostToolUseFailure, Notification, SubagentStop, Stop,
+StopFailure, Interrupt and SessionEnd, each with `session_id` and `hook_event_name`;
+tool events carry a `tool_use_id`, but PermissionRequest has none (checked with
+throwaway logging runs). Tool events (PreToolUse, PermissionRequest,
+PermissionDenied, PostToolUse(Failure), Notification, SubagentStop) run with
+`async: true`, so Claude never waits on them; the events that start, stop or end a
+turn run in order with a 5 second timeout. The settings name a per-profile launcher,
+`[ ! -f L ] || exec sh L` for `L` = `…/claude-state-hook-<hash>.sh` (so Claude sessions
+still running after `agents remove claude` skip it quietly), which `exec`s the Node that set it up on
+`claude-state-hook.cjs` (so its parent is Claude itself) and exits quietly if that
+Node or the state folder is gone; the service rewrites the launchers with its own
+Node when it starts. The hook parses its whole input as JSON and reads only
+top-level fields; input over 16 MiB is read to its end (so Claude never writes into a
+closed pipe) but not used, so a cut-off Stop never
+reports `done`. It prints nothing and always exits 0, in about 25 ms (35 ms for a
+3 MB input).
+
+It keeps one file per session in `claude-state/` in the helper folder, rewritten
+under a per-session lock: the state, the event, when the state began, a count of
+finished turns, the Claude process (the hook's parent), the pane markers
+(`$HERDR_PANE_ID`, `$TMUX_PANE`, `$ITERM_SESSION_ID`), and for the open questions and
+running calls only tool names and Claude's opaque call and subagent IDs. Background
+events can land out of order, so each is folded in by the time its process started
+(read from Node's own process clock, never from the environment, so a variable a
+project sets can't push every later event out): nothing older than the last start, stop or end of a turn can reopen it, and a call
+that ended before its start was seen never counts as running. UserPromptSubmit starts
+`working`, as does a main-session PreToolUse after Claude said it stopped (another
+Stop hook sent it on); a call's end never does, as one landing after the stop belongs
+to the stopped turn. PreToolUse of AskUserQuestion or ExitPlanMode opens a question
+for that call. PermissionRequest opens one for the running calls of the same tool by
+the same main session or subagent (or, with none seen yet, for such calls starting
+within 2 seconds); it closes only when all of them have ended, so a parallel call of
+the same tool can't answer it. A `permission_prompt` or `elicitation_dialog`
+notification with no question open opens one that closes when the same agent's next
+call ends, or with the turn. Stop and StopFailure end in `done` and count a finished turn, unless Stop
+lists a subagent still running in `background_tasks` (or a list that isn't one),
+which stays `working`. Interrupt (Esc, a stop request, or a permission turned down)
+ends the turn `idle` without counting it finished. `idle_prompt` and SessionStart
+are `idle`; SessionEnd removes the file. A subagent's events carry the main
+`session_id` with an `agent_id`: they never end the session, and SubagentStop closes
+only that subagent's questions.
+
+[`claude-hook-state.ts`](../../apps/agent/src/claude-hook-state.ts) watches that
+folder (and reads it every second) and sits in front of the dialog watch. A file
+counts for a pane only when its markers name the pane, the pane's own conversation,
+proved natively as for Chat, is that session (so a nested `claude -p` or another
+window's session that inherited the markers changes nothing), its Claude process
+still runs and didn't start after the file was written (a reused process ID). While
+that process runs, its state stands however long a tool call or a question lasts, so
+a long turn in tmux or iTerm2 still ends in a finished ring; a crashed or killed
+Claude leaves no process, and its file stops counting. Only when the process's start
+time can't be read does a file go stale with time: `working` after 10 minutes and
+`blocked` after 30 minutes without a further hook event. A proof stands 20 seconds, then the pane is proved again, so a
+Claude suspended to the shell stops counting; a pane proved to run no session, or
+whose proof failed, is tried again after 2, 4, 8… seconds, at most once a minute,
+while a live file names it. A lookup that fails, times out, or finds none while the
+session's file says a turn is going on (or just after the terminal said the pane's
+conversation may have changed, which Herdr says of every pane when any tab opens or
+closes) keeps the last proof, at its old time, for up to a minute. Then the hook's state is delivered instead of the
+terminal's, and the screen is read only for a dialog's options. A turn the file
+counts as finished that the reader never saw as `done` (a queued prompt started the
+next one within one read) is delivered as `done`, straight past the dialog watch,
+before the new state, so it still rings; every `done` from the hook carries
+`finished`, so no screen read can hold it back, a new question in place of one shown
+carries `renew` (as does a question read straight after a stopped turn or another
+session), and an interrupted turn's `idle` carries `quiet` and `finished`: it doesn't
+ring, and a dialog still drawn as Claude tears it down doesn't hold it back. A terminal report that Claude stopped, made after the
+hook's last event, wins once the hook has been silent for 3 seconds; a terminal
+calling a done or idle Claude working, or done while Claude said it stopped with
+subagents running, wins only after 5 silent minutes, as Claude starts every turn with
+a hook. An open question is never closed by the terminal.
+Unless the terminal reports the dialog itself (Herdr's `blocked`), the screen is read
+3 seconds after the question, on screen changes at most once a second, and every
+15 seconds; a question once seen on the screen (or reported by Herdr as `blocked`)
+closes when the screen shows none, and the turn's own state behind it shows. A
+question never seen, such as a dialog too tall for the pane, stays open. Questions
+Shellbell can't read off the screen, such as an MCP form, are never closed that way.
+Without a live, proven file, the terminal's reports pass through unchanged; in tmux
+and iTerm2, which report no agent state, the hook is the only source and the state
+returns to unknown when it goes.
+
+Antigravity says whether it still works through hooks too, once agent setup added
+Shellbell's named `shellbell` hook to `~/.gemini/config/hooks.json` (`agy-hook.ts`;
+`agy-integration.ts` edits only that entry's text with `json-text.ts`, records the exact
+commands it added in `agy-hooks.json` and replaces the file only if it is unchanged, as
+for Claude Code). agy 1.6.1 runs it on PreInvocation and Stop (checked with throwaway
+runs in a private folder). Every event carries `conversationId` and
+`rootConversationId` (equal for the main conversation; a subagent has its own ID under
+its parent's root), and Stop carries `fullyIdle`. The command is the same kind of
+guarded launcher as Claude Code's, `[ ! -f L ] || exec sh L` for `L` =
+`…/agy-state-hook.sh` (so Antigravity sessions still running after `agents remove agy`
+skip it quietly; an entry with the older unguarded `exec sh L` reads as not current, so
+setup rewrites it), which runs a small Node script, `agy-state-hook.cjs`.
+Antigravity waits for each hook, so it only parses its input, writes one file and
+exits, in about 25 ms, with a 2-second limit; it prints nothing and always exits 0. It
+parses the whole input with `JSON.parse` and reads only top-level fields, and input
+over 16 MiB or that isn't one JSON object writes nothing, so a cut-off Stop never
+counts. It keeps one file per conversation in `agy-state/`: the root, the event,
+whether a Stop said fully idle (a JSON `true` only), the Antigravity process (`exec`
+makes it the hook's parent; an orphaned hook writes nothing) and the pane markers. A
+conversation's hooks run one at a time and each has its own file, so it needs no lock.
+
+[`agy-hook-state.ts`](../../apps/agent/src/agy-hook-state.ts) groups the files by
+root. The main loop stops (not fully idle) while subagents it started still run, and a
+subagent stops (not fully idle) while a command it backgrounded runs; each resumes later,
+so such a Stop means work is still pending. A subagent's Stop can say fully idle while
+the main loop still has work, and at a turn's true end every conversation's last Stop
+said fully idle (all seen live). So a root is busy while any of its conversations' last
+event is a start of work (PreInvocation) under a minute old, or a Stop saying work is
+pending under 45 seconds old; idle once every last event is a fully idle Stop and the
+main conversation's own is no older than any (a subagent's alone never idles the turn,
+and one in the same millisecond as the main's must be a fully idle Stop too); and
+otherwise unknown, for the screen to decide. Live runs resumed within 21 seconds of a
+pending Stop (the main loop waiting on subagents 14 to 21 seconds, a subagent on its
+backgrounded command up to 16), so 45 seconds is about twice the longest; once in four
+runs the main loop's last Stop said not idle though nothing ran after it, which leaves
+it to the screen after those 45 seconds. A subagent's file older than the main
+conversation's last fully idle Stop belongs to a finished turn and is left out. A file
+counts for a pane only when its markers name the pane, the pane's Antigravity
+conversation, proved natively as for Chat and checked again every 30 seconds (a proof
+not renewed within 5 seconds of that stops counting), is its root (so a nested `agy` or
+another window's conversation changes nothing), and its Antigravity process still runs.
+Antigravity runs no hook on Esc or on quitting, so each event holds a root busy only for
+its own minute or 45 seconds, and a busy root stands only 3 seconds after a later
+terminal report that the agent stopped, unless that report came within 3 seconds of the
+main conversation's own Stop saying work is pending: Herdr reports the pane idle whenever the main loop stops,
+even with work pending. An idle root whose terminal reported it working after the hook's
+last event leaves it to the screen.
+Files of exited processes go, and past 256 the oldest stopped ones; a file the hook
+rewrote since it was read is never removed. The folder reading is shared with Claude
+Code's (`hook-state-folder.ts`).
+
+That verdict is a hint to the dialog watch, not a state of its own: terminal reports
+pass through unchanged, and when one says the agent stopped, the watch reads the
+screen as before. A question on screen still makes it waiting; otherwise busy keeps it
+working, idle lets the stop through without looking for a spinner or subagent tray,
+and unknown leaves those screen signs (`agentBusy`) to decide; a screen that can't be
+read takes the hook's word alone. A change of verdict reads the screen again. In tmux
+and iTerm2, which report no agent state, a proven hook makes the pane `done` through
+the watch, which the hint turns into working, waiting or done, and the state returns
+to unknown when the hook goes; until a hook speaks, such as before the first turn, the
+screen reader below says whether Antigravity is idle or working. A turn cancelled with Esc ends without the finish ring:
+when the hook can no longer vouch for the work and its last word is work that ended with
+no Stop (the main conversation's start, or a subagent still pending when the main loop
+stopped), the stop is quiet. With no terminal report the hook says so itself. On Herdr,
+whose idle or done report comes after Esc as after a real end, a stop from work reported
+after the main conversation's last record stays busy for 3 seconds, so a fully idle Stop
+still to be read can make it a real end; then the hook repeats that stop once, quiet, and
+Herdr's later reports of the same stop (idle after done) stay quiet. A stop within
+3 seconds of the main conversation's last fully idle Stop is that turn's late report, not
+an Esc. A real end has the main conversation's fully idle Stop, or ends on the quiet rule,
+and rings.
+
+tmux and iTerm2 report no agent state, so for Codex and Antigravity the service reads
+the screen itself, as Herdr does for its panes
+([`screen-agent-states.ts`](../../apps/agent/src/screen-agent-states.ts),
+`screenActivity` in [`agent-busy.ts`](../../apps/agent/src/agent-busy.ts)). Codex at
+its input row (`›`, with its footer under it) with no status over it is idle; its status
+row with a live timer and the interrupt hint, `• Working (1m 05s • esc to interrupt)`,
+right above the input row (queued messages may sit between) is working. The first
+history item above the input row ends the search, and an answer's row ending in a time
+such as `(12s)` is no status, so conversation text never reads as work. A narrow pane
+wraps Codex's footer, draft, dialog hint and status onto several rows, and can clip the
+status after its timer; each is read across its rows. Antigravity uses the spinner and
+subagent tray reader above, with a spinner label that wraps read whole. A screen with no input row, such as a
+shell's before the agent draws, a dialog or picker, a half-drawn frame or a full-screen
+view, says nothing. The screen is read once when a session starts running such an
+agent, then on screen changes at most once a second, and every 5 seconds while the
+agent works, so a lost last frame can't hold it working. While nothing is known yet, a
+read that fails or can't say is tried again every 5 seconds, six times after the session
+starts and six times after each redraw. Each read may take 2 seconds, as nothing waits on
+it. A `screen state` line in the service log records each read whose outcome changed:
+a failed read and why (timeout, gone, error), or what the screen showed and why (such as
+`no-input-row` or `nothing-below`), with its row count, input row and cursor row, never
+its text. iTerm2 also logs once when a screen's row count differs from the layout's. A stop after work stands once
+reads have shown it for 1.5 seconds; a dialog on screen stops it at once, and one that
+appears while the agent shows stopped has the dialog watch read the screen again. A
+question the phone can't answer, such as a menu whose top a short pane cuts off or a
+dialog too tall to match whole, still shows the agent waiting at once, and rings, but
+only with the menu's own hint (`Press enter to confirm or esc to cancel`) under it, with
+no two blank rows in a row and no history item between them, no input row below it, and
+the screen showing the agent neither working nor idle: a numbered list in the
+conversation, a numbered draft, or a full-screen view's list far above its own footer
+hint never counts. Antigravity draws a frame in pieces, so a reply quoting a menu, read
+before its input box is drawn, looks the same: for Antigravity the menu counts only once
+reads have shown it for 1.5 seconds. The
+states go to the dialog watch as a terminal's own report would, so it and the event
+engine treat them as Herdr's, but not to Antigravity's hooks: once those speak for the
+pane's Antigravity they decide and the screen says nothing, and when they fall silent the
+screen is read afresh. A hook's `unknown` for a pane whose screen speaks for another agent,
+such as Codex started where Claude Code or Antigravity ran, is dropped. The state returns to unknown when the
+agent leaves the pane; `unknown` no longer counts as the terminal reporting the agent's
+state, and the agent's own screen activity doesn't ring as a quiet shell after it.
+Claude Code is left to its hooks.
 Push leases, opt-in, local/relay limits and provider/OS behavior can suppress alerts.
 
 Configuration setters validate relay URL, name, accent, whole-millisecond

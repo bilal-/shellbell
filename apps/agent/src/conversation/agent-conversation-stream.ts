@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   CONVERSATION_LIMITS,
   type ConversationBatch,
@@ -9,6 +9,7 @@ import {
   encodeCbor,
   StreamIdSchema,
 } from "@shellbell/protocol";
+import { type AgentTranscriptReference, sameTranscriptReference } from "./reference.js";
 import type {
   ConversationBranch,
   ConversationHistory,
@@ -16,8 +17,47 @@ import type {
   TranscriptPageAnchor,
 } from "./transcript-document.js";
 import type { TranscriptFollower, TranscriptPoll } from "./transcript-follower.js";
+import { type ConversationEntry, transcriptText } from "./transcript-record.js";
 
 type Row = { local: string; id: string; hash: string };
+
+/**
+ * Steps and their results, which Chat shows as one line until opened, and the other rows that
+ * can be large: plans and notices with details, such as a slash command's whole output.
+ */
+const WORK_KINDS = new Set<ConversationWireEntry["kind"]>([
+  "tool-call",
+  "tool-result",
+  "group",
+  "plan",
+  "status",
+]);
+/**
+ * A step larger than this goes on the first page as its first line only, so a few large steps
+ * (a sub-agent's whole prompt, a long command) can't fill the page and leave the screen empty
+ * above them. Its full text follows at once as a patch, as for any changed row.
+ */
+const FIRST_PAGE_STEP_BYTES = Math.floor(CONVERSATION_LIMITS.batchBytes / 8);
+const FIRST_PAGE_STEP_TEXT = 512;
+
+/** A large step as it goes on the first page: its text cut short, without its detail. */
+function shortStep(row: Projected): Projected {
+  if (!WORK_KINDS.has(row.entry.kind)) return row;
+  const encoded = encodeCbor(row.entry);
+  const size = encoded.byteLength;
+  encoded.fill(0);
+  if (size <= FIRST_PAGE_STEP_BYTES) return row;
+  const { detail: _detail, ...rest } = row.entry;
+  const entry = Object.freeze({
+    ...rest,
+    text: transcriptText(row.entry.text, FIRST_PAGE_STEP_TEXT).text,
+    truncated: true,
+  });
+  const bytes = encodeCbor(entry);
+  const hash = createHash("sha256").update(bytes).digest("base64url");
+  bytes.fill(0);
+  return { ...row, entry, hash };
+}
 const HISTORY_ANCESTORS = 4096;
 /** While idle, how often the follower's cheap change check runs without an early wake. */
 export const CONVERSATION_IDLE_CHECK_MS = 1000;
@@ -97,8 +137,6 @@ export class AgentConversationStream {
   private controls: ConversationMessage[] = [];
   private authorizedUntil = 0;
   private caughtUp = false;
-  /** The phone was told the source is busy; the next proven snapshot says it is ready again. */
-  private reportedBusy = false;
   /** The queued messages last put in a ready status for this generation. */
   private queuedSent: string | null = null;
   /** Retries since missing proof, for the backoff to `CONVERSATION_RETRY_MS`. */
@@ -113,8 +151,17 @@ export class AgentConversationStream {
   private replacingUntil = 0;
   private heldStatus: ConversationMessage | null = null;
   private lastSourceAt: number;
+  /**
+   * The source may have changed and is being proved again, with the phone's rows kept: the same
+   * conversation carries on in this generation, and only a different one clears them.
+   */
+  private reproving: { reference: AgentTranscriptReference; since: number } | null = null;
+  /** The conversation this generation's rows were read from. */
+  private shown: AgentTranscriptReference | null = null;
   private unlinkedHistory = false;
   private readonly historicalBranch = new Map<string, number>();
+  /** Keys the pairing of calls, results and jobs for this subscription alone. */
+  private readonly pairingKey = randomBytes(32);
 
   constructor(options: AgentConversationOptions) {
     if (!StreamIdSchema.safeParse(options.subscriptionId).success)
@@ -176,6 +223,33 @@ export class AgentConversationStream {
         deadline: 0,
       };
     else if (this.clear.message.reason !== reason) this.afterClear = reason;
+    this.options.wake();
+  }
+
+  /**
+   * The terminal says the source may have changed, such as a new native identity generation. A
+   * phone showing this conversation keeps its rows, without a Checking state, while a fresh
+   * reader proves it again, however long proof is missing; only a different conversation clears them.
+   */
+  reprove(): void {
+    if (this.closed || this.ended) return;
+    const shown = this.reproving?.reference ?? this.shown;
+    if (!this.generation || !shown || this.clear) {
+      this.invalidate("changed");
+      return;
+    }
+    this.reproving = {
+      reference: Object.freeze({ agent: shown.agent, kind: shown.kind, value: shown.value }),
+      since: this.reproving?.since ?? this.options.now(),
+    };
+    this.epoch = {};
+    this.follower?.close();
+    this.follower = null;
+    this.snapshotCurrent = false;
+    this.authorizedUntil = 0;
+    if (this.pending && !this.pending.sent) this.pending = null;
+    this.due = this.options.now();
+    this.options.due?.();
     this.options.wake();
   }
 
@@ -264,7 +338,7 @@ export class AgentConversationStream {
         });
       }
       if (!this.follower) {
-        this.status("checking", "busy");
+        if (!this.generation) this.status("checking", "busy");
         this.due = this.options.now() + 1000;
         return;
       }
@@ -338,7 +412,8 @@ export class AgentConversationStream {
           this.unlinkedHistory ||= result.history === "unlinked";
           this.lastSourceAt = this.options.now();
           this.authorizedUntil = this.options.now() + 200;
-          this.caughtUp = false;
+          // An older page says nothing about the newest end, so the last proof's word stands;
+          // nothing re-proves it once the page is applied to an unchanged transcript.
           if (!result.entries.length)
             this.finishHistory(
               result.history === "complete" && !this.unlinkedHistory ? "complete" : "unavailable",
@@ -349,7 +424,7 @@ export class AgentConversationStream {
             );
             const rows = result.entries.map(({ entry: source, anchor }) => {
               const id = known.get(source.id) ?? this.id();
-              const entry = Object.freeze({ ...source, id });
+              const entry = this.wire(source, id);
               const bytes = encodeCbor(entry);
               const hash = createHash("sha256").update(bytes).digest("base64url");
               bytes.fill(0);
@@ -390,7 +465,6 @@ export class AgentConversationStream {
           this.lastSourceAt = this.options.now();
           this.caughtUp = proof.caughtUp;
           this.authorizedUntil = this.options.now() + 200;
-          this.recovered();
           this.prepare();
           this.due = this.options.now();
           this.options.wake();
@@ -419,7 +493,6 @@ export class AgentConversationStream {
         this.snapshot &&
         !this.pending &&
         !this.history &&
-        !this.reportedBusy &&
         follower.idle
       ) {
         // Nothing to deliver: a cheap change check, with no proof and no read. Only a change
@@ -521,7 +594,25 @@ export class AgentConversationStream {
       this.stopped(result.reason);
       return;
     }
-    if (result.discontinuity !== this.discontinuity && this.generation) {
+    const reproved = !!this.reproving;
+    if (this.reproving) {
+      // A fresh reader counts its own discontinuities, and must be proved to read the same
+      // conversation before anything it reads is delivered.
+      const now = this.follower?.reference;
+      if (!now || !sameTranscriptReference(now, this.reproving.reference)) {
+        this.reproving = null;
+        this.invalidate("changed");
+        return;
+      }
+      if (result.status === "catching-up") {
+        if (this.options.now() - this.reproving.since >= CONVERSATION_LIMITS.progressMs) {
+          this.reproving = null;
+          this.invalidate("changed");
+        } else if (result.pending) this.due = this.options.now();
+        return;
+      }
+      this.reproving = null;
+    } else if (result.discontinuity !== this.discontinuity && this.generation) {
       this.invalidate("skipped");
       return;
     }
@@ -591,7 +682,7 @@ export class AgentConversationStream {
         const source = snapshot.entries[index]!;
         if (source.id.startsWith("history:")) continue;
         const id = known.get(source.id) ?? this.id();
-        const entry = Object.freeze({ ...source, id });
+        const entry = this.wire(source, id);
         const encoded = encodeCbor(entry);
         bytes += encoded.byteLength;
         const hash = createHash("sha256").update(encoded).digest("base64url");
@@ -620,11 +711,20 @@ export class AgentConversationStream {
     }
     this.snapshot = this.projectionClipped ? { ...snapshot, history: "truncated" } : snapshot;
     this.snapshotCurrent = true;
+    // Older pages start from an anchor only the reader that gave it accepts: the fresh reader
+    // anchors the phone's oldest row again, or the phone asks for no older page from it.
+    if (reproved && this.cursor) {
+      const anchor = this.follower?.anchor?.(snapshot.revision, this.cursor.local) ?? null;
+      this.cursor = anchor ? { ...this.cursor, anchor } : null;
+    }
     this.caughtUp = result.caughtUp;
     if (!this.generation) this.generation = this.id();
+    const reference = this.follower?.reference;
+    this.shown = reference
+      ? Object.freeze({ agent: reference.agent, kind: reference.kind, value: reference.value })
+      : null;
     this.retries = 0;
     this.retrying = false;
-    this.recovered();
     if (this.hasUpdate() || this.history) {
       // The poll that produced this snapshot validated ownership in full, and nothing has
       // awaited since: deliver it in this pass instead of proving it again.
@@ -638,19 +738,13 @@ export class AgentConversationStream {
     }
   }
 
-  /** After a busy report, a proven source is ready again. */
-  private recovered(): void {
-    if (!this.reportedBusy) return;
-    this.reportedBusy = false;
-    this.queueControl(this.readyStatus());
-  }
-
   private waitingForSource(): void {
     this.due = this.options.now() + 200;
-    if (this.options.now() - this.lastSourceAt >= CONVERSATION_LIMITS.progressMs) {
+    // A phone already showing this conversation keeps showing it while the source is busy: the
+    // rows stay current until the next read, so there is nothing to check.
+    if (this.generation !== null) return;
+    if (this.options.now() - this.lastSourceAt >= CONVERSATION_LIMITS.progressMs)
       this.status("checking", "busy");
-      this.reportedBusy = this.generation !== null;
-    }
   }
 
   private hasUpdate(): boolean {
@@ -664,11 +758,13 @@ export class AgentConversationStream {
   }
 
   /**
-   * What the phone was last told beside the rows: the queue and the rows' chat. Asked on every
-   * turn, idle ones included, so it only reads the chat status.
+   * What the phone was last told beside the rows: the queue, the rows' chat and whether it is
+   * caught up. Asked on every turn, idle ones included, so it only reads the chat status. A
+   * change to any of them is sent even when no row changes, so "Catching up" can't stick after
+   * a read that found nothing new to show.
    */
   private queuedKey(chat = this.options.chat?.known()): string {
-    return JSON.stringify([this.snapshot?.queued ?? [], chat ?? null]);
+    return JSON.stringify([this.snapshot?.queued ?? [], chat ?? null, this.caughtUp]);
   }
 
   /** A ready status, with the messages seen queued in this generation's latest snapshot. */
@@ -767,7 +863,8 @@ export class AgentConversationStream {
     const update = this.update();
     if (!update) {
       this.branch = this.snapshot.branch;
-      // Only the queue changed: a ready status carries it, under the same proof.
+      // Only the queue, chat or catch-up state changed: a ready status carries it, under the
+      // same proof.
       if (this.queuedKey() !== this.queuedSent) this.queueControl(this.readyStatus());
       return;
     }
@@ -798,7 +895,8 @@ export class AgentConversationStream {
     const rows: Projected[] = [];
     const newestFirst = operation !== "patch";
     for (let i = 0; i < Math.min(source.length, CONVERSATION_LIMITS.entriesPerBatch); i++) {
-      const row = source[newestFirst ? source.length - i - 1 : i]!;
+      const whole = source[newestFirst ? source.length - i - 1 : i]!;
+      const row = operation === "reset" ? shortStep(whole) : whole;
       const next = newestFirst ? [row, ...rows] : [...rows, row];
       const batch = this.message(operation, next, anchor, requestId, "0".repeat(22), after);
       if (encodeCbor(batch).byteLength > CONVERSATION_LIMITS.batchBytes) break;
@@ -974,6 +1072,27 @@ export class AgentConversationStream {
     });
   }
   private stopped(reason: string): void {
+    // The same conversation under a new native proof, or proof missing for a while, such as
+    // while the terminal resynchronises: the phone keeps its rows, read-only, and the source is
+    // proved again, backing off to a bounded rate. Only a different conversation proven, consent
+    // off or an unsupported format clears them.
+    if (
+      this.generation &&
+      reason !== "disabled" &&
+      reason !== "unsupported" &&
+      (reason === "changed" || this.reproving)
+    ) {
+      const retry = !!this.reproving;
+      this.reprove();
+      if (retry) {
+        this.retrying = true;
+        this.due =
+          this.options.now() +
+          Math.min(CONVERSATION_RETRY_MS, FIRST_RETRY_MS * 2 ** Math.min(this.retries++, 5));
+      }
+      return;
+    }
+    this.reproving = null;
     if (this.generation)
       this.invalidate(
         reason === "disabled" ? "disabled" : reason === "changed" ? "changed" : "unavailable",
@@ -1041,9 +1160,10 @@ export class AgentConversationStream {
     this.options.wake();
   }
   private discard(): void {
+    this.reproving = null;
+    this.shown = null;
     this.checkingShown = false;
     this.queuedSent = null;
-    this.reportedBusy = false;
     this.epoch = {};
     this.follower?.close();
     this.follower = null;
@@ -1065,6 +1185,21 @@ export class AgentConversationStream {
     this.discontinuity = 0;
     this.unlinkedHistory = false;
     this.historicalBranch.clear();
+  }
+  /**
+   * An entry as the phone gets it: its wire ID, and the agent's own call and job IDs replaced by
+   * keys that pair the same entries but say nothing about the transcript.
+   */
+  private wire(source: ConversationEntry, id: string): ConversationEntry {
+    const { link, job, ...rest } = source;
+    const key = (value: string) =>
+      createHmac("sha256", this.pairingKey).update(value).digest("base64url").slice(0, 16);
+    return Object.freeze({
+      ...rest,
+      id,
+      ...(link !== undefined && { link: key(`link:${link}`) }),
+      ...(job !== undefined && { job: key(`job:${job}`) }),
+    });
   }
   private id(): string {
     const id = this.options.newId();

@@ -743,7 +743,7 @@ it("shows recovery and replacement reasons without adding a healthy output bar",
     await m.render({
       stream: { ...stream(), output: { state: "live", replacement: "herdr-idle" } },
     });
-    expect(m.words()).toContain("Agent history reloaded from Herdr; earlier phone rows replaced");
+    expect(m.words()).toContain("Agent history reloaded; some earlier rows may be missing");
     await m.render({
       stream: {
         status: "closed",
@@ -863,6 +863,32 @@ it("loads raw older rows from a top gesture and offers explicit refresh after th
     await m.render({ stream: { ...value, historyStatus: "oversized" } });
     expect(m.button("Skip line")).toBeUndefined();
     expect(m.button("Refresh history")).toBeDefined();
+  } finally {
+    await m.close();
+  }
+});
+
+it("shows a stitch gap notice in the Refresh history row instead of stacking a second line", async () => {
+  const { VtLog } = await import("../src/net/mobile-screen-stream");
+  const log = new VtLog(1, 40, 4, new TextEncoder().encode("native"));
+  const value = {
+    status: "live" as const,
+    historyStatus: "reset" as const,
+    nativeHistory: true,
+    nativeHistoryRefreshable: true,
+    vt: { log, length: 1 },
+    output: { state: "live" as const, replacement: "herdr-idle" as const },
+  };
+  const m = await mount({ stream: value });
+  try {
+    const words = m.words();
+    expect(words.split("Agent history reloaded; some earlier rows may be missing")).toHaveLength(2);
+    expect(words).not.toContain("The terminal changed, so older lines stopped loading");
+    expect(m.button("Refresh history")).toBeDefined();
+    // A cleanly stitched replacement has nothing to refresh or announce.
+    await m.render({ stream: { ...value, historyStatus: "end", output: { state: "live" } } });
+    expect(m.words()).not.toMatch(/Agent history|terminal changed|rows may be missing/);
+    expect(m.button("Refresh history")).toBeUndefined();
   } finally {
     await m.close();
   }

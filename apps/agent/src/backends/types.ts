@@ -76,7 +76,26 @@ export type BackendEvent =
    * `EventEngine` turns it into `blocked` and `prompt` rings. Herdr has no command
    * lifecycle, so this replaces `command-start`/`command-end` rather than supplementing them.
    */
-  | { type: "agent-state"; sessionId: string; state: AgentState; agent?: string; at: number };
+  | {
+      type: "agent-state";
+      sessionId: string;
+      state: AgentState;
+      agent?: string;
+      /**
+       * Set only by the dialog watch: this `blocked` is another question than the last one, asked
+       * in a new turn the terminal never reported as work, so it rings even without `working`
+       * between.
+       */
+      renew?: true;
+      /**
+       * Set only by Claude Code's hook states: Claude itself said this turn finished, or was
+       * stopped, so the dialog watch passes it on without reading the screen first.
+       */
+      finished?: true;
+      /** Set only by Claude Code's hook states: the owner stopped the turn, so its end doesn't ring. */
+      quiet?: true;
+      at: number;
+    };
 
 export class BackendUnavailable extends Error {
   constructor(
@@ -189,6 +208,12 @@ export interface TerminalBackend {
    * `project`; omitted for manual names and for remote, container or unknown foregrounds.
    */
   projectFolder?(nativeId: string): string | undefined;
+  /**
+   * What an agent running in this pane finds in its environment to name the pane by: Herdr's pane
+   * ID, tmux's pane ID or iTerm2's session UUID. A hint for matching agent hook reports to panes;
+   * never proof of which agent runs there.
+   */
+  paneMarkers?(nativeId: string): import("../claude-hook-state.js").ClaudePaneMarkers | undefined;
   /** Fresh, explicit native identity only. Unsupported/uncertain panes return null, never a guess. */
   conversationReference?(
     nativeId: string,

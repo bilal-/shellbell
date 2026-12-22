@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -632,4 +632,27 @@ describe("the service's record folder", () => {
     const found = agentSessions("codex").find({ herdr: "wZ:p1" }, { pid: 42, start: START });
     expect(found?.session).toBe(SESSION);
   });
+});
+
+describe("agent session hook: review r2", () => {
+  for (const agent of ["codex", "gemini"] as const)
+    it(`reads a ${agent} input of any size whole, so the agent never writes into a closed pipe (r2 12)`, () => {
+      const root = temp();
+      const script = join(root, "hook.sh");
+      writeFileSync(script, agentHookScript(agent, join(root, "records")));
+      // Gemini's BeforeAgent carries the prompt, which can be a pasted log of megabytes.
+      const input = JSON.stringify({
+        session_id: SESSION,
+        hook_event_name: "BeforeAgent",
+        prompt: "x".repeat(4 * 1024 * 1024),
+      });
+      const result = spawnSync("sh", [script], {
+        input,
+        encoding: "utf8",
+        timeout: 10_000,
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    });
 });

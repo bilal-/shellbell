@@ -699,3 +699,127 @@ describe("messages queued for the agent", () => {
     expect(f.view.snapshot.queued).toEqual([]);
   });
 });
+
+describe("recovery keeps loaded rows", () => {
+  const CHAT = id("chat");
+  const ready = (chat = CHAT) => ({
+    type: "conversation.status",
+    subscriptionId: SUB,
+    state: "ready",
+    chat,
+  });
+  const NEXT = id("next-generation");
+  /** Rows 1-6 shown: the first page 4-6, then an older page 1-3. */
+  function loaded() {
+    const f = fixture();
+    f.receive(initial([row(4), row(5), row(6)]));
+    f.receive(ready());
+    expect(f.view.requestOlder()).toBe(true);
+    const request = f.frames.at(-1)!;
+    if (request.type !== "conversation.history.get") throw new Error("missing request");
+    f.receive({
+      type: "conversation.batch",
+      subscriptionId: SUB,
+      generation: GEN,
+      batchId: id("older"),
+      baseRevision: 1,
+      revision: 2,
+      operation: "prepend",
+      requestId: request.requestId,
+      anchor: id(4),
+      entries: [row(1), row(2), row(3)],
+      olderCursor: id("cursor2"),
+      history: "unloaded",
+    });
+    expect(f.view.snapshot.entries.map((entry) => entry.text)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((n) => `Message ${n}`),
+    );
+    return f;
+  }
+  /** The same rows as the computer sends them again, under new wire ids. */
+  const again = (n: number) => row(100 + n, `Message ${n}`);
+  const texts = (f: ReturnType<typeof fixture>) =>
+    f.view.snapshot.entries.map((entry) => entry.text);
+
+  it("keeps older pages through a revision gap, reloading them under the new generation", () => {
+    const f = loaded();
+    // A batch from a revision the phone never saw: recovery.
+    expect(f.receive(patch(5, id(6), [row(7)]))).toBe(false);
+    expect(f.frames.at(-1)).toMatchObject({ type: "conversation.refresh" });
+    f.clear("recovery");
+    f.receive(
+      initial([again(5), again(6), again(7)], {
+        generation: NEXT,
+        batchId: id("reset2"),
+        olderCursor: id("cursor3"),
+      }),
+    );
+    f.receive(ready());
+    // The rows above the new first page stay on screen while they load again.
+    expect(texts(f)).toEqual([1, 2, 3, 4, 5, 6, 7].map((n) => `Message ${n}`));
+    const request = f.frames.at(-1)!;
+    expect(request).toMatchObject({
+      type: "conversation.history.get",
+      generation: NEXT,
+      cursor: id("cursor3"),
+    });
+    if (request.type !== "conversation.history.get") throw new Error("missing request");
+    f.receive({
+      type: "conversation.batch",
+      subscriptionId: SUB,
+      generation: NEXT,
+      batchId: id("older2"),
+      baseRevision: 1,
+      revision: 2,
+      operation: "prepend",
+      requestId: request.requestId,
+      anchor: id(105),
+      entries: [again(2), again(3), again(4)],
+      olderCursor: id("cursor4"),
+      history: "unloaded",
+    });
+    expect(texts(f)).toEqual([1, 2, 3, 4, 5, 6, 7].map((n) => `Message ${n}`));
+    expect(f.view.snapshot.entries.slice(1).map((entry) => entry.id)).toEqual(
+      [2, 3, 4, 5, 6, 7].map((n) => id(100 + n)),
+    );
+    // One kept row is left: the next older page is asked for at once.
+    expect(f.frames.at(-1)).toMatchObject({
+      type: "conversation.history.get",
+      generation: NEXT,
+      cursor: id("cursor4"),
+    });
+  });
+
+  it("drops kept rows when the new generation shows another chat", () => {
+    const f = loaded();
+    f.view.refresh();
+    f.clear("recovery");
+    f.receive(initial([again(5), again(6)], { generation: NEXT, batchId: id("reset2") }));
+    f.receive(ready(id("other-chat")));
+    expect(texts(f)).toEqual(["Message 5", "Message 6"]);
+    expect(f.frames.at(-1)?.type).not.toBe("conversation.history.get");
+  });
+
+  it("drops kept rows when the new first page doesn't follow them", () => {
+    const f = loaded();
+    f.view.refresh();
+    f.clear("recovery");
+    f.receive(initial([row(200, "Elsewhere")], { generation: NEXT, batchId: id("reset2") }));
+    f.receive(ready());
+    expect(texts(f)).toEqual(["Elsewhere"]);
+  });
+
+  it("drops kept rows when the source becomes unavailable", () => {
+    const f = loaded();
+    f.view.refresh();
+    f.receive({
+      type: "conversation.clear",
+      subscriptionId: SUB,
+      clearId: id("gone"),
+      reason: "unavailable",
+    });
+    f.receive(initial([again(5), again(6)], { generation: NEXT, batchId: id("reset2") }));
+    f.receive(ready());
+    expect(texts(f)).toEqual(["Message 5", "Message 6"]);
+  });
+});

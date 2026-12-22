@@ -6,7 +6,7 @@ import os
   public enum Event: String, Sendable {
     case startup, source, sourceSubscription, host, controller, request, reply, powerService
     case eligibility, lease, restoration, restorationResult, overrideRead, overrideWrite
-    case runtime, system, sleepWake
+    case runtime, system, sleepWake, launch
   }
 
   private struct Record {

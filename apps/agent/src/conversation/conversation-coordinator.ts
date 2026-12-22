@@ -15,7 +15,11 @@ import { claudeFolders } from "./claude-dirs.js";
 import type { ConversationReference } from "./reference.js";
 import { createTranscriptIdentityProbe } from "./transcript-binding.js";
 import type { TranscriptAgent, TranscriptFileOptions } from "./transcript-file.js";
-import { type TranscriptFollower, TranscriptFollowers } from "./transcript-follower.js";
+import {
+  type AgentActivity,
+  type TranscriptFollower,
+  TranscriptFollowers,
+} from "./transcript-follower.js";
 import { TranscriptLocator } from "./transcript-locator.js";
 
 export interface ConversationLease {
@@ -57,6 +61,8 @@ export class ConversationCoordinator {
   private readonly followers: Pick<TranscriptFollowers, "create" | "close">;
   private readonly locator: Pick<TranscriptLocator, "locate">;
   private readonly entries = new Set<Entry>();
+  /** Each session's agent state, as its terminal last reported it, such as Herdr's. */
+  private readonly agentStates = new Map<string, AgentActivity>();
   private readonly off: () => void;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private working: object | null = null;
@@ -79,6 +85,20 @@ export class ConversationCoordinator {
         enabled: () => !this.closed && this.options.enabled(),
       });
     this.off = options.backend.on((event) => {
+      if (event.type === "agent-state") {
+        if (event.state === "unknown") {
+          this.agentStates.delete(event.sessionId);
+          return;
+        }
+        // Idle and done are both idle, working and blocked both busy; only a change between
+        // the two moves `since`, the wall-clock time the terminal reported it.
+        const idle = event.state === "idle" || event.state === "done";
+        const since = Number.isFinite(event.at) ? event.at : Date.now();
+        if (this.agentStates.get(event.sessionId)?.idle !== idle)
+          this.agentStates.set(event.sessionId, Object.freeze({ idle, since }));
+        return;
+      }
+      if (event.type === "session-removed") this.agentStates.delete(event.sessionId);
       if (event.type === "conversation-settled") {
         for (const entry of this.entries) entry.source?.retry();
         return;
@@ -86,7 +106,8 @@ export class ConversationCoordinator {
       if (event.type !== "conversation-changed" && event.type !== "session-removed") return;
       for (const entry of this.entries) {
         if (entry.source?.sessionId !== event.sessionId) continue;
-        entry.source.invalidate(event.type === "session-removed" ? "ended" : "changed");
+        if (event.type === "session-removed") entry.source.invalidate("ended");
+        else entry.source.reprove();
       }
       this.schedule();
     });
@@ -154,13 +175,17 @@ export class ConversationCoordinator {
           source = new AgentConversationStream({
             subscriptionId: message.subscriptionId,
             sessionId,
-            now: () => this.options.now?.() ?? performance.now(),
+            now: () => this.now(),
             newId: () => this.options.newId?.() ?? toBase64Url(randomBytes(16)),
             enabled,
             follow: () => {
               follower = this.followers.create({
                 enabled,
                 roots: this.roots,
+                // A job Claude Code moved to the background runs on while the pane's own state
+                // says idle, so it is never judged by that state.
+                agentState: () =>
+                  follower?.reference?.background ? undefined : this.agentStates.get(sessionId),
                 identity: createTranscriptIdentityProbe({
                   enabled,
                   locator: this.locator,
@@ -229,6 +254,9 @@ export class ConversationCoordinator {
     this.followers.close();
   }
 
+  private now(): number {
+    return this.options.now?.() ?? performance.now();
+  }
   private current(entry: Entry): boolean {
     return !this.closed && this.entries.has(entry) && entry.current();
   }

@@ -226,6 +226,294 @@ describe("owned Conversation source", () => {
     },
   );
 
+  it("fills the first page past large steps, then sends them whole", async () => {
+    const f = fixture(0);
+    const prompt = (n: number) => `Agent(helper-${n}: ${"brief ".repeat(2600)})`;
+    const entries = [
+      { id: "private-user", kind: "user" as const, text: "Ship wave 649" },
+      { id: "private-reply", kind: "assistant" as const, text: "Running the checks now." },
+      ...[0, 1, 2].map((n) => ({
+        id: `private-step-${n}`,
+        kind: "tool-call" as const,
+        text: prompt(n),
+        detail: "d".repeat(8000),
+      })),
+    ];
+    f.state.snapshot = { ...snapshot(0), entries, history: "complete" };
+    await f.step();
+    await f.step();
+    const reset = f.batches()[0]!;
+    expect(reset.operation).toBe("reset");
+    // The owner's message and the latest reply open with the steps, not after a page load.
+    expect(reset.entries.map((e) => e.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool-call",
+      "tool-call",
+      "tool-call",
+    ]);
+    const short = reset.entries[2]!;
+    expect(short.truncated).toBe(true);
+    expect(short.detail).toBeUndefined();
+    expect(short.text.startsWith("Agent(helper-0: brief")).toBe(true);
+    // Each large step follows whole, in place.
+    const shown = new Map(reset.entries.map((e) => [e.id, e]));
+    f.acknowledge();
+    for (let i = 0; i < 10; i++) {
+      await f.step();
+      const batch = f.batches().at(-1)!;
+      if (batch.operation === "patch" && !shown.has(batch.batchId)) {
+        for (const e of batch.entries) shown.set(e.id, e);
+        f.acknowledge(batch);
+        shown.set(batch.batchId, batch.entries[0]!);
+      }
+    }
+    expect(f.batches().filter((b) => b.operation === "reset")).toHaveLength(1);
+    const rows = reset.entries.map((e) => shown.get(e.id)!);
+    expect(rows.map((e) => e.text)).toEqual(entries.map((e) => e.text));
+    expect(rows[4]!.detail).toBe("d".repeat(8000));
+    f.source.close();
+  });
+
+  it("shortens a large plan or notice on the first page, then sends it whole", async () => {
+    const f = fixture(0);
+    const entries = [
+      { id: "private-user", kind: "user" as const, text: "Plan it" },
+      { id: "private-plan", kind: "plan" as const, text: `# Plan\n${"step ".repeat(2800)}` },
+      {
+        id: "private-note",
+        kind: "status" as const,
+        text: "Context usage",
+        detail: "row ".repeat(2000),
+        collapsed: true,
+      },
+    ];
+    f.state.snapshot = { ...snapshot(0), entries, history: "complete" };
+    await f.step();
+    await f.step();
+    const reset = f.batches()[0]!;
+    expect(reset.entries.map((e) => e.kind)).toEqual(["user", "plan", "status"]);
+    expect(reset.entries[1]).toMatchObject({ truncated: true });
+    expect(reset.entries[1]!.text.length).toBeLessThanOrEqual(512);
+    expect(reset.entries[2]!.detail).toBeUndefined();
+    const shown = new Map(reset.entries.map((e) => [e.id, e]));
+    f.acknowledge();
+    for (let i = 0; i < 10; i++) {
+      await f.step();
+      const batch = f.batches().at(-1)!;
+      if (batch.operation === "patch" && !shown.has(batch.batchId)) {
+        for (const e of batch.entries) shown.set(e.id, e);
+        f.acknowledge(batch);
+        shown.set(batch.batchId, batch.entries[0]!);
+      }
+    }
+    const rows = reset.entries.map((e) => shown.get(e.id)!);
+    expect(rows.map((e) => e.text)).toEqual(entries.map((e) => e.text));
+    expect(rows[2]!.detail).toBe(entries[2]!.detail);
+    f.source.close();
+  });
+
+  it("says it caught up even when the read that caught up changed no row", async () => {
+    const f = fixture(3);
+    const caught = { value: false };
+    vi.mocked(f.follower.poll).mockImplementation(async () => ({
+      status: "snapshot",
+      snapshot: f.state.snapshot,
+      discontinuity: 0,
+      caughtUp: caught.value,
+    }));
+    const ready = () =>
+      f.frames.filter(
+        (m): m is Extract<ConversationMessage, { type: "conversation.status" }> =>
+          m.type === "conversation.status" && m.state === "ready",
+      );
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    await f.step();
+    expect(ready().at(-1)?.caughtUp).toBe(false);
+    const batches = f.batches().length;
+    caught.value = true;
+    for (let i = 0; i < 12; i++) await f.step();
+    // Same rows, so no batch; the status alone tells the phone to stop saying Catching up.
+    expect(f.batches()).toHaveLength(batches);
+    expect(ready().at(-1)?.caughtUp).toBe(true);
+    const sent = ready().length;
+    for (let i = 0; i < 12; i++) await f.step();
+    // Nothing changed again: no more statuses.
+    expect(ready()).toHaveLength(sent);
+    f.source.close();
+  });
+
+  it("still says it is caught up after an older page while the transcript stays put", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    const anchor: TranscriptPageAnchor = {
+      agent: "claude",
+      start: 0,
+      end: 100,
+      recordHash: "proof",
+      entryHash: "proof",
+      entryId: "private-row-0",
+      nodeId: "native-0",
+    };
+    f.follower.anchor = (_revision, entry) => (entry === anchor.entryId ? anchor : null);
+    f.follower.older = async () => ({
+      status: "page",
+      entries: [{ entry: row(-1), anchor: null }],
+      history: "complete",
+      more: false,
+    });
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    f.receive({
+      type: "conversation.history.get",
+      subscriptionId: id("sub"),
+      generation: f.batches()[0]!.generation,
+      requestId: id("older"),
+      cursor: f.batches()[0]!.olderCursor!,
+    });
+    await f.step();
+    await f.step();
+    expect(f.batches().at(-1)).toMatchObject({ operation: "prepend" });
+    f.acknowledge();
+    for (let i = 0; i < 5; i++) await f.step();
+    const ready = f.frames.filter(
+      (m): m is Extract<ConversationMessage, { type: "conversation.status" }> =>
+        m.type === "conversation.status" && m.state === "ready",
+    );
+    // An older page says nothing about the newest end: the phone must not stay on Catching up.
+    expect(ready.at(-1)?.caughtUp).toBe(true);
+    f.source.close();
+  });
+
+  it("keeps rows and older pages when the same conversation is proved again", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    Object.defineProperty(f.follower, "reference", {
+      get: () => ({ agent: "claude", kind: "id", value: "private-session", owner: "native" }),
+    });
+    // A reader accepts only the anchors it gave itself; each reopened reader is a new one.
+    let reader = 0;
+    vi.mocked(f.follower.close).mockImplementation(() => {
+      reader++;
+    });
+    f.follower.anchor = (_revision, entry) =>
+      entry === "private-row-0"
+        ? {
+            agent: "claude",
+            start: 0,
+            end: 100,
+            recordHash: `reader-${reader}`,
+            entryHash: "proof",
+            entryId: entry,
+            nodeId: "native-0",
+          }
+        : null;
+    f.follower.older = async (from) =>
+      from.recordHash === `reader-${reader}`
+        ? {
+            status: "page",
+            entries: [{ entry: row(-1), anchor: null }],
+            history: "complete",
+            more: false,
+          }
+        : { status: "unavailable" };
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const shown = f.frames.length;
+    f.source.reprove();
+    await f.step();
+    await f.step();
+    expect(f.follow).toHaveBeenCalledTimes(2);
+    expect(
+      f.frames.slice(shown).filter((m) => m.type !== "conversation.status" || m.state !== "ready"),
+    ).toEqual([]);
+    f.receive({
+      type: "conversation.history.get",
+      subscriptionId: id("sub"),
+      generation: f.batches()[0]!.generation,
+      requestId: id("older"),
+      cursor: f.batches()[0]!.olderCursor!,
+    });
+    await f.step();
+    await f.step();
+    expect(f.batches().at(-1)).toMatchObject({ operation: "prepend" });
+    f.acknowledge();
+    // Herdr names one subagent after another: the phone's loaded rows, the older page
+    // included, never shrink and it never goes back to Checking.
+    const loaded = f.frames.length;
+    for (let turn = 0; turn < 10; turn++) {
+      if (turn % 3 === 1)
+        vi.mocked(f.follower.poll).mockResolvedValueOnce({ status: "stopped", reason: "changed" });
+      f.source.reprove();
+      await f.step();
+      await f.step();
+    }
+    expect(
+      f.frames
+        .slice(loaded)
+        .filter(
+          (m) =>
+            m.type === "conversation.clear" ||
+            (m.type === "conversation.batch" && m.operation !== "patch") ||
+            (m.type === "conversation.status" && m.state !== "ready"),
+        ),
+    ).toEqual([]);
+    f.source.close();
+  });
+
+  it("keeps rows while proof is withheld for longer than a page's wait, until it names the same conversation", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    let reference = { agent: "claude", kind: "id", value: "private-session", owner: "native" };
+    Object.defineProperty(f.follower, "reference", { get: () => reference });
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const shown = f.frames.length;
+    // Herdr rebuilds its subscription and withholds identity for a while.
+    let withheld = true;
+    vi.mocked(f.follower.poll).mockImplementation(async () =>
+      withheld
+        ? { status: "stopped", reason: "unbound" }
+        : {
+            status: "snapshot",
+            snapshot: f.state.snapshot,
+            discontinuity: f.state.discontinuity,
+            caughtUp: true,
+          },
+    );
+    f.source.reprove();
+    const polls = () => vi.mocked(f.follower.poll).mock.calls.length;
+    const start = polls();
+    for (let i = 0; i < 4 * (CONVERSATION_LIMITS.progressMs / 1000); i++) await f.step();
+    // Missing proof is retried, backing off, never in a tight loop.
+    expect(polls() - start).toBeGreaterThan(2);
+    expect(polls() - start).toBeLessThan(4 * (CONVERSATION_LIMITS.progressMs / 1000));
+    withheld = false;
+    for (let i = 0; i < 8; i++) await f.step();
+    const after = f.frames
+      .slice(shown)
+      .filter(
+        (m) =>
+          m.type === "conversation.clear" ||
+          (m.type === "conversation.batch" && m.operation !== "patch") ||
+          (m.type === "conversation.status" && m.state !== "ready"),
+      );
+    expect(after).toEqual([]);
+    // A different conversation proven afterwards still replaces the rows.
+    f.source.reprove();
+    reference = { ...reference, value: "private-other" };
+    for (let i = 0; i < 3; i++) await f.step();
+    expect(f.frames.some((m) => m.type === "conversation.clear" && m.reason === "changed")).toBe(
+      true,
+    );
+    f.source.close();
+  });
+
   it("keeps reading a long older page without waiting between reads", async () => {
     const f = fixture(3);
     f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
@@ -794,6 +1082,39 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("pairs calls, results and background jobs by keys that never carry the agent's IDs", async () => {
+    const f = fixture(0);
+    f.state.snapshot = {
+      ...snapshot(3),
+      entries: [
+        { id: "p-0", kind: "tool-call", text: "Bash · sleep 8", link: "toolu_secret", at: 5 },
+        {
+          id: "p-1",
+          kind: "tool-result",
+          text: "Running in the background",
+          link: "toolu_secret",
+          job: "task_secret",
+          jobState: "started",
+        },
+        { id: "p-2", kind: "status", text: "Done", job: "task_secret", jobState: "finished" },
+      ],
+    };
+    await f.step();
+    await f.step();
+    const [call, result, notice] = f.batches().at(-1)!.entries;
+    expect(JSON.stringify(f.frames)).not.toMatch(/secret/);
+    expect(call).toMatchObject({ at: 5, link: expect.stringMatching(/^[\w-]{16}$/) });
+    expect(result?.link).toBe(call?.link);
+    expect(result).toMatchObject({
+      jobState: "started",
+      job: expect.stringMatching(/^[\w-]{16}$/),
+    });
+    expect(notice?.job).toBe(result?.job);
+    // A call's key and its job's key differ even if the agent used one ID for both.
+    expect(result?.job).not.toBe(result?.link);
+    f.source.close();
+  });
+
   it("keeps the view when parallel tool calls move the newest record beside the chain", async () => {
     const f = fixture(3);
     await f.step();
@@ -824,6 +1145,68 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("removes a prompt dropped on Esc with a patch, without clearing the view", async () => {
+    const f = fixture(3);
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const branch = f.state.snapshot.branch;
+    if (branch?.kind !== "claude") throw new Error("no Claude branch");
+    const tip = branch.nodes.at(-1)!;
+    // The newest row is hidden; its node stays beside the chain.
+    f.state.snapshot = {
+      ...snapshot(2, 2),
+      branch: { kind: "claude", nodes: branch.nodes.slice(0, -1), parallel: [tip] },
+    };
+    await f.step();
+    await f.step();
+    expect(f.frames.some((m) => m.type === "conversation.clear")).toBe(false);
+    expect(f.batches().at(-1)).toMatchObject({ operation: "patch" });
+    f.source.close();
+  });
+
+  it("drops a finished Codex script from the phone while its steps and newer rows stay", async () => {
+    const f = fixture(1);
+    const entry = (name: string, kind: "tool-call" | "group" | "assistant") => ({
+      id: `private-${name}`,
+      kind,
+      text: name,
+    });
+    const codex = (revision: number, ...entries: ReturnType<typeof entry>[]) => ({
+      ...snapshot(0, revision),
+      entries: [row(0), ...entries],
+      branch: { kind: "codex" as const },
+    });
+    f.state.snapshot = codex(1, entry("script", "tool-call"), entry("ran", "group"));
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    // The script ended, and a reply came in the same read.
+    f.state.snapshot = codex(2, entry("ran", "group"), entry("reply", "assistant"));
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    const texts = new Map<string, string>();
+    let shown: string[] = [];
+    for (const batch of f.batches()) {
+      for (const item of batch.entries) texts.set(item.id, item.text);
+      const ids = batch.entries.map((item) => item.id);
+      shown =
+        batch.operation === "reset"
+          ? ids
+          : [
+              ...shown.slice(0, batch.anchor === null ? 0 : shown.indexOf(batch.anchor!) + 1),
+              ...ids,
+              ...(batch.after ? shown.slice(shown.indexOf(batch.after)) : []),
+            ];
+    }
+    expect(f.frames.some((m) => m.type === "conversation.clear")).toBe(false);
+    expect(shown.map((item) => texts.get(item))).toEqual(["Reply 0", "ran", "reply"]);
+  });
+
   it("describes a reordered loaded range as changed rather than skipped", async () => {
     const f = fixture(100);
     await f.step();
@@ -838,7 +1221,7 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
-  it("reports prolonged shared-reader contention and recovers without clearing loaded rows", async () => {
+  it("keeps loaded rows ready through prolonged shared-reader contention", async () => {
     const f = fixture(3);
     await f.step();
     await f.step();
@@ -847,15 +1230,14 @@ describe("owned Conversation source", () => {
     vi.mocked(f.follower.poll).mockResolvedValueOnce({ status: "busy" });
     f.state.now += CONVERSATION_LIMITS.progressMs;
     await f.step();
-    expect(f.frames.slice(liveFrames)).toContainEqual({
-      type: "conversation.status",
-      subscriptionId: id("sub"),
-      state: "checking",
-      reason: "busy",
-    });
     await f.step();
     await f.step();
-    expect(f.frames.at(-1)).toMatchObject({ type: "conversation.status", state: "ready" });
+    // A phone already showing the conversation is never told it is checking again.
+    expect(
+      f.frames
+        .slice(liveFrames)
+        .some((message) => message.type === "conversation.status" && message.state !== "ready"),
+    ).toBe(false);
     expect(f.frames.some((message) => message.type === "conversation.clear")).toBe(false);
     expect(f.batches()).toHaveLength(1);
     f.source.close();

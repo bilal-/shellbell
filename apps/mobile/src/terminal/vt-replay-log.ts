@@ -6,6 +6,7 @@ import {
 import { VT_CHECKPOINT_BYTES, VT_HISTORY_BYTES, type VtHistoryCheckpoint } from "./vt-checkpoint";
 import { TERMINAL_BUFFER_LIMIT, VT_MESSAGE_BYTES } from "./vt-limits";
 import { encodeNativeHistoryPage } from "./vt-native-page";
+import { keepScrollback } from "./vt-stitch";
 
 export type VtSeed = Extract<StreamTransferMeta, { kind: "vt-seed" }>;
 export interface VtApplied {
@@ -17,6 +18,7 @@ export interface VtHistoryHeader {
   readonly bytes: number;
   readonly rows: number;
   readonly dropped: boolean;
+  readonly gap?: boolean;
 }
 export interface VtReplayOwner {
   /** One focused computer/session lifetime, shared across its safe reconnects. */
@@ -62,6 +64,14 @@ export class VtReplayLog {
   readonly cols: number;
   readonly rows: number;
   readonly meta: Readonly<VtSeed>;
+  /**
+   * A Herdr idle replacement or a reconnect seed keeps the phone's older rows above it. Like
+   * a discontinuity the renderer captures them, but commits them only after matching the
+   * parsed seed. The joined buffer carries no native paging proof, so older paging stays off.
+   */
+  readonly stitch: "idle" | "reconnect" | null;
+  /** The seed's native history proof applies only when nothing precedes it but proven rows. */
+  readonly nativeSeed: boolean;
   private seedBytes: Uint8Array;
   private readonly tail: TailSegment[] = [];
   private tailBytes = 0;
@@ -91,11 +101,19 @@ export class VtReplayLog {
     this.generation = meta.generation;
     this.cols = meta.cols;
     this.rows = meta.rows;
-    this.seedBytes = new Uint8Array(seed);
-    this.nativeBefore = meta.historyBefore ?? null;
+    this.stitch =
+      meta.disposition === "replace" && meta.reason === "herdr-idle"
+        ? "idle"
+        : meta.disposition === "discontinuity" && meta.reason === "reconnect"
+          ? "reconnect"
+          : null;
+    this.seedBytes = this.stitch ? keepScrollback(seed) : new Uint8Array(seed);
+    this.nativeSeed =
+      meta.historyProof !== undefined && meta.disposition !== "discontinuity" && !this.stitch;
+    this.nativeBefore = this.nativeSeed ? (meta.historyBefore ?? null) : null;
     // Initial/full replacement seeds have no preceding phone history to checkpoint.
     this.retained =
-      meta.disposition === "discontinuity"
+      meta.disposition === "discontinuity" || this.stitch
         ? null
         : { data: new Uint8Array(), rows: 0, dropped: false };
   }
@@ -128,8 +146,7 @@ export class VtReplayLog {
   }
   /** The bridge calls this only for the matching seed operation after renderer verification. */
   verifyNativeHistory(valid: boolean, normalRows?: number): void {
-    if (this.disposed || !this.meta.historyProof || this.meta.disposition === "discontinuity")
-      return;
+    if (this.disposed || !this.nativeSeed) return;
     if (!valid) this.nativeStopped = true;
     else this.nativeVerified = true;
     if (!this.nativeStage && normalRows !== undefined) this.observeNativeRows(normalRows, valid);
@@ -141,7 +158,7 @@ export class VtReplayLog {
     this.owner?.onApplied?.(this);
   }
   observeNativeRows(rows: number, valid: boolean, presenting = false): void {
-    if (this.disposed || !this.meta.historyProof || (this.nativeStage && !presenting)) return;
+    if (this.disposed || !this.nativeSeed || (this.nativeStage && !presenting)) return;
     if (!Number.isSafeInteger(rows) || rows < 0 || rows > TERMINAL_BUFFER_LIMIT) return;
     const changed = this.nativeRows !== rows;
     this.nativeRows = rows;
@@ -198,14 +215,20 @@ export class VtReplayLog {
       this.rendered < 0
     )
       return "invalid";
-    if (normalRows + page.lines.length > TERMINAL_BUFFER_LIMIT) return "full";
+    // The next checkpoint also adds its divider row to the same 10,000-row buffer.
+    if (normalRows + page.lines.length + 1 > TERMINAL_BUFFER_LIMIT) return "full";
     const encoded = encodeNativeHistoryPage(page.lines, this.cols);
     if (!encoded) return "invalid";
     const separator = retained.rows > 0 ? 2 : 0;
     const size = encoded.data.length + separator + retained.data.length;
+    // Paged rows share the xterm buffer with the seed and received tail, and the next
+    // discontinuity checkpoints all of them into one VT_HISTORY_BYTES history. Admitting
+    // more would make that checkpoint evict exactly the oldest, just-loaded rows. Raw bytes
+    // only approximate serialized size, so keep the arriving-output reserve as a margin.
     // Count the incoming encoded page as well as old+new checkpoints at peak allocation.
     if (
-      size > VT_HISTORY_BYTES ||
+      size + this.seedBytes.byteLength + this.tailBytes + VT_NATIVE_TAIL_RESERVE_BYTES >
+        VT_HISTORY_BYTES ||
       this.bytes + size + encoded.data.length + VT_NATIVE_TAIL_RESERVE_BYTES > VT_CHECKPOINT_BYTES
     )
       return "full";
@@ -384,6 +407,7 @@ export class VtReplayLog {
       header.rows < 0 ||
       header.rows > TERMINAL_BUFFER_LIMIT ||
       typeof header.dropped !== "boolean" ||
+      (header.gap !== undefined && (header.gap !== true || !this.stitch)) ||
       (header.rows === 0) !== (header.bytes === 0) ||
       this.seedBytes.byteLength + this.allocated + header.bytes > VT_CHECKPOINT_BYTES
     )
@@ -411,7 +435,12 @@ export class VtReplayLog {
   commitHistory(): boolean {
     const stage = this.stage;
     if (this.disposed || !stage || stage.received !== stage.data.byteLength) return false;
-    this.retained = { data: stage.data, rows: stage.header.rows, dropped: stage.header.dropped };
+    this.retained = {
+      data: stage.data,
+      rows: stage.header.rows,
+      dropped: stage.header.dropped,
+      ...(stage.header.gap ? { gap: true } : {}),
+    };
     this.stage = null;
     return true;
   }

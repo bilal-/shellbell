@@ -1,0 +1,23 @@
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 with medium effort · Claude Ultra
+ ▝▝   ▝▝   /tmp/sb-loop
+
+❯ 1. Which colour do you prefer?
+  2. [ ] Apple
+  3. Type something else
+
+⏺ Here is what I would do next:
+
+  1. [ ] Apple
+     Apples
+  2. [ ] Banana
+     Bananas
+  3. Type something else
+     Next
+
+✻ Cogitated for 2s · done 10:23 AM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

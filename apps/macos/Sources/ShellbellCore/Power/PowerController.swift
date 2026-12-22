@@ -287,6 +287,14 @@ public enum PowerStatus: Equatable {
         {
           self.nextAttempt = 0
           self.advance()
+        } else if !reply.ok && verb != .release && self.lease != nil
+          && !self.demand.requestClosedLid
+        {
+          // A renew that failed, such as on a timed-out sleep-setting read as Quit came, still
+          // holds the lease: release it now rather than report the cleanup as failed. Releasing
+          // isn't a replay of the failed request; a failed release is still reported.
+          self.nextAttempt = 0
+          self.advance()
         } else {
           self.finishQuit()
         }

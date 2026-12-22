@@ -175,6 +175,8 @@ describe("Claude record decoding", () => {
       kind: "tool-call",
       text: "Read · example.ts",
       collapsed: true,
+      link: "tool-1",
+      at: 1792576800000,
     });
     expect(call.node?.calls).toEqual([{ id: "tool-1", entry: "0:0" }]);
     const result = claude(
@@ -210,6 +212,8 @@ describe("Claude record decoding", () => {
       kind: "tool-call",
       text: "Bash · git status",
       collapsed: true,
+      link: "tool-2",
+      at: 1792576800000,
     });
     expect(call({ command: "cd app\npnpm test" })).toMatchObject({
       text: "Bash · cd app…",
@@ -268,13 +272,13 @@ describe("Claude record decoding", () => {
     expect(progress.entries).toEqual([]);
     expect(progress.node).toMatchObject({ role: "other", parent: "previous" });
   });
-  it("omits hidden reasoning, including a legacy analysis channel", () => {
+  it("shows thinking only as Claude Code does and omits a legacy analysis channel", () => {
     const record = claude("assistant", [
-      { type: "thinking", thinking: "HIDDEN" },
       { type: "redacted_thinking", data: "ENCRYPTED" },
       { type: "text", text: "Visible" },
     ]);
-    expect(record.entries.map((entry) => entry.text)).toEqual(["Visible"]);
+    expect(record.entries.map((entry) => entry.text)).toEqual(["Thinking", "Visible"]);
+    expect(JSON.stringify(record.entries)).not.toContain("ENCRYPTED");
     const analysis = claude("assistant", [], {
       message: { role: "assistant", channel: "analysis", content: "HIDDEN" },
     });
@@ -695,7 +699,6 @@ describe("Codex record decoding", () => {
       collapsed: true,
     });
     const records = [
-      codex({ type: "agent_message", author: "PRIVATE", content: "PRIVATE" }),
       decode("codex", {
         type: "event_msg",
         payload: { type: "sub_agent_activity", agent_id: "PRIVATE" },
@@ -1081,5 +1084,937 @@ describe("agent questions", () => {
       payload: { type: "function_call", name: "request_user_input", arguments: "{not json" },
     });
     expect(record.entries[0]).toMatchObject({ kind: "tool-call" });
+  });
+});
+
+describe("Claude Code terminal parity", () => {
+  const use = (name: string, input: unknown) =>
+    claude("assistant", [{ type: "tool_use", id: "call-1", name, input }]).entries[0];
+  const result = (toolUseResult: unknown, content: unknown = "Done", is_error = false) =>
+    claude("user", [{ type: "tool_result", tool_use_id: "call-1", content, is_error }], {
+      toolUseResult,
+    });
+
+  it("shows an edit as a diff with its added and removed line counts", () => {
+    const edit = use("Edit", {
+      file_path: "src/app.ts",
+      old_string: "const a = 1;\nconst b = 2;\nconst c = 3;",
+      new_string: "const a = 1;\nconst b = 20;\nconst bb = 21;\nconst c = 3;",
+    });
+    expect(edit).toMatchObject({
+      kind: "tool-call",
+      text: "Edit · src/app.ts · +2 −1",
+      detail: " const a = 1;\n-const b = 2;\n+const b = 20;\n+const bb = 21;\n const c = 3;",
+      collapsed: true,
+    });
+    const multi = use("MultiEdit", {
+      file_path: "a.md",
+      edits: [
+        { old_string: "one", new_string: "uno" },
+        { old_string: "two\nthree", new_string: "two" },
+      ],
+    });
+    expect(multi).toMatchObject({
+      text: "MultiEdit · a.md · +1 −2",
+      detail: "-one\n+uno\n@@\n two\n-three",
+    });
+    expect(use("Write", { file_path: "new.txt", content: "hello\nworld\n" })).toMatchObject({
+      text: "Write · new.txt · +2",
+      detail: "+hello\n+world",
+    });
+  });
+
+  it("keeps an edit's call readable when its strings are missing or too large", () => {
+    expect(use("Edit", { file_path: "x.ts" })).toMatchObject({ text: "Edit · x.ts" });
+    const huge = use("Edit", {
+      file_path: "x.ts",
+      old_string: "a\n".repeat(6000),
+      new_string: "b\n".repeat(6000),
+    });
+    expect(huge?.text).toBe("Edit · x.ts · +6000 −6000");
+    expect(Buffer.byteLength(huge!.detail!)).toBeLessThanOrEqual(TRANSCRIPT_DETAIL_BYTES);
+    expect(huge?.truncated).toBe(true);
+  });
+
+  it("shows the agent's own patch, with line numbers, on an edit's result", () => {
+    const patched = result(
+      {
+        filePath: "src/app.ts",
+        oldString: "x",
+        newString: "y",
+        originalFile: "PRIVATE WHOLE FILE",
+        structuredPatch: [
+          {
+            oldStart: 10,
+            oldLines: 3,
+            newStart: 10,
+            newLines: 3,
+            lines: [" keep", "-const b = 2;", "+const b = 20;", " keep"],
+          },
+        ],
+      },
+      "The file src/app.ts has been updated successfully.",
+    );
+    expect(patched.entries[0]).toMatchObject({
+      kind: "tool-result",
+      text: "Tool result",
+      detail: "@@ -10,3 +10,3 @@\n keep\n-const b = 2;\n+const b = 20;\n keep",
+    });
+    expect(JSON.stringify(patched.entries)).not.toContain("PRIVATE WHOLE FILE");
+    // A new file's patch is empty: the call's own lines already show it.
+    expect(
+      result({ type: "create", structuredPatch: [] }, "File created").entries[0],
+    ).toMatchObject({ text: "Tool result", detail: "File created" });
+  });
+
+  it("shows a todo list as a checklist on its call", () => {
+    const todo = use("TodoWrite", {
+      todos: [
+        { content: "Write tests", status: "completed", activeForm: "Writing tests" },
+        { content: "Build it", status: "in_progress", activeForm: "Building it" },
+        { content: "Ship", status: "pending", activeForm: "Shipping" },
+        { content: "", status: "pending" },
+      ],
+    });
+    expect(todo).toEqual({
+      id: "0:0",
+      kind: "tool-call",
+      text: "Todos · 1 of 3 done",
+      detail: "✔ Write tests\n◐ Building it\n□ Ship",
+      collapsed: true,
+      style: "checklist",
+      at: expect.any(Number),
+      link: expect.any(String),
+    });
+    expect(use("TodoWrite", { todos: [{ status: "unknown" }] })).toMatchObject({
+      text: "TodoWrite",
+      detail: "Structured arguments omitted.",
+    });
+  });
+
+  it("shows a proposed plan as a plan row, linked as the call", () => {
+    const record = claude("assistant", [
+      {
+        type: "tool_use",
+        id: "plan-1",
+        name: "ExitPlanMode",
+        input: { plan: "# Plan\n\n1. Do it" },
+      },
+    ]);
+    expect(record.entries).toEqual([{ id: "0:0", kind: "plan", text: "# Plan\n\n1. Do it" }]);
+    expect(record.node?.calls).toEqual([{ id: "plan-1", entry: "0:0" }]);
+    const approved = result({ plan: "# Plan", isAgent: false }, "User has approved your plan.");
+    expect(approved.entries[0]).toMatchObject({ kind: "status", text: "Plan approved" });
+    expect(approved.node?.results).toEqual([{ id: "call-1", entry: "0:0" }]);
+    const rejected = result("Rejected", "The user doesn't want to proceed", true);
+    expect(rejected.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool error" });
+  });
+
+  it("marks API errors and failed hooks as errors, never as replies", () => {
+    const api = claude("assistant", [{ type: "text", text: "API Error: 529 Overloaded" }], {
+      isApiErrorMessage: true,
+      error: "server_error",
+    });
+    expect(api.entries).toEqual([
+      { id: "0:0", kind: "status", text: "API Error: 529 Overloaded", failed: true },
+    ]);
+    expect(api.node?.mainMessage).toBe(true);
+    const system = (extra: Record<string, unknown>) =>
+      decode("claude", { ...main, type: "system", subtype: "stop_hook_summary", ...extra });
+    expect(system({ hookErrors: [], preventedContinuation: false }).entries).toEqual([]);
+    expect(system({ hookErrors: ["lint failed: 2 errors"] }).entries).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "Stop hook error",
+        detail: "lint failed: 2 errors",
+        failed: true,
+      }),
+    ]);
+    expect(
+      system({ hookErrors: [], preventedContinuation: true, stopReason: "Tests must pass" })
+        .entries,
+    ).toEqual([
+      expect.objectContaining({ text: "Stop hook stopped Claude: Tests must pass", failed: true }),
+    ]);
+    const attachment = (fields: Record<string, unknown>) =>
+      decode("claude", { ...main, type: "attachment", attachment: fields });
+    expect(
+      attachment({
+        type: "hook_non_blocking_error",
+        hookName: "PostToolUse:Edit",
+        stderr: "formatter crashed",
+      }).entries,
+    ).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "PostToolUse:Edit hook error",
+        detail: "formatter crashed",
+        failed: true,
+      }),
+    ]);
+    expect(attachment({ type: "hook_success", hookName: "Stop", stdout: "ok" }).entries).toEqual(
+      [],
+    );
+    // A failed tool's result stays a failed step, and says so on the wire.
+    expect(result("x", "boom", true).entries[0]).toMatchObject({
+      text: "Tool error",
+      failed: true,
+    });
+  });
+
+  it("keeps a slash or shell command's whole output one tap away", () => {
+    const shown = (text: string) => claude("user", text).entries;
+    expect(
+      shown(
+        "<local-command-stdout>\u001b[1mContext\u001b[22m\nline 2\nline 3</local-command-stdout>",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "Context",
+        detail: "Context\nline 2\nline 3",
+        collapsed: true,
+      }),
+    ]);
+    expect(shown("<bash-stdout>one\ntwo</bash-stdout><bash-stderr>warn</bash-stderr>")).toEqual([
+      expect.objectContaining({ text: "one", detail: "one\ntwo\nwarn" }),
+    ]);
+    expect(shown("<bash-stdout></bash-stdout><bash-stderr>fatal: no repo</bash-stderr>")).toEqual([
+      expect.objectContaining({ text: "fatal: no repo", failed: true }),
+    ]);
+    expect(shown("<local-command-stdout>Set model to opus</local-command-stdout>")[0]).toEqual({
+      id: "0:0",
+      kind: "status",
+      text: "Set model to opus",
+    });
+  });
+
+  it("titles a subagent by its type and description and says how it finished", () => {
+    expect(
+      use("Agent", {
+        description: "Find the bug",
+        subagent_type: "Explore",
+        prompt: "Look through src for the bug",
+      }),
+    ).toMatchObject({
+      text: "Agent · Explore: Find the bug",
+      detail: "Look through src for the bug",
+    });
+    expect(use("Task", { description: "Plain", prompt: "Go" })).toMatchObject({
+      text: "Task · Plain",
+      detail: "Go",
+    });
+    const done = result(
+      {
+        status: "completed",
+        agentId: "private-agent",
+        totalToolUseCount: 12,
+        totalTokens: 45_123,
+        totalDurationMs: 63_000,
+      },
+      [{ type: "text", text: "Found it in src/a.ts" }],
+    );
+    expect(done.entries[0]).toMatchObject({
+      kind: "tool-result",
+      text: "Done (12 tool uses · 45.1k tokens · 1m 3s)",
+      detail: "Found it in src/a.ts",
+    });
+    expect(JSON.stringify(done.entries)).not.toContain("private-agent");
+    expect(result({ status: "async_launched", agentId: "a" }, "Started").entries[0]).toMatchObject({
+      text: "Running in the background",
+    });
+    expect(
+      result({ status: "completed", totalToolUseCount: 1, totalTokens: 900, totalDurationMs: 400 })
+        .entries[0],
+    ).toMatchObject({ text: "Done (1 tool use · 900 tokens · 1s)" });
+  });
+
+  it("shows thinking as a collapsed step, with its text when Claude Code kept it", () => {
+    // An empty block, a signature alone, shows nothing.
+    const record = claude("assistant", [
+      { type: "thinking", thinking: "Consider the cache first." },
+      { type: "thinking", thinking: "", signature: "sig" },
+      { type: "redacted_thinking", data: "ENCRYPTED" },
+      { type: "text", text: "Visible" },
+    ]);
+    expect(record.entries).toEqual([
+      {
+        id: "0:0",
+        kind: "group",
+        text: "Thinking",
+        detail: "Consider the cache first.",
+        collapsed: true,
+      },
+      { id: "0:1", kind: "group", text: "Thinking", collapsed: true },
+      { id: "0:2", kind: "assistant", text: "Visible" },
+    ]);
+    expect(JSON.stringify(record.entries)).not.toMatch(/ENCRYPTED|sig/);
+  });
+
+  it("covers what review found: cleared lists, approved plans, cut patches and long arguments", () => {
+    expect(use("TodoWrite", { todos: [] })).toEqual({
+      id: "0:0",
+      kind: "tool-call",
+      text: "Todos · cleared",
+      detail: "",
+      collapsed: true,
+      style: "checklist",
+      at: expect.any(Number),
+      link: expect.any(String),
+    });
+    // Newer Claude Code keeps the plan in a file; the approval carries it.
+    expect(result({ plan: "# From file" }, "Approved").entries[0]).toMatchObject({
+      kind: "status",
+      text: "Plan approved",
+      detail: "# From file",
+      collapsed: true,
+    });
+    // A hunk that says it holds more lines than arrived is marked cut.
+    const cut = result({
+      structuredPatch: [
+        { oldStart: 1, oldLines: 100, newStart: 1, newLines: 100, lines: ["-a", "+b"] },
+      ],
+    });
+    expect(cut.entries[0]).toMatchObject({ truncated: true });
+    // Details belong to a record's only result, counted over the whole list.
+    const many = claude(
+      "user",
+      [
+        { type: "tool_result", tool_use_id: "a", content: "one" },
+        ...Array.from({ length: 70 }, () => ({ type: "text", text: "x" })),
+        { type: "tool_result", tool_use_id: "b", content: "two" },
+      ],
+      { toolUseResult: { plan: "# P" } },
+    );
+    expect(many.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool result" });
+    const long = use("mcp__s__t", { owner: "o".repeat(140) });
+    expect(long?.text).toBe(`s - t (MCP) · owner: ${"o".repeat(113)}…`);
+    expect(long?.detail).toBe(`owner: ${"o".repeat(140)}`);
+  });
+
+  it("summarises MCP and Skill arguments instead of omitting them", () => {
+    expect(
+      use("mcp__github__get_issue", { owner: "acme", repo: "app", number: 42, extra: { deep: 1 } }),
+    ).toMatchObject({
+      text: "github - get_issue (MCP) · owner: acme, repo: app, number: 42",
+      detail: "owner: acme\nrepo: app\nnumber: 42\nextra: {…}",
+    });
+    expect(use("Skill", { skill: "crossfire", args: "review the plan" })).toMatchObject({
+      text: "Skill · crossfire review the plan",
+    });
+    expect(use("SendMessage", { to: "worker", message: "hi", list: [1, 2] })).toMatchObject({
+      text: "SendMessage · to: worker, message: hi",
+      detail: "to: worker\nmessage: hi\nlist: [2 items]",
+    });
+  });
+});
+
+describe("a tool the owner refused in Claude Code", () => {
+  const REJECTED =
+    "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+  const refused = (extra: Record<string, unknown> = {}, content: unknown = REJECTED) =>
+    claude("user", [{ type: "tool_result", tool_use_id: "call-9", content, is_error: true }], {
+      ...extra,
+    });
+
+  it("shows the step as declined, not as an error", () => {
+    const record = refused({ toolDenialKind: "user-rejected" });
+    expect(record.entries).toHaveLength(1);
+    expect(record.entries[0]).toMatchObject({
+      kind: "tool-result",
+      text: "Declined",
+      declined: true,
+      link: "call-9",
+    });
+    expect(record.entries[0]?.failed).toBeUndefined();
+    expect(record.node?.results).toEqual([{ id: "call-9", entry: record.entries[0]!.id }]);
+  });
+
+  it("knows a refusal by its words when the record has no denial kind", () => {
+    expect(refused().entries[0]).toMatchObject({ declined: true });
+  });
+
+  it("follows the step with what the owner typed instead, as their own words", () => {
+    const record = refused({
+      toolDenialKind: "user-rejected",
+      userFeedback: "  use the staging folder instead \n",
+      feedbackTyped: true,
+    });
+    expect(record.entries.map((entry) => [entry.kind, entry.text, entry.declined])).toEqual([
+      ["tool-result", "Declined", true],
+      ["user", "use the staging folder instead", true],
+    ]);
+  });
+
+  it("must not fire for errors, other denials, or empty feedback", () => {
+    // A plain tool error.
+    const error = refused({}, "Exit code 1\nnpm ERR! missing script");
+    expect(error.entries[0]).toMatchObject({ text: "Tool error", failed: true });
+    expect(error.entries[0]?.declined).toBeUndefined();
+    // A rule or hook that blocked the tool is not the owner saying no, even in the same words.
+    const blocked = refused({ toolDenialKind: "permission-rule", userFeedback: "x" });
+    expect(blocked.entries).toHaveLength(1);
+    expect(blocked.entries[0]).toMatchObject({ text: "Tool error", failed: true });
+    expect(blocked.entries[0]?.declined).toBeUndefined();
+    // The rejection words in a successful result are just output.
+    const ok = claude("user", [{ type: "tool_result", tool_use_id: "call-9", content: REJECTED }]);
+    expect(ok.entries[0]).toMatchObject({ text: "Tool result" });
+    expect(ok.entries[0]?.declined).toBeUndefined();
+    // Feedback that is blank or not text adds no row.
+    for (const userFeedback of ["", "   ", 42, null])
+      expect(refused({ toolDenialKind: "user-rejected", userFeedback }).entries).toHaveLength(1);
+    // Feedback on a result that wasn't a refusal adds no row.
+    expect(refused({ userFeedback: "hi" }, "boom").entries).toHaveLength(1);
+  });
+});
+
+describe("Codex 0.17x script steps", () => {
+  const item = (value: Record<string, unknown>) =>
+    decode("codex", { type: "event_msg", payload: { type: "item_completed", item: value } });
+  const command = (cmd: string, extra: Record<string, unknown> = {}) =>
+    item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", cmd],
+      parsed_cmd: [{ type: "unknown", cmd }],
+      status: "completed",
+      exit_code: 0,
+      aggregated_output: "ok\n",
+      ...extra,
+    });
+
+  it("titles a running script from the first tool it calls, not its JavaScript", () => {
+    const script = (input: string) =>
+      codex({ type: "custom_tool_call", name: "exec", call_id: "call_1", input });
+    const shell = script("text(await tools.exec_command({cmd:`pnpm test --run`}))\n");
+    expect(shell.entries[0]).toMatchObject({ kind: "tool-call", text: "Shell · pnpm test --run" });
+    expect(shell.script).toEqual({ call: "call_1", output: false });
+    expect(script('await tools.exec_command({"cmd": "ls -la"})').entries[0]?.text).toBe(
+      "Shell · ls -la",
+    );
+    expect(
+      script("await tools.apply_patch(`*** Begin Patch\n*** Update File: src/a.ts\n@@`)").entries[0]
+        ?.text,
+    ).toBe("Edit · src/a.ts");
+    expect(script("await tools.mcp__github__search_issues({q:1})").entries[0]?.text).toBe(
+      "github.search_issues",
+    );
+    expect(script("const x = 1 + 1; text(x)").entries[0]?.text).toBe(
+      "exec · const x = 1 + 1; text(x)",
+    );
+  });
+
+  it("marks a script's output, and a failed script as an error", () => {
+    const output = (text: string) =>
+      codex({
+        type: "custom_tool_call_output",
+        call_id: "call_1",
+        output: [{ type: "input_text", text }],
+      });
+    const done = output("Script completed\nWall time 0.1 seconds\nOutput:\n");
+    expect(done.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool result" });
+    expect(done.script).toEqual({ call: "call_1", output: true });
+    const failed = output("Script failed\nTypeError: x is not a function");
+    expect(failed.entries[0]).toMatchObject({ kind: "tool-result", text: "Tool error" });
+    expect(failed.script).toEqual({ call: "call_1", output: true, failed: true });
+    // A plain tool's output is not a script's, and a script that yielded goes on.
+    expect(output("hello").script).toBeUndefined();
+    expect(output("Script running with cell ID 3").script).toBeUndefined();
+  });
+
+  it("marks a command or edit the owner declined as declined, not failed", () => {
+    const declined = command("rm -rf build", {
+      status: "declined",
+      exit_code: null,
+      aggregated_output: "",
+    });
+    expect(declined.entries[0]).toMatchObject({ text: "Shell · rm -rf build", declined: true });
+    expect(declined.entries[0]?.failed).toBeUndefined();
+    const edit = item({
+      type: "FileChange",
+      status: "declined",
+      changes: { "a.ts": { type: "update", unified_diff: "@@ -1 +1 @@\n-a\n+b\n" } },
+    });
+    expect(edit.entries[0]).toMatchObject({ declined: true });
+    expect(edit.entries[0]?.failed).toBeUndefined();
+    // Must not fire: a failed command, or one that exited non-zero, is still failed.
+    for (const failed of [
+      command("x", { status: "failed", exit_code: null }),
+      command("x", { exit_code: 1 }),
+    ]) {
+      expect(failed.entries[0]?.failed).toBe(true);
+      expect(failed.entries[0]?.declined).toBeUndefined();
+    }
+    expect(command("x").entries[0]?.declined).toBeUndefined();
+  });
+
+  it("shows a command it ran with its output, and marks a failed one", () => {
+    const ran = command("pnpm test");
+    expect(ran.step).toBe(true);
+    expect(ran.entries).toEqual([
+      expect.objectContaining({ kind: "group", text: "Shell · pnpm test", detail: "ok" }),
+    ]);
+    expect(ran.entries[0]?.failed).toBeUndefined();
+    const failed = command("pnpm lint", { exit_code: 2, aggregated_output: "1 error\n" });
+    expect(failed.entries[0]).toMatchObject({ text: "Shell · pnpm lint", failed: true });
+    expect(failed.entries[0]?.detail).toBe("1 error\n\nExit code 2");
+    expect(command("x", { status: "failed", exit_code: null }).entries[0]?.failed).toBe(true);
+    // A long command is in full above its output.
+    const long = command("echo one\necho two");
+    expect(long.entries[0]).toMatchObject({ text: "Shell · echo one…" });
+    expect(long.entries[0]?.detail).toBe("$ echo one\necho two\n\nok");
+  });
+
+  it("names reads, searches and listings as the terminal's Explored lines do", () => {
+    const parsed = (list: Record<string, unknown>[]) =>
+      item({
+        type: "CommandExecution",
+        command: ["/bin/zsh", "-lc", "cat"],
+        parsed_cmd: list,
+        status: "completed",
+        exit_code: 0,
+        aggregated_output: "",
+      }).entries[0]?.text;
+    expect(
+      parsed([
+        { type: "read", cmd: "cat a", name: "a.ts", path: "src/a.ts" },
+        { type: "read", cmd: "cat b", name: "b.ts", path: "src/b.ts" },
+      ]),
+    ).toBe("Read · a.ts, b.ts");
+    expect(parsed([{ type: "search", cmd: "rg", query: "foo", path: "src" }])).toBe(
+      "Search · foo in src",
+    );
+    expect(parsed([{ type: "list_files", cmd: "ls", path: "src" }])).toBe("List · src");
+    // Anything not read-only reads as the command itself.
+    expect(
+      parsed([
+        { type: "read", cmd: "cat a", name: "a.ts", path: "a.ts" },
+        { type: "unknown", cmd: "rm b" },
+      ]),
+    ).toBe("Shell · cat");
+  });
+
+  it("shows each edited file with its diff and counts", () => {
+    const diff = "@@ -1,2 +1,2 @@\n-old\n+new\n same\n";
+    const record = item({
+      type: "FileChange",
+      status: "completed",
+      changes: {
+        "src/a.ts": { type: "update", unified_diff: diff, move_path: null },
+        "src/new.ts": { type: "add", content: "one\ntwo\n" },
+        "src/gone.ts": { type: "delete", content: "bye\n" },
+      },
+    });
+    expect(record.step).toBe(true);
+    expect(record.entries.map((entry) => [entry.kind, entry.text, entry.detail])).toEqual([
+      ["group", "Edit · src/a.ts (+1 −1)", diff],
+      ["group", "Add · src/new.ts (+2)", "+one\n+two"],
+      ["group", "Delete · src/gone.ts (−1)", "-bye"],
+    ]);
+    const failed = item({
+      type: "FileChange",
+      status: "failed",
+      stderr: "patch did not apply",
+      changes: { "a.ts": { type: "update", unified_diff: diff } },
+    });
+    expect(failed.entries[0]).toMatchObject({ failed: true });
+    expect(failed.entries[0]?.detail).toContain("patch did not apply");
+  });
+
+  it("shows MCP calls, web searches and viewed images", () => {
+    const mcp = item({
+      type: "McpToolCall",
+      server: "github",
+      tool: "search_issues",
+      arguments: { query: "crash" },
+      status: "completed",
+      result: { content: [{ type: "text", text: "3 issues" }], isError: false },
+    });
+    expect(mcp.entries[0]).toMatchObject({
+      kind: "group",
+      text: "github.search_issues · crash",
+      detail: "3 issues",
+    });
+    const mcpFailed = item({
+      type: "McpToolCall",
+      server: "github",
+      tool: "x",
+      status: "failed",
+      error: { message: "denied" },
+    });
+    expect(mcpFailed.entries[0]).toMatchObject({ failed: true, detail: "denied" });
+    const web = item({
+      type: "Extension",
+      kind: "web.search",
+      query: "codex release notes",
+      results: [{ title: "Changelog", domain: "example.com", url: "https://example.com" }],
+    });
+    expect(web.entries[0]).toMatchObject({
+      text: "Web search · codex release notes",
+      detail: "Changelog — example.com",
+    });
+    expect(item({ type: "Extension", kind: "clock.sleep" }).entries).toEqual([]);
+    expect(item({ type: "ImageView", path: "/tmp/shot.png" }).entries[0]).toMatchObject({
+      kind: "group",
+      text: "View image · /tmp/shot.png",
+    });
+  });
+
+  it("shows what agents did without counting every message as a subagent", () => {
+    expect(
+      decode("codex", { type: "inter_agent_communication_metadata", payload: { trigger: 1 } })
+        .entries,
+    ).toEqual([]);
+    const finished = item({ type: "SubAgentActivity", kind: "completed", agent_path: "/root/a" });
+    expect(finished.entries[0]).toMatchObject({ kind: "group", text: "Agent finished · /root/a" });
+    for (const kind of ["started", "interacted"])
+      expect(item({ type: "SubAgentActivity", kind, agent_path: "/root/a" }).entries).toEqual([]);
+    expect(item({ type: "CollabAgentToolCall", tool: "wait" }).entries).toEqual([]);
+    const spawn = codex({
+      type: "function_call",
+      name: "spawn_agent",
+      arguments: JSON.stringify({ task_name: "review", message: "Review the diff" }),
+    });
+    expect(spawn.entries[0]).toMatchObject({
+      kind: "tool-call",
+      text: "Agent · review",
+      detail: "Review the diff",
+    });
+    const send = codex({
+      type: "function_call",
+      name: "send_message",
+      arguments: JSON.stringify({ target: "/root/review", message: "Also lint" }),
+    });
+    expect(send.entries[0]).toMatchObject({
+      text: "Message agent · /root/review",
+      detail: "Also lint",
+    });
+    const message = codex({
+      type: "agent_message",
+      author: "/root/review",
+      recipient: "/root",
+      content: [{ type: "input_text", text: "Looks good" }],
+    });
+    expect(message.entries[0]).toMatchObject({
+      kind: "group",
+      text: "Agent message · /root/review → /root",
+      detail: "Looks good",
+    });
+  });
+
+  it("shows a turn's error instead of how long it took", () => {
+    const end = decode("codex", {
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        duration_ms: 433,
+        error: {
+          message: "You've hit your usage limit. Try again at 10:32 AM.",
+          codex_error_info: "usage_limit_exceeded",
+        },
+      },
+    });
+    expect(end.entries).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "You've hit your usage limit. Try again at 10:32 AM.",
+        failed: true,
+      }),
+    ]);
+    // Other errors can hold request details; only the fact shows.
+    const unnamed = decode("codex", {
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        duration_ms: 433,
+        error: { message: "PRIVATE request body", codex_error_info: "other" },
+      },
+    });
+    expect(JSON.stringify(unnamed)).not.toContain("PRIVATE");
+    expect(unnamed.entries).toEqual([
+      expect.objectContaining({
+        kind: "status",
+        text: "The turn ended with an error",
+        failed: true,
+      }),
+    ]);
+  });
+
+  it("shows a plan as a checklist", () => {
+    const plan = codex({
+      type: "function_call",
+      name: "update_plan",
+      arguments: JSON.stringify({
+        explanation: "Two steps left",
+        plan: [
+          { step: "Read the code", status: "completed" },
+          { step: "Fix it", status: "in_progress" },
+          { step: "Test it", status: "pending" },
+        ],
+      }),
+    });
+    expect(plan.entries).toEqual([
+      expect.objectContaining({
+        kind: "tool-call",
+        text: "Updated Plan",
+        detail: "Two steps left\n\n✔ Read the code\n◐ Fix it\n□ Test it",
+        style: "checklist",
+      }),
+    ]);
+  });
+
+  it("marks a code review's start and finish", () => {
+    expect(
+      item({ type: "EnteredReviewMode", user_facing_hint: "current changes" }).entries[0],
+    ).toMatchObject({ kind: "status", text: "Code review started: current changes" });
+    expect(item({ type: "ExitedReviewMode", review_output: null }).entries[0]).toMatchObject({
+      kind: "status",
+      text: "Code review finished",
+    });
+  });
+
+  it("reads odd or oversized records without mistaking them", () => {
+    const hostile = { toString: 0, valueOf: 0 };
+    const odd = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "x"],
+      parsed_cmd: [{ type: hostile }, { type: "constructor" }],
+      status: "completed",
+    });
+    expect(odd.entries[0]?.text).toBe("Shell · x");
+    const many = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "cat a; rm b"],
+      parsed_cmd: [
+        ...Array.from({ length: 64 }, () => ({ type: "read", name: "a" })),
+        { type: "unknown", cmd: "rm b" },
+      ],
+      status: "completed",
+    });
+    expect(many.entries[0]?.text).toBe("Shell · cat a; rm b");
+    const plan = codex({
+      type: "function_call",
+      name: "update_plan",
+      arguments: JSON.stringify({ plan: [{ step: "a", status: "constructor" }] }),
+    });
+    expect(plan.entries[0]?.detail).toBe("□ a");
+    expect(
+      codex({ type: "custom_tool_call", name: "exec", input: "await tools.constructor(1)" })
+        .entries[0]?.text,
+    ).toBe("constructor");
+    // A long failed command keeps its output and exit code.
+    const long = command(`echo ${"x".repeat(9000)}`, { exit_code: 1, aggregated_output: "boom" });
+    expect(long.entries[0]?.detail).toMatch(/boom\n\nExit code 1$/);
+    const mcp = item({
+      type: "McpToolCall",
+      server: "s",
+      tool: "t",
+      status: "completed",
+      result: { content: [{ type: "text", text: "y".repeat(2000) }] },
+    });
+    expect(mcp.entries[0]).toMatchObject({ truncated: true });
+  });
+
+  it("ignores items that repeat records shown elsewhere", () => {
+    for (const type of ["UserMessage", "AgentMessage", "Reasoning", "ContextCompaction"])
+      expect(item({ type, content: [{ type: "text", text: "DUPLICATE" }] }).entries).toEqual([]);
+  });
+});
+
+describe("paths in step titles", () => {
+  const cwd = "/private/tmp/claude-501/sb-loop";
+  const use = (name: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    claude("assistant", [{ type: "tool_use", id: "toolu_1", name, input }], extra).entries[0]!;
+
+  it("titles a Claude step with the path relative to the session's folder, full path in details", () => {
+    const write = use("Write", { file_path: `${cwd}/src/f3.ts`, content: "x\n" }, { cwd });
+    expect(write.text).toBe("Write · src/f3.ts · +1");
+    expect(write.detail).toContain("+x");
+    const read = use("Read", { file_path: `${cwd}/f3.ts` }, { cwd });
+    expect(read.text).toBe("Read · f3.ts");
+    expect(read.detail).toBe(`file_path: ${cwd}/f3.ts`);
+    // The folder itself is `.`; a sibling folder that only shares a prefix isn't inside it.
+    expect(use("Glob", { path: cwd }, { cwd }).text).toBe("Glob · .");
+    expect(use("Read", { file_path: `${cwd}-other/a/b.ts` }, { cwd }).text).toBe("Read · …/a/b.ts");
+  });
+
+  it("shortens a path outside the folder from the left, keeping its file name", () => {
+    const read = use("Read", { file_path: "/Users/someone/code/project/src/deep/file.ts" });
+    expect(read.text).toBe("Read · …/deep/file.ts");
+    expect(read.detail).toBe("file_path: /Users/someone/code/project/src/deep/file.ts");
+    // Short and relative paths are already readable.
+    expect(use("Read", { file_path: "/etc/hosts" }).text).toBe("Read · /etc/hosts");
+    expect(use("Read", { file_path: "src/a.ts" }).text).toBe("Read · src/a.ts");
+  });
+
+  it("titles Codex edits and commands the same way", () => {
+    const item = (value: Record<string, unknown>) =>
+      decode("codex", { type: "event_msg", payload: { type: "item_completed", item: value } });
+    const diff = "@@ -1 +1,2 @@\n+// parity\n same\n";
+    const edit = item({
+      type: "FileChange",
+      status: "completed",
+      changes: { [`${cwd}/f5.ts`]: { type: "update", unified_diff: diff } },
+    });
+    expect(edit.entries[0]?.text).toBe("Edit · …/sb-loop/f5.ts (+1)");
+    const read = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "cat x"],
+      cwd: `file://${cwd}`,
+      status: "completed",
+      exit_code: 0,
+      aggregated_output: "",
+      parsed_cmd: [{ type: "list_files", cmd: "ls", path: `${cwd}/src` }],
+    });
+    expect(read.entries[0]?.text).toBe("List · src");
+    // The title shortened the path, so details keep the command with it whole.
+    expect(read.entries[0]?.detail).toContain("$ cat x");
+    const spaced = item({
+      type: "CommandExecution",
+      command: ["/bin/zsh", "-lc", "ls"],
+      cwd: "file:///Users/someone/My%20Project",
+      status: "completed",
+      exit_code: 0,
+      aggregated_output: "",
+      parsed_cmd: [{ type: "list_files", cmd: "ls", path: "/Users/someone/My Project/src" }],
+    });
+    expect(spaced.entries[0]?.text).toBe("List · src");
+  });
+});
+
+describe("background work and pairing", () => {
+  const notice = (body: string) =>
+    claude("user", `<task-notification>\n${body}\n</task-notification>`).entries[0];
+  const bashResult = (toolUseResult: Record<string, unknown>, content: string) =>
+    claude("user", [{ type: "tool_result", tool_use_id: "toolu_bg", content }], { toolUseResult })
+      .entries[0];
+
+  it("marks a Claude shell sent to the background as started, keyed by its task", () => {
+    // Shape from a throwaway Claude Code 2.1 session: `run_in_background: true`.
+    const call = claude("assistant", [
+      {
+        type: "tool_use",
+        id: "toolu_bg",
+        name: "Bash",
+        input: { command: "sleep 8; echo bg-done", run_in_background: true },
+      },
+    ]).entries[0];
+    expect(call).toMatchObject({ kind: "tool-call", link: "toolu_bg", at: 1792576800000 });
+    const result = bashResult(
+      { stdout: "", stderr: "", interrupted: false, backgroundTaskId: "bv51aa3e3" },
+      "Command running in background with ID: bv51aa3e3.",
+    );
+    expect(result).toMatchObject({
+      kind: "tool-result",
+      text: "Running in the background",
+      link: "toolu_bg",
+      job: "bv51aa3e3",
+      jobState: "started",
+    });
+  });
+
+  it("marks an async subagent as started and its notice as how it ended", () => {
+    const launched = bashResult(
+      { isAsync: true, status: "async_launched", agentId: "ad600c1d6a15a2df1" },
+      "Async agent launched successfully.",
+    );
+    expect(launched).toMatchObject({ job: "ad600c1d6a15a2df1", jobState: "started" });
+    expect(
+      notice(
+        '<task-id>ad600c1d6a15a2df1</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n<status>completed</status>\n<summary>Agent "Echo" completed</summary>',
+      ),
+    ).toMatchObject({
+      kind: "status",
+      text: 'Agent "Echo" completed',
+      job: "ad600c1d6a15a2df1",
+      jobState: "finished",
+    });
+  });
+
+  it("reads failed and killed notices, and a notice without a task or status stays a notice", () => {
+    expect(
+      notice(
+        "<task-id>b1</task-id>\n<status>failed</status>\n<summary>Background command failed</summary>",
+      ),
+    ).toMatchObject({ job: "b1", jobState: "failed", failed: true });
+    expect(
+      notice("<task-id>b2</task-id>\n<status>killed</status>\n<summary>Stopped</summary>"),
+    ).toMatchObject({ job: "b2", jobState: "stopped" });
+    const plain = notice("<summary>Something finished</summary>");
+    expect(plain).toMatchObject({ kind: "status", text: "Something finished" });
+    expect(plain?.job).toBeUndefined();
+    // A status this version doesn't know says nothing about the job.
+    expect(notice("<task-id>b3</task-id>\n<status>running</status>")?.job).toBeUndefined();
+  });
+
+  it("reads a notice taken into a running turn the same way", () => {
+    const record = decode("claude", {
+      ...main,
+      type: "attachment",
+      attachment: {
+        type: "queued_command",
+        commandMode: "task-notification",
+        prompt:
+          '<task-notification>\n<task-id>bv51aa3e3</task-id>\n<status>completed</status>\n<summary>Background command "Sleep" completed (exit code 0)</summary>\n</task-notification>',
+      },
+    });
+    expect(record.entries[0]).toMatchObject({ job: "bv51aa3e3", jobState: "finished" });
+  });
+
+  it("marks a stopped background task from TaskStop's result, never from an error", () => {
+    const stop = (is_error: boolean) =>
+      claude(
+        "user",
+        [{ type: "tool_result", tool_use_id: "toolu_stop", is_error, content: "Stopped" }],
+        {
+          toolUseResult: {
+            message: "Successfully stopped task: bcu77fsl5 (sleep 120)",
+            task_id: "bcu77fsl5",
+            task_type: "local_bash",
+          },
+        },
+      ).entries[0];
+    expect(stop(false)).toMatchObject({
+      job: "bcu77fsl5",
+      jobState: "stopped",
+      link: "toolu_stop",
+    });
+    expect(stop(true)?.job).toBeUndefined();
+  });
+
+  it("never puts a malformed ID on a row", () => {
+    const result = bashResult({ backgroundTaskId: "../../etc passwd" }, "x");
+    expect(result?.job).toBeUndefined();
+    expect(result?.text).toBe("Running in the background");
+  });
+
+  it("pairs Codex calls and outputs by call ID, and titles a background terminal wait", () => {
+    const call = codex(
+      {
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "call_1",
+        input: 'text(await tools.write_stdin({session_id: 7, chars: ""}))',
+      },
+      { timestamp: "2026-10-21T10:00:05.000Z" },
+    ).entries[0];
+    expect(call).toMatchObject({
+      kind: "tool-call",
+      text: "Terminal · wait for background terminal 7",
+      link: "call_1",
+      at: Date.parse("2026-10-21T10:00:05.000Z"),
+    });
+    const typed = codex({
+      type: "custom_tool_call",
+      name: "exec",
+      call_id: "call_2",
+      input: 'text(await tools.write_stdin({session_id: 7, chars: "y\\n"}))',
+    }).entries[0];
+    expect(typed?.text).toBe("Terminal · input to background terminal 7");
+    const output = codex({
+      type: "custom_tool_call_output",
+      call_id: "call_1",
+      output: "Script completed\nWall time 1.0 seconds\nOutput:\n{}",
+    }).entries[0];
+    expect(output).toMatchObject({ kind: "tool-result", link: "call_1" });
   });
 });

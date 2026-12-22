@@ -809,9 +809,12 @@ export class MobileScreenStream {
                   ? "end"
                   : log.olderBefore !== null
                     ? "ready"
-                    : log.meta.historyProof
+                    : log.nativeSeed
                       ? "waiting"
-                      : "reset";
+                      : // Kept phone rows joined cleanly: nothing to refresh or announce.
+                        log.stitch === "idle" && log.history?.gap !== true
+                        ? "end"
+                        : "reset";
         change = { ...change, historyStatus };
       }
     }

@@ -1,11 +1,12 @@
 import type { Line } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
+import { TranscriptReads } from "../src/backends/herdr/history.js";
 import { HerdrVtHistory } from "../src/backends/herdr/vt-history.js";
 import type { HerdrVtPane } from "../src/backends/herdr/vt-source.js";
 import type { AgentState, HistoryReadRequest } from "../src/backends/types.js";
 
 const lines = (...rows: string[]): Line[] => rows.map((t) => ({ r: [{ t }] }));
-function fixture() {
+function fixture(transcripts?: TranscriptReads) {
   let pane: HerdrVtPane | undefined = {
     paneId: "p1",
     terminalId: "t1",
@@ -28,10 +29,14 @@ function fixture() {
     },
   };
   let recent = ["old0", "old1", "new2", "new3", "view0", "view1"];
+  // Herdr 0.9.5's ANSI recent read can stop at the screen; a text read of the range does not.
+  let ansiRows: number | undefined;
+  let textTail: string[] = [];
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   let hold = false;
   let release: (() => void) | undefined;
   const history = new HerdrVtHistory({
+    ...(transcripts ? { transcripts } : {}),
     pane: () => pane,
     request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
       calls.push({ method, params });
@@ -61,9 +66,13 @@ function fixture() {
         read: {
           pane_id: "p1",
           source: "recent",
-          format: "ansi",
+          format: params.format,
           truncated: false,
-          text: recent.slice(-Number(params.lines)).join("\n"),
+          text:
+            (params.format === "text"
+              ? [...recent.slice(-Number(params.lines)), ...textTail]
+              : recent.slice(-Number(params.lines)).slice(-(ansiRows ?? Number(params.lines)))
+            ).join("\n") + (params.format === "text" ? "\n" : ""),
         },
       } as T;
     },
@@ -102,6 +111,10 @@ function fixture() {
     recent(value: string[]) {
       recent = value;
     },
+    ansiStopsAt(rows: number | undefined, tail: string[] = []) {
+      ansiRows = rows;
+      textTail = tail;
+    },
     hold() {
       hold = true;
     },
@@ -124,6 +137,67 @@ describe("raw Herdr history capture", () => {
       lines: lines("old0", "old1"),
     });
     expect(f.calls.map((call) => call.method)).toEqual(["pane.get", "pane.read", "pane.get"]);
+  });
+
+  it("pages older rows from a text read when the ANSI read stops at the screen", async () => {
+    const f = fixture();
+    // The text read keeps the screen's blank tail, which the ANSI rows leave off.
+    f.ansiStopsAt(2, ["", ""]);
+    expect(await f.history.read(f.request)).toEqual({
+      status: "page",
+      from: 0,
+      to: 2,
+      oldestAvailable: 0,
+      lines: lines("old0", "old1"),
+    });
+    expect(
+      f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format),
+    ).toEqual(["ansi", "text"]);
+  });
+
+  it("pages through the terminal's transcript read queue, after a seed's reads", async () => {
+    const transcripts = new TranscriptReads();
+    const f = fixture(transcripts);
+    f.ansiStopsAt(2, ["", ""]);
+    // A seed or refinement of the same terminal is reading its transcript.
+    let finish!: () => void;
+    const seed = transcripts.exclusive(
+      "t1",
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const page = f.history.read(f.request);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(f.calls.map((call) => call.method)).toEqual(["pane.get"]);
+    finish();
+    await seed;
+    expect(await page).toMatchObject({ status: "page", lines: lines("old0", "old1") });
+  });
+
+  it("makes one text read for a page, since no smaller read can align", async () => {
+    const f = fixture();
+    // The text read brings no rows above the screen (Herdr past its render limit).
+    f.ansiStopsAt(2);
+    f.recent(["view0", "view1"]);
+    expect(await f.history.read(f.request)).toMatchObject({ status: "unavailable" });
+    expect(f.calls.filter((call) => call.params.format === "text")).toHaveLength(1);
+  });
+
+  it("refuses a text page that does not end in the captured screen", async () => {
+    const f = fixture();
+    // One row more than the screen: each older text row would land one line off.
+    f.ansiStopsAt(2, ["below"]);
+    expect(await f.history.read(f.request)).toEqual({ status: "unavailable", reason: "changed" });
+  });
+
+  it("never reads text when the ANSI page is complete", async () => {
+    const f = fixture();
+    await f.history.read(f.request);
+    expect(
+      f.calls.filter((call) => call.method === "pane.read").map((c) => c.params.format),
+    ).toEqual(["ansi"]);
   });
 
   it("rejects copied capabilities and mismatched coordinates before reading", async () => {

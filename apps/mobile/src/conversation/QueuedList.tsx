@@ -37,30 +37,35 @@ export function QueuedList({
         style={{
           paddingHorizontal: 14,
           paddingVertical: 6,
-          gap: 2,
           borderTopWidth: 1,
           borderTopColor: tokens.border,
           backgroundColor: tokens.surface,
         }}
       >
-        <Text style={{ color: tokens.textMuted, fontSize: 12, fontWeight: "600" }}>{title}</Text>
-        {shown.map((item, index) => (
-          <Text
-            // biome-ignore lint/suspicious/noArrayIndexKey: the queue is positional
-            key={`${index}`}
-            numberOfLines={1}
-            style={{
-              color: item.text ? tokens.text : tokens.textMuted,
-              fontSize: 13,
-              fontStyle: item.text ? "normal" : "italic",
-            }}
-          >
-            {queuedLine(item)}
-          </Text>
-        ))}
-        {more > 0 ? (
-          <Text style={{ color: tokens.textMuted, fontSize: 12 }}>+{more} more</Text>
-        ) : null}
+        {/* Edge to edge itself; its lines in the chat's column, as on a tablet. */}
+        <View
+          testID="queued-column"
+          style={{ gap: 2, width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" }}
+        >
+          <Text style={{ color: tokens.textMuted, fontSize: 12, fontWeight: "600" }}>{title}</Text>
+          {shown.map((item, index) => (
+            <Text
+              // biome-ignore lint/suspicious/noArrayIndexKey: the queue is positional
+              key={`${index}`}
+              numberOfLines={1}
+              style={{
+                color: item.text ? tokens.text : tokens.textMuted,
+                fontSize: 13,
+                fontStyle: item.text ? "normal" : "italic",
+              }}
+            >
+              {queuedLine(item)}
+            </Text>
+          ))}
+          {more > 0 ? (
+            <Text style={{ color: tokens.textMuted, fontSize: 12 }}>+{more} more</Text>
+          ) : null}
+        </View>
       </View>
     </Fade>
   );

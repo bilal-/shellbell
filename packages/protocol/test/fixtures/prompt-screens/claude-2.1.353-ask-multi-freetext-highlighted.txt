@@ -1,0 +1,14 @@
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Fruits
+
+  Which of these fruits do you like: apple, banana, cherry?
+    1. [✔] Apple
+           Apples
+    2. [ ] Banana
+           Bananas
+    3. [✔] Cherry
+           Cherries
+  ❯ 4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · enter to confirm · ctrl+g to edit in VS Code · esc to cancel

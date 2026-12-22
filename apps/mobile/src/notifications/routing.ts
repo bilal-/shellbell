@@ -57,7 +57,7 @@ export function parseDeepLink(url: string, pairedFps: readonly string[]): NavTar
 }
 
 /**
- * Foreground copy (spec 10.8). Deliberately mirrors the relay's generic push bodies (9.2) but may
+ * Foreground copy (spec 10.8). Mirrors the relay's generic push bodies (9.2) but may
  * name the session, because nothing leaves the device. `exit` and unknown kinds return `null`:
  * the session screen already renders "Session ended." and nothing should buzz for it (8.8).
  */
@@ -68,7 +68,7 @@ export function foregroundToast(sessionTitle: string, kind: string): string | nu
     case "idle":
       return `${sessionTitle}: Went quiet. Waiting for you?`;
     case "blocked":
-      return `${sessionTitle}: An agent needs your answer`;
+      return `${sessionTitle}: Needs your answer`;
     default:
       return null;
   }

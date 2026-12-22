@@ -1,0 +1,240 @@
+import { FILE_LIMITS, type FileMessageOf } from "@shellbell/protocol";
+import { describe, expect, it } from "vitest";
+import {
+  canRetry,
+  fileErrorText,
+  fileLines,
+  formatSize,
+  loadFile,
+  type ReadPiece,
+} from "../src/files/file-load";
+
+const PIECE = FILE_LIMITS.chunkBytes;
+
+/** A computer holding one file, answering pieces as the real one does. */
+function computer(
+  content: Uint8Array,
+  options: {
+    kind?: "text" | "image";
+    change?: number;
+    error?: FileMessageOf<"file.error">["error"];
+  } = {},
+) {
+  const asked: number[] = [];
+  let inFlight = 0;
+  let most = 0;
+  const kind = options.kind ?? "text";
+  const read: ReadPiece = async (request) => {
+    asked.push(request.offset);
+    inFlight += 1;
+    most = Math.max(most, inFlight);
+    await new Promise((done) => setTimeout(done, 1));
+    inFlight -= 1;
+    if (options.error) return { type: "file.error", reqId: "r", error: options.error };
+    const version = options.change !== undefined && request.offset >= options.change ? "v2" : "v1";
+    if (request.version !== undefined && request.version !== version)
+      return { type: "file.error", reqId: "r", error: "changed" };
+    const served =
+      kind === "image" ? content.length : Math.min(content.length, FILE_LIMITS.textBytes);
+    const from = Math.min(request.offset, served);
+    return {
+      type: "file.data",
+      reqId: "r",
+      path: "/p/a",
+      kind,
+      ...(kind === "image" && { mime: "image/png" as const }),
+      size: content.length,
+      version,
+      offset: from,
+      bytes: content.subarray(from, Math.min(served, from + request.length)),
+    };
+  };
+  return { read, asked, most: () => most };
+}
+
+describe("loadFile", () => {
+  it("loads a small text file in one piece", async () => {
+    const { read, asked } = computer(new TextEncoder().encode("one\ntwo\n"));
+    expect(await loadFile(read, "s", "a.ts")).toEqual({
+      ok: true,
+      file: { kind: "text", path: "/p/a", size: 8, text: "one\ntwo\n", truncated: false },
+    });
+    expect(asked).toEqual([0]);
+  });
+
+  it("loads a long file in pieces, a few at a time, and stops at the text limit", async () => {
+    const content = new Uint8Array(FILE_LIMITS.textBytes + 5000).fill(97);
+    const { read, asked, most } = computer(content);
+    const result = await loadFile(read, "s", "big.log");
+    expect(result.ok && result.file.kind === "text" && result.file.truncated).toBe(true);
+    expect(result.ok && result.file.kind === "text" && result.file.text.length).toBe(
+      FILE_LIMITS.textBytes,
+    );
+    expect(asked).toHaveLength(FILE_LIMITS.textBytes / PIECE);
+    expect(most()).toBeLessThanOrEqual(FILE_LIMITS.viewerInFlight);
+    expect(most()).toBeGreaterThan(1);
+  });
+
+  it("makes a picture a data address", async () => {
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const { read } = computer(png, { kind: "image" });
+    const result = await loadFile(read, "s", "a.png");
+    expect(result.ok && result.file.kind === "image" && result.file.uri).toBe(
+      "data:image/png;base64,iVBORwECAw==",
+    );
+  });
+
+  it("says the file changed when a later piece comes from another version", async () => {
+    const { read, asked } = computer(new Uint8Array(PIECE * 3).fill(97), { change: PIECE * 2 });
+    expect(await loadFile(read, "s", "a.txt")).toEqual({ ok: false, error: "changed" });
+    // It tried once more from the start before saying so.
+    expect(asked.filter((offset) => offset === 0)).toHaveLength(2);
+  });
+
+  it("loads again from the start when the file changed once, as a log just written to", async () => {
+    const before = computer(new Uint8Array(PIECE * 3).fill(97), { change: PIECE });
+    const after = computer(new Uint8Array(PIECE * 3 + 5).fill(98));
+    let changed = false;
+    const read: ReadPiece = async (request) => {
+      if (changed) return after.read(request);
+      const reply = await before.read(request);
+      if (reply.type === "file.error") changed = true;
+      return reply;
+    };
+    const load = await loadFile(read, "s", "a.txt");
+    expect(load).toMatchObject({ ok: true, file: { kind: "text", size: PIECE * 3 + 5 } });
+    expect(load.ok && load.file.kind === "text" && load.file.text).toBe("b".repeat(PIECE * 3 + 5));
+  });
+
+  it("doesn't load again once cancelled", async () => {
+    const { read, asked } = computer(new Uint8Array(PIECE * 3).fill(97), { change: PIECE });
+    let cancelled = false;
+    const load = loadFile(
+      async (request) => {
+        const reply = await read(request);
+        if (reply.type === "file.error") cancelled = true;
+        return reply;
+      },
+      "s",
+      "a.txt",
+      () => cancelled,
+    );
+    expect(await load).toEqual({ ok: false, error: "changed" });
+    expect(asked.filter((offset) => offset === 0)).toHaveLength(1);
+  });
+
+  it("passes on the computer's reason, and no answer as offline", async () => {
+    expect(
+      await loadFile(computer(new Uint8Array(1), { error: "directory" }).read, "s", "x"),
+    ).toEqual({
+      ok: false,
+      error: "directory",
+    });
+    expect(
+      await loadFile(
+        async () => {
+          throw new Error("gone");
+        },
+        "s",
+        "x",
+      ),
+    ).toEqual({ ok: false, error: "offline" });
+  });
+
+  it("stops asking once cancelled", async () => {
+    const { read, asked } = computer(new Uint8Array(PIECE * 40).fill(97));
+    let stop = false;
+    const loading = loadFile(read, "s", "a.txt", () => stop);
+    stop = true;
+    await loading;
+    expect(asked.length).toBeLessThan(40);
+  });
+});
+
+describe("viewer words", () => {
+  it("has plain words for every reason, and retries only what can change", () => {
+    for (const error of [
+      "missing",
+      "directory",
+      "not-file",
+      "denied",
+      "too-large",
+      "binary",
+      "changed",
+      "no-folder",
+      "busy",
+      "failed",
+      "offline",
+    ] as const) {
+      expect(fileErrorText(error, "Mac")).toMatch(/\.$/);
+      expect(fileErrorText(error, "Mac")).not.toMatch(/ENOENT|EACCES|undefined/);
+    }
+    expect(canRetry("missing")).toBe(false);
+    expect(canRetry("offline")).toBe(true);
+  });
+
+  it("formats sizes and splits lines", () => {
+    expect(formatSize(1)).toBe("1 byte");
+    expect(formatSize(900)).toBe("900 bytes");
+    expect(formatSize(14 * 1024)).toBe("14 KB");
+    expect(formatSize(3 * 1024 * 1024)).toBe("3 MB");
+    expect(formatSize(3.25 * 1024 * 1024)).toBe("3.3 MB");
+    expect(fileLines("a\r\nb\n")).toEqual(["a", "b"]);
+    expect(fileLines("")).toEqual([""]);
+  });
+});
+
+describe("display rows", () => {
+  it("splits very long lines and finds where each line starts", async () => {
+    const { displayRows, wrapsByDefault } = await import("../src/files/file-load");
+    const { rows, startOf } = displayRows(["a", "x".repeat(5), "b"], 2);
+    expect(rows).toEqual([
+      { line: 1, text: "a" },
+      { line: 2, text: "xx" },
+      { line: null, text: "xx" },
+      { line: null, text: "x" },
+      { line: 3, text: "b" },
+    ]);
+    expect([startOf(1), startOf(2), startOf(3), startOf(99), startOf(0)]).toEqual([0, 1, 4, 4, 0]);
+    expect(wrapsByDefault("/p/README.md")).toBe(true);
+    expect(wrapsByDefault("/p/Makefile")).toBe(true);
+    expect(wrapsByDefault("/p/src/a.ts")).toBe(false);
+  });
+});
+
+describe("base64", () => {
+  it("matches the platform's encoding at every length and across pieces", async () => {
+    const { base64 } = await import("../src/files/file-load");
+    for (const length of [0, 1, 2, 3, 4, 5, 3 * 8192 - 1, 3 * 8192, 3 * 8192 + 1, 100_000]) {
+      const bytes = Uint8Array.from({ length }, (_, i) => (i * 37 + 11) & 255);
+      expect(base64(bytes)).toBe(Buffer.from(bytes).toString("base64"));
+    }
+  });
+
+  it("retries a piece the computer was too busy for", async () => {
+    const content = new Uint8Array(PIECE * 2).fill(97);
+    const { read } = computer(content);
+    let busy = 1;
+    const flaky: ReadPiece = async (request) => {
+      if (request.offset > 0 && busy-- > 0)
+        return { type: "file.error", reqId: "r", error: "busy" };
+      return read(request);
+    };
+    const result = await loadFile(flaky, "s", "a.txt");
+    expect(result.ok).toBe(true);
+  });
+
+  it("retries the first piece too, as a viewer just closed may still hold the slots", async () => {
+    const content = new Uint8Array(PIECE * 2).fill(97);
+    const { read } = computer(content);
+    let busy = 2;
+    const flaky: ReadPiece = async (request) => {
+      if (busy-- > 0) return { type: "file.error", reqId: "r", error: "busy" };
+      return read(request);
+    };
+    expect((await loadFile(flaky, "s", "a.txt")).ok).toBe(true);
+    // Still busy after three tries: said so.
+    const always: ReadPiece = async () => ({ type: "file.error", reqId: "r", error: "busy" });
+    expect(await loadFile(always, "s", "a.txt")).toEqual({ ok: false, error: "busy" });
+  });
+});

@@ -59,6 +59,8 @@ export class FakeBackend implements TerminalBackend {
   nativeWindowIdOf(id: string) {
     return this.tmuxWindowIdOf?.(id);
   }
+  /** The cursor's row by native id, where a test puts it; the last row otherwise. */
+  cursorRow = new Map<string, number>();
   /** Set to make `getScreen` await it before resolving; used to test races against `stop()`. */
   getScreenGate: Promise<void> | null = null;
   /** Set together with the `vtStream` capability to stand in for a raw terminal stream. */
@@ -144,7 +146,7 @@ export class FakeBackend implements TerminalBackend {
     return {
       cols: s.cols,
       rows: s.rows,
-      cursor: { x: 0, y: s.rows - 1 },
+      cursor: { x: 0, y: this.cursorRow.get(id) ?? s.rows - 1 },
       lines: s.lines.map((t): Line => (t ? { r: [{ t }] } : { r: [] })),
       scrollbackTotal: s.scrollbackTotal,
     };

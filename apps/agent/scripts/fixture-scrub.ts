@@ -134,6 +134,7 @@ export const FIXTURE_TOOLS: ReadonlySet<string> = new Set([
   "define_subagent",
   "manage_subagents",
   "ask_question",
+  "update_steps",
   // Gemini CLI
   "run_shell_command",
   "read_many_files",
@@ -304,6 +305,8 @@ export function jsonFixtureProblems(value: unknown, place: JsonPlace = ROOT): st
  * can't survive. Text fields keep only listed tool and argument names.
  */
 const CONTAINERS = new Set([
+  "5",
+  "5.4",
   "19",
   "20",
   "20.7",
@@ -317,6 +320,7 @@ const CONTAINERS = new Set([
   "140.2",
 ]);
 const TEXT_PATHS = new Set([
+  "5.4.2",
   "19.2",
   "20.1",
   "20.7.2",
@@ -327,7 +331,8 @@ const TEXT_PATHS = new Set([
   "140.1.2",
   "140.2.1",
 ]);
-const TOOL_NAME_PATH = "20.7.2";
+/** Where a tool name is: a call a reply announces, and the tool step itself. */
+const TOOL_NAME_PATHS: ReadonlySet<string> = new Set(["20.7.2", "5.4.2"]);
 const ARGUMENT_KEY_PATH = "140.1.1";
 export const FIXTURE_ARGUMENT_KEYS: ReadonlySet<string> = new Set([
   "toolSummary",
@@ -365,7 +370,7 @@ function listedText(path: string, bytes: Uint8Array): boolean {
     return false;
   }
   return (
-    (path === TOOL_NAME_PATH && FIXTURE_TOOLS.has(text)) ||
+    (TOOL_NAME_PATHS.has(path) && FIXTURE_TOOLS.has(text)) ||
     (path === ARGUMENT_KEY_PATH && FIXTURE_ARGUMENT_KEYS.has(text))
   );
 }

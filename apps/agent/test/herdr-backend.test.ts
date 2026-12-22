@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HerdrBackend, type HerdrBackendOptions } from "../src/backends/herdr/backend.js";
 import { HerdrClient } from "../src/backends/herdr/client.js";
+import type { TranscriptReads } from "../src/backends/herdr/history.js";
 import { type BackendEvent, BadWindow, SessionGone } from "../src/backends/types.js";
 import { createLogger, type Logger } from "../src/log.js";
 import { FakeHerdr } from "./fakes/fake-herdr.js";
@@ -336,6 +337,20 @@ describe("HerdrBackend.connect", () => {
     await waitFor(() => idsOf("screen-changed").includes("term_a"));
   });
 
+  it("names the pane's agent on a live status change", async () => {
+    await connect({ syncDebounceMs: 5000 });
+    events.length = 0;
+    herdr.pushEvent("pane_updated", {
+      pane: { pane_id: "w1:p1", agent: "agy", agent_status: "working", revision: 3 },
+    });
+    await waitFor(() => agentStateEvents().length === 1);
+    expect(agentStateEvents()[0]).toMatchObject({
+      sessionId: "term_a",
+      state: "working",
+      agent: "agy",
+    });
+  });
+
   it("a replayed pane.agent_status_changed hint at bootstrap adds no agent-state beyond the snapshot's own", async () => {
     // A stale status replayed right after the ack -- it carries no revision, so only the
     // (unaffected) snapshot it schedules gets to speak, and that snapshot still answers "unknown"
@@ -492,6 +507,20 @@ describe("HerdrBackend.getScreen / getHistory", () => {
     await expect(b.getHistory("term_a", 20, 10)).rejects.toMatchObject({
       name: "BackendUnavailable",
     });
+  });
+
+  it("forgets the rows a terminal's seeds sent when its pane exits or a new agent starts", async () => {
+    const b = await connect();
+    await b.getScreen("term_a");
+    const transcripts = (b as unknown as { transcripts: TranscriptReads }).transcripts;
+    const rows = { cols: 80, viewportRows: 24, agent: true, above: [], visible: [] };
+    for (const event of ["pane.agent_detected", "pane.exited", "pane.closed"]) {
+      transcripts.setShown("term_a", rows);
+      transcripts.set("term_a", { lines: 300, head: "", fails: 301, exact: true, cap: 1000 });
+      herdr.pushEvent(event, { pane_id: "w1:p1" });
+      await vi.waitFor(() => expect(transcripts.shown("term_a")).toBeUndefined());
+      expect(transcripts.get("term_a")).toBeUndefined();
+    }
   });
 
   it("caps a history read at herdr's 1000-line limit", async () => {

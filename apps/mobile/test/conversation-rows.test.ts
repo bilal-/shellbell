@@ -1,6 +1,14 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
-import { conversationRows, stepWaiting, workTitle } from "../src/conversation/conversation-rows";
+import {
+  CHECKLIST_KEY,
+  cardQuestion,
+  conversationRows,
+  runningJobs,
+  stepState,
+  stepWaiting,
+  workTitle,
+} from "../src/conversation/conversation-rows";
 import { markdownBlocks, markdownInline } from "../src/conversation/markdown";
 
 let next = 0;
@@ -34,6 +42,64 @@ describe("conversation rows", () => {
       ["Bash · pnpm test", "output"],
       ["Read · src/a.ts", "output"],
       ["Bash · pnpm test", "output"],
+    ]);
+  });
+
+  it("counts a step the owner declined apart from failures, and shows what they said instead", () => {
+    const declined = entry("tool-result", "Declined", { declined: true, detail: "rejected" });
+    const rows = conversationRows([
+      entry("user", "Clean up"),
+      call("Bash · ls"),
+      result(),
+      call("Bash · rm -rf build"),
+      declined,
+      entry("user", "Keep the build folder", { declined: true }),
+      entry("assistant", "OK."),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "work", "user", "assistant"]);
+    const work = rows[1]!;
+    if (work.kind !== "work") throw new Error(work.kind);
+    expect(work.title).toBe("Ran 1 command");
+    expect(work).toMatchObject({ failed: 0, declined: 1 });
+    expect(work.steps[1]).toMatchObject({ failed: false, declined: true });
+    expect(stepState(work.steps[1]!, { working: false, idle: true, settled: true })).toBe(
+      "declined",
+    );
+    expect(rows[2]).toMatchObject({ kind: "user", entry: { declined: true } });
+    // Nothing ran when every step was declined.
+    expect(workTitle([work.steps[1]!])).toBe("Nothing ran");
+    // Must not fire: an error is still failed, never declined.
+    const error = conversationRows([call("Bash · x"), result(true)])[0]!;
+    if (error.kind !== "work") throw new Error(error.kind);
+    expect(error).toMatchObject({ failed: 1, declined: 0 });
+    expect(error.steps[0]?.declined).toBeUndefined();
+    // A Codex one-line step the owner declined.
+    const codex = conversationRows([entry("group", "Shell · rm x", { declined: true })])[0]!;
+    if (codex.kind !== "work") throw new Error(codex.kind);
+    expect(codex).toMatchObject({ failed: 0, declined: 1 });
+  });
+
+  it("shows a message the agent took mid-turn as the owner's, between its work rows", () => {
+    // Claude Code takes a message typed while it works between two tool calls.
+    const rows = conversationRows([
+      entry("user", "Fix the build"),
+      call("Bash · pnpm test"),
+      result(),
+      entry("user", "Also run lint"),
+      call("Bash · pnpm lint"),
+      result(),
+      entry("status", "Message from another agent"),
+      entry("status", "Interrupted"),
+      entry("assistant", "Done."),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "user",
+      "work",
+      "user",
+      "work",
+      "notice",
+      "notice",
+      "assistant",
     ]);
   });
 
@@ -166,8 +232,13 @@ it("names Antigravity's tools like the others", () => {
     result(),
     call("Grep search · TODO"),
     result(),
+    // A list of steps it couldn't read as a checklist stays a step.
+    call("Update steps"),
+    result(),
   ]);
-  expect(rows[0]).toMatchObject({ title: "Read 1 file, ran 1 command, searched once" });
+  expect(rows[0]).toMatchObject({
+    title: "Read 1 file, ran 1 command, searched once, updated the plan",
+  });
 });
 
 describe("reply Markdown", () => {
@@ -305,6 +376,44 @@ describe("reply Markdown as agents write it", () => {
     expect(markdownBlocks("~~~ js\ncode\n~~~")[0]).toMatchObject({ kind: "code", text: "code" });
   });
 
+  it("reads task list items as done or pending, not literal brackets", () => {
+    const [list] = markdownBlocks(
+      "- [x] 1. Add comment\n- [ ] 2. Run `ls`\n* [X] done\n- []  empty",
+    );
+    expect(list).toMatchObject({
+      kind: "list",
+      items: [
+        { marker: "•", task: "done", inline: [{ kind: "text", text: "1. Add comment" }] },
+        {
+          marker: "•",
+          task: "open",
+          inline: [{ kind: "text", text: "2. Run " }, { kind: "code" }],
+        },
+        { task: "done", inline: [{ text: "done" }] },
+        { task: "open", inline: [{ text: "empty" }] },
+      ],
+    });
+    // A numbered task keeps its number in the text, as the box takes the marker's place.
+    expect(markdownBlocks("1. [x] first\n2. [ ] second")[0]).toMatchObject({
+      items: [
+        { task: "done", inline: [{ text: "1. first" }] },
+        { task: "open", inline: [{ text: "2. second" }] },
+      ],
+    });
+    // Task lines without a bullet are a list too, even straight under a paragraph line.
+    expect(markdownBlocks("Plan:\n[x] 1. Add\n[ ] 2. Run")).toMatchObject([
+      { kind: "paragraph" },
+      { kind: "list", items: [{ task: "done" }, { task: "open" }] },
+    ]);
+    // Brackets that aren't a box stay text.
+    expect(markdownBlocks("- [link] here")[0]).toMatchObject({
+      items: [{ inline: [{ text: "[link] here" }] }],
+    });
+    expect(
+      (markdownBlocks("- plain")[0] as unknown as { items: object[] }).items[0],
+    ).not.toHaveProperty("task");
+  });
+
   it("reads a long fence-like line in linear time", () => {
     const line = `\`\`\`${"a".repeat(40_000)}\``;
     const start = performance.now();
@@ -327,6 +436,31 @@ it("reads inline code, italics and links inside bold text", async () => {
     { kind: "code", text: "draft: true", strong: true },
     { kind: "text", text: ", still" },
   ]);
+  expect(
+    markdownInline(
+      "- [f1.ts](file:///tmp/p/f1.ts): one, [b.ts](src/b.ts#L3) and [x](javascript:void)",
+    ),
+  ).toEqual([
+    { kind: "text", text: "- " },
+    { kind: "file", text: "f1.ts", target: "file:///tmp/p/f1.ts" },
+    { kind: "text", text: ": one, " },
+    { kind: "file", text: "b.ts", target: "src/b.ts#L3" },
+    { kind: "text", text: " and [x](javascript:void)" },
+  ]);
+  // A route's own brackets and groups are in the path.
+  expect(
+    markdownInline("[file.tsx](apps/mobile/app/c/[fp]/file.tsx) and [x](app/(tabs)/x.tsx:3)"),
+  ).toEqual([
+    { kind: "file", text: "file.tsx", target: "apps/mobile/app/c/[fp]/file.tsx" },
+    { kind: "text", text: " and " },
+    { kind: "file", text: "x", target: "app/(tabs)/x.tsx:3" },
+  ]);
+  // Must not fire: an indexed call in prose is code, not a link.
+  expect(markdownInline("call handlers[type](event) or fns[0](arg)")).toEqual([
+    { kind: "text", text: "call handlers[type](event) or fns[0](arg)" },
+  ]);
+  // Must not fire: a bracket that closes nothing is no part of a path.
+  expect(markdownInline("[a](src/[x.ts)")).toEqual([{ kind: "text", text: "[a](src/[x.ts)" }]);
   expect(markdownInline("__see [docs](https://a.dev) and *this*__")).toEqual([
     { kind: "bold", text: "see " },
     { kind: "link", text: "docs", url: "https://a.dev", strong: true },
@@ -357,5 +491,444 @@ describe("step kinds and diffs", () => {
     expect(isDiff("- a list item\n- another", "run")).toBe(false);
     expect(isDiff("no changes here", "edit")).toBe(false);
     expect(isDiff(undefined, "edit")).toBe(false);
+  });
+});
+
+describe("terminal parity rows", () => {
+  const todo = (done: number, total: number) =>
+    entry("tool-call", `Todos · ${done} of ${total} done`, {
+      style: "checklist",
+      detail: Array.from({ length: total }, (_, i) => `${i < done ? "✔" : "□"} Item ${i}`).join(
+        "\n",
+      ),
+    });
+
+  it("shows the newest checklist once, after the work that set it, keeping its step paired", () => {
+    const first = todo(0, 2);
+    const rows = conversationRows([
+      first,
+      result(),
+      entry("assistant", "Working on it"),
+      call("Bash · ls"),
+      todo(1, 2),
+      result(),
+      result(),
+      entry("assistant", "Done"),
+    ]);
+    // The list's own step leaves the work row, and only the newest list shows.
+    expect(rows.map((row) => row.kind)).toEqual(["assistant", "work", "checklist", "assistant"]);
+    const checklist = rows[2]!;
+    expect(checklist.kind === "checklist" && checklist.entry.text).toBe("Todos · 1 of 2 done");
+    // One key for the conversation's one list, whichever update it shows.
+    expect(checklist.key).toBe(CHECKLIST_KEY);
+    expect(conversationRows([first, result()])[0]!.key).toBe(CHECKLIST_KEY);
+    // Its result paired with it, so the Bash step still has its own and nothing shows as running.
+    const work = rows[1]!;
+    expect(work.kind === "work" && work.steps.every((step) => step.result)).toBe(true);
+    expect(first.style).toBe("checklist");
+  });
+
+  it("shows no card once the agent clears its list", () => {
+    const rows = conversationRows([
+      todo(1, 2),
+      result(),
+      entry("tool-call", "Todos · cleared", { style: "checklist", detail: "" }),
+      result(),
+    ]);
+    expect(rows).toEqual([]);
+  });
+
+  it("shows a plan as its own row and errors as failed notices or steps", () => {
+    const rows = conversationRows([
+      entry("plan", "# Plan"),
+      entry("status", "API Error: 529", { failed: true }),
+      call("Bash · x"),
+      entry("tool-result", "Tool error", { failed: true }),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["plan", "notice", "work"]);
+    expect(rows[2]).toMatchObject({ failed: 1 });
+  });
+
+  it("names thinking steps", () => {
+    const rows = conversationRows([entry("group", "Thinking"), call("Bash · ls"), result()]);
+    expect(rows[0]).toMatchObject({ kind: "work", title: "Thought, ran 1 command" });
+  });
+
+  it("lets thinking with its own summary stand alone, as agy's terminal shows it", () => {
+    const rows = conversationRows([
+      call("Run command · ls"),
+      result(),
+      entry("group", "Thinking · 7.1s · Weighing the parser"),
+      call("Run command · npm test"),
+      result(),
+    ]);
+    expect(rows.map((row) => (row.kind === "work" ? row.steps.length : row.kind))).toEqual([
+      1, 1, 1,
+    ]);
+    expect(rows[1]).toMatchObject({ kind: "work", title: "Thought" });
+    // Plain `Thinking`, as Claude's records have it, still counts in its card.
+    const plain = conversationRows([call("Bash · ls"), result(), entry("group", "Thinking")]);
+    expect(plain).toHaveLength(1);
+  });
+
+  it("counts a diff's added and removed lines", async () => {
+    const { diffCounts } = await import("../src/conversation/conversation-rows");
+    expect(diffCounts("Edit · a.ts · +2 −1")).toEqual({
+      title: "Edit · a.ts",
+      added: 2,
+      removed: 1,
+    });
+    expect(diffCounts("Write · a.ts · +12")).toEqual({ title: "Write · a.ts", added: 12 });
+    expect(diffCounts("Bash · echo +1")).toBeNull();
+  });
+});
+
+describe("Codex script steps", () => {
+  const step = (text: string, extra: Partial<ConversationWireEntry> = {}) =>
+    entry("group", text, { collapsed: true, ...extra });
+
+  it("names and counts one-line steps by their tool, and marks failed ones", () => {
+    const rows = conversationRows([
+      step("Read · a.ts, b.ts"),
+      step("Search · foo in src"),
+      step("List · src"),
+      step("Shell · pnpm test", { failed: true, detail: "1 failed\n\nExit code 1" }),
+      step("Edit · src/a.ts (+1 −1)", { detail: "-old\n+new" }),
+      step("Add · src/b.ts (+2)"),
+      step("Web search · codex"),
+      step("View image · /tmp/a.png"),
+      step("Agent message · /root/a → /root"),
+      step("Agent finished · /root/a"),
+    ]);
+    const work = rows[0];
+    if (work?.kind !== "work") throw new Error("no work row");
+    expect(work.title).toBe(
+      "Read 1 file, searched 2 times, ran 1 command, edited 2 files, looked up 1 page, viewed 1 image, 1 agent message, 1 agent finished",
+    );
+    expect(work.failed).toBe(1);
+    expect(work.steps[3]).toMatchObject({ failed: true });
+  });
+
+  it("names a spawned or messaged agent as a subagent step, not every message", () => {
+    const rows = conversationRows([
+      call("Agent · review"),
+      result(),
+      call("Message agent · /root/review"),
+      result(),
+    ]);
+    expect(rows[0]).toMatchObject({ title: "Ran 1 subagent, messaged 1 agent" });
+  });
+
+  it("shows only the newest plan, after the work around it, its result paired with it", () => {
+    const plan = (detail: string) =>
+      entry("tool-call", "Updated Plan", { detail, style: "checklist" });
+    const rows = conversationRows([
+      plan("◐ Read\n□ Fix"),
+      result(),
+      entry("assistant", "Reading"),
+      call("Bash · make"),
+      plan("✔ Read\n◐ Fix"),
+      entry("tool-result", "Tool result", { detail: "make output" }),
+      entry("tool-result", "Tool result", { detail: "Plan updated" }),
+      // A plan its tool rejected stays a failed step and never replaces the last one.
+      plan("✔ Read\n? Bad"),
+      result(true),
+      entry("assistant", "Done"),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["assistant", "work", "checklist", "assistant"]);
+    expect(rows[2]).toMatchObject({ entry: { detail: "✔ Read\n◐ Fix" } });
+    if (rows[1]?.kind !== "work") throw new Error("no work row");
+    expect(rows[1].steps.map((item) => [item.call?.text, item.result?.detail])).toEqual([
+      ["Bash · make", "make output"],
+      ["Updated Plan", "output"],
+    ]);
+    expect(rows[1].failed).toBe(1);
+  });
+
+  it("marks an error notice", () => {
+    const rows = conversationRows([entry("status", "Usage limit reached", { failed: true })]);
+    expect(rows[0]).toMatchObject({ kind: "notice", entry: { failed: true } });
+  });
+});
+
+describe("questions on the agent's menu", () => {
+  const ask = (text: string) =>
+    entry("question", text, { reply: "menu", options: ["Red", "Blue"] });
+  it("show what the owner chose, from the question tool's result, not as a work row", () => {
+    const rows = conversationRows([
+      ask("Which colour do you prefer?"),
+      ask('Which "fruits"?'),
+      entry("tool-result", "Tool result", {
+        detail:
+          'User has answered your questions: "Which colour do you prefer?"="Red", "Which \\"fruits\\"?"="Apple, Cherry". You can now continue.',
+      }),
+      entry("assistant", "Red it is."),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["question", "question", "assistant"]);
+    expect(rows.map((row) => (row.kind === "question" ? row.answer : null))).toEqual([
+      "Red",
+      "Apple, Cherry",
+      null,
+    ]);
+  });
+
+  it("say so when the question was dismissed", () => {
+    const rows = conversationRows([
+      ask("Which colour?"),
+      entry("tool-result", "Tool error", {
+        detail: "The user doesn't want to proceed with this tool use.",
+      }),
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "question", answer: "Not answered" });
+  });
+
+  it("leave another tool's result, finishing first, as a work step", () => {
+    const rows = conversationRows([ask("Which colour?"), result(), result(true)]);
+    expect(rows.map((row) => row.kind)).toEqual(["question", "work"]);
+    expect(rows[0]).not.toHaveProperty("answer");
+  });
+
+  it("stay unanswered while no result has come, and leave other results alone", () => {
+    const open = conversationRows([ask("Which colour?")]);
+    expect(open[0]).toMatchObject({ kind: "question" });
+    expect(open[0]).not.toHaveProperty("answer");
+    // A question Codex answers by the next message takes no tool result.
+    const rows = conversationRows([
+      entry("question", "Pick", { reply: "message", options: ["a"] }),
+      result(),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["question", "work"]);
+  });
+
+  it("find the question the waiting card shows: the newest unanswered one, by its words", () => {
+    const older = ask("Which database should we use?");
+    const newer = ask("Which framework should we use for the new dashboard?");
+    const rows = conversationRows([older, entry("assistant", "One more thing."), newer]).reverse();
+    // The terminal wraps the question across rows, under the dialog's own header.
+    expect(
+      cardQuestion(rows, "☐ Framework\nWhich framework should we use for the new\ndashboard?"),
+    ).toBe(newer.id);
+    // Only its last row on screen is still that question.
+    expect(cardQuestion(rows, "for the new dashboard?")).toBe(newer.id);
+  });
+
+  it("find none when the waiting card asks something else", () => {
+    const older = ask("Which database should we use?");
+    const newer = ask("Which framework should we use?");
+    const rows = conversationRows([older, newer]).reverse();
+    // Must not fire: a permission dialog, the older question, no words, or no card at all.
+    expect(cardQuestion(rows, "Bash command\nmake test\nDo you want to proceed?")).toBeNull();
+    expect(cardQuestion(rows, "Which database should we use?")).toBeNull();
+    expect(cardQuestion(rows, "use?")).toBeNull();
+    expect(cardQuestion(rows, "")).toBeNull();
+    expect(cardQuestion(rows, null)).toBeNull();
+    // An answered question is not on the card, whatever the card says.
+    const answered = conversationRows([
+      newer,
+      entry("tool-result", "Tool result", {
+        detail: 'User has answered your questions: "Which framework should we use?"="Red".',
+      }),
+    ]).reverse();
+    expect(cardQuestion(answered, "Which framework should we use?")).toBeNull();
+  });
+});
+
+describe("step title cuts", () => {
+  it("splits a file's title into tool, folders and name", async () => {
+    const { titleCut } = await import("../src/conversation/conversation-rows");
+    expect(titleCut("Read file · src/votes/legislators_237yr.py", "read")).toEqual({
+      kind: "path",
+      tool: "Read file",
+      folder: "src/votes/",
+      file: "legislators_237yr.py",
+    });
+    expect(titleCut("Edit file · /abs/dir/a.ts · +3 −1", "edit")).toEqual({
+      kind: "path",
+      tool: "Edit file",
+      folder: "/abs/dir/",
+      file: "a.ts",
+    });
+  });
+
+  it("keeps the start of anything else, a command on two lines", async () => {
+    const { titleCut } = await import("../src/conversation/conversation-rows");
+    // A command with a path in it is still a command.
+    expect(titleCut('Run command · git ls-files "src/*lda_bill*"', "run")).toEqual({
+      kind: "text",
+      lines: 2,
+    });
+    // No folder, a folder alone, a trailing slash, a summary that isn't one path, other kinds.
+    for (const [title, kind] of [
+      ["Read · f22.ts", "read"],
+      ["Read · /", "read"],
+      ["List · src/", "read"],
+      ["Read file · Read the parser · src/a.ts", "read"],
+      ["Read", "read"],
+      ["Search · src/a/b", "search"],
+      ["Thinking · 7.1s · Weighing src/a.ts", "other"],
+    ] as const)
+      expect(titleCut(title, kind)).toEqual({ kind: "text", lines: 1 });
+  });
+});
+
+describe("running, background and missing results", () => {
+  const work = (rows: ReturnType<typeof conversationRows>, index = 0) => {
+    const row = rows.filter((r) => r.kind === "work")[index];
+    if (row?.kind !== "work") throw new Error("no work row");
+    return row;
+  };
+  const state = (
+    rows: ReturnType<typeof conversationRows>,
+    turn: { working: boolean; idle: boolean },
+    index = 0,
+  ) => {
+    const row = work(rows, index);
+    return row.steps.map((step) => stepState(step, { ...turn, settled: row.settled }));
+  };
+  const working = { working: true, idle: false };
+  const idle = { working: false, idle: true };
+  const unknown = { working: false, idle: false };
+
+  it("puts each result under the call it names, whatever order parallel calls end in", () => {
+    const rows = conversationRows([
+      entry("tool-call", "Agent · first", { link: "linkAAAAAAAA" }),
+      entry("tool-call", "Agent · second", { link: "linkBBBBBBBB" }),
+      entry("tool-result", "Done (2 tool uses · 1k tokens · 3s)", { link: "linkBBBBBBBB" }),
+    ]);
+    const row = work(rows);
+    expect(row.steps.map((step) => [step.call?.text, step.result?.text ?? null])).toEqual([
+      ["Agent · first", null],
+      ["Agent · second", "Done (2 tool uses · 1k tokens · 3s)"],
+    ]);
+    // The first subagent still runs while the agent works; the second is done.
+    expect(state(rows, working)).toEqual(["running", "done"]);
+  });
+
+  it("pairs a result with its call across the agent's text between parallel calls", () => {
+    const rows = conversationRows([
+      entry("tool-call", "Agent · a", { link: "linkAAAAAAAA" }),
+      entry("assistant", "Started a; starting b."),
+      entry("tool-call", "Agent · b", { link: "linkBBBBBBBB" }),
+      entry("tool-result", "Done a", { link: "linkAAAAAAAA" }),
+      entry("tool-result", "Done b", { link: "linkBBBBBBBB" }),
+    ]);
+    const first = work(rows, 0);
+    const second = work(rows, 1);
+    expect(first.steps.map((s) => s.result?.text)).toEqual(["Done a"]);
+    expect(second.steps.map((s) => [s.call?.text, s.result?.text])).toEqual([
+      ["Agent · b", "Done b"],
+    ]);
+    expect(state(rows, idle, 0)).toEqual(["done"]);
+    expect(state(rows, idle, 1)).toEqual(["done"]);
+  });
+
+  it("never pairs a result with a call that names another, and answers unnamed ones in order", () => {
+    const rows = conversationRows([
+      entry("tool-call", "Read · a", { link: "linkAAAAAAAA" }),
+      entry("tool-call", "Read · b", { link: "linkBBBBBBBB" }),
+      entry("tool-result", "Tool result", { link: "linkCCCCCCCC" }),
+    ]);
+    expect(work(rows).steps.map((step) => [!!step.call, !!step.result])).toEqual([
+      [true, false],
+      [true, false],
+      [false, true],
+    ]);
+    const plain = conversationRows([call("Read · a"), call("Read · b"), result()]);
+    expect(work(plain).steps.map((step) => !!step.result)).toEqual([true, false]);
+  });
+
+  it("never shows a finished command as running, working or not", () => {
+    const rows = conversationRows([call("Bash · sleep 3"), result()]);
+    for (const turn of [working, idle, unknown]) expect(state(rows, turn)).toEqual(["done"]);
+  });
+
+  it("says a call has no result once the agent is idle, and runs only while it works", () => {
+    const rows = conversationRows([entry("user", "go"), call("Bash · sleep 300")]);
+    expect(state(rows, working)).toEqual(["running"]);
+    expect(state(rows, idle)).toEqual(["none"]);
+    // Neither known, such as while it waits on a permission prompt: no claim either way.
+    expect(state(rows, unknown)).toEqual(["pending"]);
+  });
+
+  it("says a call has no result once the turn moved on, even while a new one works", () => {
+    for (const end of [
+      entry("user", "next"),
+      entry("status", "Interrupted"),
+      entry("status", "Worked for 2s"),
+    ]) {
+      const rows = conversationRows([call("Bash · sleep 300"), end]);
+      expect(work(rows).settled).toBe(true);
+      expect(state(rows, working)).toEqual(["none"]);
+    }
+    // The agent's own words, or a notice, don't end its turn: a call before them still runs.
+    for (const after of [entry("assistant", "Meanwhile…"), entry("status", "Background done")]) {
+      const rows = conversationRows([call("Bash · sleep 300"), after]);
+      expect(state(rows, working)).toEqual(["running"]);
+    }
+  });
+
+  it("shows work sent to the background as running there until its end is seen", () => {
+    const start = [
+      entry("tool-call", "Bash · sleep 8; echo bg-done", { link: "linkAAAAAAAA", at: 5 }),
+      entry("tool-result", "Running in the background", {
+        link: "linkAAAAAAAA",
+        job: "jobAAAAAAAAA",
+        jobState: "started",
+      }),
+      entry("assistant", "Started it."),
+    ];
+    const running = conversationRows(start);
+    expect(work(running).steps[0]?.job).toBe("running");
+    expect(work(running).background).toBe(1);
+    // Still running in the background after the turn ends: not "no result", not done.
+    expect(state(running, idle)).toEqual(["background"]);
+    expect(runningJobs(start)).toBe(1);
+
+    const done = [
+      ...start,
+      entry("status", 'Background command "Sleep" completed (exit code 0)', {
+        job: "jobAAAAAAAAA",
+        jobState: "finished",
+      }),
+    ];
+    const finished = conversationRows(done);
+    expect(work(finished).steps[0]?.job).toBe("finished");
+    expect(state(finished, working)).toEqual(["done"]);
+    expect(runningJobs(done)).toBe(0);
+
+    const failedRows = conversationRows([
+      ...start,
+      entry("status", "Background command failed", { job: "jobAAAAAAAAA", jobState: "failed" }),
+    ]);
+    expect(work(failedRows).steps[0]).toMatchObject({ job: "failed", failed: true });
+    expect(work(failedRows).failed).toBe(1);
+  });
+
+  it("lets a job's own step say it stopped, such as a cancelled schedule", () => {
+    const row = work(
+      conversationRows([
+        entry("tool-call", "Schedule · cron (every 20 minutes)"),
+        entry("tool-result", "Tool result", { job: "jobAAAAAAAAA", jobState: "stopped" }),
+      ]),
+    );
+    expect(row.steps[0]?.job).toBe("stopped");
+    expect(row.title).toBe("Scheduled 1 job");
+  });
+
+  it("ends a job its stop call stopped, without marking the stop call itself", () => {
+    const entries = [
+      call("Bash · sleep 120"),
+      entry("tool-result", "Running in the background", {
+        job: "jobAAAAAAAAA",
+        jobState: "started",
+      }),
+      call("TaskStop · bcu77fsl5"),
+      entry("tool-result", "Tool result", { job: "jobAAAAAAAAA", jobState: "stopped" }),
+    ];
+    const row = work(conversationRows(entries));
+    expect(row.steps.map((step) => step.job ?? null)).toEqual(["stopped", null]);
+    expect(row.title).toBe("Ran 1 command, managed 1 background task");
+    expect(runningJobs(entries)).toBe(0);
   });
 });

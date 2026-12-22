@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -28,10 +36,13 @@ import {
   type InnerMessage,
   MAX_PAIRINGS,
   open,
+  type PromptAnswer,
   pairingAd,
   pairingKeyBindingMessage,
   parseCtrl,
   parseQr,
+  pastedAnswer,
+  promptDialog,
   type RoutableEnvelope,
   randomBytes,
   type ScreenSnapshot,
@@ -894,6 +905,69 @@ it("refuses input from Chat on fresh evidence that the agent waits, not on cache
   }
 });
 
+it("shows a dialog the terminal calls done as waiting, and refuses Chat input on it", async () => {
+  const session = "11111111-1111-4111-8111-111111111111";
+  const reference = vi.fn(async (_sessionId: string) => ({
+    agent: "claude" as const,
+    kind: "id" as const,
+    value: session,
+    owner: "pane-generation-1",
+    // Herdr's fresh word for Claude Code's multi-select question.
+    waiting: false,
+  }));
+  Object.assign(backend, { conversationReference: reference });
+  const locate = vi.spyOn(TranscriptLocator.prototype, "locate").mockResolvedValue({
+    status: "candidate",
+    candidate: { agent: "claude", path: `/test/${session}.jsonl`, session },
+  });
+  const dialog = readFileSync(
+    join(
+      import.meta.dirname,
+      "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-ask-multi.txt",
+    ),
+    "utf8",
+  )
+    .replace(/\n$/, "")
+    .split("\n");
+  backend.addSession("S4", { rows: dialog.length, lines: dialog });
+  backend.naming.set("S4", { project: "agent", agent: { kind: "claude" } });
+  const phone = await pairAndConnect();
+  try {
+    const listed = () =>
+      phone.inner
+        .filter((m): m is Extract<typeof m, { type: "sessions" }> => m.type === "sessions")
+        .at(-1)
+        ?.list.find((s) => s.id === "iterm2:S4");
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() => listed()?.chat?.state === "found", 5000);
+    backend.emit({ type: "agent-state", sessionId: "S4", state: "working", at: Date.now() });
+    backend.emit({ type: "agent-state", sessionId: "S4", state: "done", at: Date.now() });
+    await waitFor(() => listed()?.state === "blocked", 5000);
+    const send = async (reqId: string) => {
+      phone.send(
+        phone.phone.seal({
+          type: "input.line",
+          reqId,
+          sessionId: "iterm2:S4",
+          text: reqId,
+          expect: { chat: listed()!.chat!.id! },
+        }),
+      );
+      await waitFor(() => phone.inner.some((m) => m.type === "ack" && m.reqId === reqId));
+      return phone.inner.find((m) => m.type === "ack" && m.reqId === reqId);
+    };
+    expect(await send("on-dialog")).toMatchObject({ ok: false, error: "waiting-for-you" });
+    // Dismissed in the terminal: back to the terminal's own state, and Chat types again.
+    backend.setLines("S4", ["⏺ Done.", "", "> ", "", ""]);
+    await waitFor(() => listed()?.state === "finished", 5000);
+    expect(await send("after")).toMatchObject({ ok: true });
+    expect(backend.sentText.map((sent) => sent.text)).toEqual(["after\r"]);
+  } finally {
+    phone.ws.close();
+    locate.mockRestore();
+  }
+});
+
 it("types an answer from Chat only while the same whole dialog is on screen", async () => {
   const session = "11111111-1111-4111-8111-111111111111";
   let waiting: boolean | undefined = true;
@@ -931,13 +1005,18 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
     await waitFor(() => chatOf()?.state === "found", 5000);
     const chat = chatOf()!.id!;
     const seen = " Bash command\n   npm test\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
-    const answer = async (reqId: string, choice: string, prompt = seen) => {
+    const answer = async (reqId: string, choice: string | PromptAnswer, prompt = seen) => {
       phone.send(
         phone.phone.seal({
           type: "input.answer",
           reqId,
           sessionId: "iterm2:S4",
-          choice,
+          answer:
+            typeof choice !== "string"
+              ? choice
+              : choice === "esc"
+                ? { kind: "esc" }
+                : { kind: "choose", digit: choice },
           expect: { chat, prompt },
         }),
       );
@@ -951,12 +1030,12 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
     });
     // A choice the menu doesn't have.
     expect(await answer("no-such", "7")).toMatchObject({ ok: false, error: "prompt-changed" });
-    // The agent's own state says it stopped waiting.
-    waiting = false;
-    expect(await answer("not-waiting", "1")).toMatchObject({ ok: false, error: "prompt-changed" });
-    waiting = true;
     expect(backend.sentText).toEqual([]);
+    // The backend's waiting flag may miss a dialog (Herdr calls a multi-select "done"); the
+    // dialog on screen decides.
+    waiting = false;
     expect(await answer("yes", "1")).toMatchObject({ ok: true });
+    waiting = true;
     expect(backend.sentText).toEqual([{ id: "S4", text: "1" }]);
     // A second tap, or a second phone, can't answer the same dialog again at once.
     expect(await answer("again", "2")).toMatchObject({ ok: false, error: "prompt-changed" });
@@ -976,8 +1055,131 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
       error: "unchecked",
     });
     expect(backend.sentText).toHaveLength(2);
+    backend.getScreenGate = null;
+    // A menu that takes several choices: never a digit, and never Next unless each box ticked.
+    const boxes = [
+      "────────────────────────────────────────",
+      "  Which fruits?",
+      "  ❯ 1. [ ] Apple",
+      "    2. [ ] Banana",
+      "       Next",
+      "  space to toggle · esc to cancel",
+    ];
+    backend.setLines("S4", boxes);
+    const boxesSeen = boxes.slice(1, 5).join("\n");
+    expect(await answer("digit", "1", boxesSeen)).toMatchObject({
+      ok: false,
+      error: "prompt-changed",
+    });
+    // This terminal never ticks the box: the answer stops after Space, before any Enter.
+    expect(await answer("multi", { kind: "multi", digits: ["1"] }, boxesSeen)).toMatchObject({
+      ok: false,
+      error: "delivery-unknown",
+    });
+    expect(backend.sentText.slice(2).map((sent) => sent.text)).toEqual([" "]);
   } finally {
     backend.getScreenGate = null;
+    phone.ws.close();
+    locate.mockRestore();
+  }
+});
+
+it("types words after Codex's No only while Codex itself still runs there", async () => {
+  const session = "22222222-2222-4222-8222-222222222222";
+  let running = true;
+  let quitOnEsc = true;
+  const reference = vi.fn(async (_sessionId: string) =>
+    running
+      ? {
+          agent: "codex" as const,
+          kind: "id" as const,
+          value: session,
+          owner: "pane-generation-1",
+          waiting: true,
+        }
+      : null,
+  );
+  Object.assign(backend, { conversationReference: reference });
+  const locate = vi.spyOn(TranscriptLocator.prototype, "locate").mockResolvedValue({
+    status: "candidate",
+    candidate: { agent: "codex", path: `/test/${session}.jsonl`, session },
+  });
+  const fixture = (name: string) =>
+    readFileSync(
+      join(import.meta.dirname, "../../../packages/protocol/test/fixtures/prompt-screens", name),
+      "utf8",
+    )
+      .replace(/\n$/, "")
+      .split("\n");
+  const dialog = fixture("codex-0.173-exec-curl.txt");
+  const cancelled = fixture("codex-0.173-exec-curl-cancelled.txt");
+  const promptY =
+    cancelled.length - 1 - [...cancelled].reverse().findIndex((row) => row.startsWith("›"));
+  const rows = Math.max(dialog.length, cancelled.length);
+  backend.addSession("S5", { rows, cols: 100, lines: dialog });
+  backend.naming.set("S5", { project: "agent", agent: { kind: "codex" } });
+  const dialogY = dialog.findIndex((row) => /^\s*› 1\./.test(row));
+  backend.cursorRow.set("S5", dialogY);
+  // Esc cancels the dialog and Codex's message prompt comes back, showing what is pasted.
+  const sendText = backend.sendText.bind(backend);
+  backend.sendText = async (id, text) => {
+    await sendText(id, text);
+    if (text === "\x1b") {
+      backend.cursorRow.set("S5", promptY);
+      backend.setLines("S5", cancelled);
+      if (quitOnEsc) running = false;
+    } else if (text.startsWith("\x1b[200~")) {
+      const lines = [...cancelled];
+      lines[promptY] = `› ${text.slice(6, -6)}`;
+      backend.setLines("S5", lines);
+    }
+  };
+  const phone = await pairAndConnect();
+  try {
+    const chatOf = () =>
+      phone.inner
+        .filter((m): m is Extract<typeof m, { type: "sessions" }> => m.type === "sessions")
+        .at(-1)
+        ?.list.find((s) => s.id === "iterm2:S5")?.chat;
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() => chatOf()?.state === "found", 5000);
+    const chat = chatOf()!.id!;
+    const shown = async () => promptDialog((await backend.getScreen("S5")) as never)!.key;
+    const answer = async (reqId: string, prompt: string) => {
+      phone.send(
+        phone.phone.seal({
+          type: "input.answer",
+          reqId,
+          sessionId: "iterm2:S5",
+          answer: { kind: "instead", digit: "3", text: "rm -rf build" },
+          expect: { chat, prompt },
+        }),
+      );
+      await waitFor(() => phone.inner.some((m) => m.type === "ack" && m.reqId === reqId));
+      return phone.inner.find((m) => m.type === "ack" && m.reqId === reqId);
+    };
+    // Codex quit right after Esc: its prompt still shows, but nothing of the words is typed.
+    expect(await answer("quit", await shown())).toMatchObject({
+      ok: false,
+      error: "delivery-unknown",
+    });
+    expect(backend.sentText.map((sent) => sent.text)).toEqual(["\x1b"]);
+    // Codex back with the next command's approval, and staying: the words go in and are sent.
+    running = true;
+    quitOnEsc = false;
+    backend.cursorRow.set("S5", dialogY);
+    backend.setLines(
+      "S5",
+      dialog.map((row) => row.replaceAll("example.com", "example.org")),
+    );
+    expect(await answer("stays", await shown())).toMatchObject({ ok: true });
+    expect(backend.sentText.map((sent) => sent.text)).toEqual([
+      "\x1b",
+      "\x1b",
+      pastedAnswer("rm -rf build"),
+      "\r",
+    ]);
+  } finally {
     phone.ws.close();
     locate.mockRestore();
   }
@@ -1900,6 +2102,57 @@ describe("Agent end to end (fake relay, fake backend)", () => {
       ok: false,
       error: "unsupported",
     });
+
+    // --- a file the agent named is read for the phone's viewer, and a folder is refused ---
+    const files = realpathSync(mkdtempSync(join(tmpdir(), "shellbell-file-")));
+    writeFileSync(join(files, "notes.md"), "# notes\n");
+    ph.send(
+      ph.phone.seal({
+        type: "file.read",
+        reqId: "f1",
+        sessionId: "iterm2:S1",
+        path: join(files, "notes.md"),
+        offset: 0,
+        length: 1024,
+      }),
+    );
+    ph.send(
+      ph.phone.seal({
+        type: "file.read",
+        reqId: "f2",
+        sessionId: "iterm2:S1",
+        path: files,
+        offset: 0,
+        length: 1024,
+      }),
+    );
+    await waitFor(() => ph.inner.some((m) => m.type === "file.error" && m.reqId === "f2"));
+    await waitFor(() => ph.inner.some((m) => m.type === "file.data" && m.reqId === "f1"));
+    expect(ph.inner.find((m) => m.type === "file.data")).toMatchObject({
+      kind: "text",
+      size: 8,
+      path: join(files, "notes.md"),
+    });
+    expect(ph.inner.find((m) => m.type === "file.error")).toMatchObject({ error: "directory" });
+    // Shellbell's own keys and pairings are never shown, even through a link that looks harmless.
+    symlinkSync(join(agentPaths.dir, "identity.json"), join(files, "arch.md"));
+    ph.send(
+      ph.phone.seal({
+        type: "file.read",
+        reqId: "f3",
+        sessionId: "iterm2:S1",
+        path: join(files, "arch.md"),
+        offset: 0,
+        length: 1024,
+      }),
+    );
+    const f3 = () => ph.inner.find((m) => "reqId" in m && m.reqId === "f3");
+    await waitFor(() => !!f3());
+    expect(f3()).toMatchObject({
+      type: "file.error",
+      error: "denied",
+    });
+    rmSync(files, { recursive: true, force: true });
 
     // --- a mismatched windowId is acked bad-window, not "failed" ---
     ph.send(

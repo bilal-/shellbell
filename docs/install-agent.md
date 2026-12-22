@@ -254,7 +254,9 @@ Unbound or unsupported sources stay in Terminal; see the [reader and consent bou
 
 Claude Code and Antigravity sessions show their full history on the phone with no setup.
 Codex and Gemini CLI need a small helper so Shellbell can tell which window each session
-runs in. Shellbell offers to add it, as highly recommended, the first time it starts: the Mac app
+runs in. Claude Code gets one too, so your phone knows the moment Claude asks you
+something or finishes, from Claude itself rather than from its screen. So does
+Antigravity, so your phone knows when its work, subagents and all, is really done. Shellbell offers to add it, as highly recommended, the first time it starts: the Mac app
 before it enables remote access, and the CLI at the first `shellbell install`, `start` or
 `run` in a terminal. It never asks without a terminal to answer.
 
@@ -272,10 +274,31 @@ The Mac app and its service look for agents in their default folders (`~/.claude
 a shell apply only to `shellbell` commands run from that shell, so set agents with moved
 folders up from the same shell the service runs in.
 
-Codex asks you to trust the new helper the next time it starts. Gemini runs it only in
+For Claude Code, setup adds one entry per event to the `hooks` of
+`~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), after your own hooks,
+which stay as they are; tool events run in the background, so Claude never waits on
+them. Shellbell edits only those lists, keeping the rest of the file's text and layout,
+and removing it takes out only the exact entries it recorded adding. Each Claude
+profile gets its own helper, so removing it from one leaves another working. If
+`disableAllHooks` is on, Shellbell leaves it on and reads Claude's state from the
+screen as before.
+
+For Antigravity, setup adds one named hook, `shellbell`, to `~/.gemini/config/hooks.json`,
+beside your own named hooks. It runs on PreInvocation and Stop, with a 2-second limit,
+and only that entry's text changes, so the rest of the file keeps its formatting.
+Removing it takes out only that entry, and only if every command in it is one Shellbell
+recorded adding. Shellbell leaves the file alone if it isn't plain JSON or already has
+a `shellbell` hook it didn't add, and leaves its own entry off if you set
+`"enabled": false` on it. Codex asks you to trust the new helper the next time it starts. Gemini runs it only in
 folders you trust. Shellbell never turns on hooks you turned off, and never rewrites a
 Gemini `settings.json` that has comments; it says how to finish instead. Other agents Shellbell recognises open as a terminal until their
 history can be read. `shellbell integration install codex`, from 0.12.0, still works.
+
+The helpers live in Shellbell's own folder, and your agents' settings point to them
+for good, so `shellbell agents setup` refuses a folder under one that other people on
+the computer can change, such as `/tmp`: once that folder is cleaned, someone else could
+put their own script where the helper was. The usual `~/.shellbell` is fine.
+`shellbell agents remove` still works there.
 
 `SHELLBELL_DIR` selects state before first installation. Later commands use the
 installed definition's directory; a conflicting explicit override is refused. Moving state is not an implicit upgrade operation. Live endpoint guards,

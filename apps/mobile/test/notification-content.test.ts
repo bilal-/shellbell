@@ -18,13 +18,13 @@ describe("buildRingNotification", () => {
     const n = buildRingNotification({ computerFp: "abc", sessionId: "s1", kind: "blocked" }, known);
     expect(n.identifier).toBe("abc:s1");
     expect(n.title).toBe("claude-code");
-    expect(n.body).toBe("An agent needs your answer");
+    expect(n.body).toBe("Needs your answer");
   });
 
   it.each([
     ["prompt", "Command finished"],
     ["idle", "Went quiet. Waiting for you?"],
-    ["blocked", "An agent needs your answer"],
+    ["blocked", "Needs your answer"],
   ])("uses the relay's wording for %s", (kind, body) => {
     const n = buildRingNotification({ computerFp: "abc", sessionId: "s1", kind }, known);
     expect(n.body).toBe(body);

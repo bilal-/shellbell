@@ -63,6 +63,23 @@ function reapCandidates(sockPath: string): void {
   }
 }
 
+/**
+ * Whether a live process holds the endpoint's guard now, as a service does while it starts or
+ * stops its endpoint. Anything it can't read counts as held, so a wait for it errs on waiting.
+ */
+export function controlGuardHeld(sockPath: string): boolean {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(`${sockPath}.lock`);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  return entries.some((entry) => {
+    const pid = validPid(ownerPattern.exec(entry)?.[1] ?? "");
+    return pid === null || processAlive(pid);
+  });
+}
+
 /** A published guard is already nonempty: rename cannot replace another live
  * guard. Stale cleanup removes only the observed unique marker; rmdir cannot
  * remove a replacement owner's nonempty directory. Local cooperative POSIX only. */

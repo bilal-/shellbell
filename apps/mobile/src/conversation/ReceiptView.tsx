@@ -19,7 +19,15 @@ export function ReceiptView({
   onDismiss: () => void;
 }) {
   return (
-    <Fade style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+    // At the right of the chat's column, not of a tablet's whole width.
+    <Fade
+      style={{
+        alignSelf: "center",
+        alignItems: "flex-end",
+        width: "100%",
+        maxWidth: tokens.readingWidth,
+      }}
+    >
       <Pressable
         testID="send-receipt"
         accessibilityRole="button"
@@ -29,6 +37,7 @@ export function ReceiptView({
         onPress={onDismiss}
         style={{
           minHeight: 32,
+          maxWidth: "100%",
           paddingHorizontal: 14,
           flexDirection: "row",
           alignItems: "center",

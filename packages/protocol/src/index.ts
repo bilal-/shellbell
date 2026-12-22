@@ -8,6 +8,7 @@ export * from "./crypto.js";
 export * from "./ctrl.js";
 export * from "./direct-network.js";
 export * from "./envelope.js";
+export * from "./file-wire.js";
 export * from "./inner.js";
 export * from "./keys.js";
 export * from "./loose.js";
@@ -20,6 +21,7 @@ export {
 export * from "./notification.js";
 export * from "./notification-crypto.js";
 export * from "./pair-revocation-v2.js";
+export * from "./prompt-answer.js";
 export * from "./qr.js";
 export * from "./screen.js";
 export { directRoutePath } from "./session-v2-direct-attempt.js";

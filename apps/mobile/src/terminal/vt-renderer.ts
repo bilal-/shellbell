@@ -10,6 +10,14 @@ import {
 import { TERMINAL_BUFFER_LIMIT } from "./vt-limits";
 import type { VtHistoryHeader } from "./vt-replay-log";
 import {
+  planStitch,
+  RECONNECT_GAP_LABEL,
+  STITCH_GAP_LABEL,
+  stitchedRow,
+  stitchVtHistory,
+  VT_STITCH_SEED_BYTES,
+} from "./vt-stitch";
+import {
   decodeVtBytes,
   encodeVtBytes,
   type TerminalVtMessage,
@@ -52,6 +60,17 @@ interface RestoreStage {
   nativePage?: { rows: number; proof: string };
   nativeSeed?: true;
 }
+/** Old phone rows held while a Herdr idle or reconnect seed is parsed on its own. */
+interface StitchStage {
+  readonly old: { data: Uint8Array; rows: number; dropped: boolean };
+  readonly texts: readonly string[];
+  /** First old row that was on the old screen; a gap keeps only the rows above it. */
+  readonly screen: number;
+  readonly label: string;
+  readonly reading?: number;
+  readonly seed: Uint8Array[];
+  seedBytes: number;
+}
 interface VisibleNativeState {
   first: ReturnType<CheckpointTerminal["registerMarker"]>;
   dropped: boolean;
@@ -80,6 +99,7 @@ export class VtRenderer {
   private pending: Promise<void> | null = null;
   private mode: "empty" | "legacy" | "history" | "seed" | "live" = "empty";
   private stage: RestoreStage | null = null;
+  private stitch: StitchStage | null = null;
   private dropped = false;
   private replacing = false;
   private first: ReturnType<CheckpointTerminal["registerMarker"]>;
@@ -143,6 +163,7 @@ export class VtRenderer {
     this.mode = "empty";
     this.replacing = false;
     this.stage = null;
+    this.stitch = null;
     this.dropped = false;
     this.clearMarker();
     this.clearReader();
@@ -183,6 +204,7 @@ export class VtRenderer {
         this.mode = recoverPage ? "live" : "empty";
         this.replacing = false;
         this.stage = null;
+        this.stitch = null;
         if (this.hidden || !recoverPage) {
           this.clearMarker();
           this.clearReader();
@@ -238,6 +260,7 @@ export class VtRenderer {
     if (starts) {
       this.nativeAnchorLost = false;
       this.nativeVerified = false;
+      this.stitch = null;
     }
     if (!command) {
       if (message.reset) {
@@ -259,7 +282,13 @@ export class VtRenderer {
     }
     switch (command.kind) {
       case "capture": {
-        if (!geometry(command.cols, command.rows) || bytes.length !== 0)
+        if (
+          !geometry(command.cols, command.rows) ||
+          bytes.length !== 0 ||
+          (command.stitch !== undefined &&
+            command.stitch !== "idle" &&
+            command.stitch !== "reconnect")
+        )
           throw new RenderFailure("invalid-transfer");
         if (this.mode !== "live") throw new RenderFailure("checkpoint-missing");
         const buffer = this.term.buffer.active;
@@ -273,6 +302,7 @@ export class VtRenderer {
         this.mode = "seed";
         this.stage = null;
         this.beforeRebuild();
+        const stitch = command.stitch ? { screen: 0 } : undefined;
         const history = await checkpointVtHistory(
           this.term,
           this.serializer,
@@ -280,8 +310,28 @@ export class VtRenderer {
           command.rows,
           VT_HISTORY_BYTES,
           readingPosition,
+          stitch,
         );
         if (!active()) return;
+        if (stitch) {
+          // Hold the old rows; the new seed is parsed alone so its rows can be compared,
+          // then the stitched history is committed when the seed completes.
+          const texts: string[] = [];
+          for (let row = 0; row < history.rows; row++)
+            texts.push(this.term.buffer.normal.getLine(row)?.translateToString(true) ?? "");
+          await restoreVtHistory(this.term, emptyHistory(), command.cols, command.rows);
+          if (!active()) return;
+          this.stitch = {
+            old: history,
+            texts,
+            screen: stitch.screen,
+            label: command.stitch === "idle" ? STITCH_GAP_LABEL : RECONNECT_GAP_LABEL,
+            ...(readingPosition ? { reading: readingPosition.row } : {}),
+            seed: [],
+            seedBytes: 0,
+          };
+          return;
+        }
         if (readingPosition)
           this.reader = this.term.registerMarker(
             readingPosition.row - this.term.buffer.normal.baseY - this.term.buffer.normal.cursorY,
@@ -391,7 +441,15 @@ export class VtRenderer {
           (!command.complete && bytes.length === 0)
         )
           throw new RenderFailure("invalid-transfer");
+        if (this.stitch) {
+          this.stitch.seedBytes += bytes.length;
+          if (this.stitch.seedBytes > VT_STITCH_SEED_BYTES || command.native)
+            throw new RenderFailure("invalid-transfer");
+          this.stitch.seed.push(bytes);
+        }
         await writeVt(this.term, bytes);
+        if (active() && command.complete && this.stitch)
+          await this.finishStitch(active, epoch, message.sequence);
         if (active() && command.complete) {
           this.observeEviction();
           this.seedAlternateEntry?.dispose();
@@ -506,6 +564,77 @@ export class VtRenderer {
         );
       }
     }
+  }
+  /**
+   * The replacement seed has been parsed alone. Find where it begins inside the old rows,
+   * rebuild kept old rows + replacement exactly as a reload would (restore then seed), and
+   * commit the kept rows as this source's history so replay reproduces the same buffer.
+   */
+  private async finishStitch(
+    active: () => boolean,
+    epoch: number,
+    sequence: number,
+  ): Promise<void> {
+    const stitch = this.stitch!;
+    this.stitch = null;
+    const normal = this.term.buffer.normal;
+    const replacementRows = normal.baseY;
+    const replacement: string[] = [];
+    for (let row = 0; row < normal.baseY + this.term.rows; row++)
+      replacement.push(normal.getLine(row)?.translateToString(true) ?? "");
+    const plan = planStitch(stitch.texts, replacement, stitch.screen);
+    const { cols, rows } = this.term;
+    const { history, start } = await stitchVtHistory(
+      this.term,
+      this.serializer,
+      stitch.old,
+      plan,
+      cols,
+      rows,
+      Math.max(0, VT_HISTORY_BYTES - stitch.seedBytes),
+      // Leave one row for a later checkpoint's divider in the shared 10,000-row buffer.
+      Math.max(0, TERMINAL_BUFFER_LIMIT - 1 - replacementRows),
+      stitch.label,
+    );
+    if (!active()) return;
+    await restoreVtHistory(this.term, history, cols, rows);
+    for (const part of stitch.seed) {
+      if (!active()) return;
+      await writeVt(this.term, part);
+    }
+    if (!active()) return;
+    this.dropped ||= history.dropped;
+    this.clearReader();
+    if (stitch.reading !== undefined && this.term.buffer.active.type === "normal") {
+      const line = Math.min(
+        stitchedRow(stitch.reading, plan, start, history.rows),
+        this.term.buffer.normal.baseY,
+      );
+      this.reader = this.term.registerMarker(
+        line - this.term.buffer.normal.baseY - this.term.buffer.normal.cursorY,
+      );
+    }
+    const common = { document: this.document, epoch, sequence };
+    this.post({
+      ...common,
+      type: "vt-history-start",
+      history: {
+        bytes: history.data.byteLength,
+        rows: history.rows,
+        dropped: this.dropped,
+        ...(history.gap ? { gap: true } : {}),
+      },
+    });
+    for (let at = 0; at < history.data.length; at += VT_MESSAGE_BYTES) {
+      if (!active()) return;
+      this.post({
+        ...common,
+        type: "vt-history-part",
+        offset: at,
+        data: encodeVtBytes(history.data.subarray(at, at + VT_MESSAGE_BYTES)),
+      });
+    }
+    if (active()) this.post({ ...common, type: "vt-history-end" });
   }
   private proof(from: number, count: number): string | null {
     const rows: string[] = [];

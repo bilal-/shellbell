@@ -11,7 +11,15 @@ import {
 import { lineAnsi } from "./ansi.js";
 import { GONE_CODES, HerdrError, UNSUPPORTED_CODES } from "./client.js";
 import { fakeCursor } from "./convert.js";
-import { exactPhysicalRows, type HerdrHistoryFacts, parseHistoryFacts } from "./history.js";
+import {
+  exactPhysicalRows,
+  type HerdrHistoryFacts,
+  keepShownRows,
+  parseHistoryFacts,
+  readRecentRows,
+  TEXT_READ_RETRIES,
+  TranscriptReads,
+} from "./history.js";
 import type { PaneReadResult } from "./types.js";
 import { HerdrVtHistory, type HerdrVtHistoryFacts, nativeHistorySource } from "./vt-history.js";
 
@@ -36,7 +44,21 @@ export interface HerdrVtSourceOptions {
   pane: () => HerdrVtPane | undefined;
   log: Logger;
   pollMs?: number;
+  /**
+   * Remembered transcript sizes by terminal id, shared by every stream of one backend so a
+   * second open of an idle agent's pane reads its transcript once instead of searching.
+   */
+  transcripts?: TranscriptReads;
+  /** Clock for the seed's read budget; defaults to `Date.now`. */
+  now?: () => number;
 }
+
+/**
+ * Time a seed may spend searching an idle transcript's size. The phone drops a stream whose
+ * first screen takes more than 5 s (`STREAM_LIMITS.progressMs`), and the facts, screen and
+ * ANSI reads plus delivery come on top; the next seed finishes an unfinished search.
+ */
+export const SEED_READ_BUDGET_MS = 3_000;
 
 interface Frame {
   facts: HerdrVtHistoryFacts;
@@ -44,6 +66,8 @@ interface Frame {
   visible: Line[];
   /** The rows just above the visible ones, oldest first. */
   above: Line[];
+  /** Some of `above` are rows an earlier seed sent, not rows this frame read. */
+  kept?: boolean;
 }
 
 class Unsettled extends Error {}
@@ -68,6 +92,9 @@ export class HerdrVtSource
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
   private seedWanted = false;
+  /** The next seed checks a remembered transcript size again (a requested reseed). */
+  private recheck = false;
+  private refining = false;
   private ended = false;
   private failures = 0;
   private readFailureSince: number | null = null;
@@ -106,11 +133,15 @@ export class HerdrVtSource
 
   async start(historyLines?: number): Promise<void> {
     if (historyLines !== undefined) this.historyLines = historyLines;
-    await this.reseed();
+    this.history.invalidate();
+    this.seedWanted = true;
+    await this.run();
   }
 
+  /** A requested reseed (a refresh) also checks a remembered transcript size again. */
   async reseed(historyLines?: number): Promise<void> {
     this.history.invalidate();
+    this.recheck = true;
     // Retrying an oversized idle seed with less history still replaces that idle capture.
     if (historyLines !== undefined && historyLines < this.historyLines)
       this.seedReason = this.lastSeedReason;
@@ -277,7 +308,11 @@ export class HerdrVtSource
   private async frame(
     pane: HerdrVtPane,
     above: (facts: HerdrHistoryFacts) => number,
+    recheck = false,
+    /** A seed: what it sends replaces the phone's rows, so it keeps and records them. */
+    seed = false,
   ): Promise<Frame> {
+    const started = (this.opts.now ?? Date.now)();
     const before = await this.facts(pane);
     // Someone scrolled the pane on the computer; wait until it is back at the bottom.
     if (before.offset !== 0) throw new Unsettled();
@@ -296,41 +331,94 @@ export class HerdrVtSource
     if (!visible) throw new Unsettled();
     const count = above(before);
     let rows: Line[] = [];
+    let kept = false;
+    const transcripts = this.opts.transcripts ?? new TranscriptReads();
+    // A seed with no rows above its screen sends the phone none: no earlier rows still apply.
+    let shown: (() => void) | undefined = seed
+      ? () => transcripts.forgetShown(pane.terminalId)
+      : undefined;
     if (count > 0 && visible.length > 0) {
       const lines = Math.min(HERDR_READ_LINES, count + visible.length);
-      const recent = exactPhysicalRows(
-        await this.opts.request("pane.read", {
-          pane_id: pane.paneId,
-          source: "recent",
-          format: "ansi",
-          lines,
-        }),
-        {
+      // The screen keeps its ANSI rows; rows above it may come from a text read when Herdr's
+      // ANSI read stops short (see readRecentRows). Either way they end in the screen's rows.
+      const now = this.opts.now ?? Date.now;
+      const deadline = started + SEED_READ_BUDGET_MS;
+      const recent = await transcripts.exclusive(pane.terminalId, () =>
+        readRecentRows(this.opts.request, {
           paneId: pane.paneId,
-          source: "recent",
-          rows: lines,
           cols: pane.cols,
-          minRows: visible.length,
-        },
+          viewportRows: before.viewportRows,
+          lines,
+          anchorRows: visible.length,
+          hint: transcripts.get(pane.terminalId),
+          recheck,
+          budget: { now, deadline, stopped: () => this.ended },
+        }),
       );
-      if (!recent || !sameRows(recent.slice(-visible.length), visible)) throw new Unsettled();
-      rows = recent.slice(0, -visible.length);
+      // A stream closed mid-read may have skipped its text reads: its rows say nothing about
+      // the remembered size, which the next stream still needs.
+      if (this.ended || !recent || !sameRows(recent.rows.slice(-visible.length), visible))
+        throw new Unsettled();
+      rows = recent.rows.slice(0, -visible.length);
+      // Herdr's render limit moves between reads, so a read that stopped short may hold fewer
+      // rows than the last seed sent of the same transcript. Never send the phone less of it:
+      // the rows sent before stay on top until a read brings as many (see keepShownRows).
+      const last = transcripts.shown(pane.terminalId);
+      if (
+        seed &&
+        !recent.complete &&
+        last &&
+        last.cols === pane.cols &&
+        last.viewportRows === before.viewportRows &&
+        last.agent === pane.agent
+      ) {
+        const older = keepShownRows(last, { above: rows, visible }, count);
+        if (older && older.length > rows.length) {
+          rows = older;
+          kept = true;
+        }
+      }
+      const remembered = transcripts.get(pane.terminalId);
+      // A shorter size from a read that kept older rows is the moving limit, not a shrink.
+      const moved = kept && remembered && (!recent.hint || recent.hint.lines < remembered.lines);
+      // A poll reads only the rows that just scrolled off: that says nothing of the size.
+      if (seed && !moved) {
+        if (recent.hint && recent.textRows > 0) transcripts.set(pane.terminalId, recent.hint);
+        // A remembered size that brought nothing would cost every later open a wasted read.
+        else transcripts.delete(pane.terminalId);
+      }
+      const sent = rows;
+      if (seed)
+        shown = () =>
+          transcripts.setShown(pane.terminalId, {
+            cols: pane.cols,
+            viewportRows: before.viewportRows,
+            agent: pane.agent,
+            above: sent,
+            visible,
+          });
     }
     const after = await this.facts(pane);
     if (!sameFacts(before, after)) throw new Unsettled();
     this.history.observe(pane, after);
-    return { facts: after, visible, above: rows };
+    shown?.();
+    return { facts: after, visible, above: rows, ...(kept ? { kept } : {}) };
   }
 
   private async seed(): Promise<void> {
     const pane = this.current();
     // An idle agent's transcript reaches past Herdr's own scrollback; ask for all of it.
-    const frame = await this.frame(pane, (facts) =>
-      Math.min(
-        pane.agent && idle(pane.agentStatus) ? this.historyLines : facts.history,
-        this.historyLines,
-      ),
+    const frame = await this.frame(
+      pane,
+      (facts) =>
+        Math.min(
+          pane.agent && idle(pane.agentStatus) ? this.historyLines : facts.history,
+          this.historyLines,
+        ),
+      this.recheck,
+      true,
     );
+    this.recheck = false;
     const screen = screenRows(frame.visible, frame.facts.viewportRows);
     const cursor = cursorAt(frame.visible, pane.cols);
     const rows = [...frame.above.map(lineAnsi), ...screen];
@@ -349,11 +437,15 @@ export class HerdrVtSource
       idle: idle(pane.agentStatus),
       revision: frame.facts.revision,
     };
-    const nativeHistory = this.history.capture(
-      pane,
-      frame,
-      `${VT_CONTINUATION_PREAMBLE}${rows.join("\r\n")}${cursor}`,
-    );
+    // Kept rows were not read in this frame: no native history may be anchored on them.
+    let nativeHistory: VtSeed["nativeHistory"];
+    if (frame.kept) this.history.invalidate();
+    else
+      nativeHistory = this.history.capture(
+        pane,
+        frame,
+        `${VT_CONTINUATION_PREAMBLE}${rows.join("\r\n")}${cursor}`,
+      );
     this.emit("seed", {
       generation: this.generation,
       cols: pane.cols,
@@ -365,6 +457,72 @@ export class HerdrVtSource
         reason,
       },
     });
+    if (this.opts.transcripts?.get(pane.terminalId)?.exact === false) void this.refine(pane);
+  }
+
+  /**
+   * Finish an idle transcript's size search that a seed's budget cut short, two reads at a
+   * time so a seed waiting for the same transcript is held up by at most that. The next seed,
+   * open or refresh then reads the whole transcript at once.
+   */
+  private async refine(pane: HerdrVtPane): Promise<void> {
+    const transcripts = this.opts.transcripts;
+    if (!transcripts || this.refining) return;
+    this.refining = true;
+    try {
+      for (let step = 0; step < 1 + TEXT_READ_RETRIES; step++) {
+        const hint = transcripts.get(pane.terminalId);
+        const now = this.opts.pane();
+        if (
+          this.ended ||
+          !hint ||
+          hint.exact ||
+          !now ||
+          now.terminalId !== pane.terminalId ||
+          now.cols !== pane.cols ||
+          !now.agent ||
+          !idle(now.agentStatus)
+        )
+          return;
+        const recent = await transcripts.exclusive(pane.terminalId, async () => {
+          // A seed queued ahead may have stored a newer size; start from that one.
+          const from = transcripts.get(pane.terminalId);
+          if (!from || from.exact || this.ended) return null;
+          const read = await readRecentRows(this.opts.request, {
+            paneId: pane.paneId,
+            cols: pane.cols,
+            viewportRows: pane.rows,
+            lines: Math.min(HERDR_READ_LINES, this.historyLines + pane.rows),
+            anchorRows: 1,
+            hint: from,
+            maxReads: 2,
+            // A closed stream's refinement starts no further read.
+            budget: {
+              now: this.opts.now ?? Date.now,
+              deadline: Number.POSITIVE_INFINITY,
+              stopped: () => this.ended,
+            },
+          });
+          // Neither bound moved (the remembered size itself failed, say): stop spending reads.
+          // Nor lower the size: Herdr's render limit moves between reads, so a size that failed
+          // once may work again; only a seed, which can tell a real shrink, replaces it.
+          if (
+            !read?.hint ||
+            read.textRows === 0 ||
+            read.hint.lines < from.lines ||
+            (read.hint.lines === from.lines && read.hint.fails >= from.fails)
+          )
+            return null;
+          transcripts.set(pane.terminalId, read.hint);
+          return read;
+        });
+        if (!recent) return;
+      }
+    } catch {
+      // Best effort: the next seed searches again.
+    } finally {
+      this.refining = false;
+    }
   }
 
   private async poll(): Promise<void> {
@@ -414,6 +572,23 @@ export class HerdrVtSource
       }
     }
     if (data || cursor !== shown.cursor) data += cursor;
+    // The phone's rows now end in the ones that scrolled off and this screen: remember them
+    // all, so a later seed that reads short puts back every row the phone had.
+    const transcripts = this.opts.transcripts;
+    const last = transcripts?.shown(pane.terminalId);
+    if (transcripts && last) {
+      if (
+        last.cols === pane.cols &&
+        last.viewportRows === frame.facts.viewportRows &&
+        last.agent === pane.agent
+      )
+        transcripts.setShown(pane.terminalId, {
+          ...last,
+          above: [...last.above, ...scrolled].slice(-this.historyLines),
+          visible: frame.visible,
+        });
+      else transcripts.forgetShown(pane.terminalId);
+    }
     shown.history = frame.facts.history;
     shown.revision = frame.facts.revision;
     shown.screen = screen;

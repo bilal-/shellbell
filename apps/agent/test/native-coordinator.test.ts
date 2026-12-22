@@ -1232,22 +1232,30 @@ it("sets up, skips and removes agents without a running service", async () => {
       (await run(cmd, args)).agents.map(
         (a) => `${a.kind}:${a.state}${a.skipped ? ":skipped" : ""}`,
       );
-    expect(await states("agents")).toEqual(["claude:ready", "codex:needs-setup"]);
+    expect(await states("agents")).toEqual(["claude:needs-setup", "codex:needs-setup"]);
     expect(await states("agents.skip", { kinds: ["codex"] })).toEqual([
-      "claude:ready",
+      "claude:needs-setup",
       "codex:needs-setup:skipped",
     ]);
     expect(await states("agents.setup", { kinds: ["codex"] })).toEqual([
-      "claude:ready",
+      "claude:needs-setup",
       "codex:ready",
     ]);
     expect(readFileSync(join(f.dir, ".codex", "hooks.json"), "utf8")).toContain(
       join(f.stateDir, "codex-session-hook.sh"),
     );
     expect(await states("agents.remove", { kind: "codex" })).toEqual([
+      "claude:needs-setup",
+      "codex:needs-setup:skipped",
+    ]);
+    // Claude Code's helper says its state first-hand; setting it up makes it ready.
+    expect(await states("agents.setup", { kinds: ["claude"] })).toEqual([
       "claude:ready",
       "codex:needs-setup:skipped",
     ]);
+    expect(readFileSync(join(f.dir, ".claude", "settings.json"), "utf8")).toContain(
+      join(f.stateDir, "claude-state-hook-"),
+    );
     // Hooks the owner turned off stay off.
     writeFileSync(join(f.dir, ".codex", "config.toml"), "[features]\nhooks = false\n");
     expect(await states("agents.setup", { kinds: ["codex"] })).toEqual([

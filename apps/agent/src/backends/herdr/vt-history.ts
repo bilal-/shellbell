@@ -7,12 +7,20 @@ import type {
   HistoryReadResult,
   VtSeed,
 } from "../types.js";
-import { alignRecentHistory, type HerdrHistoryFacts, parseHistoryFacts } from "./history.js";
+import {
+  alignRecentRows,
+  type HerdrHistoryFacts,
+  parseHistoryFacts,
+  readRecentRows,
+  type TranscriptReads,
+} from "./history.js";
 import type { HerdrVtPane } from "./vt-source.js";
 
 interface Options {
   request: <T>(method: string, params: Record<string, unknown>) => Promise<T>;
   pane: () => HerdrVtPane | undefined;
+  /** The backend's per-terminal transcript reads: a page waits for a seed's reads to finish. */
+  transcripts?: TranscriptReads;
 }
 interface Evidence {
   capture: HistoryCapture;
@@ -143,22 +151,39 @@ export class HerdrVtHistory {
         if (request.before <= oldestReadable)
           return { status: "unavailable", reason: "fetch-window" };
         const want = Math.min(1000, evidence.facts.viewportRows + request.reported - from);
-        const result = await this.options.request("pane.read", {
-          pane_id: evidence.pane.paneId,
-          source: "recent",
-          format: "ansi",
-          lines: want,
-        });
+        const page = () =>
+          readRecentRows(this.options.request, {
+            paneId: evidence.pane.paneId,
+            cols: evidence.pane.cols,
+            viewportRows: evidence.facts.viewportRows,
+            lines: want,
+            anchorRows: evidence.visible.length,
+            // Herdr's facts: native rows above the screen, then the captured visible rows.
+            expect: evidence.facts.history + evidence.visible.length,
+            // A page needs every row it asks for: no smaller read can align, so one read only.
+            maxReads: 1,
+            // A page cancelled while it waited for the queue reads nothing.
+            budget: {
+              now: Date.now,
+              deadline: Number.POSITIVE_INFINITY,
+              stopped: () => stopped() !== undefined,
+            },
+          });
+        // Herdr answers overlapping reads of one transcript with the screen alone.
+        const transcripts = this.options.transcripts;
+        const read = await (transcripts
+          ? transcripts.exclusive(evidence.pane.terminalId, page)
+          : page());
         const readStop = stopped();
         if (readStop) return readStop;
-        const aligned = alignRecentHistory(result, {
-          paneId: evidence.pane.paneId,
-          cols: evidence.pane.cols,
-          viewportRows: evidence.facts.viewportRows,
-          historyRows: evidence.facts.history,
-          requestedRows: want,
-          visible: evidence.visible,
-        });
+        const aligned =
+          read &&
+          alignRecentRows(read.rows, {
+            viewportRows: evidence.facts.viewportRows,
+            historyRows: evidence.facts.history,
+            requestedRows: want,
+            visible: evidence.visible,
+          });
         if (!aligned) return { status: "unavailable", reason: "changed" };
         const start = Math.max(from, aligned.from);
         if (start >= request.before) return { status: "unavailable", reason: "fetch-window" };

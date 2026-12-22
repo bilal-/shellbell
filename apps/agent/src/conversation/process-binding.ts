@@ -70,6 +70,31 @@ export function runProcessCommand(
   });
 }
 
+/**
+ * The working folder of one process on this computer, or undefined when it can't be read. Used
+ * where a terminal's own report of its folder can be stale (iTerm2 without shell integration).
+ */
+export async function processCwd(
+  pid: number,
+  signal: AbortSignal,
+  exec: NonNullable<ProcessBindingOptions["run"]> = runProcessCommand,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string | undefined> {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || signal.aborted) return undefined;
+  try {
+    if (platform === "linux") return await readlink(`/proc/${pid}/cwd`);
+    const output = await exec(
+      "lsof",
+      ["-n", "-P", "-a", "-p", String(pid), "-d", "cwd", "-Fn"],
+      signal,
+    );
+    const line = output.split("\n").find((entry) => entry.startsWith("n/"));
+    return line ? line.slice(1) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 interface Process {
   readonly pid: number;
   readonly start: string;
@@ -154,19 +179,36 @@ async function antigravity(
   exec: NonNullable<ProcessBindingOptions["run"]>,
   options: ProcessBindingOptions,
 ): Promise<string | null> {
+  const held = await antigravityHeld([process_.pid], dir, signal, exec, options.platform);
+  return held.size === 1 ? [...held][0]! : null;
+}
+
+/**
+ * The Antigravity conversations these processes hold open, by their `presence/<id>.lock`. The
+ * interactive conversation holds one; a background task's own conversation holds none, which is
+ * how the conversation on screen is told apart from one a hook named last.
+ */
+export async function antigravityHeld(
+  pids: readonly number[],
+  dir: string,
+  signal: AbortSignal,
+  exec: NonNullable<ProcessBindingOptions["run"]>,
+  platform: NodeJS.Platform = process.platform,
+): Promise<Set<string>> {
   const presence = join(dir, "presence");
+  const held = new Set<string>();
   // Always fresh: the same process can release one conversation's lock and take another's, so
   // an earlier list must never prove which conversation it holds now.
-  const paths = await openFiles(process_.pid, signal, exec, options.platform ?? process.platform);
-  const held = new Set(
-    paths.flatMap((path) => {
-      if (!path.startsWith(`${presence}/`)) return [];
+  for (const pid of pids.slice(0, PROCESSES)) {
+    const paths = await openFiles(pid, signal, exec, platform);
+    for (const path of paths) {
+      if (!path.startsWith(`${presence}/`)) continue;
       const name = path.slice(presence.length + 1);
       const id = name.endsWith(".lock") ? name.slice(0, -".lock".length) : "";
-      return UUID.test(id) ? [id.toLowerCase()] : [];
-    }),
-  );
-  return held.size === 1 ? [...held][0]! : null;
+      if (UUID.test(id)) held.add(id.toLowerCase());
+    }
+  }
+  return held;
 }
 
 /** The one conversation a terminal's foreground agent proves it is running, or null. */
@@ -249,6 +291,8 @@ export async function processConversationReference(
             kind: "id",
             value: id,
             owner: background.status === "resolved" ? `${owner}:${background.owner}` : owner,
+            // As in Herdr: the terminal's own Claude, and its hook, are not the job's.
+            ...(background.status === "resolved" && { background: true as const }),
           });
         }
       } else {

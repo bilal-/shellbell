@@ -82,6 +82,7 @@ function namingOf(p: PaneRow, host: string): SessionNaming {
     processName: p.currentCommand,
     title: p.paneTitle,
     ignore: [host],
+    titleMayBeStale: true,
   });
 }
 
@@ -756,6 +757,11 @@ export class TmuxBackend implements TerminalBackend {
   }
   hostedProcess(nativeId: string) {
     return this.panes.get(nativeId)?.currentCommand;
+  }
+
+  /** `$TMUX_PANE`; the server isn't named, as the pane's own proof settles which one runs it. */
+  paneMarkers(nativeId: string) {
+    return this.panes.has(nativeId) ? { tmuxPane: nativeId } : undefined;
   }
 
   /** tmux reports no agent session, so the proof comes from the agent's process on the pane. */

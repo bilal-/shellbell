@@ -9,6 +9,8 @@ import type {
   NativeSelection,
   NativeStatus,
 } from "../src/native/protocol.js";
+import { NativeControllerError } from "../src/native/protocol.js";
+import type { StartDiagnostic } from "../src/native/start-diagnostics.js";
 import { ServiceOwnerStore } from "../src/service-ownership.js";
 import { nativeFixture } from "./native-fixture.js";
 
@@ -51,6 +53,8 @@ it("does not publish a native headless transition before durable owner intent ex
 function fixture(customDefault = false) {
   const f = nativeFixture();
   fixtures.push(f);
+  const diagnostics: StartDiagnostic[] = [];
+  let failStart = false;
   const owner = new ServiceOwnerStore({ stateDir: f.stateDir, uid: process.getuid!() });
   let running: NativeSelection | null = null;
   const desktop = {
@@ -63,6 +67,7 @@ function fixture(customDefault = false) {
       };
     },
     async start(s: NativeSelection) {
+      if (failStart) throw new NativeControllerError("unavailable");
       f.calls.push("desktop:start");
       running = s;
       f.local = f.runtime(s, 567);
@@ -93,6 +98,7 @@ function fixture(customDefault = false) {
       readiness: f.readiness,
       inspectBundle: f.inspectBundle,
       desktop,
+      diagnostics: (entry) => diagnostics.push(entry),
     });
   let coordinator = createCoordinator();
   async function request(cmd: string, extra: Record<string, unknown> = {}) {
@@ -112,6 +118,10 @@ function fixture(customDefault = false) {
     owner,
     coordinator,
     request,
+    diagnostics,
+    failStart: (value: boolean) => {
+      failStart = value;
+    },
     reopen: () => {
       coordinator = createCoordinator();
     },
@@ -282,6 +292,31 @@ it("keeps duplicate desktop launch idempotent and preserves preference through s
   expect(f.local).toBeNull();
   await f.request("desktop.start");
   expect(f.calls.filter((x) => x === "desktop:start")).toHaveLength(2);
+});
+it("records the stage at which starting remote access failed", async () => {
+  const f = fixture();
+  await f.request("desktop.setup", { consent: true });
+  await f.request("desktop.stop");
+  f.diagnostics.length = 0;
+  f.failStart(true);
+  await expect(f.request("desktop.start")).rejects.toMatchObject({ code: "unavailable" });
+  expect(f.diagnostics).toEqual([
+    {
+      stateDir: f.stateDir,
+      level: "warn",
+      msg: "remote access start failed",
+      fields: {
+        cmd: "desktop.start",
+        stage: "start-service",
+        code: "unavailable",
+        elapsedMs: expect.any(Number),
+      },
+    },
+  ]);
+  // Reads and stops record nothing.
+  f.diagnostics.length = 0;
+  await f.coordinator.status();
+  expect(f.diagnostics).toEqual([]);
 });
 it("changes login preference without starting or stopping the current desktop session", async () => {
   const f = fixture();

@@ -13,6 +13,7 @@ import {
   encodeCbor,
   encodeEnvelope,
   encodeV2RelayEnvelope,
+  type FileMessageOf,
   IceServerCache,
   type Identity,
   type InnerMessage,
@@ -40,6 +41,8 @@ import { controlLocked, isControlMessage } from "../security/control-lock";
 import type { ErrorKind, Status } from "../store/connections";
 import { PageIcons } from "../web/page-icons";
 import { WebSession } from "../web/web-session";
+
+export type FileReply = FileMessageOf<"file.data"> | FileMessageOf<"file.error">;
 
 export class DeliveryUnknownError extends Error {
   constructor() {
@@ -160,6 +163,12 @@ export class ComputerConnection {
       resolve: (a: InnerMessageLooseOf<"ack">) => void;
       reject: (e: Error) => void;
     }
+  >();
+
+  /** File pieces asked for, by request id; a route change fails them like any request. */
+  private readonly fileReads = new Map<
+    string,
+    { resolve: (reply: FileReply) => void; reject: (e: Error) => void }
   >();
 
   private readonly notificationEnrollment: NotificationEnrollment;
@@ -372,6 +381,39 @@ export class ComputerConnection {
       reject(new DeliveryUnknownError());
     }
     return promise;
+  }
+
+  /**
+   * One piece of a file on the computer, for the viewer. Rejects when it can't be asked, when
+   * the route changes, or after `timeoutMs` without an answer.
+   */
+  readFile(
+    request: Omit<FileMessageOf<"file.read">, "type" | "reqId">,
+    timeoutMs = 20_000,
+  ): Promise<FileReply> {
+    const reqId = this.newReqId();
+    return new Promise<FileReply>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.fileReads.delete(reqId)) reject(new DeliveryUnknownError());
+      }, timeoutMs);
+      const settle =
+        <T>(done: (value: T) => void) =>
+        (value: T) => {
+          clearTimeout(timer);
+          done(value);
+        };
+      this.fileReads.set(reqId, { resolve: settle(resolve), reject: settle(reject) });
+      let admitted = false;
+      try {
+        admitted = this.send({ type: "file.read", reqId, ...request });
+      } catch {
+        // The same as not admitted.
+      }
+      if (!admitted && this.fileReads.delete(reqId)) {
+        clearTimeout(timer);
+        reject(new DeliveryUnknownError());
+      }
+    });
   }
 
   /** Best-effort: tells the relay/agent this phone is unpairing itself (spec 10.8 / review R60).
@@ -784,6 +826,14 @@ export class ComputerConnection {
       this.notificationEnrollment.acknowledge(inner.generation)
     )
       this.refreshPushToken();
+    if (inner.type === "file.data" || inner.type === "file.error") {
+      const read = this.fileReads.get(inner.reqId);
+      if (read) {
+        this.fileReads.delete(inner.reqId);
+        read.resolve(inner);
+      }
+      return;
+    }
     if (inner.type === "ack") {
       const p = this.pending.get(inner.reqId);
       if (p) {
@@ -855,6 +905,10 @@ export class ComputerConnection {
     for (const [id, p] of this.pending) {
       this.pending.delete(id);
       p.reject(new DeliveryUnknownError());
+    }
+    for (const [id, read] of this.fileReads) {
+      this.fileReads.delete(id);
+      read.reject(new DeliveryUnknownError());
     }
   }
 

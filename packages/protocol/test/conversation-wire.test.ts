@@ -42,6 +42,24 @@ const prepend = {
 } as const;
 
 describe("conversation direct wire", () => {
+  it("marks a failed step or error and a checklist, and nothing else", () => {
+    const parse = (extra: Record<string, unknown>) =>
+      ConversationEntrySchema.safeParse({ ...entry, kind: "group", ...extra }).success;
+    expect(parse({ failed: true })).toBe(true);
+    expect(parse({ style: "checklist" })).toBe(true);
+    expect(parse({ failed: false })).toBe(false);
+    expect(parse({ style: "table" })).toBe(false);
+  });
+  it("marks a step the owner declined, never as failed too", () => {
+    const parse = (extra: Record<string, unknown>) =>
+      ConversationEntrySchema.safeParse({ ...entry, kind: "tool-result", ...extra }).success;
+    expect(parse({ declined: true })).toBe(true);
+    expect(parse({ declined: false })).toBe(false);
+    expect(parse({ declined: true, failed: true })).toBe(false);
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, kind: "user", declined: true }).success,
+    ).toBe(true);
+  });
   it("allows bounded live ranges and rejects range anchors outside a patch", () => {
     expect(
       ConversationBatchSchema.safeParse({ ...patch, anchor: null, after: id("A") }).success,
@@ -169,6 +187,34 @@ describe("conversation direct wire", () => {
       ConversationBatchSchema.safeParse({ ...reset, entries: [full, { ...full, id: id("F") }] })
         .success,
     ).toBe(false);
+  });
+
+  it("carries an agent's proposed plan as its own row", () => {
+    expect(
+      ConversationEntrySchema.safeParse({ ...entry, kind: "plan", text: "# Plan" }).success,
+    ).toBe(true);
+    expect(
+      ConversationEntrySchema.safeParse({
+        ...entry,
+        kind: "plan",
+        text: "x".repeat(CONVERSATION_LIMITS.textBytes + 1),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("pairs steps and background jobs only by opaque keys, a job always with its state", () => {
+    const ok = (extra: Record<string, unknown>) =>
+      ConversationEntrySchema.safeParse({ ...entry, kind: "tool-result", ...extra }).success;
+    expect(ok({ link: "Ab3_-xyzAb3_-xyz", job: "Zz9_-xyzZz9_-xyz", jobState: "started" })).toBe(
+      true,
+    );
+    expect(ok({ at: 1_797_791_241_000 })).toBe(true);
+    expect(ok({ job: "Zz9_-xyzZz9_-xyz" })).toBe(false);
+    expect(ok({ jobState: "finished" })).toBe(false);
+    expect(ok({ job: "Zz9_-xyzZz9_-xyz", jobState: "paused" })).toBe(false);
+    for (const raw of ["toolu_01UvSwen1i3wv/x", "a b c d e f g h", "short"])
+      expect(ok({ link: raw })).toBe(false);
+    expect(ok({ at: -1 })).toBe(false);
   });
 
   it("bounds entry count separately from encoded size", () => {

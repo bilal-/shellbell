@@ -21,6 +21,7 @@ import {
   setupAgents,
   skipAgentSetup,
 } from "./agent-setup.js";
+import { agyStateDir } from "./agy-hook.js";
 import { HerdrBackend } from "./backends/herdr/backend.js";
 import { findHerdrExecutable } from "./backends/herdr/executable.js";
 import { startHerdrBackend } from "./backends/herdr/start.js";
@@ -58,6 +59,7 @@ import {
   NO_BACKGROUND_ON_THIS_COMPUTER,
   startBackground,
 } from "./background-commands.js";
+import { claudeStateDir } from "./claude-hook.js";
 import {
   type AgentConfig,
   defaultConfig,
@@ -73,7 +75,7 @@ import {
   resolveConfigSet,
   validateRelayUrl,
 } from "./config-values.js";
-import { useAgentStateDir } from "./conversation/agent-sessions.js";
+import { agentHelperDir, useAgentStateDir } from "./conversation/agent-sessions.js";
 import { addPluginCommands } from "./plugins/commands.js";
 import { PageRegistry } from "./web/page-registry.js";
 
@@ -185,9 +187,10 @@ async function offerAgentSetup(stateDir: string): Promise<void> {
   const names = offer.map((agent) => agent.name).join(", ");
   console.log(
     `\n  Get the most out of ${names} on your phone (highly recommended)\n` +
-      "  Scroll back through a whole session, not just what's on screen, in text sized for your\n" +
-      "  phone. Shellbell adds a small helper to each agent. It only notes which window each\n" +
-      "  session runs in, and doesn't change how the agent works. Remove it with\n" +
+      "  Know the moment an agent asks you something or finishes, and scroll back through a\n" +
+      "  whole session in text sized for your phone. Shellbell adds a small helper to each agent.\n" +
+      "  It only notes which window each session runs in and whether the agent is working or\n" +
+      "  waiting for you, and doesn't change how the agent works. Remove it with\n" +
       "  `shellbell agents remove <name>`.",
   );
   if (offer.some((agent) => agent.kind === "codex"))
@@ -711,6 +714,8 @@ export async function buildAgent(
     log,
     appVersion: VERSION,
     serviceInstance: deps.serviceInstance ?? null,
+    claudeStateDir: claudeStateDir(agentHelperDir(p.dir)),
+    agyStateDir: agyStateDir(agentHelperDir(p.dir)),
     // relayUrlOverride intentionally omitted: cfg.relayUrl above (possibly overridden by --relay)
     // already steers both the socket and the pairing QR via PairingManager. relayUrlOverride
     // remains a genuinely test-only seam (agent.integration.test.ts) for pointing the socket at a

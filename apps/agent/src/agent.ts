@@ -3,11 +3,13 @@ import { realpathSync } from "node:fs";
 import {
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
+  answerFits,
   blockedPrompt,
   bytesForKey,
   CONVERSATION_FEATURE,
   type ConversationMessage,
   type CtrlMessage,
+  dialogQuestion,
   fromBase64Url,
   type Identity,
   type InnerMessage,
@@ -16,6 +18,9 @@ import {
   type NativeDirectFactory,
   NOTIFICATION_FEATURE,
   type PairRevocationV2,
+  type PromptAnswer,
+  PromptAnswerError,
+  type PromptDialog,
   pairRevocationIdV2,
   promptDialog,
   promptEvidence,
@@ -24,10 +29,12 @@ import {
   type SessionInfo,
   type TerminalSetup,
   toBase64Url,
+  typeAnswer,
   verifyPairRevocationV2,
   WEB_FEATURE,
   type WebMessage,
 } from "@shellbell/protocol";
+import { AgyHookStates } from "./agy-hook-state.js";
 import { BACKEND_ORDER, type BackendRegistry } from "./backends/registry.js";
 import {
   type BackendEvent,
@@ -38,9 +45,11 @@ import {
   TerminalInputError,
   Unsupported,
 } from "./backends/types.js";
+import { ClaudeHookStates } from "./claude-hook-state.js";
 import {
   type AgentConfig,
   AgentConfigSchema,
+  agentHelperDir,
   inspectConfig,
   loadPairings,
   type Pairing,
@@ -48,7 +57,10 @@ import {
   savePairings,
 } from "./config.js";
 import { configRevision } from "./config-values.js";
+import { QuestionWatch } from "./conversation/question-watch.js";
+import { DialogWatch } from "./dialog-watch.js";
 import { EventEngine } from "./events.js";
+import { FileReads, ReadSlots } from "./file-read.js";
 import { hostPlatform } from "./host-platform.js";
 import { LOCAL_CONTROL_VERSION, type LocalRuntime, type LocalStatus } from "./local-status.js";
 import { type Logger, safeErrorName } from "./log.js";
@@ -58,6 +70,7 @@ import { NotificationState } from "./notification-state.js";
 import { Notifier } from "./notifier.js";
 import { isPairedRequest, PairedRequestLedger } from "./paired-requests.js";
 import { type PairingCloseReason, PairingManager } from "./pairing.js";
+import { ScreenAgentStates, type ScreenStateTrace } from "./screen-agent-states.js";
 import { V2PhoneLink } from "./v2-phone-link.js";
 import { PageHost } from "./web/page-host.js";
 
@@ -102,6 +115,16 @@ export interface AgentOptions {
   onSuperseded?: () => void;
   /** Where agents keep their conversations; the usual folders when absent. Tests only. */
   conversationRoots?: TranscriptRoots;
+  /**
+   * Where Shellbell's Claude Code hook writes each session's state (`claudeStateDir`). Absent:
+   * agent states come from terminals alone.
+   */
+  claudeStateDir?: string;
+  /**
+   * Where Shellbell's Antigravity hook writes each conversation's state (`agyStateDir`). Absent:
+   * Antigravity's work is read off its screen alone.
+   */
+  agyStateDir?: string;
   /** Fires whenever the pairing window closes (expiry, explicit close, a completed pairing, or
    * too many bad codes) -- lets a control-socket client watching `pair-open` learn the window is
    * gone instead of idling out its own timer. */
@@ -125,6 +148,16 @@ const CHAT_INPUT_PROOF_MS = 5_000;
 const CHAT_INPUT_SCREEN_MS = 300;
 /** Longest wait for the screen read that shows an answer's question is still on screen. */
 const ANSWER_SCREEN_MS = 1_000;
+/** How long the dialog watch waits for one screen read before keeping the terminal's state. */
+const DIALOG_SCREEN_MS = 500;
+/**
+ * How long a read of an agent's screen for its state may take. Nothing waits on it, unlike the
+ * dialog watch's read before a stop is passed on, so a terminal slow to answer, such as iTerm2
+ * busy with other tabs, still gets read rather than leaving the agent's state unknown.
+ */
+const SCREEN_STATE_MS = 2000;
+/** Sessions whose last screen-state read the debug log remembers. */
+const SCREEN_TRACES = 256;
 /** An answered question can't be answered again from a phone for this long. */
 const ANSWERED_MS = 2_000;
 export class Agent {
@@ -144,6 +177,16 @@ export class Agent {
     { generation: number; lease: ServiceViewLease; conversation?: ConversationLease; web?: WebHost }
   >();
   readonly events: EventEngine;
+  /** Shows an agent as waiting when its screen shows a dialog its terminal reports as done. */
+  private readonly dialogs: DialogWatch;
+  /** Agent states read off the screen for terminals that report none (tmux, iTerm2). */
+  private readonly screenStates: ScreenAgentStates;
+  /** Tells the dialog watch when an agent's transcript says a question may be on screen. */
+  private readonly questions: QuestionWatch;
+  /** Claude Code's own word on its state, from its hooks, ahead of the terminal's screen reads. */
+  private readonly claudeHooks: ClaudeHookStates | null;
+  /** Antigravity's own word on whether it still works, from its hooks, for the dialog watch. */
+  private readonly agyHooks: AgyHookStates | null;
   readonly notifier: Notifier;
   private readonly notificationState: NotificationState;
   private notificationRelayCapable = false;
@@ -157,6 +200,14 @@ export class Agent {
   private pairings: Pairing[];
   private readonly pairRequests = new Map<string, PairedRequestLedger>();
   private sessions: SessionInfo[] = [];
+  /** The last screen-state read logged per session, so the debug log says only what changed. */
+  private readonly screenTraces = new Map<string, string>();
+  /** Why the last screen read for a session's state failed, for that log. */
+  private readonly screenFailures = new Map<string, string>();
+  /** Each paired phone's file reads, bounded per phone across its links. */
+  private readonly fileReads = new Map<string, FileReads>();
+  /** Every phone's file reads share these, so they can't take all of Node's file threads. */
+  private readonly fileSlots = new ReadSlots();
   /** When screen activity last caused a session list, so activity times stay roughly current. */
   private activityPublished = 0;
   /** When phones on the direct route were last told this computer still answers. */
@@ -213,6 +264,7 @@ export class Agent {
     if (!enabled || changed) {
       this.conversations.consentChanged();
       this.chat.wake();
+      this.questions.onEnabledChanged();
       this.broadcast(this.helloMessage());
       if (changed) this.scheduleChat();
     }
@@ -302,6 +354,89 @@ export class Agent {
       notifyMinCommandMs: o.config.notifyMinCommandMs,
       idleQuietMs: o.config.idleQuietMs,
       idleMinActiveMs: o.config.idleMinActiveMs,
+      readsAgentState: (id) => this.screenStates.tracks(id),
+    });
+    this.dialogs = new DialogWatch({
+      read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
+      deliver: (e) =>
+        this.safe("dialog-watch", () => {
+          this.events.onBackendEvent(e);
+          this.scheduleSessions();
+        }),
+      hookBusy: (id) => this.agyHooks?.busy(id) ?? null,
+    });
+    this.screenStates = new ScreenAgentStates({
+      applies: (id) => {
+        const name = o.registry.nameOf(id);
+        return name === "tmux" || name === "iterm2";
+      },
+      read: (id) =>
+        this.screenWithin(id, SCREEN_STATE_MS, (why) => this.screenFailures.set(id, why)),
+      trace: (id, trace) => this.traceScreenState(id, trace),
+      // As a terminal's own report, except to Antigravity's hooks, which keep their own say on a
+      // pane whose terminal reports nothing: once they speak for its Antigravity, its screen
+      // says nothing.
+      deliver: (e) =>
+        this.safe("screen-states", () => {
+          if (this.claudeHooks) this.claudeHooks.onBackendState(e);
+          else if (!(e.state === "unknown" && this.agyHooks?.speaks(e.sessionId)))
+            this.agentState(e);
+        }),
+      defers: (id, agent) => agent === "agy" && !!this.agyHooks?.speaks(id),
+      dialogShown: (id) => this.safe("screen-states", () => this.dialogs.onHookChanged(id)),
+    });
+    this.agyHooks = o.agyStateDir
+      ? new AgyHookStates({
+          dir: o.agyStateDir,
+          sessions: () => this.sessions.map((s) => s.id),
+          markers: (id) => o.registry.paneMarkers(id),
+          reference: (id, signal) => o.registry.conversationReference(id, signal),
+          changed: (id) => this.safe("agy-hooks", () => this.dialogs.onHookChanged(id)),
+          // A pane Claude Code's hook speaks for now keeps its state when Antigravity's goes.
+          // And the screen, once Antigravity's hooks fall silent on a pane it reads, or while it
+          // speaks for another agent there.
+          deliver: (e) =>
+            this.safe("agy-hooks", () => {
+              if (e.state === "unknown") {
+                if (this.screenStates.speaks(e.sessionId)) return;
+                this.screenStates.wake(e.sessionId);
+                if (this.claudeHooks?.hookState(e.sessionId)) return;
+              }
+              this.agentState(e);
+            }),
+        })
+      : null;
+    this.claudeHooks = o.claudeStateDir
+      ? new ClaudeHookStates({
+          dir: o.claudeStateDir,
+          sessions: () => this.sessions.map((s) => s.id),
+          markers: (id) => o.registry.paneMarkers(id),
+          reference: (id, signal) => o.registry.conversationReference(id, signal),
+          dialogShown: async (id) => {
+            const screen = await this.screenWithin(id, DIALOG_SCREEN_MS);
+            return screen === null ? null : promptDialog(screen) !== null;
+          },
+          // And the other way round.
+          deliver: (e) =>
+            this.safe("claude-hooks", () => {
+              if (
+                e.state === "unknown" &&
+                (this.agyHooks?.busy(e.sessionId) != null ||
+                  this.agyHooks?.speaks(e.sessionId) ||
+                  this.screenStates.speaks(e.sessionId))
+              )
+                return;
+              this.agentState(e);
+            }),
+        })
+      : null;
+    this.questions = new QuestionWatch({
+      enabled: () => this.agentConversationsEnabled,
+      reference: (id, signal) => o.registry.conversationReference(id, signal),
+      locator: this.conversations.sharedLocator,
+      activity: (id) => this.safe("question-watch", () => this.dialogs.onTranscriptActivity(id)),
+      question: (id, open) =>
+        this.safe("question-watch", () => this.dialogs.onTranscriptQuestion(id, open)),
     });
     this.notificationState = new NotificationState(o.paths);
     // Counters are only usable with a pairing's key; rows for removed phones only hold capacity.
@@ -415,6 +550,8 @@ export class Agent {
     this.views.start();
     void this.pages?.start().catch(() => this.log.warn("page registrations could not be loaded"));
     this.relay.start();
+    this.claudeHooks?.start();
+    this.agyHooks?.start();
     this.tick = setInterval(() => {
       this.safe("tick", () => {
         this.events.tick();
@@ -452,6 +589,11 @@ export class Agent {
     void this.closePages();
     this.pairRequests.clear();
     this.relay.stop();
+    this.dialogs.stop();
+    this.screenStates.stop();
+    this.questions.stop();
+    this.claudeHooks?.stop();
+    this.agyHooks?.stop();
   }
 
   /**
@@ -591,6 +733,7 @@ export class Agent {
     this.webJars.dropPhone(phoneFp);
     this.notificationState.forget(phoneFp);
     this.pairRequests.delete(phoneFp);
+    this.fileReads.delete(phoneFp);
     this.dropLinkFor(phoneFp);
     this.lastSeenSavedAt.delete(phoneFp);
   }
@@ -909,6 +1052,24 @@ export class Agent {
       if (owned?.generation === generation) owned.web?.receive(msg as WebMessage, innerBytes);
       return;
     }
+    if (msg.type === "file.read") {
+      // Read-only and stateless: answered on the route that asked, never logged with its path.
+      let reads = this.fileReads.get(link.phoneFp);
+      if (!reads) {
+        reads = new FileReads({
+          slots: this.fileSlots,
+          // Its keys, pairings and agent hook scripts: never shown on a phone.
+          refused: [this.o.paths.dir, agentHelperDir(this.o.paths.dir)],
+        });
+        this.fileReads.set(link.phoneFp, reads);
+      }
+      const cwd = this.sessions.find((session) => session.id === msg.sessionId)?.cwd;
+      const reply = await reads.read(msg, cwd);
+      if (reply.type === "file.error" && reply.error === "failed")
+        this.log.warn("file read failed", { error: reply.error });
+      if (this.ownsHandshake(link, generation)) link.send(reply);
+      return;
+    }
     if (msg.type.startsWith("conversation.")) {
       const owned = this.viewLeases.get(link);
       if (owned?.generation === generation)
@@ -1025,15 +1186,48 @@ export class Agent {
             fromChat(msg.sessionId, msg.expect),
           );
           return okAck(msg.reqId);
-        case "input.answer":
-          this.log.info("input", { kind: "answer" });
-          await reg.sendText(
+        case "input.answer": {
+          this.log.info("input", { kind: "answer", answer: msg.answer.kind });
+          // The dialog the check has just read, which the keys are worked out from.
+          let start: PromptDialog | null = null;
+          await reg.sendSteps(
             msg.sessionId,
-            msg.choice === "esc" ? bytesForKey("esc") : msg.choice,
+            "text" in msg.answer ? (msg.answer.text ?? "") : "",
+            async (send) => {
+              let typed = false;
+              try {
+                await typeAnswer(start!, msg.answer, {
+                  send: async (keys) => {
+                    // Still the chat the phone answered, before every key.
+                    if (!this.chat.holds(msg.sessionId, msg.expect.chat))
+                      throw new TerminalInputError("conversation-changed");
+                    typed = true;
+                    await send(keys);
+                  },
+                  read: () => this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS),
+                  // Words typed as a message: a fresh native proof that the same agent still
+                  // runs there, not the cached status, as a shell it quit to would run them.
+                  agentStillThere: () => this.chatStillHeld(msg.sessionId, msg.expect.chat),
+                });
+              } catch (err) {
+                this.log.warn("answer stopped", {
+                  why: err instanceof PromptAnswerError ? err.message : safeErrorName(err),
+                  typed,
+                });
+                // Keys already typed: what the agent made of them is unknown.
+                if (typed) throw new TerminalInputError("delivery-unknown");
+                if (err instanceof PromptAnswerError)
+                  throw new TerminalInputError("prompt-changed");
+                throw err;
+              }
+            },
             canInput,
-            () => this.checkAnswer(msg.sessionId, msg.expect, msg.choice),
+            async () => {
+              start = await this.checkAnswer(msg.sessionId, msg.expect, msg.answer);
+            },
           );
           return okAck(msg.reqId);
+        }
         case "input.mouse":
           await reg.clickMouse(msg.sessionId, msg, canInput);
           return okAck(msg.reqId);
@@ -1073,7 +1267,8 @@ export class Agent {
                 : err instanceof TerminalInputError
                   ? err.code
                   : "failed";
-      this.log.warn("inner message failed", {
+      // `error` is one of a fixed set of codes, so it can go in the message the log keeps.
+      this.log.warn(`inner message failed: ${error}`, {
         type: msg.type,
         error,
         err: safeErrorName(err),
@@ -1097,11 +1292,25 @@ export class Agent {
   // ---- backend ----
 
   private onBackendEvent(e: BackendEvent): void {
+    // An agent's state reaches the engine through the dialog watch, which may read its screen
+    // first; everything else goes straight there.
+    if (e.type === "agent-state") {
+      // Antigravity's hook keeps a stop it ended quietly, as a cancel, quiet when said again.
+      const event = this.agyHooks?.onBackendState(e) ?? e;
+      if (this.claudeHooks) this.claudeHooks.onBackendState(event);
+      // A pane Antigravity's hook speaks for keeps its state through the terminal's `unknown`.
+      else if (!(event.state === "unknown" && this.agyHooks?.speaks(event.sessionId)))
+        this.agentState(event);
+      return;
+    }
     this.events.onBackendEvent(e);
     // NB: the ScreenTracker subscribes to the registry itself and owns `markDirty` /
     // `sessionRemoved`. Do not mirror those calls here.
     switch (e.type) {
       case "screen-changed":
+        this.screenStates.onScreenChanged(e.sessionId);
+        this.dialogs.onScreenChanged(e.sessionId);
+        this.claudeHooks?.onScreenChanged(e.sessionId);
         // Phones sort agents by their last activity; refresh it now and then, not per frame.
         if (Date.now() - this.activityPublished >= ACTIVITY_PUBLISH_MS) {
           this.activityPublished = Date.now();
@@ -1109,7 +1318,10 @@ export class Agent {
         }
         return;
       case "conversation-changed":
+        this.claudeHooks?.onConversationChanged(e.sessionId);
+        this.agyHooks?.onConversationChanged(e.sessionId);
         this.chat.recheck(e.sessionId);
+        this.questions.onConversationChanged(e.sessionId);
         return;
       case "conversation-settled":
         this.chat.settled();
@@ -1123,6 +1335,13 @@ export class Agent {
         // the contract holds even if that internal handling ever changes).
         this.notifier.forget(e.sessionId);
         this.events.forget(e.sessionId);
+        this.dialogs.forget(e.sessionId);
+        this.screenStates.forget(e.sessionId);
+        this.screenTraces.delete(e.sessionId);
+        this.screenFailures.delete(e.sessionId);
+        this.questions.forget(e.sessionId);
+        this.claudeHooks?.forget(e.sessionId);
+        this.agyHooks?.forget(e.sessionId);
         this.scheduleSessions();
         return;
       case "title-changed":
@@ -1138,12 +1357,17 @@ export class Agent {
       case "command-start":
       case "command-end":
       case "prompt":
-      case "agent-state":
         this.scheduleSessions();
         return;
       default:
         return;
     }
+  }
+
+  /** An agent's state, once Claude Code's hooks had their say: on to the dialog watch. */
+  private agentState(e: Extract<BackendEvent, { type: "agent-state" }>): void {
+    this.dialogs.onAgentState(e);
+    this.questions.onAgentState(e);
   }
 
   /** Refreshes the session list soon, and no sooner than `gapMs` after the last refresh. A
@@ -1185,6 +1409,13 @@ export class Agent {
       return state === "blocked";
     };
     if (checked.waiting === true || waiting()) throw new TerminalInputError("waiting-for-you");
+    if (checked.waiting === false) {
+      // Herdr calls some dialogs done, and the dialog watch may not have read the screen yet:
+      // a whole answerable dialog on screen refuses too. A numbered list alone does not.
+      const screen = await this.screenWithin(sessionId, CHAT_INPUT_SCREEN_MS);
+      if ((screen !== null && promptDialog(screen)) || waiting())
+        throw new TerminalInputError("waiting-for-you");
+    }
     if (checked.waiting === undefined) {
       // No fresh agent state from this terminal: read its screen once, briefly.
       const screen = await this.screenWithin(sessionId, CHAT_INPUT_SCREEN_MS);
@@ -1200,6 +1431,20 @@ export class Agent {
     }
   }
 
+  /** A fresh native proof that the session still holds `chat`'s agent; false when it can't say. */
+  private async chatStillHeld(sessionId: string, chat: string): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CHAT_INPUT_PROOF_MS);
+    try {
+      const checked = await this.chat.check(sessionId, chat, controller.signal);
+      return checked.result === "ok";
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Questions answered from a phone a moment ago, by session: the dialog and when. */
   private answered = new Map<string, { key: string; at: number }>();
 
@@ -1212,8 +1457,8 @@ export class Agent {
   private async checkAnswer(
     sessionId: string,
     expect: { chat: string; prompt: string },
-    choice: string,
-  ): Promise<void> {
+    answer: PromptAnswer,
+  ): Promise<PromptDialog> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CHAT_INPUT_PROOF_MS);
     let checked: Awaited<ReturnType<ChatStatus["check"]>>;
@@ -1223,8 +1468,9 @@ export class Agent {
       clearTimeout(timer);
     }
     if (checked.result !== "ok") throw new TerminalInputError(checked.result);
-    // The agent's own fresh state says it no longer waits.
-    if (checked.waiting === false) throw new TerminalInputError("prompt-changed");
+    // The backend's own waiting flag doesn't decide: Herdr reports some of Claude Code's
+    // dialogs (a multi-select question) as done. The whole dialog, read fresh below and matched
+    // word for word, is the proof the agent waits.
     // Read last, so nothing older than this screen decides.
     const screen = await this.screenWithin(sessionId, ANSWER_SCREEN_MS);
     if (screen === null) throw new TerminalInputError("unchecked");
@@ -1236,37 +1482,78 @@ export class Agent {
     for (const [id, entry] of this.answered)
       if (now - entry.at >= ANSWERED_MS) this.answered.delete(id);
     const recent = this.answered.get(sessionId);
+    // Locked by the question, not the screen: moving the highlight or ticking a box while an
+    // answer is typed doesn't make it a new question to answer again.
+    const question = dialog ? dialogQuestion(dialog) : null;
     if (!dialog || dialog.key !== expect.prompt) {
-      if (recent && recent.key !== dialog?.key) this.answered.delete(sessionId);
+      if (recent && recent.key !== question) this.answered.delete(sessionId);
       throw new TerminalInputError("prompt-changed");
     }
-    if (recent?.key === dialog.key && now - recent.at < ANSWERED_MS)
+    if (recent?.key === question && now - recent.at < ANSWERED_MS)
       throw new TerminalInputError("prompt-changed");
-    if (choice !== "esc" && !dialog.options.some((option) => option.digit === choice))
-      throw new TerminalInputError("prompt-changed");
+    if (!answerFits(dialog, answer)) throw new TerminalInputError("prompt-changed");
     // Nothing awaits between here and typing the answer.
-    this.answered.set(sessionId, { key: dialog.key, at: now });
+    this.answered.set(sessionId, { key: question!, at: now });
     // Forgotten when the window ends: it holds the dialog's words.
     setTimeout(() => {
       if (this.answered.get(sessionId)?.at === now) this.answered.delete(sessionId);
     }, ANSWERED_MS).unref();
+    return dialog;
   }
 
-  /** One screen read within `ms`, or null when it fails or takes longer. */
-  private async screenWithin(sessionId: string, ms: number): Promise<Screen | null> {
+  /** One screen read within `ms`, or null when it fails or takes longer, which `failed` hears. */
+  private async screenWithin(
+    sessionId: string,
+    ms: number,
+    failed?: (why: "timeout" | "gone" | "error") => void,
+  ): Promise<Screen | null> {
     let timer: NodeJS.Timeout | undefined;
     try {
-      return await Promise.race([
+      const screen = await Promise.race([
         this.o.registry.getScreen(sessionId),
         new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), ms);
         }),
       ]);
-    } catch {
+      if (screen === null) failed?.("timeout");
+      return screen;
+    } catch (err) {
+      failed?.(err instanceof SessionGone ? "gone" : "error");
       return null;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * An info line for each read of an agent's screen whose outcome differs from the last one logged
+   * for the session, and when reading starts or stops: what the screen showed and why, never its
+   * text. A live run then says why an agent shows as it does.
+   */
+  private traceScreenState(sessionId: string, trace: ScreenStateTrace): void {
+    const failure = trace.read === "failed" ? this.screenFailures.get(sessionId) : undefined;
+    this.screenFailures.delete(sessionId);
+    if (trace.step === "leave") this.screenTraces.delete(sessionId);
+    const key = [trace.step, trace.read, failure, trace.verdict, trace.why, trace.shown].join("|");
+    if (trace.step === "read") {
+      if (this.screenTraces.get(sessionId) === key) return;
+      this.screenTraces.delete(sessionId);
+      // Bounded by the sessions shown; the oldest goes first should that ever be exceeded.
+      if (this.screenTraces.size >= SCREEN_TRACES)
+        this.screenTraces.delete(this.screenTraces.keys().next().value!);
+      this.screenTraces.set(sessionId, key);
+    }
+    this.o.log.info("screen state", {
+      session: sessionId.slice(0, 16),
+      ...trace,
+      ...(trace.cursorLead && {
+        cursorLead: undefined,
+        cursorLead0: trace.cursorLead[0],
+        cursorLead1: trace.cursorLead[1],
+        cursorRuns: trace.cursorLead[2],
+      }),
+      ...(failure && { failure }),
+    });
   }
 
   /** The session list as phones get it, with each agent's chat status. */
@@ -1331,6 +1618,8 @@ export class Agent {
       const list = await this.o.registry.listSessions();
       if (refresh < this.sessionsPublished) return;
       this.sessionsPublished = refresh;
+      // An agent that left its pane is unknown in this very list, not the next.
+      this.screenStates.onSessions(list);
       // a backend can know a session's state before any event has been processed
       // (herdr's first snapshot reports `blocked` outright). The EventEngine is authoritative once
       // it has an opinion; `"unknown"` is not an opinion.

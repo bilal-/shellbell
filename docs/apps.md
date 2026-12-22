@@ -87,7 +87,8 @@ working directory is the owner's home. Optional `startHelp` supplies up to 120 c
 are limited to 40 characters, descriptions to 120, and files to 16 KiB. Control
 characters are rejected. The catalog has at most 16 entries, sorted by name.
 
-URLs must be plain HTTP on `localhost`, a `.localhost` name, `127.0.0.1` or `::1`.
+URLs must be plain HTTP on `localhost`, a `.localhost` name, a `127.0.0.0/8` address
+such as `127.0.0.1`, or `::1`.
 Remote addresses, credentials in URLs, HTTPS and DNS-based routing are refused.
 The host connects to numeric loopback addresses while preserving the intended
 HTTP Host and origin behavior. A fixed URL's path and query are owner-configured
@@ -200,8 +201,11 @@ loopback name and port stay in that view too, when they identify the same server
 A link to another local server asks for confirmation before opening its own view.
 Ordinary public links open in the external browser.
 
-This preview path supports HTTP on `localhost`, `.localhost`, `127.0.0.1` and
-`[::1]` on the computer. HTTPS loopback addresses are not supported yet, and the
+This preview path supports HTTP on `localhost`, `.localhost`, `127.0.0.0/8` and
+`[::1]` on the computer, however the address is written (`127.1`, `localhost.` or
+`[::ffff:127.0.0.1]` included), so a loopback link never opens on the phone
+itself. Links the computer won't open are refused rather than handed to the
+phone's browser. HTTPS loopback addresses are not supported yet, and the
 computer-side proxy does not fetch private LAN or intranet hosts. Ordinary
 previews retain an address/computer subtitle because their HTML can choose its
 own title; registered Apps use their installed name and icon instead.

@@ -131,6 +131,31 @@ Catalogs, icons, HTTP and WebSocket records use only the encrypted direct route.
 Icon chunks share its bounded web connection window. No new relay storage or
 plaintext tool metadata is introduced.
 
+## Files opened from Chat
+
+Chat turns file paths the agent names into links to a read-only viewer. The phone
+asks for one bounded piece at a time (`file.read`); the computer resolves `~` and
+relative paths against the session's known folder, opens the real path without
+following a late symlink, and serves regular files only, checked on the open file
+descriptor, so links to devices, pipes and sockets are refused. Pictures over
+10 MB are refused before reading; text stops at 1 MB; a NUL byte makes a file
+binary. There is no folder listing, and neither paths nor content are logged. A
+paired phone already has a shell, so this adds a view, not a capability; but
+Shellbell's own state and agent helper folders (identity, pairings, hook scripts)
+are refused as `denied` by their real path, so a link whose label names a
+harmless file, or a symlink in a repository, can't put the computer's keys on
+the phone's screen. Pieces
+travel only on the direct route and carry the file's version, so a file that
+changes mid-transfer is reported rather than mixed; the phone loads it once more
+from the start before saying so. A text file at or past the 1 MB limit is
+versioned by its identity alone, so a log growing past what is shown still
+loads, while a replaced or cut file still reads as changed. The computer serves
+at most three reads at once across all phones, so a read stuck on a dead network
+share can't take every one of Node's file threads; more are answered busy. A
+read still waiting after 15 seconds, under the phone's 20, is answered failed
+and gives its slot back; until the disk answers, that path is refused, and all
+reads are while stuck ones hold three paths.
+
 ## Threat boundary
 
 | Threat | Intended defense or limit |

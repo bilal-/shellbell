@@ -9,7 +9,14 @@ export type MarkdownInline =
   | { readonly kind: "bold"; readonly text: string }
   | { readonly kind: "code"; readonly text: string; readonly strong?: true }
   | { readonly kind: "italic"; readonly text: string; readonly strong?: true }
-  | { readonly kind: "link"; readonly text: string; readonly url: string; readonly strong?: true };
+  | { readonly kind: "link"; readonly text: string; readonly url: string; readonly strong?: true }
+  /** A link to a file on the computer: `target` as written, such as `src/a.ts#L3`. */
+  | {
+      readonly kind: "file";
+      readonly text: string;
+      readonly target: string;
+      readonly strong?: true;
+    };
 export type MarkdownBlock =
   | { readonly kind: "paragraph" | "quote"; readonly inline: readonly MarkdownInline[] }
   | { readonly kind: "heading"; readonly level: number; readonly inline: readonly MarkdownInline[] }
@@ -20,6 +27,8 @@ export type MarkdownBlock =
         readonly key: string;
         readonly marker: string;
         readonly depth: number;
+        /** A task list item, `- [x]` or `- [ ]`: its box replaces the marker. */
+        readonly task?: "done" | "open";
         readonly inline: readonly MarkdownInline[];
       }[];
     }
@@ -52,11 +61,24 @@ function fenceOf(line: string): { marker: string; language: string } | null {
 }
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+/** A task box at the start of an item, `[x]`, `[ ]` or `[]`. */
+const TASK = /^\[([ xX]?)\]\s+(.*)$/;
+/** A task line without a bullet, such as `[x] 1. Add comment`. */
+const TASK_LINE = /^(\s*)\[[ xX]?\]\s+\S/;
+/** A list item: a bullet or number, or a bare task box read as a bullet. */
+function itemOf(line: string): { indent: string; marker: string; text: string } | null {
+  const item = ITEM.exec(line);
+  if (item) return { indent: item[1]!, marker: item[2]!, text: item[3]! };
+  const task = TASK_LINE.exec(line);
+  return task ? { indent: task[1]!, marker: "-", text: line.trimStart() } : null;
+}
 const QUOTE = /^ {0,3}>\s?(.*)$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 // Bounded spans, and no `[` inside a link label, keep long unclosed runs such as `[[[[` linear.
+// A file link's target may hold a route's own `[fp]` or `(group)` names, closed, as a path does.
+// Right after a name or a bracket, `handlers[type](event)` is code, not a link to a file.
 const INLINE =
-  /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
+  /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|(?<![\w)\]])\[([^[\]\n]{1,500})\]\(((?:file:\/\/|(?![a-zA-Z][\w+.-]*:))(?:[\w./~#:+@%-]|\[[\w.@+-]{1,255}\]|\([\w.@+-]{1,255}\)){1,2000})\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
 /** What one table may draw: an agent's reply is untrusted, and a sparse one could be vast. */
 export const TABLE_LIMITS = { columns: 12, rows: 100, cell: 200 } as const;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
@@ -82,7 +104,7 @@ export function markdownInline(text: string): MarkdownInline[] {
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     if (match.index > last) parts.push({ kind: "text", text: text.slice(last, match.index) });
-    const [, code, bold, boldAlt, label, url, italic, italicAlt] = match;
+    const [, code, bold, boldAlt, label, url, local, target, italic, italicAlt] = match;
     if (code !== undefined) parts.push({ kind: "code", text: code });
     else if (bold !== undefined || boldAlt !== undefined)
       // Bold can't contain its own marker, so this nests exactly one level.
@@ -92,6 +114,8 @@ export function markdownInline(text: string): MarkdownInline[] {
         else parts.push({ ...part, strong: true });
       }
     else if (label !== undefined) parts.push({ kind: "link", text: label, url: url! });
+    // A link to a file on the computer opens in the viewer, where the session can place it.
+    else if (local !== undefined) parts.push({ kind: "file", text: local, target: target! });
     else parts.push({ kind: "italic", text: (italic ?? italicAlt)! });
     last = match.index + match[0].length;
   }
@@ -182,19 +206,30 @@ export function markdownBlocks(source: string): MarkdownBlock[] {
       });
       continue;
     }
-    if (ITEM.test(line) && (!paragraph.length || LIST_START.test(line))) {
+    const first = itemOf(line);
+    if (first && (!paragraph.length || LIST_START.test(line) || TASK_LINE.test(line))) {
       endParagraph();
-      const items: { key: string; marker: string; depth: number; inline: MarkdownInline[] }[] = [];
-      const ordered = /\d/.test(ITEM.exec(line)![2]!);
+      const items: {
+        key: string;
+        marker: string;
+        depth: number;
+        task?: "done" | "open";
+        inline: MarkdownInline[];
+      }[] = [];
+      const ordered = /\d/.test(first.marker);
       for (; i < lines.length; i++) {
-        const item = ITEM.exec(lines[i]!);
+        const item = itemOf(lines[i]!);
         if (item) {
-          const marker = /\d/.test(item[2]!) ? item[2]!.replace(")", ".") : "•";
+          const numbered = /\d/.test(item.marker);
+          const marker = numbered ? item.marker.replace(")", ".") : "•";
+          const task = TASK.exec(item.text);
           items.push({
             key: String(i),
             marker,
-            depth: Math.min(3, Math.floor(item[1]!.replace(/\t/g, "  ").length / 2)),
-            inline: markdownInline(item[3]!),
+            depth: Math.min(3, Math.floor(item.indent.replace(/\t/g, "  ").length / 2)),
+            ...(task && { task: task[1]!.trim() ? ("done" as const) : ("open" as const) }),
+            // A numbered task keeps its number in the text, as its box takes the marker's place.
+            inline: markdownInline(task ? `${numbered ? `${marker} ` : ""}${task[2]!}` : item.text),
           });
         } else if (fenceOf(lines[i]!.trimStart())) {
           // A code block inside an item ends the list here and is read as code below.

@@ -1,7 +1,13 @@
-import { STREAM_LIMITS } from "@shellbell/protocol";
+import { nativeHistoryProof, STREAM_LIMITS, type StreamHistoryPage } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
 import { VT_CHECKPOINT_BYTES, VT_HISTORY_BYTES } from "../src/terminal/vt-checkpoint";
-import { VT_REPLAY_SEGMENT_BYTES, VtReplayLog, type VtSeed } from "../src/terminal/vt-replay-log";
+import { encodeNativeHistoryPage } from "../src/terminal/vt-native-page";
+import {
+  VT_NATIVE_TAIL_RESERVE_BYTES,
+  VT_REPLAY_SEGMENT_BYTES,
+  VtReplayLog,
+  type VtSeed,
+} from "../src/terminal/vt-replay-log";
 
 const meta: VtSeed = {
   kind: "vt-seed",
@@ -19,6 +25,49 @@ const log = (disposition: VtSeed["disposition"] = "initial", seed = bytes("seed"
   new VtReplayLog({ ...meta, disposition }, seed);
 
 describe("native VT replay log", () => {
+  it("waits for a stitched Herdr idle replacement's kept rows and accepts a gap only there", () => {
+    const meta = {
+      kind: "vt-seed",
+      generation: 2,
+      cols: 40,
+      rows: 4,
+      capture: "C".repeat(22),
+      cursor: "guessed",
+      alternate: "unknown",
+    } as const;
+    const proof = { historyBefore: 5, historyRows: 1, historyProof: "a".repeat(64) };
+    const stitched = new VtReplayLog(
+      { ...meta, disposition: "replace", reason: "herdr-idle", ...proof },
+      new Uint8Array([65]),
+    );
+    expect(stitched.stitch).toBe("idle");
+    expect(stitched.nativeSeed).toBe(false);
+    expect(stitched.history).toBeNull();
+    stitched.verifyNativeHistory(true, 1);
+    expect(stitched.olderBefore).toBeNull();
+    expect(stitched.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(true);
+    expect(stitched.commitHistory()).toBe(true);
+    expect(stitched.history?.gap).toBe(true);
+    const refresh = new VtReplayLog(
+      { ...meta, disposition: "replace", reason: "refresh", ...proof },
+      new Uint8Array([65]),
+    );
+    expect(refresh.stitch).toBeNull();
+    expect(refresh.nativeSeed).toBe(true);
+    expect(refresh.history).toEqual({ data: new Uint8Array(), rows: 0, dropped: false });
+    const gap = new VtReplayLog(
+      { ...meta, disposition: "discontinuity", reason: "resize" },
+      new Uint8Array([65]),
+    );
+    expect(gap.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(false);
+    const reconnect = new VtReplayLog(
+      { ...meta, disposition: "discontinuity", reason: "reconnect" },
+      new Uint8Array([65]),
+    );
+    expect(reconnect.stitch).toBe("reconnect");
+    expect(reconnect.beginHistory({ bytes: 0, rows: 0, dropped: false, gap: true })).toBe(true);
+  });
+
   it("separates bounded receipt from checkpointed parser progress", () => {
     const source = log();
     expect(source.bytes).toBe(4);
@@ -219,4 +268,86 @@ describe("native VT replay log", () => {
     expect(source.apply(0)).toBe(false);
     expect(source.didReport(0)).toBe(false);
   });
+
+  it("stops native paging before history, seed and tail outgrow one lossless checkpoint", () => {
+    // A large seed and a long received tail share the xterm buffer with every paged row.
+    const seed = bytes(`${"s".repeat(PAGE_COLS - 2)}\r\n`.repeat(1270));
+    const tail = bytes(`${"t".repeat(PAGE_COLS - 2)}\r\n`.repeat(3200));
+    const { source, result } = pageUntilRefused(seed, tail, 1270 + 3200);
+    expect(result).toBe("full");
+    // Raw bytes approximate the checkpoint; the arriving-output reserve covers the difference.
+    expect(
+      source.history!.data.byteLength +
+        seed.byteLength +
+        source.receivedOffset +
+        VT_NATIVE_TAIL_RESERVE_BYTES,
+    ).toBeLessThanOrEqual(VT_HISTORY_BYTES);
+    expect(source.history!.rows).toBeGreaterThan(0);
+    expect(source.history!.dropped).toBe(false);
+  });
+
+  it("still refuses a page whose hidden rebuild would exceed the 4MiB peak", () => {
+    // With almost no seed or tail the peak (old + new prefix + page) binds first.
+    const { source, result, next } = pageUntilRefused(bytes("s"), new Uint8Array(), 0);
+    expect(result).toBe("full");
+    const history = source.history!.data.byteLength;
+    const staged = history + 2 + next;
+    expect(staged + 1 + VT_NATIVE_TAIL_RESERVE_BYTES).toBeLessThanOrEqual(VT_HISTORY_BYTES);
+    expect(source.bytes + staged + next + VT_NATIVE_TAIL_RESERVE_BYTES).toBeGreaterThan(
+      VT_CHECKPOINT_BYTES,
+    );
+  });
 });
+
+const PAGE_COLS = 400;
+const nativePage = (before: number): StreamHistoryPage => ({
+  kind: "history",
+  generation: meta.generation,
+  requestId: "R".repeat(22),
+  before,
+  status: "page",
+  from: before - 150,
+  to: before,
+  nextBefore: before - 150,
+  oldestAvailable: 0,
+  lines: Array.from({ length: 150 }, (_, i) => ({
+    r: [{ t: `p${before - 150 + i}`.padEnd(PAGE_COLS, "x") }],
+  })),
+});
+
+/** Page older native history into a verified log until the first refusal. */
+function pageUntilRefused(seed: Uint8Array, tail: Uint8Array, liveRows: number) {
+  const source = new VtReplayLog(
+    {
+      ...meta,
+      cols: PAGE_COLS,
+      historyBefore: 1_000_000,
+      historyRows: 1,
+      historyProof: nativeHistoryProof(PAGE_COLS, ["s"])!,
+    },
+    seed,
+  );
+  expect(source.apply(0)).toBe(true);
+  source.verifyNativeHistory(true, Math.max(1, liveRows));
+  for (let at = 0; at < tail.length; at += STREAM_LIMITS.screenBytes)
+    expect(
+      source.append(at, tail.subarray(at, Math.min(tail.length, at + STREAM_LIMITS.screenBytes))),
+    ).toBe("ok");
+  for (;;) {
+    const page = nativePage(source.olderBefore!);
+    const result = source.prependNativeHistory(
+      page,
+      meta.capture,
+      (source.history?.rows ?? 0) + Math.max(1, liveRows),
+    );
+    if (result !== "ok")
+      return {
+        source,
+        result,
+        next: encodeNativeHistoryPage(page.lines, PAGE_COLS)!.data.byteLength,
+      };
+    source.beginRender();
+    expect(source.render(source.receivedOffset)).toBe(true);
+    expect(source.commitNativeHistory()).toBe(true);
+  }
+}

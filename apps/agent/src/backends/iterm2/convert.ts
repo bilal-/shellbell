@@ -81,6 +81,8 @@ export function lineContentsToLine(lc: LineContents): Line {
     else {
       cellText = cps.slice(ti, ti + n).join("");
       ti += n;
+      // iTerm2 sends a cell an app moved over without writing as NUL: it shows as a blank.
+      if (cellText === "\u0000") cellText = " ";
     }
     const st = normalize(cellStyle[k]);
     if (st.invisible) cellText = " ".repeat(Math.max(1, codePoints(cellText)));

@@ -63,6 +63,18 @@ import ShellbellCore
     let status = NSMenuItem(title: controls.title, action: nil, keyEquivalent: "")
     status.isEnabled = false
     menu.addItem(status)
+    // A launch start that keeps failing shows on the icon too, so it is seen without opening
+    // anything.
+    let failing = model.launchFailures > 0
+    item.button?.contentTintColor = failing ? .systemOrange : nil
+    item.button?.setAccessibilityLabel(
+      failing ? "Shellbell: remote access didn’t start, trying again" : "Shellbell")
+    if failing {
+      let notice = NSMenuItem(
+        title: "Remote access didn’t start. Trying again…", action: nil, keyEquivalent: "")
+      notice.isEnabled = false
+      menu.addItem(notice)
+    }
     menu.addItem(.separator())
     if model.statusUnreadable {
       action("Try Again", "retry", in: menu)

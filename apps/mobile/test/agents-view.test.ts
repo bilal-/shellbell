@@ -47,14 +47,16 @@ it("says how long ago in the shortest words", () => {
   ).toEqual(["now", "now", "1m", "59m", "1h", "47h", "2d"]);
 });
 
-it("keeps a new agent where it first appeared until the next re-sort", () => {
-  // A then B shown; C arrives sorted between them, then its rank changes before a re-sort.
+it("holds shown rows still: a new agent joins at the end and a removed one leaves", () => {
+  // A then B shown; C arrives sorted between them, then ranks change.
   let shown = settleOrder(["A", "B"], ["A", "C", "B"]);
-  expect(shown).toEqual(["A", "C", "B"]);
-  shown = settleOrder(shown, ["C", "A", "B"]);
-  expect(shown).toEqual(["A", "C", "B"]);
+  expect(shown).toEqual(["A", "B", "C"]);
+  shown = settleOrder(shown, ["C", "B", "A"]);
+  expect(shown).toEqual(["A", "B", "C"]);
   // A row that leaves goes at once.
-  expect(settleOrder(shown, ["C", "B"])).toEqual(["C", "B"]);
+  expect(settleOrder(shown, ["C", "B"])).toEqual(["B", "C"]);
+  // Must not fire: nothing changed keeps the order as it is.
+  expect(settleOrder(["A", "B"], ["A", "B"])).toEqual(["A", "B"]);
 });
 
 it("keeps the header's word for a state with no Agents phase, and marks unvouched states", () => {

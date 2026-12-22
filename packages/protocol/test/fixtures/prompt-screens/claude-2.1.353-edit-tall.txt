@@ -1,0 +1,30 @@
+ 28 +value_28 = 56
+ 29 +value_29 = 58
+ 30 +value_30 = 60
+ 31 +value_31 = 62
+ 32 +value_32 = 64
+ 33 +value_33 = 66
+ 34 +value_34 = 68
+ 35 +value_35 = 70
+ 36 +value_36 = 72
+ 37 +value_37 = 74
+ 38 +value_38 = 76
+ 39 +value_39 = 78
+ 40 +value_40 = 80
+ 41 +value_41 = 82
+ 42 +value_42 = 84
+ 43 +value_43 = 86
+ 44 +value_44 = 88
+ 45 +value_45 = 90
+ 46  value_46 = 46
+ 47  value_47 = 47
+ 48  value_48 = 48
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to make this edit to data.py?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this
+      session (shift+tab)
+   3. No
+ ↑ 72 more lines
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

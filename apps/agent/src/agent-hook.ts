@@ -26,8 +26,10 @@ export function agentHookScript(agent: HookAgent, recordDir: string): string {
 umask 077
 dir=${quoted}
 clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9_.:/%,@=+-' | cut -c1-512; }
-# Only these two values are read from the input; the input itself is never saved.
+# Only these two values are read from the input; the input itself is never saved. The rest of a
+# larger input is read and dropped, so the agent never writes into a pipe the hook closed.
 input=$(head -c 65536 | tr '\\n' ' ')
+cat >/dev/null 2>&1
 session=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\\([0-9A-Fa-f-]\\{36\\}\\)".*/\\1/p')
 transcript=$(printf '%s' "$input" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\\([^"\\\\]*\\)".*/\\1/p')
 input=

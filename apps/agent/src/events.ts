@@ -14,6 +14,12 @@ export interface EventEngineOptions {
   notifyMinCommandMs: number;
   idleQuietMs: number;
   idleMinActiveMs: number;
+  /**
+   * Whether a session runs an agent whose state Shellbell reads itself, such as Codex on tmux or
+   * iTerm2 read off its screen: no plain shell, so its quiet spells don't ring even while that
+   * state is still unknown.
+   */
+  readsAgentState?: (sessionId: string) => boolean;
   now?: () => number;
 }
 
@@ -35,9 +41,17 @@ interface S {
 
 const PROMPT_DEDUPE_MS = 5000;
 
+/**
+ * Ticks come every second, so a gap this long since the last one means the process did not run:
+ * the computer slept, or the process was stopped. Exported for the other timers that judge time.
+ */
+export const SUSPEND_GAP_MS = 10_000;
+
 export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]; ring: [Ring] }> {
   private readonly s = new Map<string, S>();
   private readonly now: () => number;
+  /** When `tick` last ran, or the engine last caught up after a suspension; null before. */
+  private tickAt: number | null = null;
 
   constructor(private readonly opts: EventEngineOptions) {
     super();
@@ -67,7 +81,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
     return {
       ...(x?.lastChangeAt ? { activeAt: x.lastChangeAt } : {}),
       ...(x?.stateSince != null ? { stateSince: x.stateSince } : {}),
-      reportsAgentState: x?.agentState != null,
+      // `unknown` is the terminal saying it can't tell, as for a pane its agent left.
+      reportsAgentState: x?.agentState != null && x.agentState !== "unknown",
     };
   }
 
@@ -95,8 +110,31 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
     return x;
   }
 
-  onBackendEvent(e: BackendEvent): void {
+  /** The time now, once whatever a suspension since the last tick left behind is set aside. */
+  private clock(): number {
     const now = this.now();
+    if (this.tickAt !== null && now - this.tickAt > SUSPEND_GAP_MS) this.resumed(now);
+    return now;
+  }
+
+  /**
+   * The computer slept (or the process was stopped) since the last tick. Nobody waited at it, so
+   * activity from before is no quiet spell to ring for: without this, the first tick after a wake
+   * found every session active before the sleep quiet at once and rang for each. Time asleep isn't
+   * a command's or an agent's run time either. What happens after the wake rings as usual.
+   */
+  private resumed(now: number): void {
+    const asleep = now - (this.tickAt ?? now);
+    for (const x of this.s.values()) {
+      x.activeSince = null;
+      if (x.commandStartedAt !== null) x.commandStartedAt += asleep;
+      if (x.workingSince !== null) x.workingSince += asleep;
+    }
+    this.tickAt = now;
+  }
+
+  onBackendEvent(e: BackendEvent): void {
+    const now = this.clock();
     switch (e.type) {
       case "screen-changed": {
         const x = this.get(e.sessionId);
@@ -161,7 +199,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
         // analogue of `command-end` (with a duration, but never an exit code).
         const x = this.get(e.sessionId);
         const prev = x.agentState;
-        if (prev === e.state) return;
+        // A new question can replace one still shown: still blocked, but it rings.
+        if (prev === e.state && !e.renew) return;
         x.agentState = e.state;
         if (e.state === "working") {
           x.blockedNotified = false;
@@ -180,7 +219,9 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
           // `prev === null` means we have never seen this session before: agent start, or a herdr
           // reconnect (which removes and re-adds every pane, dropping this state). Adopt the
           // state, but never ring for history.
-          if (prev !== null && !x.blockedNotified)
+          // Herdr can report a whole new turn as `done`, never `working`; the dialog watch marks
+          // a new question asked in such a turn.
+          if (prev !== null && (!x.blockedNotified || e.renew))
             this.emit("ring", { sessionId: e.sessionId, kind: "blocked", reason: "agent-blocked" });
           x.blockedNotified = true;
           return;
@@ -198,7 +239,7 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
             durationMs,
             at: now,
           });
-          if (durationMs >= this.opts.notifyMinCommandMs) {
+          if (durationMs >= this.opts.notifyMinCommandMs && !e.quiet) {
             x.lastPromptRingAt = now;
             x.activeSince = null;
             this.emit("ring", {
@@ -213,6 +254,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
         x.promptState = "unknown";
         x.stateSince = null;
         x.workingSince = null;
+        // The agent's own activity, which its states covered, is no shell's to ring for as quiet.
+        x.activeSince = null;
         return;
       }
       case "session-removed": {
@@ -227,7 +270,8 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
 
   /** Call once per second. */
   tick(): void {
-    const now = this.now();
+    const now = this.clock();
+    this.tickAt = now;
     for (const [id, x] of this.s) {
       // Ruling R44: a session with a KNOWN (non-"unknown") agent state is fully covered by
       // `agent-state` rings (working/blocked/idle/done) -- the screen-quiet heuristic below is for
@@ -236,6 +280,12 @@ export class EventEngine extends EventEmitter<{ event: [InnerMessageOf<"event">]
       // and must still get the idle heuristic, just like a plain shell.
       if (x.agentState !== null && x.agentState !== "unknown") continue;
       if (x.activeSince === null) continue;
+      // Nor for an agent whose state is read but not known yet: its own states will say when it
+      // stops, and typing at it is no shell going quiet. Its activity is no shell's after it.
+      if (this.opts.readsAgentState?.(id)) {
+        x.activeSince = null;
+        continue;
+      }
       if (now - x.lastChangeAt < this.opts.idleQuietMs) continue;
       if (x.lastChangeAt - x.activeSince < this.opts.idleMinActiveMs) {
         x.activeSince = null;

@@ -3103,15 +3103,137 @@ remains an explicit hardening task.
       "minLength": 1,
       "maxLength": 128
     },
-    "choice": {
-      "anyOf": [
+    "answer": {
+      "oneOf": [
         {
-          "type": "string",
-          "pattern": "^[1-9]$"
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "choose"
+            },
+            "digit": {
+              "type": "string",
+              "pattern": "^[1-9]$"
+            }
+          },
+          "required": [
+            "kind",
+            "digit"
+          ],
+          "additionalProperties": false
         },
         {
-          "type": "string",
-          "const": "esc"
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "esc"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "digit": {
+              "type": "string",
+              "pattern": "^[1-9]$"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "kind",
+            "digit",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "amend"
+            },
+            "digit": {
+              "type": "string",
+              "pattern": "^[1-9]$"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "kind",
+            "digit",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "instead"
+            },
+            "digit": {
+              "type": "string",
+              "pattern": "^[1-9]$"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "kind",
+            "digit",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "multi"
+            },
+            "digits": {
+              "maxItems": 9,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[1-9]$"
+              }
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "kind",
+            "digits"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -3140,7 +3262,7 @@ remains an explicit hardening task.
     "type",
     "reqId",
     "sessionId",
-    "choice",
+    "answer",
     "expect"
   ],
   "additionalProperties": false
@@ -4474,7 +4596,8 @@ remains an explicit hardening task.
               "status",
               "group",
               "unsupported",
-              "question"
+              "question",
+              "plan"
             ]
           },
           "text": {
@@ -4505,6 +4628,42 @@ remains an explicit hardening task.
             "enum": [
               "message",
               "menu"
+            ]
+          },
+          "failed": {
+            "type": "boolean",
+            "const": true
+          },
+          "declined": {
+            "type": "boolean",
+            "const": true
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "checklist"
+            ]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "link": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,32}$"
+          },
+          "job": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,32}$"
+          },
+          "jobState": {
+            "type": "string",
+            "enum": [
+              "started",
+              "finished",
+              "failed",
+              "stopped"
             ]
           }
         },
@@ -5132,6 +5291,169 @@ remains an explicit hardening task.
     "type",
     "target",
     "open"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `file.read`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "file.read"
+    },
+    "reqId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "sessionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "length": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32768
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "type",
+    "reqId",
+    "sessionId",
+    "path",
+    "offset",
+    "length"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `file.data`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "file.data"
+    },
+    "reqId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "text",
+        "image"
+      ]
+    },
+    "mime": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp"
+      ]
+    },
+    "size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "bytes": {}
+  },
+  "required": [
+    "type",
+    "reqId",
+    "path",
+    "kind",
+    "size",
+    "version",
+    "offset",
+    "bytes"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `file.error`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "file.error"
+    },
+    "reqId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "error": {
+      "type": "string",
+      "enum": [
+        "missing",
+        "directory",
+        "not-file",
+        "denied",
+        "too-large",
+        "binary",
+        "changed",
+        "no-folder",
+        "busy",
+        "failed"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "reqId",
+    "error"
   ],
   "additionalProperties": false
 }

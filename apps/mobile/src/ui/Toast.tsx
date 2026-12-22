@@ -1,8 +1,11 @@
 import { useEffect } from "react";
 import { Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { tokens } from "../theme/tokens";
 
 const AUTO_HIDE_MS = 3_000;
+/** Clears a screen's header row, so the toast sits just under it. */
+const HEADER = 64;
 
 interface ToastProps {
   text: string;
@@ -16,6 +19,7 @@ export function Toast({ text, onDone }: ToastProps) {
 }
 
 function ToastMessage({ text, onDone }: ToastProps) {
+  const insets = useSafeAreaInsets();
   useEffect(() => {
     const timer = setTimeout(onDone, AUTO_HIDE_MS);
     return () => clearTimeout(timer);
@@ -27,7 +31,8 @@ function ToastMessage({ text, onDone }: ToastProps) {
         position: "absolute",
         left: 20,
         right: 20,
-        bottom: 100,
+        // At the top: at the bottom it covered Chat's composer and what the owner was typing.
+        top: insets.top + HEADER,
         backgroundColor: tokens.surface2,
         borderColor: tokens.border,
         borderWidth: 1,

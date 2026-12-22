@@ -49,17 +49,40 @@ describe("session types", () => {
       session("herdr:c", { agent: { kind: "codex" } }),
     ];
     expect(filterOptions(mixed).map((o) => o.label)).toEqual([
-      "tmux",
       "Herdr",
-      "zsh",
+      "tmux",
       "Claude",
       "Codex",
+      "zsh",
     ]);
-    const filter = filterOptions(mixed)[3]!;
+    const filter = filterOptions(mixed)[2]!;
     expect(mixed.filter((s) => matchesFilter(s, filter)).map((s: { id: string }) => s.id)).toEqual([
       "herdr:b",
     ]);
     expect(mixed.filter((s) => matchesFilter(s, null))).toHaveLength(3);
+  });
+
+  it("orders the filter the same on every visit: Claude, Codex, Antigravity, then the rest by name", () => {
+    const agent = (id: string, kind: string) => session(id, { agent: { kind } });
+    const sessions = [
+      agent("herdr:a", "pi"),
+      agent("herdr:b", "agy"),
+      session("tmux:z"),
+      agent("herdr:c", "codex"),
+      agent("herdr:d", "amp"),
+      agent("herdr:e", "claude"),
+    ];
+    const expected = ["Claude", "Codex", "Antigravity", "Amp", "Pi", "zsh"];
+    const labels = (list: typeof sessions) =>
+      filterOptions(list)
+        .filter((o) => o.kind !== "terminal")
+        .map((o) => o.label);
+    expect(labels(sessions)).toEqual(expected);
+    // However the computer orders its sessions.
+    expect(labels([...sessions].reverse())).toEqual(expected);
+    expect(
+      labels([sessions[3]!, sessions[0]!, sessions[5]!, sessions[2]!, sessions[1]!, sessions[4]!]),
+    ).toEqual(expected);
   });
 
   it("lists the details the session list carries, and leaves out what it doesn't", () => {

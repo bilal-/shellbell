@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { CONVERSATION_FEATURE } from "@shellbell/protocol";
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "test-renderer";
@@ -90,7 +92,11 @@ vi.mock("../src/conversation/motion", () => {
 });
 const conversationRenders = vi.hoisted(() => ({
   count: 0,
-  last: null as { liveTail?: readonly string[] | null } | null,
+  last: null as {
+    liveTail?: readonly string[] | null;
+    receipt?: unknown;
+    receiptUnder?: string | null;
+  } | null,
 }));
 vi.mock("../src/conversation/ConversationView", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/conversation/ConversationView")>();
@@ -472,14 +478,22 @@ describe("lean session header", () => {
   });
 
   describe("delivery receipt", () => {
+    /** The receipt shown: under the conversation, or handed to it to show under its row. */
     const receiptText = (root: Root) => {
       const node = root.container.queryAll((n) => n.props.testID === "send-receipt")[0];
-      return node
-        ? node
-            .queryAll((n) => n.type === "NativeText")
-            .flatMap((text) => text.children.filter((child) => typeof child === "string"))
-            .join(" ")
+      if (node)
+        return node
+          .queryAll((n) => n.type === "NativeText")
+          .flatMap((text) => text.children.filter((child) => typeof child === "string"))
+          .join(" ");
+      const inline = conversationRenders.last?.receiptUnder
+        ? (conversationRenders.last.receipt as {
+            props: { receipt: { text: string; state: string } };
+          } | null)
         : null;
+      if (!inline) return null;
+      const { text, state } = inline.props.receipt;
+      return state === "sent" ? `${text} ✓` : text;
     };
     async function chatWithConnection() {
       const acks: ((ack: unknown) => void)[] = [];
@@ -552,6 +566,111 @@ describe("lean session header", () => {
         expect(receiptText(m.root)).toBe("Sent to Codex ✓");
         await act(async () => vi.advanceTimersByTime(1));
         expect(receiptText(m.root)).toBeNull();
+      } finally {
+        await m.close();
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows Sent under a queued message once it lands, never under an older one", async () => {
+      vi.useFakeTimers();
+      const { m, store, acks, send } = await chatWithConnection();
+      const chat = (snapshot: object) =>
+        act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: { ...conversationReady.snapshot, ...snapshot },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+      const working = (state: string) =>
+        act(async () => {
+          store.getState().patch("f1", (c) => ({
+            sessions: c.sessions.map((s) => ({ ...s, state })) as never,
+          }));
+        });
+      const older = { id: "older", kind: "user", text: "typed on the computer" };
+      try {
+        await chat({ entries: [older] });
+        await working("running");
+        void send("r1");
+        expect(receiptText(m.root)).toBe("Sending…");
+        await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
+        // Confirmed, but the busy agent hasn't shown it yet: no "Sent" under the older message.
+        expect(receiptText(m.root)).toBeNull();
+        await chat({ entries: [older], queued: [{ text: "hello" }] });
+        // Queued for longer than the wait for a busy agent: still nothing under the older one.
+        await act(async () => vi.advanceTimersByTime(30_000));
+        expect(receiptText(m.root)).toBeNull();
+        // It lands: "Sent" shows under it, for five seconds from now.
+        await chat({ entries: [older, { id: "mine", kind: "user", text: "hello" }], queued: [] });
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        await act(async () => vi.advanceTimersByTime(4_999));
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        await act(async () => vi.advanceTimersByTime(1));
+        expect(receiptText(m.root)).toBeNull();
+      } finally {
+        await m.close();
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows Sent under its own message when a newer one lands with it", async () => {
+      const { m, store, acks, send } = await chatWithConnection();
+      const older = { id: "older", kind: "user", text: "typed on the computer" };
+      try {
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: { ...conversationReady.snapshot, entries: [older] },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+        void send("r1");
+        await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            conversationView: {
+              ...conversationReady,
+              snapshot: {
+                ...conversationReady.snapshot,
+                entries: [
+                  older,
+                  { id: "mine", kind: "user", text: "hello" },
+                  { id: "newer", kind: "user", text: "and another from the computer" },
+                ],
+              },
+            } as never,
+            sessions: c.sessions,
+          }));
+        });
+        // Handed to the conversation to show under its own row, not after the newer one.
+        expect(conversationRenders.last?.receiptUnder).toBe("mine");
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        expect(m.root.container.queryAll((n) => n.props.testID === "send-receipt")).toHaveLength(0);
+      } finally {
+        await m.close();
+      }
+    });
+
+    it("still shows Sent for a busy agent whose chat never shows the message", async () => {
+      vi.useFakeTimers();
+      const { m, store, acks, send } = await chatWithConnection();
+      try {
+        await act(async () => {
+          store.getState().patch("f1", (c) => ({
+            sessions: c.sessions.map((s) => ({ ...s, state: "running" })) as never,
+          }));
+        });
+        void send("r1");
+        await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
+        expect(receiptText(m.root)).toBeNull();
+        await act(async () => vi.advanceTimersByTime(4_000));
+        expect(receiptText(m.root)).toBe("Sent to Codex ✓");
       } finally {
         await m.close();
         vi.useRealTimers();
@@ -724,6 +843,8 @@ describe("lean session header", () => {
       try {
         expect(card(m.root)).toBeDefined();
         expect(texts(m.root)).toContain("Do you want to proceed?");
+        // The header agrees with the card, whatever state the last event reported.
+        expect(headerWords(m.root)[1]).toBe("Chat · Codex · waiting for you");
       } finally {
         await m.close();
       }
@@ -787,11 +908,18 @@ describe("lean session header", () => {
       await act(async () => vi.advanceTimersByTime(500));
       expect(m.button("Press Esc")!.props.disabled).toBe(false);
       expect(choice("2")!.props.disabled).toBe(false);
+      keyboardLayout.dismiss.mockClear();
       await act(async () => choice("2")!.props.onPress());
+      // Sent from the card, the keyboard goes, so the next card isn't drawn under the composer.
+      expect(keyboardLayout.dismiss).toHaveBeenCalled();
+      // The card's list is sized to the room left, never past it.
+      const list = card(m.root)!.queryAll((n) => n.props.testID === "waiting-dialog")[0]!;
+      expect(list.props.style.maxHeight).toBeGreaterThanOrEqual(48);
+      expect(list.props.style.maxHeight).toBeLessThanOrEqual(360);
       expect(sent.at(-1)).toMatchObject({
         type: "input.answer",
         sessionId: "tmux:a",
-        choice: "2",
+        answer: { kind: "choose", digit: "2" },
         expect: {
           prompt: " Bash command\n   rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
         },
@@ -810,7 +938,58 @@ describe("lean session header", () => {
       // Esc cancels only this dialog.
       reply = { ok: true };
       await act(async () => m.button("Press Esc")!.props.onPress());
-      expect(sent.at(-1)).toMatchObject({ type: "input.answer", choice: "esc" });
+      expect(sent.at(-1)).toMatchObject({ type: "input.answer", answer: { kind: "esc" } });
+    } finally {
+      await m.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("steps the composer aside while the card's own field has the keyboard", async () => {
+    vi.useFakeTimers();
+    const rows = readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+      ),
+      "utf8",
+    )
+      .replace(/\n$/, "")
+      .split("\n");
+    await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+      boundedView: {
+        sessionId: "tmux:a",
+        snapshot: {
+          status: "live",
+          historyStatus: "ready",
+          screen: {
+            cols: 140,
+            rows: rows.length,
+            cursor: { x: 0, y: rows.length - 1 },
+            lines: rows.map((t) => ({ r: t ? [{ t }] : [] })),
+            scrollbackTotal: 0,
+            gen: 1,
+          },
+        },
+      },
+    });
+    const m = await mountSession();
+    const byId = (id: string) => m.root.container.queryAll((n) => n.props.testID === id)[0];
+    const composerHidden = () =>
+      (byId("composer")!.props.style as { display?: string } | undefined)?.display === "none";
+    try {
+      await act(async () => vi.advanceTimersByTime(500));
+      expect(composerHidden()).toBe(false);
+      await act(async () => byId("answer-amend")!.props.onPress());
+      // Opening the field alone doesn't hide it; the keyboard coming up for it does.
+      expect(composerHidden()).toBe(false);
+      await act(async () => byId("answer-field")!.props.onFocus());
+      expect(composerHidden()).toBe(true);
+      expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
+      await act(async () => byId("answer-field")!.props.onBlur());
+      expect(composerHidden()).toBe(false);
     } finally {
       await m.close();
       vi.useRealTimers();
@@ -997,56 +1176,63 @@ describe("lean session header", () => {
       }
     });
 
-    it("starts a new agent's first conversation from Chat, without a flash on the way", async () => {
-      vi.useFakeTimers();
-      const { m, connection, update } = await mountWith(
-        { state: "none", id: "s1", agent: "codex", reason: "not-started" },
-        {
-          ...conversationReady,
-          snapshot: { ...conversationReady.snapshot, state: "unavailable", entries: [] },
-        },
-      );
-      const receiptText = () =>
-        m.root.container
-          .queryAll((n) => n.props.testID === "send-receipt")[0]
-          ?.queryAll((n) => n.type === "NativeText")
-          .flatMap((n) => n.children.filter((c) => typeof c === "string"))
-          .join(" ") ?? null;
-      try {
-        // An empty chat that invites the first message: no banner, no terminal nag.
-        expect(texts(m.root)).toContain("Start a conversation with Codex");
-        expect(unavailableBanner(m.root)).toHaveLength(0);
-        expect(chatOpening(m.root)).toHaveLength(0);
-        expect(input(m.root).props.holdReason).toBeNull();
-        await act(async () => {
-          await input(m.root).props.onSubmitLine("hello", "r1");
-        });
-        expect(connection.request).toHaveBeenLastCalledWith(
-          expect.objectContaining({ expect: { chat: "s1" } }),
-        );
-        expect(receiptText()).toBe("Sent to Codex ✓");
-        // The transcript appears: found, with a new id, before the first page.
-        await update({
-          sessions: [sessionWith({ state: "found", id: "c1", agent: "codex" })],
-          conversationView: {
+    for (const pageArrives of [true, false])
+      it(`starts a new agent's first conversation from Chat, without a flash on the way${pageArrives ? "" : ", and no page"}`, async () => {
+        vi.useFakeTimers();
+        const { m, connection, update } = await mountWith(
+          { state: "none", id: "s1", agent: "codex", reason: "not-started" },
+          {
             ...conversationReady,
-            snapshot: { ...conversationReady.snapshot, state: "checking", entries: [] },
+            snapshot: { ...conversationReady.snapshot, state: "unavailable", entries: [] },
           },
-        });
-        // No "Opening…" flash, and the message stays visible on its receipt meanwhile.
-        expect(chatOpening(m.root)).toHaveLength(0);
-        await act(async () => vi.advanceTimersByTime(10_000));
-        expect(receiptText()).toBe("Sent to Codex ✓");
-        // The first page arrives: the rows take over and the receipt fades as usual.
-        await update({ conversationView: streamOf("c1") });
-        expect(conversationViews(m.root)).toHaveLength(1);
-        await act(async () => vi.advanceTimersByTime(5000));
-        expect(receiptText()).toBeNull();
-      } finally {
-        await m.close();
-        vi.useRealTimers();
-      }
-    });
+        );
+        const receiptText = () =>
+          m.root.container
+            .queryAll((n) => n.props.testID === "send-receipt")[0]
+            ?.queryAll((n) => n.type === "NativeText")
+            .flatMap((n) => n.children.filter((c) => typeof c === "string"))
+            .join(" ") ?? null;
+        try {
+          // An empty chat that invites the first message: no banner, no terminal nag.
+          expect(texts(m.root)).toContain("Start a conversation with Codex");
+          expect(unavailableBanner(m.root)).toHaveLength(0);
+          expect(chatOpening(m.root)).toHaveLength(0);
+          expect(input(m.root).props.holdReason).toBeNull();
+          await act(async () => {
+            await input(m.root).props.onSubmitLine("hello", "r1");
+          });
+          expect(connection.request).toHaveBeenLastCalledWith(
+            expect.objectContaining({ expect: { chat: "s1" } }),
+          );
+          expect(receiptText()).toBe("Sent to Codex ✓");
+          // The transcript appears: found, with a new id, before the first page.
+          await update({
+            sessions: [sessionWith({ state: "found", id: "c1", agent: "codex" })],
+            conversationView: {
+              ...conversationReady,
+              snapshot: { ...conversationReady.snapshot, state: "checking", entries: [] },
+            },
+          });
+          // No "Opening…" flash, and the message stays visible on its receipt meanwhile.
+          expect(chatOpening(m.root)).toHaveLength(0);
+          await act(async () => vi.advanceTimersByTime(10_000));
+          expect(receiptText()).toBe("Sent to Codex ✓");
+          if (pageArrives) {
+            // The first page arrives: the rows take over and the receipt fades as usual.
+            await update({ conversationView: streamOf("c1") });
+            expect(conversationViews(m.root)).toHaveLength(1);
+          } else {
+            // Not for ever: with no first page after the longest wait, it fades as usual.
+            await act(async () => vi.advanceTimersByTime(110_000));
+            expect(receiptText()).toBe("Sent to Codex ✓");
+          }
+          await act(async () => vi.advanceTimersByTime(5000));
+          expect(receiptText()).toBeNull();
+        } finally {
+          await m.close();
+          vi.useRealTimers();
+        }
+      });
 
     it("keeps the header's status short and plain for every chat status", async () => {
       const unavailable = {

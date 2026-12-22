@@ -4,9 +4,9 @@ import type { BackendRegistry } from "../src/backends/registry.js";
 import type { BackendEvent } from "../src/backends/types.js";
 import { CONVERSATION_RETRY_MS } from "../src/conversation/agent-conversation-stream.js";
 import { ConversationCoordinator } from "../src/conversation/conversation-coordinator.js";
-import type { TranscriptFileOptions } from "../src/conversation/transcript-file.js";
 import type {
   TranscriptFollower,
+  TranscriptFollowOptions,
   TranscriptPoll,
 } from "../src/conversation/transcript-follower.js";
 
@@ -15,7 +15,7 @@ function fixture() {
   const state = { enabled: true };
   let handler!: (event: BackendEvent) => void;
   const off = vi.fn();
-  const readers: Array<{ follower: TranscriptFollower; options: TranscriptFileOptions }> = [];
+  const readers: Array<{ follower: TranscriptFollower; options: TranscriptFollowOptions }> = [];
   /** Polls answered before the default snapshot, in order. */
   const polls: TranscriptPoll[] = [];
   const snapshot = (): TranscriptPoll => ({
@@ -32,7 +32,7 @@ function fixture() {
     },
   });
   const followers = {
-    create: vi.fn((options: TranscriptFileOptions) => {
+    create: vi.fn((options: TranscriptFollowOptions) => {
       const follower: TranscriptFollower = {
         poll: vi.fn(async () => polls.shift() ?? snapshot()),
         confirm: vi.fn(async () => ({ status: "confirmed" as const, caughtUp: true })),
@@ -124,6 +124,56 @@ describe("shared Conversation coordinator", () => {
       expect(b.frames.some((message) => message.type === "conversation.batch")).toBe(true);
       b.lease.focus("herdr:b");
       expect(f.readers[0]!.follower.close).not.toHaveBeenCalled();
+    } finally {
+      f.coordinator.close();
+    }
+  });
+
+  it("gives each reader its session's agent state, and when it last turned idle or busy", async () => {
+    const f = fixture();
+    const a = f.route("a");
+    const b = f.route("b");
+    try {
+      a.subscribe();
+      b.subscribe();
+      await vi.advanceTimersByTimeAsync(600);
+      const state = (name: "a" | "b") => f.readers[name === "a" ? 0 : 1]!.options.agentState!();
+      // Nothing reported, as from tmux or iTerm2: unknown, which never hides anything.
+      expect(state("a")).toBeUndefined();
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "working", at: 5000 });
+      expect(state("a")).toEqual({ idle: false, since: 5000 });
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "idle", at: 5100 });
+      expect(state("a")).toEqual({ idle: true, since: 5100 });
+      // Done is idle too, and no new turn: the time it turned idle stays.
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "done", at: 5200 });
+      expect(state("a")).toEqual({ idle: true, since: 5100 });
+      expect(state("b")).toBeUndefined();
+      f.event({ type: "agent-state", sessionId: "herdr:b", state: "done", at: 5000 });
+      expect(state("b")?.idle).toBe(true);
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "blocked", at: 5300 });
+      expect(state("a")).toEqual({ idle: false, since: 5300 });
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "unknown", at: 5400 });
+      expect(state("a")).toBeUndefined();
+      f.event({ type: "session-removed", sessionId: "herdr:b" });
+      expect(state("b")).toBeUndefined();
+    } finally {
+      f.coordinator.close();
+    }
+  });
+
+  it("gives no agent state to a reader of a job Claude Code moved to the background", async () => {
+    const f = fixture();
+    const a = f.route("a");
+    try {
+      a.subscribe();
+      await vi.advanceTimersByTimeAsync(600);
+      const reader = f.readers[0]!;
+      f.event({ type: "agent-state", sessionId: "herdr:a", state: "idle", at: 5000 });
+      expect(reader.options.agentState!()).toEqual({ idle: true, since: 5000 });
+      Object.defineProperty(reader.follower, "reference", {
+        value: { agent: "claude", kind: "id", value: "job", owner: "o", background: true },
+      });
+      expect(reader.options.agentState!()).toBeUndefined();
     } finally {
       f.coordinator.close();
     }
@@ -296,6 +346,68 @@ describe("shared Conversation coordinator", () => {
     }
   });
 
+  it("keeps a ready chat on screen while the same conversation is proved again", async () => {
+    const f = fixture();
+    const a = f.route("a");
+    try {
+      // Each new reader reads the conversation its proof names at the time it opens.
+      let value = "0a000000-0000-4000-8000-000000000001";
+      let owner = 0;
+      const create = f.followers.create.getMockImplementation()!;
+      f.followers.create.mockImplementation((options) => {
+        const follower = create(options);
+        const reference = Object.freeze({
+          agent: "agy" as const,
+          kind: "id" as const,
+          value,
+          owner: `epoch:${++owner}`,
+        });
+        Object.defineProperty(follower, "reference", { get: () => reference });
+        return follower;
+      });
+      a.lease.focus("herdr:a");
+      a.subscribe();
+      await vi.advanceTimersByTimeAsync(400);
+      const batch = a.frames.filter((m) => m.type === "conversation.batch").at(-1)!;
+      a.receive({
+        type: "conversation.applied",
+        subscriptionId: id("a"),
+        generation: batch.generation,
+        batchId: batch.batchId,
+        revision: batch.revision,
+        oldestId: batch.entries[0]!.id,
+        newestId: batch.entries.at(-1)!.id,
+        retainedCount: batch.entries.length,
+      });
+      const shown = a.frames.length;
+      // Herdr names one subagent after another every two seconds; once in a while the proof
+      // is missing for a moment, as while Herdr resynchronises.
+      for (let turn = 0; turn < 10; turn++) {
+        if (turn % 4 === 2) f.polls.push({ status: "stopped", reason: "unbound" });
+        f.event({ type: "conversation-changed", sessionId: "herdr:a" });
+        await vi.advanceTimersByTimeAsync(2000);
+      }
+      const during = a.frames.slice(shown);
+      expect(during.filter((m) => m.type === "conversation.clear")).toEqual([]);
+      expect(during.filter((m) => m.type === "conversation.status" && m.state !== "ready")).toEqual(
+        [],
+      );
+      expect(during.filter((m) => m.type === "conversation.batch")).toEqual([]);
+      expect(f.readers.length).toBeGreaterThan(10);
+
+      // A new top-level conversation in the same pane does end the generation.
+      value = "0e000000-0000-4000-8000-000000000005";
+      f.event({ type: "conversation-changed", sessionId: "herdr:a" });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(a.frames.slice(shown).at(-1)).toMatchObject({
+        type: "conversation.clear",
+        reason: "changed",
+      });
+    } finally {
+      f.coordinator.close();
+    }
+  });
+
   it("ends an idle reader's generation when a fresh proof outside it finds another conversation", async () => {
     const f = fixture();
     const a = f.route("a");
@@ -418,7 +530,7 @@ describe("a chat's own id on its rows", () => {
       now: () => Date.now(),
       followers: {
         // Like a real reader: its first poll proves ownership through the identity port.
-        create: (options: TranscriptFileOptions) => ({
+        create: (options: TranscriptFollowOptions) => ({
           poll: async (): Promise<TranscriptPoll> => {
             await options.identity(new AbortController().signal);
             return {

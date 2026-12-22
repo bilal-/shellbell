@@ -8,9 +8,12 @@ import type {
   SessionInfo,
   TerminalMouseClick,
 } from "@shellbell/protocol";
+import { canonicalAgent } from "../../agents.js";
+import { AntigravityParents } from "../../conversation/antigravity-parent.js";
 import { resolveClaudeBackgroundIn } from "../../conversation/claude-background.js";
 import { claudeConfigDirs } from "../../conversation/claude-dirs.js";
 import {
+  antigravityHeld,
   type ProcessBindingOptions,
   runProcessCommand,
 } from "../../conversation/process-binding.js";
@@ -52,10 +55,12 @@ import {
 import { herdrPaneReference } from "./conversation.js";
 import { herdrScreen } from "./convert.js";
 import {
-  alignRecentHistory,
+  alignRecentRows,
   exactPhysicalRows,
   type HerdrHistoryFacts,
   parseHistoryFacts,
+  readRecentRows,
+  TranscriptReads,
 } from "./history.js";
 import { herdrAttachShown, readHerdrHostApps } from "./host-apps.js";
 import { herdrKeyForBytes } from "./keys.js";
@@ -79,6 +84,16 @@ import { HerdrVtSource } from "./vt-source.js";
 
 /** Herdr caps a single `pane.read` at 1000 lines (`line_limit = lines.min(1000)`). */
 const MAX_READ_LINES = 1000;
+/** Herdr's report moves on with every subagent turn; one proof covers a burst of them. */
+const ANTIGRAVITY_REPROVE_MS = 300;
+/** How often a pane whose Antigravity report is still unresolved is proved again. */
+const ANTIGRAVITY_RETRY_MS = 2000;
+/**
+ * How long a reported Antigravity conversation no parent claims stays unresolved before it counts
+ * as a new top-level one, when no presence lock says. Antigravity records a subagent's id in its
+ * parent once the subagent has started, which may come just after the subagent's own hook.
+ */
+const ANTIGRAVITY_UNLINKED_MS = 30_000;
 /** Cap on events buffered during a bootstrap, so a storm cannot grow without bound. */
 const MAX_BUFFERED_EVENTS = 1000;
 
@@ -161,8 +176,26 @@ function sameSet(a: string[], b: Set<string>): boolean {
   return a.length === b.size && a.every((x) => b.has(x));
 }
 
+/** What an Antigravity pane's process proves about its conversation; see `antigravityForeground`. */
+type AntigravityProof =
+  | { status: "unchanged" | "unavailable" }
+  | {
+      status: "resolved";
+      session: string;
+      owner: string;
+      /** The lock this proof found, remembered only once the proof stands. */
+      held?: { process: string; session: string };
+      /** Herdr's report is unresolved: the pane's conversation is kept and proved again. */
+      unsettled?: boolean;
+    };
+
 interface Pane {
+  /** The pane's proven conversation; for Antigravity, not necessarily Herdr's last report. */
   conversation: AgentTranscriptReference | null;
+  /** Herdr's own last report, which for Antigravity may name a subagent's conversation. */
+  reported?: AgentTranscriptReference | null;
+  /** The Antigravity conversation has been proved since Herdr's report last changed. */
+  agyProven?: boolean;
   conversationOwner: string;
   conversationSeq: number;
   conversationRevision: number;
@@ -268,9 +301,14 @@ export interface HerdrBackendOptions {
   hostAppPollMs?: number;
   /** For `waitForVisibleAttach`; macOS's process table by default. */
   processTable?: () => Promise<ReadonlyMap<number, ProcessEntry> | undefined>;
-  /** Claude's process-owned registry resolves conversations moved into a background agent. */
-  processBinding?: Pick<ProcessBindingOptions, "claudeDirs" | "run">;
+  /**
+   * Claude's process-owned registry resolves conversations moved into a background agent, and
+   * Antigravity's presence locks the conversation its process has open.
+   */
+  processBinding?: Pick<ProcessBindingOptions, "claudeDirs" | "run" | "antigravityDir">;
   platform?: string;
+  /** See `ANTIGRAVITY_UNLINKED_MS`. */
+  antigravityUnlinkedMs?: number;
 }
 
 export class HerdrBackend implements TerminalBackend {
@@ -468,6 +506,8 @@ export class HerdrBackend implements TerminalBackend {
     this.screenObserver.stop();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+    for (const timer of this.antigravityRetries.values()) clearTimeout(timer);
+    this.antigravityRetries.clear();
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = null;
     if (this.hostAppTimer) clearTimeout(this.hostAppTimer);
@@ -501,6 +541,11 @@ export class HerdrBackend implements TerminalBackend {
 
   // ---- sessions ----
 
+  paneMarkers(sessionId: string) {
+    const paneId = this.panes.get(sessionId)?.paneId;
+    return paneId ? { herdr: paneId } : undefined;
+  }
+
   async conversationReference(
     sessionId: string,
     signal: AbortSignal,
@@ -517,6 +562,9 @@ export class HerdrBackend implements TerminalBackend {
     )
       return null;
     const owner = pane.conversationOwner;
+    const reported = pane.reported;
+    const bound = pane.conversation?.agent === "agy" ? pane.conversation.value.toLowerCase() : null;
+    const order = ++this.antigravityProofs;
     const revision = pane.conversationRevision;
     const epoch = this.conversationEpoch;
     try {
@@ -528,10 +576,9 @@ export class HerdrBackend implements TerminalBackend {
       if (result?.pane?.pane_id !== pane.paneId || result.pane.terminal_id !== sessionId)
         return null;
       const nativeReference = herdrPaneReference(result.pane);
-      const background = await resolveClaudeBackgroundIn(
-        this.opts.processBinding?.claudeDirs ?? claudeConfigDirs(),
-        nativeReference,
-        async () => {
+      let listed: Promise<readonly { pid: number; name?: string }[]> | null = null;
+      const processes = () =>
+        (listed ??= (async () => {
           let processes: PaneProcessInfoResult;
           try {
             processes = await this.client.request<PaneProcessInfoResult>(
@@ -548,16 +595,35 @@ export class HerdrBackend implements TerminalBackend {
             !Array.isArray(processes.process_info.foreground_processes)
           )
             throw new Error("Missing native process evidence");
-          return processes.process_info.foreground_processes.map((process) => process.pid);
-        },
-        signal,
-        this.opts.processBinding?.run ?? runProcessCommand,
-      );
+          return processes.process_info.foreground_processes;
+        })());
+      const foreground = async () => (await processes()).map((process) => process.pid);
+      const run = this.opts.processBinding?.run ?? runProcessCommand;
+      const agy = nativeReference?.agent === "agy";
+      const background = agy
+        ? await this.antigravityForeground(
+            pane.paneId,
+            nativeReference,
+            bound,
+            processes,
+            signal,
+            run,
+          )
+        : await resolveClaudeBackgroundIn(
+            this.opts.processBinding?.claudeDirs ?? claudeConfigDirs(),
+            nativeReference,
+            foreground,
+            signal,
+            run,
+          );
       if (background.status === "unavailable") return null;
       const reference =
         background.status === "resolved" && nativeReference
-          ? { ...nativeReference, value: background.session }
+          ? Object.freeze({ ...nativeReference, value: background.session })
           : nativeReference;
+      // Antigravity's own conversation is the pane's: the one its process proves it holds, not
+      // whichever subagent's hook Herdr heard last. Only a different proven one is a change.
+      const identity = agy ? reference : nativeReference;
       const current = this.panes.get(sessionId);
       if (
         signal.aborted ||
@@ -574,7 +640,22 @@ export class HerdrBackend implements TerminalBackend {
         result.pane.revision < revision
       )
         return null;
-      this.setConversationReference(current, nativeReference, result.pane.revision);
+      // Only a proof still current may say which conversation the agent last held: a slower,
+      // older one must not bring back a conversation a newer proof has moved on from.
+      const proved = agy ? (background as AntigravityProof) : null;
+      if (agy) {
+        if ((this.antigravityStood.get(pane.paneId) ?? 0) > order) return null;
+        this.antigravityStood.set(pane.paneId, order);
+      }
+      if (proved?.status === "resolved" && proved.held)
+        this.antigravityHeld.set(pane.paneId, proved.held);
+      this.setConversationReference(current, identity, result.pane.revision);
+      // A report that came in meanwhile is proved by the next proof, not this one. One this proof
+      // couldn't resolve is proved again shortly, the pane's conversation kept meanwhile.
+      const unsettled = proved?.status === "resolved" && !!proved.unsettled;
+      if (agy && !unsettled && sameTranscriptReference(current.reported ?? null, reported ?? null))
+        current.agyProven = true;
+      if (unsettled) this.retryAntigravity(sessionId);
       // Even an unchanged proof is newer than any snapshot already in flight.
       // Native session identity changes need not advance the pane revision.
       current.conversationSeq = ++this.eventSeq;
@@ -585,7 +666,7 @@ export class HerdrBackend implements TerminalBackend {
         this.conversationPending ||
         this.conversationEpoch !== epoch ||
         this.panes.get(sessionId) !== current ||
-        !sameTranscriptReference(nativeReference, current.conversation)
+        !sameTranscriptReference(identity, current.conversation)
       )
         return null;
       // The agent state from this same read, fresher than any event already handled. A state
@@ -594,8 +675,9 @@ export class HerdrBackend implements TerminalBackend {
       return reference
         ? Object.freeze({
             ...reference,
-            owner: `${epoch}:${current.conversationOwner}${background.status === "resolved" ? `:${background.owner}` : ""}`,
+            owner: `${epoch}:${current.conversationOwner}${!agy && background.status === "resolved" ? `:${background.owner}` : ""}`,
             ...(state !== "unknown" && { waiting: state === "blocked" }),
+            ...(!agy && background.status === "resolved" && { background: true as const }),
           })
         : null;
     } catch (error) {
@@ -607,6 +689,175 @@ export class HerdrBackend implements TerminalBackend {
       return null;
     }
   }
+
+  /**
+   * Antigravity's Herdr integration names the conversation whose hook ran last, which is often a
+   * subagent's or a background task's own conversation. The pane's agent holds one presence
+   * lock, for the conversation on screen: that one is followed. While the same process holds no
+   * lock for a moment, or more than one, the conversation it last proved stands. With no lock at
+   * all, such as an older Antigravity, a subagent's conversation leads to its top-level parent.
+   *
+   * Only evidence of another top-level conversation moves the pane off the one `bound`: a report
+   * nothing resolves keeps it, `unsettled`, and is proved again. One no parent claims becomes the
+   * pane's after `ANTIGRAVITY_UNLINKED_MS`. `held` is the lock to remember once the proof stands.
+   */
+  private async antigravityForeground(
+    paneId: string,
+    reference: AgentTranscriptReference,
+    bound: string | null,
+    foreground: () => Promise<readonly { pid: number; name?: string }[]>,
+    signal: AbortSignal,
+    run: NonNullable<ProcessBindingOptions["run"]>,
+  ): Promise<AntigravityProof> {
+    try {
+      const listed = await foreground();
+      if (listed.length > 256 || listed.some(({ pid }) => !Number.isSafeInteger(pid) || pid < 1))
+        return { status: "unavailable" };
+      // Only the agent's own process holds the lock; its helpers needn't be listed one by one.
+      const named = listed.filter(
+        ({ name }) => typeof name === "string" && canonicalAgent(name) === "agy",
+      );
+      const pids = [...new Set((named.length ? named : listed).map(({ pid }) => pid))];
+      const dir =
+        this.opts.processBinding?.antigravityDir ?? join(homedir(), ".gemini", "antigravity-cli");
+      const held = await antigravityHeld(
+        pids,
+        dir,
+        signal,
+        run,
+        (this.opts.platform as NodeJS.Platform | undefined) ?? process.platform,
+      );
+      const value = reference.value.toLowerCase();
+      const holder = pids.join(",");
+      const last = this.antigravityHeld.get(paneId);
+      const same = last?.process === holder;
+      const resolved = (
+        session: string,
+        extra?: { held?: { process: string; session: string }; unsettled?: boolean },
+      ): AntigravityProof => {
+        // Anything but waiting for a parent to claim the report ends that wait.
+        if (!extra?.unsettled) this.antigravityUnlinked.delete(paneId);
+        return session === value && !extra
+          ? { status: "unchanged" }
+          : { status: "resolved", session, owner: `agy-presence:${session}`, ...extra };
+      };
+      /**
+       * Nothing says which conversation is the agent's: the one shown stands until something does,
+       * proved again shortly when time may tell.
+       */
+      const unresolved = (retry = true): AntigravityProof =>
+        !bound
+          ? { status: "unavailable" }
+          : bound === value || !retry
+            ? resolved(bound)
+            : resolved(bound, { unsettled: true });
+      if (held.size === 1) {
+        const session = [...held][0]!;
+        return resolved(session, { held: { process: holder, session } });
+      }
+      if (same && (held.size === 0 || held.has(last.session))) return resolved(last.session);
+      if (held.size > 1) {
+        if (bound && held.has(bound)) return resolved(bound);
+        return held.has(value) ? resolved(value) : unresolved();
+      }
+      this.antigravityParents ??= new AntigravityParents(join(dir, "conversations"));
+      const lineage = await this.antigravityParents.topLevel(
+        value,
+        [last?.session, bound].filter((id): id is string => !!id),
+      );
+      if (lineage.kind === "parent") return resolved(lineage.id);
+      // A parent chain doesn't change: proving it again wouldn't tell more.
+      if (lineage.kind === "unknown") return unresolved(false);
+      // No parent has recorded it, yet: a subagent only just started, or a new top-level one.
+      if (!bound || bound === value) return resolved(value);
+      const pending = this.antigravityUnlinked.get(paneId);
+      const since = pending?.value === value ? pending.since : Date.now();
+      if (Date.now() - since < (this.opts.antigravityUnlinkedMs ?? ANTIGRAVITY_UNLINKED_MS)) {
+        this.antigravityUnlinked.set(paneId, { value, since });
+        return unresolved();
+      }
+      return resolved(value);
+    } catch {
+      return { status: "unavailable" };
+    }
+  }
+
+  /** A report no proof has resolved yet: proved again shortly while the pane still names it. */
+  private retryAntigravity(sessionId: string): void {
+    if (this.closed || this.antigravityRetries.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      this.antigravityRetries.delete(sessionId);
+      const pane = this.panes.get(sessionId);
+      if (pane?.conversation?.agent === "agy" && !pane.agyProven)
+        this.reproveAntigravity(sessionId);
+    }, ANTIGRAVITY_RETRY_MS);
+    timer.unref?.();
+    this.antigravityRetries.set(sessionId, timer);
+  }
+  private readonly antigravityRetries = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Per pane, a reported conversation no parent has claimed, and since when. */
+  private readonly antigravityUnlinked = new Map<string, { value: string; since: number }>();
+  /** Antigravity proofs in the order they started, and per pane the newest that has stood. */
+  private antigravityProofs = 0;
+  private readonly antigravityStood = new Map<string, number>();
+
+  /** The conversation each pane's `agy` process last held a presence lock for. */
+  private readonly antigravityHeld = new Map<string, { process: string; session: string }>();
+  private antigravityParents: AntigravityParents | null = null;
+  /** Panes whose Antigravity conversation is being proved again, after Herdr named another. */
+  private readonly antigravityReproving = new Map<string, { again: boolean }>();
+
+  /**
+   * Herdr named another Antigravity conversation for this pane. That is no proof by itself: it
+   * may be one of the agent's subagents. Prove the pane's conversation again; only a different
+   * proven one changes it.
+   */
+  private reproveAntigravity(sessionId: string): void {
+    if (this.closed) return;
+    const running = this.antigravityReproving.get(sessionId);
+    if (running) {
+      // A proof under way may have read the locks before this report: prove once more after it.
+      running.again = true;
+      return;
+    }
+    const state = { again: false };
+    this.antigravityReproving.set(sessionId, state);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    setTimeout(() => {
+      void this.conversationReference(sessionId, controller.signal)
+        .catch(() => null)
+        .finally(() => {
+          clearTimeout(timer);
+          this.antigravityReproving.delete(sessionId);
+          if (state.again && this.panes.has(sessionId)) this.reproveAntigravity(sessionId);
+        });
+    }, ANTIGRAVITY_REPROVE_MS);
+  }
+
+  /** Proves each Antigravity pane's conversation Herdr's report alone names so far. */
+  private proveAntigravity(): void {
+    for (const pane of this.panes.values())
+      if (pane.conversation?.agent === "agy" && !pane.agyProven)
+        this.reproveAntigravity(pane.terminalId);
+  }
+
+  /**
+   * What a Herdr report makes a pane's conversation. A report naming another Antigravity
+   * conversation of the same agent keeps the one already shown, and only asks for new proof.
+   */
+  private reportedConversation(
+    pane: Pick<Pane, "conversation" | "reported" | "terminalId" | "agyProven"> | undefined,
+    reported: AgentTranscriptReference | null,
+  ): AgentTranscriptReference | null {
+    if (pane?.conversation?.agent !== "agy" || reported?.agent !== "agy") return reported;
+    if (!pane.agyProven || !sameTranscriptReference(pane.reported ?? null, reported))
+      this.reproveAntigravity(pane.terminalId);
+    return pane.conversation;
+  }
+
+  /** Idle agent transcript sizes Herdr last read in full; see `HerdrVtSourceOptions`. */
+  private readonly transcripts = new TranscriptReads();
 
   private setConversationReference(
     pane: Pane,
@@ -788,14 +1039,27 @@ export class HerdrBackend implements TerminalBackend {
       if (!Number.isSafeInteger(want) || want < 1 || want > MAX_READ_LINES) {
         return { status: "unavailable", reason: "fetch-window" };
       }
-      let result: unknown;
+      let read: Awaited<ReturnType<typeof readRecentRows>>;
       try {
-        result = await this.client.request("pane.read", {
-          pane_id: epoch.paneId,
-          source: "recent",
-          format: "ansi",
-          lines: want,
-        });
+        // One transcript read at a time per terminal (see `TranscriptReads.exclusive`).
+        read = await this.transcripts.exclusive(epoch.sessionId, () =>
+          readRecentRows((method, params) => this.client.request(method, params), {
+            paneId: epoch.paneId,
+            cols: epoch.cols,
+            viewportRows: facts.viewportRows,
+            lines: want,
+            anchorRows: evidence.visible.length,
+            expect: facts.history + evidence.visible.length,
+            // A page needs every row it asks for: no smaller read can align, so one read only.
+            maxReads: 1,
+            // A page cancelled while it waited for the queue reads nothing.
+            budget: {
+              now: Date.now,
+              deadline: Number.POSITIVE_INFINITY,
+              stopped: () => stopped() !== undefined,
+            },
+          }),
+        );
       } catch (err) {
         return (
           stopped() ?? {
@@ -806,14 +1070,14 @@ export class HerdrBackend implements TerminalBackend {
       }
       const readStop = stopped();
       if (readStop) return readStop;
-      const aligned = alignRecentHistory(result, {
-        paneId: epoch.paneId,
-        cols: epoch.cols,
-        viewportRows: facts.viewportRows,
-        historyRows: facts.history,
-        requestedRows: want,
-        visible: evidence.visible,
-      });
+      const aligned =
+        read &&
+        alignRecentRows(read.rows, {
+          viewportRows: facts.viewportRows,
+          historyRows: facts.history,
+          requestedRows: want,
+          visible: evidence.visible,
+        });
       if (!aligned) return { status: "unavailable", reason: "changed" };
       const availableFrom = oldest + aligned.from;
       const from = Math.max(desiredFrom, availableFrom);
@@ -944,14 +1208,26 @@ export class HerdrBackend implements TerminalBackend {
       minRows: 0,
     });
     if (!tail) throw unavailable();
-    const aligned = alignRecentHistory(res, {
-      paneId: pane.paneId,
-      cols,
-      viewportRows: rows,
-      historyRows: scrollMax,
-      requestedRows: want,
-      visible: tail,
-    });
+    const read = await this.transcripts.exclusive(pane.terminalId, () =>
+      readRecentRows((method, params) => this.call(sessionId, method, params), {
+        paneId: pane.paneId,
+        cols,
+        viewportRows: rows,
+        lines: want,
+        anchorRows: tail.length,
+        expect: scrollMax + tail.length,
+        ansi: res,
+        maxReads: 1,
+      }),
+    );
+    const aligned =
+      read &&
+      alignRecentRows(read.rows, {
+        viewportRows: rows,
+        historyRows: scrollMax,
+        requestedRows: want,
+        visible: tail,
+      });
     if (!aligned || (before > 0 && aligned.from >= before)) throw unavailable();
     if (
       this.closed ||
@@ -1193,6 +1469,7 @@ export class HerdrBackend implements TerminalBackend {
         );
       },
       log: this.opts.log,
+      transcripts: this.transcripts,
     });
   }
 
@@ -1338,8 +1615,10 @@ export class HerdrBackend implements TerminalBackend {
     this.screenObserver.start();
     this.emit({ type: "layout-changed" });
     // Proofs resume once both the snapshot and the buffered-event replay have settled.
-    if (!this.conversationPending && this.active === state)
+    if (!this.conversationPending && this.active === state) {
+      this.proveAntigravity();
       this.emit({ type: "conversation-settled" });
+    }
   }
 
   private async refreshSnapshot(): Promise<void> {
@@ -1362,7 +1641,10 @@ export class HerdrBackend implements TerminalBackend {
         !this.wantResubscribe
       ) {
         this.conversationPending = false;
-        if (stream?.live) this.emit({ type: "conversation-settled" });
+        if (stream?.live) {
+          this.proveAntigravity();
+          this.emit({ type: "conversation-settled" });
+        }
       }
     } catch (err) {
       // An old reconciliation failure must not tear down a replacement stream.
@@ -1494,12 +1776,21 @@ export class HerdrBackend implements TerminalBackend {
       // Only a continuously observed pane may carry its identity watermark forward.
       const priorConversation =
         !this.conversationPending && was?.paneId === info.pane_id ? was : undefined;
-      const conversation =
-        priorConversation &&
-        (priorConversation.conversationSeq > requestSeq ||
-          info.revision < priorConversation.conversationRevision)
-          ? priorConversation.conversation
-          : herdrPaneReference(info);
+      const fresh =
+        !priorConversation ||
+        (priorConversation.conversationSeq <= requestSeq &&
+          info.revision >= priorConversation.conversationRevision);
+      const reported = fresh ? herdrPaneReference(info) : priorConversation.reported;
+      const conversation = fresh
+        ? // Across a resynchronisation too, Herdr naming a subagent is no proof of a change.
+          this.reportedConversation(
+            priorConversation ?? (was?.paneId === info.pane_id ? was : undefined),
+            reported ?? null,
+          )
+        : priorConversation.conversation;
+      const agyProven =
+        !!priorConversation?.agyProven &&
+        sameTranscriptReference(priorConversation.reported ?? null, reported ?? null);
       const sameConversation =
         priorConversation && sameTranscriptReference(priorConversation.conversation, conversation);
       const conversationOwner = sameConversation
@@ -1558,6 +1849,8 @@ export class HerdrBackend implements TerminalBackend {
         revisionChanged.add(id);
       next.set(id, {
         conversation,
+        reported,
+        agyProven,
         conversationOwner,
         conversationSeq,
         conversationRevision,
@@ -1622,6 +1915,10 @@ export class HerdrBackend implements TerminalBackend {
     }
     this.panes = next;
     this.byPaneId = byPaneId;
+    for (const paneId of this.antigravityHeld.keys())
+      if (!byPaneId.has(paneId)) this.antigravityHeld.delete(paneId);
+    for (const map of [this.antigravityUnlinked, this.antigravityStood])
+      for (const paneId of map.keys()) if (!byPaneId.has(paneId)) map.delete(paneId);
     this.workspaces = workspaces;
     this.focusedWorkspace = snap.focused_workspace_id ?? null;
     this.sortOrder();
@@ -1703,6 +2000,11 @@ export class HerdrBackend implements TerminalBackend {
       case "workspace_renamed":
       case "workspace_moved":
       case "workspace_reordered":
+        // A closed pane, or a new agent in it: no remembered transcript size or rows apply.
+        if (kind === "pane_closed" || kind === "pane_exited" || kind === "pane_agent_detected") {
+          const pane = this.paneByPaneId(str(data.pane_id));
+          if (pane) this.transcripts.forget(pane.terminalId);
+        }
         // Lifecycle hints can replace identities or move geometry before the snapshot arrives.
         this.historyEpochs.clear();
         this.scheduleSync("snapshot");
@@ -1741,8 +2043,13 @@ export class HerdrBackend implements TerminalBackend {
           return;
 
         this.historyEpochs.delete(pane.terminalId);
-        if (Number.isSafeInteger(info?.revision) && info!.revision! > pane.conversationRevision)
-          this.setConversationReference(pane, herdrPaneReference(info), info!.revision!);
+        if (Number.isSafeInteger(info?.revision) && info!.revision! > pane.conversationRevision) {
+          const reported = herdrPaneReference(info);
+          const conversation = this.reportedConversation(pane, reported);
+          if (!sameTranscriptReference(pane.reported ?? null, reported)) pane.agyProven = false;
+          pane.reported = reported;
+          this.setConversationReference(pane, conversation, info!.revision!);
+        }
         // The task label moves while the agent name and legacy title stay put, so compare the
         // derived naming as well; the snapshot remains the only writer of all of them.
         if (
@@ -1767,7 +2074,16 @@ export class HerdrBackend implements TerminalBackend {
         const state = agentStateOf(info?.agent_status);
         if (pane.agentStatus !== state) {
           pane.agentStatus = state;
-          this.emit({ type: "agent-state", sessionId: pane.terminalId, state, at: Date.now() });
+          // Named as the snapshot names it, so a pane whose agent started after the snapshot that
+          // first listed it is still known by its agent (the dialog watch reads screens by it).
+          const agent = info?.display_agent ?? info?.agent;
+          this.emit({
+            type: "agent-state",
+            sessionId: pane.terminalId,
+            state,
+            ...(agent && { agent }),
+            at: Date.now(),
+          });
         }
         if (typeof info?.revision === "number" && info.revision !== pane.revision) {
           pane.revision = info.revision;

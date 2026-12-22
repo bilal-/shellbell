@@ -1,6 +1,6 @@
 import { type FSWatcher, watch } from "node:fs";
 import { MAX_PAIRINGS } from "@shellbell/protocol";
-import { AntigravityReader } from "./antigravity-reader.js";
+import { AntigravityReader, antigravityAnchor } from "./antigravity-reader.js";
 import type { ConversationReference } from "./reference.js";
 import {
   type ConversationSnapshot,
@@ -31,6 +31,18 @@ import {
 export const TRANSCRIPT_WINDOW_BYTES = 256 * 1024;
 export { TRANSCRIPT_REACH_BYTES } from "./transcript-history.js";
 export const TRANSCRIPT_FOLLOW_MS = 10_000;
+/**
+ * How long the agent's own state must stay idle, having turned idle after its newest model
+ * request was sent, before a prompt Claude Code dropped on Esc is hidden.
+ */
+export const AGENT_IDLE_SETTLE_MS = 2000;
+/** The agent's own state, as its terminal last reported it, such as Herdr's. */
+export interface AgentActivity {
+  /** Idle, or else working or waiting for an answer. */
+  readonly idle: boolean;
+  /** When it last turned idle or busy, in milliseconds since the epoch. */
+  readonly since: number;
+}
 /**
  * How far behind a follower may fall before it skips to the newest window. Reading through
  * a large burst, such as one big tool output, keeps the conversation continuous on the phone.
@@ -93,6 +105,12 @@ interface Admission {
   end(): void;
   release(): void;
 }
+export interface TranscriptFollowOptions extends TranscriptFileOptions {
+  /** The agent's own state from its terminal; undefined when unknown, which hides nothing. */
+  agentState?: () => AgentActivity | undefined;
+  /** The wall clock, in milliseconds since the epoch, as transcript timestamps are. */
+  now?: () => number;
+}
 export interface TranscriptFollowersOptions {
   /** Each agent version a followed transcript names, such as for a maintainer log. */
   onVersion?: (agent: TranscriptAgent, version: string) => void;
@@ -113,7 +131,7 @@ export class TranscriptFollowers {
     return this.working !== null;
   }
 
-  create(options: TranscriptFileOptions): TranscriptFollower | null {
+  create(options: TranscriptFollowOptions): TranscriptFollower | null {
     if (this.closed || this.sources.size >= MAX_PAIRINGS) return null;
     const token = {};
     this.sources.set(token, null);
@@ -184,6 +202,8 @@ class Follower implements TranscriptFollower {
   private watcher: FSWatcher | null = null;
   private antigravityReference: Readonly<ConversationReference> | undefined;
   private changeListener: (() => void) | null = null;
+  private readonly agentState: (() => AgentActivity | undefined) | undefined;
+  private readonly now: () => number;
   private finishStopped!: (result: Stopped) => void;
   private readonly stopped = new Promise<Stopped>((resolve) => {
     this.finishStopped = resolve;
@@ -194,7 +214,7 @@ class Follower implements TranscriptFollower {
   });
 
   constructor(
-    options: TranscriptFileOptions,
+    options: TranscriptFollowOptions,
     private readonly onVersion: TranscriptFollowersOptions["onVersion"],
     private readonly admission: Admission,
   ) {
@@ -206,6 +226,8 @@ class Follower implements TranscriptFollower {
       for (let i = 0; i < count; i++) owned.push(roots[i]!);
       return owned;
     };
+    this.agentState = options.agentState?.bind(options);
+    this.now = options.now?.bind(options) ?? Date.now;
     this.options = {
       enabled: options.enabled.bind(options),
       identity: options.identity.bind(options),
@@ -236,8 +258,13 @@ class Follower implements TranscriptFollower {
         const changed = await this.antigravity.changed(this.controller.signal);
         if (!this.available()) return this.stopResult();
         if (changed === null) return this.stop("changed");
-        if (changed) this.currentRevision = null;
-        return changed ? { status: "changed" } : { status: "confirmed", caughtUp: true };
+        // A commit is like lines appended to a transcript: the rows already read stay what the
+        // proven source showed, and the next read patches whatever changed. Calling them stale
+        // would clear the phone whenever a reply's acknowledgement is slow while the agent works.
+        // Each read takes the newest steps whole, so a commit not yet read is never a backlog
+        // to catch up on: a busy agent commits every moment, and the phone would keep saying
+        // "Catching up" for it.
+        return { status: "confirmed", caughtUp: true };
       }
       if (
         !Number.isSafeInteger(revision) ||
@@ -266,13 +293,24 @@ class Follower implements TranscriptFollower {
 
   anchor(revision: number, entryId: string): Readonly<TranscriptPageAnchor> | null {
     if (!this.available() || revision !== this.currentRevision) return null;
-    const anchor = this.document?.anchor(entryId) ?? null;
+    const anchor = this.antigravity
+      ? antigravityAnchor(entryId)
+      : (this.document?.anchor(entryId) ?? null);
     if (anchor) this.anchors.add(anchor);
     return anchor;
   }
 
   older(anchor: Readonly<TranscriptPageAnchor>): Promise<TranscriptOlder> {
     return this.run(async () => {
+      if (this.antigravity) {
+        if (!this.anchors.has(anchor)) return { status: "unavailable" };
+        const result = await this.antigravity.older(anchor, this.controller.signal);
+        if (!this.available()) return this.stopResult();
+        if (result.status === "stopped") return this.stop(result.reason);
+        if (result.status === "page")
+          for (const item of result.entries) if (item.anchor) this.anchors.add(item.anchor);
+        return result;
+      }
       if (!this.file || !this.anchors.has(anchor)) return { status: "unavailable" };
       if (this.history?.anchor !== anchor) {
         this.history?.reader.close();
@@ -351,7 +389,8 @@ class Follower implements TranscriptFollower {
       this.header ||
       this.currentRevision === null ||
       this.target !== null ||
-      this.decoder.offset !== file.size
+      this.decoder.offset !== file.size ||
+      this.settledIdle() !== this.document?.agentIsIdle
     )
       return false;
     return (await file.unchanged()) && this.available() && this.file === file;
@@ -499,6 +538,7 @@ class Follower implements TranscriptFollower {
     if (!this.available()) return this.stopResult();
     if (!this.header && this.lagged()) return this.catchingUp();
     if (this.header || this.raw || this.decoder!.offset !== this.target) return this.catchingUp();
+    this.document!.agentIdle(this.settledIdle());
     const snapshot = this.document!.snapshot();
     if (snapshot.state === "unsupported") return this.stop("unsupported");
     if ((snapshot.state === "unbound" || this.unpageable(snapshot)) && this.widen())
@@ -519,6 +559,29 @@ class Follower implements TranscriptFollower {
     if (result.status === "stopped") return this.stop(result.reason);
     this.currentRevision = result.snapshot.revision;
     return { status: "snapshot", snapshot: result.snapshot, discontinuity: 0, caughtUp: true };
+  }
+
+  /**
+   * Whether the agent turned idle after its newest model request was sent, by the request's own
+   * timestamp and the agent's own state, and has stayed idle for `AGENT_IDLE_SETTLE_MS`. An idle
+   * state from before that request, such as the last turn's, is no evidence about it, and a
+   * request with no timestamp is never judged. Only Claude Code drops prompts without a record.
+   */
+  private settledIdle(): boolean {
+    const sent = this.document?.requestedAt;
+    if (this.file?.identity.agent !== "claude" || !this.agentState || sent == null) return false;
+    let state: AgentActivity | undefined;
+    try {
+      state = this.agentState();
+    } catch {
+      state = undefined;
+    }
+    return (
+      !!state?.idle &&
+      Number.isFinite(state.since) &&
+      state.since > sent &&
+      this.now() - state.since >= AGENT_IDLE_SETTLE_MS
+    );
   }
 
   private lagged(): boolean {

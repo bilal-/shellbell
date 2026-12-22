@@ -1,0 +1,12 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour ✔   Fruits   Submit
+  Which of these fruits do you like: apple, banana, cherry?
+  ❯ 1. [ ] Apple
+           Apples
+    2. [ ] Banana
+           Bananas
+    3. [ ] Cherry
+           Cherries
+    4. [ ] Type something else
+       Next
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel

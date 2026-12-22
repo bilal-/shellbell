@@ -2,6 +2,8 @@ import { type BlockedPrompt, promptEvidence, provenQuestion } from "../input/age
 
 export interface AgentWaiting {
   readonly question: string | null;
+  /** The agent's choices run off the screen: none can be offered, and the card says why. */
+  readonly clipped?: true;
 }
 
 /**
@@ -17,5 +19,8 @@ export function agentWaiting(input: {
   if (input.secret) return null;
   const evidence = input.prompt ? promptEvidence(input.prompt) : null;
   if (input.sessionState !== "blocked" && !evidence) return null;
-  return { question: input.prompt ? provenQuestion(input.prompt) : null };
+  return {
+    question: input.prompt ? provenQuestion(input.prompt) : null,
+    ...(input.prompt?.clipped ? { clipped: true as const } : {}),
+  };
 }

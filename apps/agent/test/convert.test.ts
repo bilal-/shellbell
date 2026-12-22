@@ -18,6 +18,11 @@ const style = (init: Parameters<typeof create<typeof CellStyleSchema>>[1]) =>
   create(CellStyleSchema, init);
 
 describe("lineContentsToLine", () => {
+  it("a NUL cell, as Codex leaves after its prompt mark, is a blank", () => {
+    const lc = create(LineContentsSchema, { text: "\u203a\u0000Ask Codex" });
+    expect(lineContentsToLine(lc)).toEqual({ r: [{ t: "\u203a Ask Codex" }] });
+  });
+
   it("unstyled text becomes one run", () => {
     const lc = create(LineContentsSchema, { text: "hello" });
     expect(lineContentsToLine(lc)).toEqual({ r: [{ t: "hello" }] });

@@ -118,7 +118,10 @@ export class AgentVtStream {
         return;
       }
       const explicitRefresh = this.refreshHistory;
-      const replace = explicitRefresh || seed.continuation?.reason === "herdr-idle";
+      // A fresh source calls its first seed "herdr-idle" whenever the agent is already idle. Only
+      // an idle transition seen by this stream ends a turn; a reconnect keeps the phone's rows.
+      const replace =
+        explicitRefresh || (this.seeded && seed.continuation?.reason === "herdr-idle");
       const retained = this.seeded || options.retained === true;
       const native = this.history && (!retained || replace) ? seed.nativeHistory : undefined;
       const proof = native

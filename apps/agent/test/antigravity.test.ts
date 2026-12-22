@@ -68,7 +68,7 @@ function steps(path: string): AntigravityStep[] {
 }
 
 describe("Antigravity steps", () => {
-  it("reads messages, replies, tool runs and failures, never reasoning", () => {
+  it("reads messages, replies with their thinking summary, tool runs and failures", () => {
     const entries = antigravityEntries([
       step(0, ANTIGRAVITY_STEP.user, message([[19, [[2, "Fix the build"]]]])),
       step(
@@ -79,7 +79,7 @@ describe("Antigravity steps", () => {
             20,
             [
               [1, "Running the tests."],
-              [3, "PRIVATE reasoning"],
+              [3, "Checking the build"],
               [
                 7,
                 [
@@ -123,19 +123,83 @@ describe("Antigravity steps", () => {
     ]);
     expect(entries.map((entry) => [entry.kind, entry.text, entry.detail])).toEqual([
       ["user", "Fix the build", undefined],
+      ["group", "Thinking · Checking the build", "Checking the build"],
       ["assistant", "Running the tests.", undefined],
       ["tool-call", "Run command · make test", undefined],
       ["tool-result", "Tool result", "ok"],
       ["tool-call", "View file · View AGENTS.md", undefined],
       ["tool-result", "Tool error", "user denied permission"],
-      ["status", "API error: quota…", undefined],
+      // A message longer than one line opens in place, whole.
+      ["status", "API error: quota…", "API error: quota\nmore"],
       ["user", "Next", undefined],
       ["tool-call", "Tool · a.ts", undefined],
       ["unsupported", "(Something this version can't show)", undefined],
       ["status", "A step was too large to show here", undefined],
     ]);
-    expect(JSON.stringify(entries)).not.toContain("PRIVATE");
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
+  });
+
+  it("names each tool run from its own step, not from the order calls were announced", () => {
+    const call = (id: string, name: string) =>
+      [
+        7,
+        [
+          [1, id],
+          [2, name],
+        ],
+      ] as const;
+    const run = (idx: number, id: string, name: string, path: string) =>
+      step(
+        idx,
+        ANTIGRAVITY_STEP.tool,
+        message([
+          [
+            5,
+            [
+              [
+                4,
+                [
+                  [1, id],
+                  [2, name],
+                ],
+              ],
+            ],
+          ],
+          [140, [argument("Path", path)]],
+        ]),
+      );
+    const entries = antigravityEntries([
+      // A run whose announcing reply is older than the steps read, as at a page's start.
+      run(0, "call_0", "run_command", "a"),
+      // Two calls announced, one never run as a tool step, then another reply's call.
+      step(
+        1,
+        ANTIGRAVITY_STEP.reply,
+        message([[20, [call("call_1", "view_file"), call("call_2", "grep_search")]]]),
+      ),
+      run(2, "call_1", "view_file", "b"),
+      step(3, ANTIGRAVITY_STEP.reply, message([[20, [call("call_3", "write_to_file")]]])),
+      run(4, "call_3", "write_to_file", "c"),
+    ]);
+    expect(entries.filter((e) => e.kind === "tool-call").map((e) => e.text)).toEqual([
+      "Run command · a",
+      "View file · b",
+      "Write to file · c",
+    ]);
+  });
+
+  it("shortens a long path in a tool run's title and keeps it whole in details", () => {
+    const path = "/private/tmp/claude-501/sb-loop/src/deep/f3.ts";
+    const [run] = antigravityEntries([
+      step(1, ANTIGRAVITY_STEP.tool, message([[140, [argument("Path", path)]]])),
+    ]);
+    expect(run).toMatchObject({ text: "Tool · …/deep/f3.ts", detail: path });
+    // A summary the agent wrote isn't a path and stays as written.
+    const [summary] = antigravityEntries([
+      step(2, ANTIGRAVITY_STEP.tool, message([[140, [argument("toolSummary", "a/b/c/d/e")]]])),
+    ]);
+    expect(summary).toMatchObject({ text: "Tool · a/b/c/d/e" });
+    expect(summary).not.toHaveProperty("detail");
   });
 
   it("caps a tool call's text like any other row", () => {
@@ -351,6 +415,7 @@ describe("Antigravity reader", () => {
     }
   });
 
+  // Writes more than the 16 MiB budget into SQLite: slow when the whole suite runs at once.
   it("never fetches a row that grew past the budget after its size was read", async () => {
     const f = setup();
     const writer = new DatabaseSync(f.path);
@@ -391,7 +456,7 @@ describe("Antigravity reader", () => {
       writer.close();
       f.reader.close();
     }
-  });
+  }, 30_000);
 
   it("stays idle without proving anything, and wakes on a commit that changes only the -wal file", async () => {
     const f = setup();

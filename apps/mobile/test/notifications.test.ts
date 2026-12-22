@@ -109,7 +109,7 @@ describe("foregroundToast (spec 10.8 / 8.13)", () => {
   it("maps every ringing kind, including blocked", () => {
     expect(foregroundToast("build", "prompt")).toBe("build: Command finished");
     expect(foregroundToast("build", "idle")).toBe("build: Went quiet. Waiting for you?");
-    expect(foregroundToast("claude", "blocked")).toBe("claude: An agent needs your answer");
+    expect(foregroundToast("claude", "blocked")).toBe("claude: Needs your answer");
   });
 
   it("stays silent for exit and unknown kinds", () => {

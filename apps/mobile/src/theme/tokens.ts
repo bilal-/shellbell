@@ -36,6 +36,8 @@ export const tokens = {
   ],
   radius: { sm: 8, md: 12, lg: 18 },
   space: [0, 4, 8, 12, 16, 24, 32],
+  /** The widest a column of chat text grows on a tablet, so lines stay easy to read. */
+  readingWidth: 880,
 } as const;
 
 // Review I2: these must match the *embedded* font's real names, not the TTF filenames. iOS

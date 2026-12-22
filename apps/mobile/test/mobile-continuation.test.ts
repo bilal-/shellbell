@@ -397,7 +397,7 @@ describe("negotiated phone continuation", () => {
     expect(h.mobile.snapshot.output?.state).toBe("live");
   });
 
-  it("labels Herdr replacement and clears every replay allocation on Ended", () => {
+  it("labels a stitched Herdr replacement only when its rows sit below a gap, and clears every replay allocation on Ended", () => {
     const h = harness();
     h.accept();
     h.offer(seed(), "old");
@@ -415,8 +415,16 @@ describe("negotiated phone continuation", () => {
       "idle transcript",
     );
     expect(old.isDisposed).toBe(true);
-    expect(h.mobile.snapshot.output?.replacement).toBe("herdr-idle");
     const current = h.log;
+    // The kept old rows arrive from the renderer when the seed completes.
+    expect(current.stitch).toBe("idle");
+    expect(current.history).toBeNull();
+    expect(h.mobile.snapshot.output?.replacement).toBeUndefined();
+    expect(current.beginHistory({ bytes: 3, rows: 1, dropped: false, gap: true })).toBe(true);
+    expect(current.historyPart(0, new TextEncoder().encode("old"))).toBe(true);
+    expect(current.commitHistory()).toBe(true);
+    current.apply(0);
+    expect(h.mobile.snapshot.output?.replacement).toBe("herdr-idle");
     h.receive({ type: "stream.error", subscriptionId: SUB, code: "session-gone" });
     expect(current.bytes).toBe(0);
     expect(h.mobile.snapshot.vt).toBeUndefined();

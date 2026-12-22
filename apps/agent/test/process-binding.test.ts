@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { processConversationReference } from "../src/conversation/process-binding.js";
+import { processConversationReference, processCwd } from "../src/conversation/process-binding.js";
 
 const CLAUDE_ID = "751d88e5-1e9c-437f-92d4-27fa084a5c0c";
 const AGY_ID = "ac41fdcd-1d9a-4a5c-9a5f-4d8aad79650d";
@@ -182,5 +182,60 @@ describe("binding a terminal to its agent's conversation by process", () => {
     for (const tty of ["", "ttys003", "/dev/../etc/passwd", "/dev/ttys003; rm", "/tmp/ttys003"])
       expect(await f.bind(tty)).toBeNull();
     expect(f.calls).toEqual([]);
+  });
+
+  it("marks a conversation Claude Code moved to the background as such (r2 11)", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "shellbell-bind-")));
+    dirs.push(root);
+    const claudeDir = join(root, "claude");
+    mkdirSync(join(claudeDir, "sessions"), { recursive: true });
+    const JOB = "8a3cbb43-2f7a-4f7e-9d2b-6f0c2c1f9e10";
+    const save = (pid: number, value: Record<string, unknown>) =>
+      writeFileSync(join(claudeDir, "sessions", `${pid}.json`), JSON.stringify(value));
+    save(4100, {
+      pid: 4100,
+      procStart: START,
+      sessionId: CLAUDE_ID,
+      kind: "interactive",
+      parkedJobId: "job-one",
+    });
+    save(5100, { pid: 5100, procStart: START, sessionId: JOB, kind: "bg", jobId: "job-one" });
+    const found = await processConversationReference("/dev/ttys003", new AbortController().signal, {
+      run: async (file, args) =>
+        file !== "ps"
+          ? ""
+          : args.includes("-t")
+            ? ` 4100 S+   ${START}     claude\n`
+            : `4100 ${START}\n5100 ${START}\n`,
+      claudeDirs: [claudeDir],
+      platform: "darwin",
+    });
+    // Chat follows the job, as in Herdr; the pane's own agent state is not the job's.
+    expect(found).toMatchObject({ agent: "claude", value: JOB, background: true });
+  });
+});
+
+describe("a process's working folder", () => {
+  it("reads it from lsof's cwd entry and asks only about that process", async () => {
+    const calls: string[][] = [];
+    const run = async (file: string, args: readonly string[]) => {
+      calls.push([file, ...args]);
+      return "p1413\nfcwd\nn/private/tmp/example/sb-loop\n";
+    };
+    const signal = new AbortController().signal;
+    expect(await processCwd(1413, signal, run, "darwin")).toBe("/private/tmp/example/sb-loop");
+    expect(calls).toEqual([["lsof", "-n", "-P", "-a", "-p", "1413", "-d", "cwd", "-Fn"]]);
+  });
+
+  it("gives nothing for a bad pid, a failed or empty answer", async () => {
+    const signal = new AbortController().signal;
+    const never = async () => {
+      throw new Error("must not run");
+    };
+    expect(await processCwd(0, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(1, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(Number.NaN, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(42, signal, never, "darwin")).toBeUndefined();
+    expect(await processCwd(42, signal, async () => "p42\n", "darwin")).toBeUndefined();
   });
 });

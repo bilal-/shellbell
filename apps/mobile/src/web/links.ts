@@ -3,8 +3,10 @@ import { router } from "expo-router";
 import { Alert } from "react-native";
 import { useComputersStore } from "../store/computers";
 import { useConnectionsStore } from "../store/connections";
+import { withoutBidi } from "../util/bidi";
 import { PAGES_ENABLED } from "./enabled";
 import { registeredPageForURL } from "./page-catalog";
+import { refuseLink } from "./refused";
 
 export { PAGES_ENABLED } from "./enabled";
 
@@ -18,8 +20,12 @@ export function computerName(fp: string): string {
   );
 }
 
-/** Opens the page screen for a local address after the person chooses Open. */
+/**
+ * Opens the page screen for a local address after the person chooses Open, or says why a link
+ * won't open. False only for an address the phone's browser may open.
+ */
 export function openLocalLink(fp: string, url: string, onCancel?: () => void): boolean {
+  if (refuseLink(url)) return true;
   if (!PAGES_ENABLED) return false;
   const link = classifyWebLink(url);
   const name = computerName(fp);
@@ -36,7 +42,7 @@ export function openLocalLink(fp: string, url: string, onCancel?: () => void): b
     return true;
   }
   // Nothing an agent writes opens without the owner choosing it, every time.
-  Alert.alert(`Open ${link.origin.authority} from ${name}?`, url, [
+  Alert.alert(`Open ${link.origin.authority} from ${name}?`, withoutBidi(url), [
     { text: "Cancel", style: "cancel", onPress: onCancel },
     {
       text: "Open",

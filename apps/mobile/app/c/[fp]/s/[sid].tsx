@@ -1,5 +1,7 @@
 import {
   CONVERSATION_FEATURE,
+  dialogQuestion,
+  type PromptAnswer,
   promptDialog,
   type SessionChat,
   type TerminalMouseClick,
@@ -18,6 +20,12 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActivityBar } from "../../../../src/conversation/ActivityBar";
 import { turnHaptic } from "../../../../src/conversation/activity";
+import {
+  readBackgroundCount,
+  readRunningTray,
+  type TrayItem,
+} from "../../../../src/conversation/agentStatus";
+import { agyTail, agyTailRows } from "../../../../src/conversation/agyTail";
 import {
   ChatChecking,
   ChatNotice,
@@ -43,6 +51,7 @@ import {
   chatNoneText,
   chatSwitchNotice,
 } from "../../../../src/conversation/chat-status";
+import type { FileOpener } from "../../../../src/conversation/LinkedText";
 import {
   advanceTail,
   newTailMemory,
@@ -55,14 +64,22 @@ import { QueuedList } from "../../../../src/conversation/QueuedList";
 import { ReceiptView } from "../../../../src/conversation/ReceiptView";
 import {
   localRefusal,
+  RECEIPT_LAND_GRACE_MS,
   RECEIPT_SENT_FADE_MS,
+  RECEIPT_WAIT_MAX_MS,
   receiptFromOutcome,
+  receiptPlace,
   refusalText,
   type SendReceipt,
   sendingReceipt,
+  sentMessage,
   settleReceipt,
 } from "../../../../src/conversation/receipt";
-import { WaitingCard } from "../../../../src/conversation/WaitingCard";
+import {
+  dialogMaxHeight,
+  requestAbove,
+  WaitingCard,
+} from "../../../../src/conversation/WaitingCard";
 import { agentWaiting } from "../../../../src/conversation/waiting";
 import { agentName, blockedPrompt } from "../../../../src/input/agentPrompt";
 import {
@@ -100,13 +117,21 @@ import { StatusOverlay } from "../../../../src/ui/StatusOverlay";
 import { TransportStatus } from "../../../../src/ui/TransportStatus";
 import { activeBackends, backendLabel, cursorIsInferred } from "../../../../src/util/backends";
 import { connectionNotice } from "../../../../src/util/connection-state";
-import { sidFromRoute } from "../../../../src/util/routes";
+import { sidFromRoute, sidToRoute } from "../../../../src/util/routes";
 import { sessionStatusLine, sessionTitle } from "../../../../src/util/session-label";
 import { cursorBlinks, sessionEnded, wantsReply } from "../../../../src/util/session-state";
 import { transportPaused } from "../../../../src/util/transport-state";
 
-/** Agents whose menus Chat answers: their menus take a digit, checked on real screens. */
-const ANSWERING_AGENTS: ReadonlySet<string> = new Set(["claude", "codex"]);
+/**
+ * Agents whose dialogs Chat answers. Claude Code's and Codex's take a digit, checked on real
+ * screens; Antigravity's are answered only when they read as the same kind of numbered dialog,
+ * and the computer re-reads its screen before and while typing either way.
+ */
+const ANSWERING_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "agy"]);
+/** The waiting card's title, Esc row and padding, around its dialog. */
+const CARD_CHROME_HEIGHT = 130;
+/** Kept over the waiting card for the activity bar and a sliver of the chat. */
+const ABOVE_CARD_HEIGHT = 48;
 /** How long a dialog shows before its choices take a tap. */
 const ANSWER_ARM_MS = 400;
 /** One read-only copy per kept snapshot, so the memoised conversation isn't redrawn per frame. */
@@ -160,6 +185,10 @@ function SessionScreen() {
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
   const [availableHeight, setAvailableHeight] = useState<number | null>(null);
+  // The waiting card's own field has the keyboard: the composer steps aside for it.
+  const [cardTyping, setCardTyping] = useState(false);
+  // The composer's height while it shows, taken from what the waiting card may use.
+  const [composerHeight, setComposerHeight] = useState(0);
   useKeepAwake();
   const { fp, sid } = useLocalSearchParams<{ fp: string; sid: string }>();
   const router = useRouter();
@@ -308,7 +337,11 @@ function SessionScreen() {
    * refusal is a toast. After 10 s without an ack the outcome is unknown, the draft stays, and a
    * late ack still updates the receipt.
    */
-  const submitTerminalLine = async (text: string, reqId: string): Promise<ComposedInputResult> => {
+  const submitTerminalLine = async (
+    text: string,
+    reqId: string,
+    options?: { secret: true },
+  ): Promise<ComposedInputResult> => {
     const inChat = showConversation;
     const agent = agentKind;
     const report = (next: SendReceipt) => {
@@ -316,7 +349,15 @@ function SessionScreen() {
       else if (next.state === "refused") toast(next.text);
     };
     const expectChat = inChat ? inputChat : undefined;
-    if (inChat) updateReceipt(() => sendingReceipt(reqId));
+    // What was sent, so "Sent" can wait to show under it rather than under an older message.
+    // Nothing of a secret's: its receipt says only how the send went.
+    const message = sentMessage(text, {
+      secret: options?.secret,
+      after: conversation?.snapshot.entries.at(-1)?.id ?? null,
+      busy: session?.state === "running",
+      queued: conversation?.snapshot.queued,
+    });
+    if (inChat) updateReceipt(() => sendingReceipt(reqId, message));
     // Chat sends only into the conversation it shows; without a found chat there is none to name.
     if (inChat && !expectChat) {
       report(localRefusal(reqId, "Not sent: the chat is still opening. Your draft is still here."));
@@ -515,7 +556,53 @@ function SessionScreen() {
   // "Sent" fades 5 s after the computer confirmed it. Only a different send's confirmation
   // restarts the five seconds, never a re-render or the same confirmation settling again.
   // A new agent's first message stays on its receipt until the first page shows it.
-  const sentId = receipt?.state === "sent" && !awaitingFirstPage ? receipt.id : null;
+  // A message the agent queued gets its "Sent" once it lands in the chat, under it, never under
+  // an older message meanwhile; a busy agent's, after a short wait for it to show either way.
+  const confirmedId = receipt?.state === "sent" ? receipt.id : null;
+  const [graceOver, setGraceOver] = useState<string | null>(null);
+  const [waitOver, setWaitOver] = useState<string | null>(null);
+  useEffect(() => {
+    if (confirmedId === null) return;
+    const grace = setTimeout(() => setGraceOver(confirmedId), RECEIPT_LAND_GRACE_MS);
+    const most = setTimeout(() => setWaitOver(confirmedId), RECEIPT_WAIT_MAX_MS);
+    return () => {
+      clearTimeout(grace);
+      clearTimeout(most);
+    };
+  }, [confirmedId]);
+  // A new agent's first message shows only on its receipt until the first page arrives.
+  const receiptAt = awaitingFirstPage
+    ? { held: false, under: null }
+    : receiptPlace(receipt, {
+        queued: conversation?.snapshot.queued,
+        entries: conversation?.snapshot.entries ?? [],
+        graceOver: graceOver !== null && graceOver === confirmedId,
+        waitOver: waitOver !== null && waitOver === confirmedId,
+      });
+  const receiptWaits = receiptAt.held;
+  // Under its own message once it is in the chat, even with newer ones after it or the owner
+  // scrolled up to older ones.
+  const conversationShown =
+    !!conversation &&
+    shows !== "start" &&
+    shows !== "unavailable-banner" &&
+    !staleRows &&
+    (shows === "conversation" || conversation.snapshot.entries.length > 0);
+  const receiptUnder = conversationShown ? receiptAt.under : null;
+  // Kept while the receipt stays the same, so the conversation showing it isn't drawn again for
+  // every terminal frame.
+  const receiptView = useMemo(
+    () =>
+      receipt && !receiptWaits ? (
+        <ReceiptView key={receipt.id} receipt={receipt} onDismiss={() => setReceipt(null)} />
+      ) : null,
+    [receipt, receiptWaits],
+  );
+  // A first message's receipt fades once the first page shows it, or after the longest wait.
+  const sentId =
+    receipt?.state === "sent" && (!awaitingFirstPage || waitOver === confirmedId) && !receiptWaits
+      ? receipt.id
+      : null;
   useEffect(() => {
     if (sentId === null) return;
     const timer = setTimeout(
@@ -628,13 +715,27 @@ function SessionScreen() {
    * the filters know, and arrive late.
    */
   const privateScreen = facts.secret || secretActive || secretHold.current !== null;
-  const tail = advanceTail(tailMemory.current, {
+  // Antigravity's spinner and key hints aren't output, and its tool rows redraw as they go.
+  const agy = agentKind === "agy";
+  const rawTail = advanceTail(tailMemory.current, {
     rows: screenRows,
     private: privateScreen,
     working,
     step: runningStep,
+    display: agy ? agyTailRows : undefined,
+    claude: agentKind === "claude",
   });
+  const tail = useMemo(() => (agy ? agyTail(rawTail) : rawTail), [agy, rawTail]);
   const liveTail = showConversation && working && !privateScreen && tail.length ? tail : null;
+  // The agent's own tray of running work. Its identity holds while it reads the same, so the
+  // conversation doesn't re-render for every terminal frame.
+  const trayMemory = useRef<TrayItem[] | null>(null);
+  const tray =
+    showConversation && screenRows && !privateScreen
+      ? readRunningTray(agentKind, screenRows)
+      : null;
+  if (JSON.stringify(tray) !== JSON.stringify(trayMemory.current)) trayMemory.current = tray;
+  const screenRunning = trayMemory.current;
   // A light tap when the agent finishes its turn or starts waiting for you, in Chat on screen.
   const waitingNow = waiting !== null;
   const turn = useRef<{ working: boolean; waiting: boolean } | null>(null);
@@ -664,7 +765,9 @@ function SessionScreen() {
         : null,
     [waiting, liveScreen, privateScreen, inputChat, agentKind],
   );
-  const dialogKey = dialog?.key ?? null;
+  // The question, not the screen: the highlight moving or a box ticked while an answer is typed
+  // doesn't make it a new question to arm or answer again.
+  const dialogKey = dialog ? dialogQuestion(dialog) : null;
   // A dialog's choices take taps a moment after it appears, so a tap meant for what was there
   // before can't land on it.
   const [armedKey, setArmedKey] = useState<string | null>(null);
@@ -680,15 +783,15 @@ function SessionScreen() {
     const timer = setTimeout(() => setArmedKey(dialogKey), ANSWER_ARM_MS);
     return () => clearTimeout(timer);
   }, [dialogKey]);
-  const answerable = dialog !== null && armedKey === dialog.key && answeredKey !== dialog.key;
-  const answer = (choice: string) => {
+  const answerable = dialogKey !== null && armedKey === dialogKey && answeredKey !== dialogKey;
+  const answer = (choice: PromptAnswer) => {
     const c = connectionManager.get(fp ?? "");
     if (!dialog || !inputChat || !answerable) return;
     if (!inputReady || !c?.online) {
       toast("Not sent: your computer isn’t connected.");
       return;
     }
-    const key = dialog.key;
+    const key = dialogKey;
     setAnsweredKey(key);
     void fireInput(
       c,
@@ -696,8 +799,8 @@ function SessionScreen() {
         type: "input.answer",
         reqId: c.newReqId(),
         sessionId,
-        choice,
-        expect: { chat: inputChat, prompt: key },
+        answer: choice,
+        expect: { chat: inputChat, prompt: dialog.key },
       },
       pendingInputHooks(fp ?? "", sessionId),
     ).then((outcome) => {
@@ -723,7 +826,7 @@ function SessionScreen() {
   const sendEscape = () => {
     // Esc on a dialog Chat can read cancels only that dialog.
     if (dialog) {
-      answer("esc");
+      answer({ kind: "esc" });
       return;
     }
     const c = connectionManager.get(fp ?? "");
@@ -774,7 +877,8 @@ function SessionScreen() {
       mode === "chat" && shows === "unavailable-banner"
         ? "Chat unavailable"
         : session
-          ? sessionStatusLine(session, backend)
+          ? // A recognised question on screen is waiting, whatever the last state event said.
+            sessionStatusLine(waiting ? { ...session, state: "blocked" } : session, backend)
           : undefined,
     ]
       .filter(Boolean)
@@ -792,6 +896,26 @@ function SessionScreen() {
     choose("chat");
   };
   const dimmed = transportPaused(conn);
+  // Files the agent names open in the viewer; relative ones only where the session's folder is known.
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const fileLinks = useMemo<FileOpener>(
+    () => ({
+      relative: !!session?.cwd,
+      open: (target) =>
+        routerRef.current.push({
+          pathname: "/c/[fp]/file",
+          params: {
+            fp: fp ?? "",
+            // Encoded: the router decodes `%` in params, and tmux ids such as `%12` hold one.
+            sid: sidToRoute(sessionId),
+            path: sidToRoute(target.path),
+            ...(target.line !== undefined && { line: String(target.line) }),
+          },
+        }),
+    }),
+    [session?.cwd, fp, sessionId],
+  );
   const overlay = connectionNotice(conn, network, computer?.name);
 
   return (
@@ -1045,21 +1169,35 @@ function SessionScreen() {
                       snapshot={lastRowsSnapshot(readOnlyRows.snapshot)}
                       onLoadOlder={loadOlderConversation}
                       accent={accent}
+                      files={fileLinks}
                       agent={readOnlyRows.agent}
                     />
                   ) : null
-                ) : conversation &&
-                  !staleRows &&
-                  (shows === "conversation" || conversation.snapshot.entries.length > 0) ? (
+                ) : conversation && conversationShown ? (
                   <ConversationView
                     key={conversation.subscriptionId}
                     snapshot={conversation.snapshot}
                     onLoadOlder={loadOlderConversation}
                     accent={accent}
+                    files={fileLinks}
                     working={session?.state === "running"}
+                    idle={session?.state === "finished" || session?.state === "editing"}
+                    screenBackground={
+                      screenRows && !privateScreen
+                        ? readBackgroundCount(agentKind, screenRows)
+                        : null
+                    }
+                    screenRunning={screenRunning}
                     agent={agentKind}
                     liveTail={liveTail}
                     onPickAnswer={composerHold === null ? pickAnswer : undefined}
+                    waitingQuestion={
+                      waiting
+                        ? [waiting.question, ...(dialog?.body ?? [])].filter(Boolean).join("\n")
+                        : null
+                    }
+                    receipt={receiptUnder !== null ? receiptView : null}
+                    receiptUnder={receiptUnder}
                   />
                 ) : dimmedRows ? (
                   <>
@@ -1074,6 +1212,7 @@ function SessionScreen() {
                         snapshot={lastRowsSnapshot(dimmedRows.snapshot)}
                         onLoadOlder={loadOlderConversation}
                         accent={accent}
+                        files={fileLinks}
                         agent={dimmedRows.agent}
                       />
                     </View>
@@ -1084,13 +1223,7 @@ function SessionScreen() {
                   <ChatOpening agent={agentKind} />
                 )}
               </View>
-              {receipt ? (
-                <ReceiptView
-                  key={receipt.id}
-                  receipt={receipt}
-                  onDismiss={() => updateReceipt(() => null)}
-                />
-              ) : null}
+              {receiptUnder === null ? receiptView : null}
               {agentKind ? (
                 <ActivityBar
                   agentKind={agentKind}
@@ -1110,10 +1243,23 @@ function SessionScreen() {
                   agent={agentKind}
                   question={waiting.question}
                   dialog={dialog}
+                  clipped={waiting.clipped === true}
+                  stepAbove={requestAbove(newestEntry)}
                   answerable={answerable}
                   onAnswer={answer}
                   onEscape={sendEscape}
                   onShowTerminal={() => choose("terminal")}
+                  onTyping={setCardTyping}
+                  // Measured against what the keyboard and composer leave, keyboard up or not, so
+                  // its choices never draw under the composer and Esc stays in reach.
+                  maxDialogHeight={dialogMaxHeight(
+                    availableHeight === null
+                      ? null
+                      : availableHeight -
+                          CARD_CHROME_HEIGHT -
+                          ABOVE_CARD_HEIGHT -
+                          (cardTyping ? 0 : composerHeight),
+                  )}
                 />
               ) : null}
             </Fade>
@@ -1124,43 +1270,56 @@ function SessionScreen() {
           ) : null}
         </View>
         {ended ? null : (
-          <InputBar
-            onSubmitLine={submitTerminalLine}
-            onTerminalInput={terminalSupported ? (data) => sendTerminalInput(data) : undefined}
-            // A raw stream's xterm knows best, but only for terminals whose computer tracks it;
-            // Herdr's stream is redrawn without the alternate screen, so it stays unknown.
-            alternateScreen={
-              facts.alternateReal
-                ? raw
-                  ? vtStatus?.alternate
-                  : session?.alternateScreen
-                : undefined
-            }
-            liveKeysAllowed={facts.alternateReal}
-            agent={session?.agent}
-            sessionState={session?.state}
-            receipts={showConversation}
-            chatInput={showConversation}
-            hideKeys={showConversation && waiting !== null}
-            onSecretChange={setSecretActive}
-            onSecretSent={() => {
-              secretHold.current = { step: runningStepNow.current, at: Date.now() };
+          // Hidden, not removed, while the card's field types, so a composer draft stays.
+          <View
+            testID="composer"
+            style={cardTyping && waiting !== null ? { display: "none" } : undefined}
+            onLayout={({ nativeEvent: { layout } }) => {
+              // Hidden for the card's field, it measures 0; its last height stays for after.
+              if (Number.isFinite(layout.height) && layout.height > 0)
+                setComposerHeight(layout.height);
             }}
-            holdReason={composerHold}
-            secretPrompt={facts.secret}
-            terminalControls={
-              terminalSupported && !readingMode && !showConversation ? terminalControls : undefined
-            }
-            hardwareKeyboard={hardwareKeyboard}
-            availableHeight={availableHeight}
-            fp={fp ?? ""}
-            sessionId={sessionId}
-            accent={accent}
-            showChips={
-              facts.cursorReal &&
-              wantsReply(session?.state ?? "unknown", conn?.events[sessionId]?.at(-1)?.kind)
-            }
-          />
+          >
+            <InputBar
+              onSubmitLine={submitTerminalLine}
+              onTerminalInput={terminalSupported ? (data) => sendTerminalInput(data) : undefined}
+              // A raw stream's xterm knows best, but only for terminals whose computer tracks it;
+              // Herdr's stream is redrawn without the alternate screen, so it stays unknown.
+              alternateScreen={
+                facts.alternateReal
+                  ? raw
+                    ? vtStatus?.alternate
+                    : session?.alternateScreen
+                  : undefined
+              }
+              liveKeysAllowed={facts.alternateReal}
+              agent={session?.agent}
+              sessionState={session?.state}
+              receipts={showConversation}
+              chatInput={showConversation}
+              hideKeys={showConversation && waiting !== null}
+              onSecretChange={setSecretActive}
+              onSecretSent={() => {
+                secretHold.current = { step: runningStepNow.current, at: Date.now() };
+              }}
+              holdReason={composerHold}
+              secretPrompt={facts.secret}
+              terminalControls={
+                terminalSupported && !readingMode && !showConversation
+                  ? terminalControls
+                  : undefined
+              }
+              hardwareKeyboard={hardwareKeyboard}
+              availableHeight={availableHeight}
+              fp={fp ?? ""}
+              sessionId={sessionId}
+              accent={accent}
+              showChips={
+                facts.cursorReal &&
+                wantsReply(session?.state ?? "unknown", conn?.events[sessionId]?.at(-1)?.kind)
+              }
+            />
+          </View>
         )}
       </View>
     </KeyboardAvoidingView>

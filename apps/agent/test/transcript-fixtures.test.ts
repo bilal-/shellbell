@@ -23,6 +23,7 @@ import {
   type TranscriptRecord,
   transcriptOutline,
 } from "../src/conversation/transcript-record.js";
+import { antigravityToolPayload } from "./fakes/antigravity-db.js";
 
 const DIR = join(import.meta.dirname, "fixtures/transcripts");
 const SESSION = "11111111-1111-4111-8111-111111111111";
@@ -68,6 +69,22 @@ describe("agent transcript formats", () => {
     expect(snapshot.state).toBe("ready");
     expect(snapshot.entries.some((entry) => entry.kind === "assistant")).toBe(true);
     expect(snapshot.entries.some((entry) => entry.kind === "unsupported")).toBe(false);
+  });
+
+  it("shows what a Codex 0.179 script ran and a turn's error, not the script or a duration", () => {
+    const records = decode("codex", readFileSync(join(DIR, "codex-0.179.0.jsonl")));
+    const document = new TranscriptDocument("codex", SESSION);
+    document.append(records);
+    const entries = document.snapshot().entries;
+    // The command the script ran, as the terminal's Explored line names it.
+    expect(entries.filter((entry) => entry.kind === "group").map((entry) => entry.text)).toEqual([
+      expect.stringMatching(/^List · /),
+    ]);
+    expect(records.filter((record) => record.step)).toHaveLength(1);
+    // The usage limit ends the second turn in place of how long it took.
+    const last = entries.at(-1)!;
+    expect(last).toMatchObject({ kind: "status", failed: true });
+    expect(entries.filter((entry) => entry.text.startsWith("Worked for"))).toHaveLength(1);
   });
 
   it("follows Claude Code's queue through a real transcript's operations, in order", () => {
@@ -209,6 +226,12 @@ describe("agent transcript formats", () => {
       // And the leak check sees it in an unscrubbed step.
       expect(protobufFixtureProblems(Buffer.from(hex, "hex"), protobufFields)).not.toEqual([]);
     }
+    // A tool step keeps its own listed tool name (5.4.2); its JSON arguments (5.4.3) are content.
+    const call = antigravityToolPayload({ name: "update_steps", args: { secret: "PAPAPA" } });
+    const scrubbedCall = Buffer.from(scrubProtobuf(call, protobufFields));
+    expect(scrubbedCall.includes("update_steps")).toBe(true);
+    expect(scrubbedCall.includes("PAPAPA")).toBe(false);
+    expect(protobufFixtureProblems(scrubbedCall, protobufFields)).toEqual([]);
   });
 
   it("doesn't version-check agents without a declared range", () => {

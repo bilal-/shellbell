@@ -35,7 +35,13 @@ vi.mock("react-native", async () => {
     View,
     Text: "NativeText",
     Pressable: "NativePressable",
-    ScrollView: "ScrollView",
+    ScrollView: React.forwardRef<unknown, { children?: import("react").ReactNode }>(
+      (props, ref) => {
+        React.useImperativeHandle(ref, () => ({ scrollToEnd: () => {} }), []);
+        return React.createElement("ScrollView", props);
+      },
+    ),
+    TextInput: "TextInput",
     FlatList: "FlatList",
     Modal: (props: { visible: boolean; children?: import("react").ReactNode }) =>
       props.visible ? React.createElement("Modal", props) : null,
@@ -53,6 +59,8 @@ vi.mock("react-native", async () => {
       },
     },
     Alert: { alert: vi.fn() },
+    // The waiting card puts the keyboard away when it sends an answer.
+    Keyboard: { dismiss: () => void keyboardLayout.dismiss() },
   };
 });
 

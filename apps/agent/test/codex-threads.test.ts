@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,6 +73,7 @@ describe("Codex window titles", () => {
     expect(codexTitleParts("● ⠹ Fix the login | shellbell")).toEqual(parts);
     expect(codexTitleParts("[ ! ] Action Required | Fix the login | shellbell")).toEqual(parts);
     expect(codexTitleParts("[ . ] Action Required | Fix the login | shellbell")).toEqual(parts);
+    expect(codexTitleParts("[ ⠋ ] Action Required | Fix the login | shellbell")).toEqual(parts);
     // A name may itself hold the separator; the project never does.
     expect(codexTitleParts("A | B | shellbell")).toEqual({ name: "A | B", project: "shellbell" });
   });
@@ -82,6 +84,19 @@ describe("Codex window titles", () => {
     expect(codexTitleParts("⠹ shellbell")).toBeNull();
     expect(codexTitleParts("●")).toBeNull();
     expect(codexTitleParts(" | shellbell")).toBeNull();
+    expect(codexTitleParts("[ ! ] Action Required | shellbell")).toBeNull();
+    expect(codexTitleParts("[ . ] Action Required")).toBeNull();
+    expect(codexTitleParts("[ ⠹ ] Action Required | shellbell")).toBeNull();
+    // Must not fire: only Codex's own status label is dropped.
+    expect(codexTitleParts("[ ! ] Recheck | Fix crash | shellbell")).toEqual({
+      name: "[ ! ] Recheck | Fix crash",
+      project: "shellbell",
+    });
+    // Must not fire: the owner's own brackets are part of the name.
+    expect(codexTitleParts("[WIP] fix login | shellbell")).toEqual({
+      name: "[WIP] fix login",
+      project: "shellbell",
+    });
   });
 });
 
@@ -122,6 +137,40 @@ describe("binding a Codex window to the session its title names", () => {
     f.name(LOGIN, "Fix the login");
     expect(f.threads.find("Fix the login | shellbell", "/work/other/shellbell")).toBeNull();
     expect(f.threads.find("Fix the login | sous")).toBeNull();
+  });
+
+  it("keeps an owner's bracketed name that only looks like Codex's status", () => {
+    const f = codexHome();
+    f.session(LOGIN, "/work/shellbell");
+    f.session(OTHER, "/work/shellbell");
+    f.name(LOGIN, "[ ! ] Recheck | Fix crash");
+    f.name(OTHER, "Fix crash");
+    // Codex's only status label is Action Required; `Recheck` is part of the name.
+    expect(f.threads.find("[ ! ] Recheck | Fix crash | shellbell", "/work/shellbell")).toBe(LOGIN);
+    expect(f.threads.find("Fix crash | shellbell", "/work/shellbell")).toBe(OTHER);
+  });
+
+  it("refuses a title whose status could be Codex's or part of another session's name", () => {
+    const f = codexHome();
+    f.session(LOGIN, "/work/shellbell");
+    f.session(OTHER, "/work/shellbell");
+    f.name(LOGIN, "[ ! ] Action Required | Fix crash");
+    f.name(OTHER, "Fix crash");
+    const title = "[ ! ] Action Required | Fix crash | shellbell";
+    expect(f.threads.find(title, "/work/shellbell")).toBeNull();
+    // Two sessions with the whole title as their name are no less a doubt than one.
+    const two = codexHome();
+    const THIRD = "01a18a68-9ce5-7bbb-9ce8-f7b4c927f5d7";
+    for (const id of [LOGIN, OTHER, THIRD]) two.session(id, "/work/shellbell");
+    two.name(LOGIN, "[ ! ] Action Required | Fix crash");
+    two.name(THIRD, "[ ! ] Action Required | Fix crash");
+    two.name(OTHER, "Fix crash");
+    expect(two.threads.find(title, "/work/shellbell")).toBeNull();
+    // Must not fire: with no session named like the whole title, the status is Codex's.
+    const g = codexHome();
+    g.session(OTHER, "/work/shellbell");
+    g.name(OTHER, "Fix crash");
+    expect(g.threads.find(title, "/work/shellbell")).toBe(OTHER);
   });
 
   it("refuses two sessions with one name in one project", () => {
@@ -276,6 +325,107 @@ describe("binding a Codex window to the session its title names", () => {
     expect(
       herdrPaneReference({ ...pane, foreground_cwd: "/work/other" }, records, f.threads),
     ).toBeNull();
+  });
+
+  describe("a session Herdr names for a Codex pane", () => {
+    // Codex's shared background process runs every window's sessions; its hooks carry the
+    // environment of the window that started it, so Herdr can name another window's session.
+    const SCRATCH = "01a18a68-9ce5-7bbb-9ce8-f7b4c927f5d7";
+    const LIVE = "01a18a68-9ce5-7ccc-9ce8-f7b4c927f5d8";
+    const reports = (value: string, kind: "id" | "path" = "id") => ({
+      source: "herdr:codex",
+      agent: "codex",
+      kind,
+      value,
+    });
+    function pane(agent_session: unknown, title = "codex") {
+      return {
+        agent: "codex",
+        pane_id: "w1:p2",
+        terminal_title: title,
+        cwd: "/work/shellbell",
+        foreground_cwd: "/work/shellbell",
+        agent_session,
+      };
+    }
+    const records = (f: ReturnType<typeof codexHome>) =>
+      new AgentSessions(join(f.home, "no-records"));
+
+    it("never shows a session that started in another folder", () => {
+      const f = codexHome();
+      f.session(SCRATCH, "/work/scratch");
+      // The shared process holds many sessions open, some in this pane's folder: none is taken
+      // for the pane on that alone.
+      f.session(LIVE, "/work/shellbell");
+      f.session(OTHER, "/work/shellbell");
+      expect(herdrPaneReference(pane(reports(SCRATCH)), records(f), f.threads)).toBeNull();
+      const path = join(
+        f.home,
+        "sessions",
+        ...(() => {
+          const day = new Date(STARTED);
+          const pad = (n: number) => String(n).padStart(2, "0");
+          return [String(day.getFullYear()), pad(day.getMonth() + 1), pad(day.getDate())];
+        })(),
+        `rollout-2026-10-29T21-24-34-${SCRATCH}.jsonl`,
+      );
+      expect(herdrPaneReference(pane(reports(path, "path")), records(f), f.threads)).toBeNull();
+      // A hook record from the shared process is held to the same rule.
+      const recorded = {
+        find: (markers: { herdr?: string }) =>
+          markers.herdr === "w1:p2" ? { session: SCRATCH } : null,
+      } as unknown as AgentSessions;
+      expect(herdrPaneReference(pane(null), recorded, f.threads)).toBeNull();
+    });
+
+    it("keeps a session in the pane's folder, or one whose folder can't be told yet", () => {
+      const f = codexHome();
+      f.session(LIVE, "/work/shellbell");
+      expect(herdrPaneReference(pane(reports(LIVE)), records(f), f.threads)).toEqual({
+        agent: "codex",
+        kind: "id",
+        value: LIVE,
+      });
+      // A new session's file isn't written before its first message.
+      expect(herdrPaneReference(pane(reports(SCRATCH)), records(f), f.threads)?.value).toBe(
+        SCRATCH,
+      );
+      // A pane that reports no folder can't tell either.
+      f.session(OTHER, "/work/scratch");
+      const { cwd: _cwd, foreground_cwd: _fg, ...bare } = pane(reports(OTHER));
+      expect(herdrPaneReference(bare, records(f), f.threads)?.value).toBe(OTHER);
+    });
+
+    it("follows the session the window's title names over Herdr's report", () => {
+      const f = codexHome();
+      f.session(LIVE, "/work/shellbell");
+      f.session(LOGIN, "/work/shellbell");
+      f.name(LOGIN, "Fix the login");
+      expect(
+        herdrPaneReference(
+          pane(reports(LIVE), "⠋ Fix the login | shellbell"),
+          records(f),
+          f.threads,
+        )?.value,
+      ).toBe(LOGIN);
+    });
+
+    it("matches the title's session when the pane names its folder through a symlink", () => {
+      const f = codexHome();
+      const real = realpathSync(mkdtempSync(join(tmpdir(), "shellbell-codex-real-")));
+      const project = join(real, "shellbell");
+      mkdirSync(project);
+      const link = join(f.home, "link");
+      symlinkSync(real, link);
+      f.session(LOGIN, project);
+      f.name(LOGIN, "Fix the login");
+      const shown = {
+        ...pane(null, "⠋ Fix the login | shellbell"),
+        cwd: `${join(link, "shellbell")}/`,
+        foreground_cwd: `${join(link, "shellbell")}/`,
+      };
+      expect(herdrPaneReference(shown, records(f), f.threads)?.value).toBe(LOGIN);
+    });
   });
 
   it("binds a tmux or iTerm2 pane whose foreground Codex has no hook record", async () => {

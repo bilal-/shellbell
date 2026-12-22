@@ -15,6 +15,11 @@ export interface ConversationReference extends AgentTranscriptReference {
    * the conversation's identity.
    */
   readonly waiting?: boolean;
+  /**
+   * The conversation is a job Claude Code moved to the background, not the one the terminal's
+   * own agent state describes.
+   */
+  readonly background?: true;
 }
 
 export function sameTranscriptReference(

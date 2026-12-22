@@ -15,13 +15,25 @@ export class RetainedTerminal {
   private current: VtReplayLog | null = null;
   private ended = false;
   rendererBlocked = false;
-  notice?: TerminalReplacement;
+  private replaced?: TerminalReplacement;
 
   constructor(
     readonly computer: string,
     readonly session: string,
   ) {}
 
+  /**
+   * Why earlier phone rows were lost. A stitched Herdr idle replacement keeps them, so it is
+   * labelled only when no overlap was found and its rows sit below a gap divider.
+   */
+  get notice(): TerminalReplacement | undefined {
+    return this.current?.stitch === "idle" && this.current.history?.gap
+      ? "herdr-idle"
+      : this.replaced;
+  }
+  set notice(value: TerminalReplacement | undefined) {
+    this.replaced = value;
+  }
   get log(): VtReplayLog | null {
     return this.current;
   }
@@ -62,15 +74,15 @@ export class RetainedTerminal {
         if (this.subscription && this.contains(this.subscription, log)) this.applied?.(log);
       },
     });
-    if (meta.disposition === "replace")
-      this.notice = meta.reason === "refresh" ? "history-refresh" : "herdr-idle";
+    if (meta.disposition === "replace" && meta.reason === "refresh")
+      this.replaced = "history-refresh";
     return this.current;
   }
   clear(notice?: TerminalReplacement): void {
     this.current?.dispose();
     this.current = null;
     this.rendererBlocked = false;
-    if (notice) this.notice = notice;
+    if (notice) this.replaced = notice;
   }
   detach(subscription: string, retain: boolean): void {
     if (this.subscription !== subscription) return;

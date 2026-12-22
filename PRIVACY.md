@@ -141,6 +141,12 @@ names. macOS attaches its own timestamps and process metadata and controls log
 retention. These records are not sent to the relay. Exporting logs creates a
 separate local copy whose retention and sharing you control.
 
+The Mac app's service log (`agent.log` in its private state folder) keeps each
+event's fixed name, sanitized error types, and for terminal agents' on-screen
+state the agent kind, the verdict and its reason as short words, and row
+numbers. It never records session names, terminal or notification content,
+paths or identities, and it is not sent to the relay.
+
 ## Plugin registry requests
 
 The headless plugin browser lists Shellbell's local registry without network
@@ -172,6 +178,20 @@ visit's origin and local storage so uncertain operations can retain their IDs.
 The page is inert while disconnected; leaving it or App Lock clears the visit.
 Sites can request external
 resources under their own policies. See [Pages](docs/apps.md).
+
+## Files opened from Chat
+
+Tapping a file the agent names in Chat asks the computer for that file, over the
+encrypted direct route only; the relay receives none of it. The computer reads
+regular files only, up to 1 MB of text or a 10 MB PNG, JPEG, GIF or WebP picture,
+never lists folders, and logs neither paths nor content. It never shows Shellbell's
+own folder, which holds the computer's keys, its pairings and agent hook scripts,
+even through a link that points there. The phone holds the file
+in memory while the viewer is open and Shellbell keeps no copy after it closes;
+the phone's own image system may keep a shown picture in its memory cache until
+the app quits. Web
+addresses in Chat open only after you confirm them; addresses on the computer
+itself open through Pages.
 
 ## What your phone stores
 
@@ -265,7 +285,9 @@ checks native/file identity again before delivery, and sends presentation record
 through the end-to-end encrypted direct connection. The relay carries none of
 those records. Displayed user/reply text and bounded tool previews can themselves
 contain private information; native branch links, paths and offsets used for
-binding stay on the computer. Reasoning and internal harness context are omitted.
+binding stay on the computer. Internal harness context is omitted. Claude Code's
+thinking is shown only as Claude Code's own transcript view shows it: a collapsed
+"Thinking" row whose text, when the transcript kept any, opens on tap.
 Messages seen queued for the agent while it is busy are shown beside the conversation,
 at most eight and the first 500 characters of each. The session list says whether each
 agent session's chat can be shown, with a random per-conversation ID that names no
@@ -277,6 +299,24 @@ one record per session start into the computer's state folder: the agent's proce
 start time, terminal and pane markers, the session ID and the transcript path. It reads
 nothing else from the agent's hook input, which for Gemini can include the prompt, and
 never stores that input. Removing the hook deletes its records.
+
+For Claude Code, setup adds a hook to `~/.claude/settings.json` that keeps one small
+file per running session in the same place: its state (working, waiting for you or
+done), the hook event's name and times, a count of finished turns, the Claude process
+ID and the pane markers, and, for questions still open and tool calls still running,
+the tool's name and Claude's opaque IDs for the call and any subagent. It reads only
+those fields from the hook's input and never stores the prompt, a tool's input or
+output, or Claude's reply. Setup also records which hook commands it added, so removal
+takes out only those. A file goes when the session ends or its process is gone, and
+removing the hook deletes them all.
+
+For Antigravity, setup adds a named hook to `~/.gemini/config/hooks.json` that keeps one
+small file per conversation in the same place: the conversation and its main
+conversation's IDs, whether the last event was a model call starting or the loop
+stopping, whether Antigravity said it was fully idle, the Antigravity process ID and the
+pane markers. It never stores the prompt or anything else from the hook's input. A file
+goes when its process is gone, and removing the hook deletes them all, along with the
+hook script, its launcher and the record of the commands Shellbell added.
 
 Conversation records and delivery state remain in memory, with bounded computer
 queues and a phone cap of 2,000 entries or 4 MiB. Shellbell does not create a

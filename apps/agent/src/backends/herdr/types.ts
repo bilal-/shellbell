@@ -140,7 +140,8 @@ export interface PaneProcessInfoResult {
   type: "pane_process_info";
   process_info: {
     pane_id: string;
-    foreground_processes?: Array<{ pid: number }>;
+    /** `name` is the executable's name, where this Herdr reports it. */
+    foreground_processes?: Array<{ pid: number; name?: string }>;
   };
 }
 
