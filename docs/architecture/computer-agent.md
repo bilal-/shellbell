@@ -1139,8 +1139,11 @@ agent, then on screen changes at most once a second, and every 5 seconds while t
 agent works, so a lost last frame can't hold it working. A stop after work stands once
 reads have shown it for 1.5 seconds; a dialog on screen stops it at once, and one that
 appears while the agent shows stopped has the dialog watch read the screen again. A
-question the phone can't answer, such as a menu cut off by a short pane or a dialog too
-tall to match whole, still shows the agent waiting at once, and rings. The
+question the phone can't answer, such as a menu whose top a short pane cuts off or a
+dialog too tall to match whole, still shows the agent waiting at once, and rings, but
+only with the menu's own hint (`Press enter to confirm or esc to cancel`) under it, no
+input row below it, and the screen showing the agent neither working nor idle: a
+numbered list in the conversation or a numbered draft never counts. The
 states go to the dialog watch as a terminal's own report would, so it and the event
 engine treat them as Herdr's, but not to Antigravity's hooks: once those speak for the
 pane's Antigravity they decide and the screen says nothing, and when they fall silent the

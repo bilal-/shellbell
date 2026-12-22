@@ -301,6 +301,79 @@ describe("ScreenAgentStates", () => {
     expect(said().at(-1)).toBe("tmux:%9 codex working");
   });
 
+  it("shows an agent waiting on a dialog whose top a short pane cuts off", async () => {
+    screens.set("tmux:%1", CODEX_WORKING);
+    states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    // Eight rows: the choices and the hint, the question above them out of view.
+    screens.set("tmux:%1", CODEX_ASKS.slice(-8));
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said()).toEqual(["tmux:%1 codex working", "tmux:%1 codex blocked"]);
+  });
+
+  describe("must not show an agent waiting on numbered text that is no dialog", () => {
+    const history = rows(PROMPTS, "codex-0.173-user-numbered-list.txt");
+    const input = history.findLastIndex((row) => row.startsWith("› "));
+    /** The history screen with `draft` in Codex's input row, one row or several. */
+    const drafted = (...draft: string[]) => [
+      ...history.slice(0, input),
+      ...draft,
+      ...history.slice(input + 1),
+    ];
+    const cases: [string, readonly string[], number | null][] = [
+      ["a numbered list in the conversation", history, null],
+      ["a one-line numbered draft", drafted("› 1. Do the first step"), null],
+      [
+        "a numbered draft over several lines",
+        drafted("› 1. Do the first step", "  2. Then the second", "  3. And the third"),
+        null,
+      ],
+      ["the cursor far above the input row", history, 0],
+      [
+        "an agent's reply with a hint's words in it",
+        drafted(
+          "• Choose one:",
+          "› 1. Keep it",
+          "  2. Drop it",
+          "  Press enter to confirm or esc to cancel",
+          "",
+          "› ",
+        ),
+        null,
+      ],
+    ];
+    it.each(cases)("%s", async (_name, lines, cursor) => {
+      states.stop();
+      states = new ScreenAgentStates({
+        applies: () => true,
+        read: async () => {
+          const screen = textScreen(lines);
+          return cursor === null ? screen : { ...screen, cursor: { x: 0, y: cursor } };
+        },
+        deliver: (e) => delivered.push(e),
+      });
+      states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+      await vi.advanceTimersByTimeAsync(0);
+      states.onScreenChanged("tmux:%1");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(said()).toEqual(["tmux:%1 codex idle"]);
+    });
+
+    it("while the agent works under such a list", async () => {
+      const working = [
+        ...history.slice(0, input - 1),
+        "• Working (3s • esc to interrupt)",
+        "",
+        ...history.slice(input),
+      ];
+      screens.set("tmux:%1", working);
+      states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(said()).toEqual(["tmux:%1 codex working"]);
+    });
+  });
+
   it("reads a working agent again with no redraw, so a lost last frame can't hold it working", async () => {
     screens.set("tmux:%1", CODEX_WORKING);
     states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);

@@ -133,6 +133,15 @@ describe("screenActivity on real tmux screens", () => {
     expect(codexActivity(draft)).toBe("idle");
     const last = CODEX_IDLE.map((row, i) => (i === prompt ? "› 3. Delete the old script" : row));
     expect(codexActivity(last)).toBe("idle");
+    // A numbered draft over several lines, with Codex's footer under it, is the input row too.
+    const several = [
+      ...CODEX_IDLE.slice(0, prompt),
+      "› 1. Move the shared flags",
+      "  2. Keep the wrappers",
+      "  3. Delete the old script",
+      ...CODEX_IDLE.slice(prompt + 1),
+    ];
+    expect(codexActivity(several)).toBe("idle");
   });
 
   it("must not read a Codex dialog or picker as idle with its last choice highlighted", () => {

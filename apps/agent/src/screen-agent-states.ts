@@ -1,11 +1,5 @@
-import {
-  blockedPrompt,
-  dialogQuestion,
-  type PromptScreen,
-  promptDialog,
-  promptEvidence,
-} from "@shellbell/protocol";
-import { readsAgentScreen, screenActivity } from "./agent-busy.js";
+import { dialogQuestion, type PromptScreen, promptDialog } from "@shellbell/protocol";
+import { menuWaiting, readsAgentScreen, screenActivity } from "./agent-busy.js";
 import type { AgentState, BackendEvent } from "./backends/types.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
@@ -223,10 +217,6 @@ export class ScreenAgentStates {
     const dialog = found ? dialogQuestion(found) : null;
     const newDialog = dialog !== null && dialog !== s.dialog;
     if (screen) s.dialog = dialog;
-    // A question the dialog watch can't read whole, as it reads only dialogs the phone can
-    // answer: the screen shows it as waiting itself.
-    const asks =
-      dialog === null && screen !== null && promptEvidence(blockedPrompt(screen)) !== null;
     if (this.o.defers?.(sessionId, s.agent)) {
       // Another source speaks: nothing to say, nor to poll for; a dialog it may not have seen is
       // still the dialog watch's to read. What the screen said before is withdrawn, so no one
@@ -252,6 +242,11 @@ export class ScreenAgentStates {
         : screen
           ? (screenActivity(s.agent, screen) ?? "unknown")
           : "unknown";
+    // A question the dialog watch can't read whole, as it reads only dialogs the phone can
+    // answer: the screen shows it as waiting itself. Only on a screen that shows the agent
+    // neither at work nor at its input row, and only with the menu's own hint under it.
+    const asks =
+      dialog === null && screen !== null && activity === "unknown" && menuWaiting(screen);
     if (asks) {
       s.endingAt = null;
       if (s.shown !== "blocked") this.deliver(sessionId, s, "blocked");
