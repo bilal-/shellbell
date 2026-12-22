@@ -182,6 +182,27 @@ describe("herdr naming", () => {
     ).toEqual({ kind: "claude", task: "Relay security for mobile and laptop" });
   });
 
+  it("drops a label Herdr cut from the command line that started the agent", () => {
+    const pane = {
+      agent: "agy",
+      cwd: "/Users/example/code/notes",
+      label: "dangerously-skip-permissions",
+      terminal_title: "agy --dangerously-skip-permissions",
+      terminal_title_stripped: "agy --dangerously-skip-permissions",
+    };
+    expect(herdrNaming(pane, "notes")).toEqual({
+      project: "notes",
+      agent: { kind: "agy" },
+    });
+    expect(
+      herdrNaming({ ...pane, label: pane.terminal_title }, "notes").agent?.task,
+    ).toBeUndefined();
+    // Must not fire: a label the owner typed over that title is still the task.
+    expect(herdrNaming({ ...pane, label: "Ship the notes app" }, "notes").agent?.task).toBe(
+      "Ship the notes app",
+    );
+  });
+
   it("keeps the agent but drops a task that only repeats its name", () => {
     expect(
       herdrNaming(

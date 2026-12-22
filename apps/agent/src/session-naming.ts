@@ -333,6 +333,17 @@ export function herdrNaming(pane: HerdrNamingPane, workspaceLabel: string | unde
   const project = cleanLabel(workspaceLabel, PROJECT_MAX) ?? folder;
   const kind = agentKind(pane.agent || pane.display_agent || undefined);
   if (!kind) return withAgent(project, undefined);
+  const title = pane.terminal_title_stripped ?? undefined;
+  // Herdr labels a pane `dangerously-skip-permissions` from the title
+  // `agy --dangerously-skip-permissions`: what started the agent, never a task.
+  const launcher = title?.trim().split(/\s+/, 1)[0] ?? "";
+  if (
+    title &&
+    launcher === launcher.toLowerCase() &&
+    canonicalAgent(launcher) !== undefined &&
+    (!pane.label || title.endsWith(pane.label))
+  )
+    return withAgent(project, kind);
   const relabelled = pane.label && pane.label !== pane.terminal_title_stripped;
   const raw =
     (kind === "codex" && !relabelled && pane.terminal_title) ||
