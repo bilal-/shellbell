@@ -227,7 +227,8 @@ let bridgeLog = Logger(subsystem: "sh.bilal.shellbell.host", category: "controll
     process.currentDirectoryURL = URL(fileURLWithPath: plan.home)
     process.standardInput = input
     process.standardOutput = output
-    process.standardError = FileHandle.nullDevice
+    let errors = Pipe()
+    process.standardError = errors
     process.terminationHandler = { ended in
       let how = ended.terminationReason == .uncaughtSignal ? "signal" : "status"
       bridgeLog.notice(
@@ -236,6 +237,8 @@ let bridgeLog = Logger(subsystem: "sh.bilal.shellbell.host", category: "controll
     guard OwnedProcesses.run(process) else { throw BridgeFailure.unavailable }
     input.fileHandleForReading.closeFile()
     output.fileHandleForWriting.closeFile()
+    errors.fileHandleForWriting.closeFile()
+    ControllerDiagnostics.forward(errors.fileHandleForReading)
     let readFD = output.fileHandleForReading.fileDescriptor
     let writeFD = input.fileHandleForWriting.fileDescriptor
     _ = fcntl(readFD, F_SETFL, O_NONBLOCK)
@@ -359,5 +362,56 @@ public enum OwnedProcesses {
     let deadline = Date().addingTimeInterval(seconds)
     while running.contains(where: \.isRunning) && Date() < deadline { usleep(50_000) }
     for process in running where process.isRunning { kill(process.processIdentifier, SIGKILL) }
+  }
+}
+
+/// Copies the controller's start diagnostics into the unified log, so a failed start of remote
+/// access says why next to the app's own lines. Only lines with the diagnostic prefix are kept:
+/// they carry codes, stages and durations, never content or paths. Everything else on the
+/// controller's stderr is still discarded. Bounded per controller.
+final class ControllerDiagnostics: @unchecked Sendable {
+  static let prefix = "shellbell-diag "
+  static let lineLimit = 1024
+  static let countLimit = 200
+  private var pending = Data()
+  private var logged = 0
+  private let log: (String) -> Void
+
+  init(log: @escaping (String) -> Void) { self.log = log }
+
+  /// Reads until end of file on the handle's own queue; the handler runs one call at a time.
+  static func forward(_ handle: FileHandle) {
+    let diagnostics = ControllerDiagnostics { line in
+      bridgeLog.notice("\(line, privacy: .public)")
+    }
+    handle.readabilityHandler = { handle in
+      let data = handle.availableData
+      if data.isEmpty {
+        handle.readabilityHandler = nil
+        try? handle.close()
+        return
+      }
+      diagnostics.receive(data)
+    }
+  }
+
+  func receive(_ data: Data) {
+    pending.append(data)
+    while let newline = pending.firstIndex(of: 10) {
+      let line = pending[pending.startIndex..<newline]
+      pending.removeSubrange(pending.startIndex...newline)
+      accept(line)
+    }
+    // A line longer than the limit is dropped, not split.
+    if pending.count > Self.lineLimit { pending.removeAll() }
+  }
+
+  private func accept(_ bytes: Data) {
+    guard logged < Self.countLimit, bytes.count <= Self.lineLimit,
+      let line = String(data: bytes, encoding: .utf8), line.hasPrefix(Self.prefix),
+      line.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 })
+    else { return }
+    logged += 1
+    log("Controller " + line.dropFirst(Self.prefix.count))
   }
 }
