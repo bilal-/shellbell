@@ -157,6 +157,11 @@ export class ITerm2Backend implements TerminalBackend {
   private focused: string | null = null;
   private readonly handlers = new Set<(e: BackendEvent) => void>();
   private readonly subscribed = new Set<string>();
+  /**
+   * The buffer row count last logged per session when it differed from the grid the layout gave:
+   * a debug line says so once per new count (the screen then loses or pads rows at its bottom).
+   */
+  private readonly gridMismatches = new Map<string, number>();
   private readonly log: Logger;
 
   private attempt = 0;
@@ -464,6 +469,17 @@ export class ITerm2Backend implements TerminalBackend {
         );
       }
     }
+    const lines = buffer.contents.length;
+    if (lines !== native.rows && this.gridMismatches.get(sessionId) !== lines) {
+      if (!this.gridMismatches.has(sessionId) && this.gridMismatches.size >= 256)
+        this.gridMismatches.delete(this.gridMismatches.keys().next().value!);
+      this.gridMismatches.set(sessionId, lines);
+      this.log.debug("screen rows differ from layout", {
+        session: sessionId.slice(0, 8),
+        rows: lines,
+        layoutRows: native.rows,
+      });
+    } else if (lines === native.rows) this.gridMismatches.delete(sessionId);
     const screen = bufferToScreen(buffer, native.rows, native.cols);
     if (capture) screen.historyCapture = capture;
     return screen;
@@ -1023,6 +1039,7 @@ export class ITerm2Backend implements TerminalBackend {
     for (const id of this.sessions.keys())
       if (!next.has(id)) {
         this.subscribed.delete(id);
+        this.gridMismatches.delete(id);
         this.historyOwnership.delete(id);
         this.forgetFolders(id);
       }

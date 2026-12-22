@@ -6,6 +6,7 @@ import {
   antigravityBusy,
   codexActivity,
   screenActivity,
+  screenVerdict,
 } from "../src/agent-busy.js";
 
 // Synthetic Antigravity screens, laid out as its terminal draws them.
@@ -369,5 +370,42 @@ describe("screenActivity on real tmux screens", () => {
     // Agents with no screen reader here, and no agent at all, say nothing.
     expect(screenActivity("claude", screen(CODEX_IDLE))).toBeNull();
     expect(screenActivity(undefined, screen(AGY_IDLE))).toBeNull();
+  });
+});
+
+describe("screenVerdict", () => {
+  const screen = (lines: readonly string[]) => ({
+    cursor: { x: 0, y: 0 },
+    lines: lines.map((t) => ({ r: t ? [{ t }] : [] })),
+  });
+  const verdict = (agent: string, lines: readonly string[]) => {
+    const v = screenVerdict(agent, screen(lines));
+    return v && `${v.activity} ${v.why} ${v.inputRow}`;
+  };
+
+  it("says why a Codex screen reads as it does, and where its input row is", () => {
+    const footer = "  gpt-5 high · ~/demo";
+    expect(verdict("codex", ["• Done.", "", "› Ask Codex to do anything", "", footer])).toBe(
+      "idle history-item 2",
+    );
+    expect(
+      verdict("codex", ["• Working (3s • esc to interrupt)", "", "› Ask Codex", "", footer]),
+    ).toBe("busy status 2");
+    expect(verdict("codex", ["$ codex"])).toBe("unknown no-input-row -1");
+    // The input row at the screen's bottom edge, its footer cut off.
+    expect(verdict("codex", ["• Done.", "", "› Ask Codex", ""])).toBe("unknown nothing-below 2");
+    expect(verdict("codex", ["› Ask Codex", "", "Press enter to confirm or esc to cancel"])).toBe(
+      "unknown menu-hint 0",
+    );
+    expect(verdict("codex", ["› codex", "user@host ~ % "])).toBe("unknown unindented-below 0");
+  });
+
+  it("says why an Antigravity screen reads as it does, and nothing for other agents", () => {
+    expect(verdict("agy", ["● Ran (ls)", "", RULE, "> ", RULE, FOOTER])).toBe("idle input-box 3");
+    expect(verdict("agy", ["⣻  Delegating...", RULE, "> ", RULE, FOOTER])).toBe("busy spinner 2");
+    expect(verdict("agy", ["● Ran (ls)", RULE, "> ", RULE, TRAY])).toBe("busy subagent 2");
+    expect(verdict("agy", ["● Ran (ls)", RULE, "> "])).toBe("unknown no-box-bottom 2");
+    expect(verdict("agy", ["Allow this command?"])).toBe("unknown no-input-box -1");
+    expect(screenVerdict("claude", screen(["› hi"]))).toBeNull();
   });
 });

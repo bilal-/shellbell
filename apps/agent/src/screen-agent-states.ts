@@ -1,8 +1,31 @@
 import { dialogQuestion, type PromptScreen, promptDialog } from "@shellbell/protocol";
-import { menuWaiting, readsAgentScreen, screenActivity } from "./agent-busy.js";
+import { menuWaiting, readsAgentScreen, screenVerdict } from "./agent-busy.js";
 import type { AgentState, BackendEvent } from "./backends/types.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
+
+/**
+ * What one read of a session's screen showed, for diagnostics: fixed codes and row numbers only,
+ * never the screen's text.
+ */
+export interface ScreenStateTrace {
+  agent: string;
+  /** `track` when a session starts to be read, `leave` when it stops; `read` for each read. */
+  step: "track" | "leave" | "read";
+  /** Whether the read returned a screen. */
+  read?: "ok" | "failed";
+  /** What the screen showed: the agent's activity, `blocked`, or `deferred` to another source. */
+  verdict?: "busy" | "idle" | "unknown" | "blocked" | "dialog" | "deferred";
+  /** Why the screen reads that way (`screenVerdict`), such as `no-input-row`. */
+  why?: string;
+  /** The screen's rows, the agent's input row and the cursor's row; -1 for none. */
+  rows?: number;
+  inputRow?: number;
+  cursorRow?: number;
+  /** The state said for the session after the read; null while none was. */
+  shown: AgentState | null;
+  retries: number;
+}
 
 export interface ScreenAgentStatesOptions {
   /** Whether a session's terminal reports no agent state of its own (tmux, iTerm2). */
@@ -21,6 +44,8 @@ export interface ScreenAgentStatesOptions {
    * reads screens only a while after a stop, reads it again.
    */
   dialogShown?(sessionId: string): void;
+  /** Each read's outcome and why, for a debug log. */
+  trace?(sessionId: string, trace: ScreenStateTrace): void;
   now?: () => number;
   /** The least time between two reads of one session's screen. */
   gapMs?: number;
@@ -117,6 +142,7 @@ export class ScreenAgentStates {
         retries: 0,
       };
       this.sessions.set(session.id, s);
+      this.trace(session.id, s, { step: "track" });
       this.schedule(session.id, s, 0);
     }
     // Gone from the list: the session itself went, which `forget` also says.
@@ -126,11 +152,19 @@ export class ScreenAgentStates {
   onScreenChanged(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (this.stopped || !s) return;
+    // Nothing known yet: a redraw earns a few more tries, as a read that fails just after it
+    // would otherwise leave the agent unknown until the next one.
+    if (s.shown === null) s.retries = 0;
     if (s.reading) {
       s.again = true;
       return;
     }
     this.schedule(sessionId, s, this.gapMs);
+  }
+
+  /** Whether the session's agent is one whose state its screen says, and so is read. */
+  tracks(sessionId: string): boolean {
+    return this.sessions.has(sessionId);
   }
 
   /** Whether the screen speaks for the session's agent now, having said what state it is in. */
@@ -167,6 +201,7 @@ export class ScreenAgentStates {
   /** The agent left the pane, or another took its place: what was said of it is unknown now. */
   private leave(sessionId: string, s: Tracked): void {
     this.forget(sessionId);
+    this.trace(sessionId, s, { step: "leave" });
     if (s.shown !== null)
       this.o.deliver({
         type: "agent-state",
@@ -233,15 +268,16 @@ export class ScreenAgentStates {
       s.endingAt = null;
       s.retries = 0;
       if (newDialog) this.o.dialogShown?.(sessionId);
+      this.trace(sessionId, s, {
+        step: "read",
+        read: screen ? "ok" : "failed",
+        verdict: "deferred",
+      });
       if (s.again) this.schedule(sessionId, s, this.gapMs);
       return;
     }
-    const activity =
-      dialog !== null
-        ? "idle"
-        : screen
-          ? (screenActivity(s.agent, screen) ?? "unknown")
-          : "unknown";
+    const verdict = screen && dialog === null ? screenVerdict(s.agent, screen) : null;
+    const activity = dialog !== null ? "idle" : (verdict?.activity ?? "unknown");
     // A question the dialog watch can't read whole, as it reads only dialogs the phone can
     // answer: the screen shows it as waiting itself. Only on a screen that shows the agent
     // neither at work nor at its input row, and only with the menu's own hint under it.
@@ -267,12 +303,36 @@ export class ScreenAgentStates {
         this.deliver(sessionId, s, dialog !== null ? "done" : "idle");
       else if (newDialog) this.o.dialogShown?.(sessionId);
     } else s.endingAt = null;
+    this.trace(sessionId, s, {
+      step: "read",
+      read: screen ? "ok" : "failed",
+      ...(screen && {
+        verdict: asks ? "blocked" : dialog !== null ? "dialog" : activity,
+        why: verdict?.why ?? (dialog !== null ? "dialog" : "no-reader"),
+        rows: screen.lines.length,
+        inputRow: verdict?.inputRow ?? -1,
+        cursorRow: screen.cursor.y,
+      }),
+    });
     if (s.again) this.schedule(sessionId, s, this.gapMs);
     else if (!s.timer && s.shown === "working") this.schedule(sessionId, s, this.pollMs);
     // Nothing known yet, as when the agent is still drawing its first screen or a read failed on
     // a quiet pane: try again a few times.
     else if (!s.timer && s.shown === null && s.retries++ < RETRIES)
       this.schedule(sessionId, s, this.pollMs);
+  }
+
+  private trace(
+    sessionId: string,
+    s: Tracked,
+    fields: Omit<ScreenStateTrace, "agent" | "shown" | "retries">,
+  ): void {
+    if (!this.o.trace) return;
+    try {
+      this.o.trace(sessionId, { agent: s.agent, ...fields, shown: s.shown, retries: s.retries });
+    } catch {
+      // Diagnostics never change what is read or said.
+    }
   }
 
   private deliver(sessionId: string, s: Tracked, state: AgentState): void {

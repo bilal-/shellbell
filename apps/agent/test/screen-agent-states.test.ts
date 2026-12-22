@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent } from "../src/backends/types.js";
 import { DialogWatch } from "../src/dialog-watch.js";
 import { EventEngine, type Ring } from "../src/events.js";
-import { ScreenAgentStates } from "../src/screen-agent-states.js";
+import { ScreenAgentStates, type ScreenStateTrace } from "../src/screen-agent-states.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
 
@@ -53,6 +53,8 @@ describe("ScreenAgentStates", () => {
   let states: ScreenAgentStates;
   let deferred: Set<string>;
   let dialogsShown: string[];
+  let traces: (ScreenStateTrace & { id: string })[];
+  let reads: string[];
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -60,15 +62,19 @@ describe("ScreenAgentStates", () => {
     delivered = [];
     deferred = new Set();
     dialogsShown = [];
+    traces = [];
+    reads = [];
     states = new ScreenAgentStates({
       applies: (id) => id.startsWith("tmux:") || id.startsWith("iterm2:"),
       read: async (id) => {
+        reads.push(id);
         const lines = screens.get(id);
         return lines ? textScreen(lines) : null;
       },
       deliver: (e) => delivered.push(e),
       defers: (id) => deferred.has(id),
       dialogShown: (id) => dialogsShown.push(id),
+      trace: (id, trace) => traces.push({ id, ...trace }),
       now: () => Date.now(),
     });
   });
@@ -453,5 +459,70 @@ describe("ScreenAgentStates", () => {
     states.wake("tmux:%1");
     await vi.advanceTimersByTimeAsync(0);
     expect(said()).toEqual(["tmux:%1 agy idle", "tmux:%1 agy unknown", "tmux:%1 agy idle"]);
+  });
+
+  describe("a read that fails", () => {
+    it("is tried again after a redraw, even once the first tries are spent", async () => {
+      // iTerm2 doesn't answer in time while Codex sits idle: the first tries all fail.
+      states.onSessions([{ id: "iterm2:a", agent: { kind: "codex" } }]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(delivered).toEqual([]);
+      // The owner types at it; that read fails too, and nothing redraws after it.
+      states.onScreenChanged("iterm2:a");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(delivered).toEqual([]);
+      screens.set("iterm2:a", CODEX_IDLE);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(said()).toEqual(["iterm2:a codex idle"]);
+    });
+
+    it("must not keep reading a screen that can't say: a few tries after each redraw, no more", async () => {
+      // Codex's transcript viewer, say: no input row, so its screen can't tell its state.
+      screens.set("iterm2:a", SHELL);
+      states.onSessions([{ id: "iterm2:a", agent: { kind: "codex" } }]);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      const first = reads.length;
+      expect(first).toBe(7);
+      states.onScreenChanged("iterm2:a");
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(reads.length - first).toBe(7);
+      expect(delivered).toEqual([]);
+    });
+
+    it("must not read again for a redraw once the screen said the state", async () => {
+      screens.set("iterm2:a", CODEX_IDLE);
+      states.onSessions([{ id: "iterm2:a", agent: { kind: "codex" } }]);
+      await vi.advanceTimersByTimeAsync(0);
+      states.onScreenChanged("iterm2:a");
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(reads).toHaveLength(2);
+      expect(said()).toEqual(["iterm2:a codex idle"]);
+    });
+  });
+
+  it("traces each read's outcome and why, with no screen text, for the debug log", async () => {
+    states.onSessions([{ id: "iterm2:a", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    screens.set("iterm2:a", SHELL);
+    states.onScreenChanged("iterm2:a");
+    await vi.advanceTimersByTimeAsync(1000);
+    screens.set("iterm2:a", CODEX_IDLE);
+    states.onScreenChanged("iterm2:a");
+    await vi.advanceTimersByTimeAsync(1000);
+    states.onSessions([{ id: "iterm2:a" }]);
+    expect(
+      traces.map((t) => [t.step, t.read, t.verdict, t.why, t.shown].filter(Boolean).join(" ")),
+    ).toEqual([
+      "track",
+      "read failed",
+      "read ok unknown no-input-row",
+      "read ok idle no-status idle",
+      "leave idle",
+    ]);
+    const idle = traces[3]!;
+    expect(idle).toMatchObject({ agent: "codex", rows: CODEX_IDLE.length });
+    expect(idle.cursorRow).toBeGreaterThan(idle.inputRow!);
+    expect(CODEX_IDLE[idle.inputRow!]).toMatch(/^› /);
+    expect(JSON.stringify(traces)).not.toMatch(/Ask Codex|user@host/);
   });
 });

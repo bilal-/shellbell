@@ -962,6 +962,9 @@ at least 10,000 ms; quiet output after 30,000 ms with at least 1,500 ms activity
 one local ring per session per 60 seconds. Existing explicit settings are preserved.
 iTerm2 can report actual completion, tmux quietness is a heuristic, and Herdr can
 report blocked state. Known semantic states suppress the unknown-state quiet heuristic.
+So does an agent whose state the service reads off its screen (Codex or Antigravity on
+tmux or iTerm2), even while that state is still unknown: typing at it and stopping is no
+shell going quiet. A plain shell, or an agent with no state source, still rings.
 The quiet heuristic runs on a one-second tick in
 [`events.ts`](../../apps/agent/src/events.ts). A gap of more than 10 seconds since
 the last tick means the computer slept (or the service was stopped). Activity from
@@ -1152,7 +1155,13 @@ subagent tray reader above, with a spinner label that wraps read whole. A screen
 shell's before the agent draws, a dialog or picker, a half-drawn frame or a full-screen
 view, says nothing. The screen is read once when a session starts running such an
 agent, then on screen changes at most once a second, and every 5 seconds while the
-agent works, so a lost last frame can't hold it working. A stop after work stands once
+agent works, so a lost last frame can't hold it working. While nothing is known yet, a
+read that fails or can't say is tried again every 5 seconds, six times after the session
+starts and six times after each redraw. Each read may take 2 seconds, as nothing waits on
+it. With `--verbose`, a `screen state` debug line records each read whose outcome changed:
+a failed read and why (timeout, gone, error), or what the screen showed and why (such as
+`no-input-row` or `nothing-below`), with its row count, input row and cursor row, never
+its text. iTerm2 also logs once when a screen's row count differs from the layout's. A stop after work stands once
 reads have shown it for 1.5 seconds; a dialog on screen stops it at once, and one that
 appears while the agent shows stopped has the dialog watch read the screen again. A
 question the phone can't answer, such as a menu whose top a short pane cuts off or a

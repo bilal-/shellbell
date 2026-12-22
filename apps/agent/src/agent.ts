@@ -69,7 +69,7 @@ import { NotificationState } from "./notification-state.js";
 import { Notifier } from "./notifier.js";
 import { isPairedRequest, PairedRequestLedger } from "./paired-requests.js";
 import { type PairingCloseReason, PairingManager } from "./pairing.js";
-import { ScreenAgentStates } from "./screen-agent-states.js";
+import { ScreenAgentStates, type ScreenStateTrace } from "./screen-agent-states.js";
 import { V2PhoneLink } from "./v2-phone-link.js";
 import { PageHost } from "./web/page-host.js";
 
@@ -149,6 +149,14 @@ const CHAT_INPUT_SCREEN_MS = 300;
 const ANSWER_SCREEN_MS = 1_000;
 /** How long the dialog watch waits for one screen read before keeping the terminal's state. */
 const DIALOG_SCREEN_MS = 500;
+/**
+ * How long a read of an agent's screen for its state may take. Nothing waits on it, unlike the
+ * dialog watch's read before a stop is passed on, so a terminal slow to answer, such as iTerm2
+ * busy with other tabs, still gets read rather than leaving the agent's state unknown.
+ */
+const SCREEN_STATE_MS = 2000;
+/** Sessions whose last screen-state read the debug log remembers. */
+const SCREEN_TRACES = 256;
 /** An answered question can't be answered again from a phone for this long. */
 const ANSWERED_MS = 2_000;
 export class Agent {
@@ -191,6 +199,10 @@ export class Agent {
   private pairings: Pairing[];
   private readonly pairRequests = new Map<string, PairedRequestLedger>();
   private sessions: SessionInfo[] = [];
+  /** The last screen-state read logged per session, so the debug log says only what changed. */
+  private readonly screenTraces = new Map<string, string>();
+  /** Why the last screen read for a session's state failed, for that log. */
+  private readonly screenFailures = new Map<string, string>();
   /** Each paired phone's file reads, bounded per phone across its links. */
   private readonly fileReads = new Map<string, FileReads>();
   /** Every phone's file reads share these, so they can't take all of Node's file threads. */
@@ -341,6 +353,7 @@ export class Agent {
       notifyMinCommandMs: o.config.notifyMinCommandMs,
       idleQuietMs: o.config.idleQuietMs,
       idleMinActiveMs: o.config.idleMinActiveMs,
+      readsAgentState: (id) => this.screenStates.tracks(id),
     });
     this.dialogs = new DialogWatch({
       read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
@@ -356,7 +369,9 @@ export class Agent {
         const name = o.registry.nameOf(id);
         return name === "tmux" || name === "iterm2";
       },
-      read: (id) => this.screenWithin(id, DIALOG_SCREEN_MS),
+      read: (id) =>
+        this.screenWithin(id, SCREEN_STATE_MS, (why) => this.screenFailures.set(id, why)),
+      trace: (id, trace) => this.traceScreenState(id, trace),
       // As a terminal's own report, except to Antigravity's hooks, which keep their own say on a
       // pane whose terminal reports nothing: once they speak for its Antigravity, its screen
       // says nothing.
@@ -1314,6 +1329,8 @@ export class Agent {
         this.events.forget(e.sessionId);
         this.dialogs.forget(e.sessionId);
         this.screenStates.forget(e.sessionId);
+        this.screenTraces.delete(e.sessionId);
+        this.screenFailures.delete(e.sessionId);
         this.questions.forget(e.sessionId);
         this.claudeHooks?.forget(e.sessionId);
         this.agyHooks?.forget(e.sessionId);
@@ -1462,21 +1479,53 @@ export class Agent {
     return dialog;
   }
 
-  /** One screen read within `ms`, or null when it fails or takes longer. */
-  private async screenWithin(sessionId: string, ms: number): Promise<Screen | null> {
+  /** One screen read within `ms`, or null when it fails or takes longer, which `failed` hears. */
+  private async screenWithin(
+    sessionId: string,
+    ms: number,
+    failed?: (why: "timeout" | "gone" | "error") => void,
+  ): Promise<Screen | null> {
     let timer: NodeJS.Timeout | undefined;
     try {
-      return await Promise.race([
+      const screen = await Promise.race([
         this.o.registry.getScreen(sessionId),
         new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), ms);
         }),
       ]);
-    } catch {
+      if (screen === null) failed?.("timeout");
+      return screen;
+    } catch (err) {
+      failed?.(err instanceof SessionGone ? "gone" : "error");
       return null;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * A debug line for each read of an agent's screen whose outcome differs from the last one logged
+   * for the session, and when reading starts or stops: what the screen showed and why, never its
+   * text. A live run then says why an agent shows as it does.
+   */
+  private traceScreenState(sessionId: string, trace: ScreenStateTrace): void {
+    const failure = trace.read === "failed" ? this.screenFailures.get(sessionId) : undefined;
+    this.screenFailures.delete(sessionId);
+    if (trace.step === "leave") this.screenTraces.delete(sessionId);
+    const key = [trace.step, trace.read, failure, trace.verdict, trace.why, trace.shown].join("|");
+    if (trace.step === "read") {
+      if (this.screenTraces.get(sessionId) === key) return;
+      this.screenTraces.delete(sessionId);
+      // Bounded by the sessions shown; the oldest goes first should that ever be exceeded.
+      if (this.screenTraces.size >= SCREEN_TRACES)
+        this.screenTraces.delete(this.screenTraces.keys().next().value!);
+      this.screenTraces.set(sessionId, key);
+    }
+    this.o.log.debug("screen state", {
+      session: sessionId.slice(0, 16),
+      ...trace,
+      ...(failure && { failure }),
+    });
   }
 
   /** The session list as phones get it, with each agent's chat status. */
