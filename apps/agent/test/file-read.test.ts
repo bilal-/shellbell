@@ -1,17 +1,27 @@
 import {
+  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FILE_LIMITS, type FileMessageOf } from "@shellbell/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FileReads, ReadSlots, readFilePiece, resolveFilePath } from "../src/file-read.js";
+import {
+  type FileIo,
+  FileReads,
+  ReadSlots,
+  readFilePiece,
+  resolveFilePath,
+} from "../src/file-read.js";
 
 let dir: string;
 beforeEach(() => {
@@ -91,6 +101,42 @@ describe("readFilePiece", () => {
     expect(await read("~/c.txt", { offset: 0, length: 4, version: "nope" })).toEqual({
       type: "file.error",
       reqId: "r1",
+      error: "changed",
+    });
+  });
+
+  it("keeps a text file's version while it grows past what is shown", async () => {
+    const path = join(dir, "growing.log");
+    writeFileSync(path, Buffer.alloc(FILE_LIMITS.textBytes + 10, 97));
+    const first = await read("~/growing.log");
+    if (first.type !== "file.data") throw new Error("no data");
+    appendFileSync(path, "more\n");
+    const later = await read("~/growing.log", { offset: 32_768, version: first.version });
+    expect(later).toMatchObject({ type: "file.data", size: FILE_LIMITS.textBytes + 15 });
+  });
+
+  it("still says a long text file changed when it is cut or replaced", async () => {
+    const path = join(dir, "rotated.log");
+    writeFileSync(path, Buffer.alloc(FILE_LIMITS.textBytes + 10, 97));
+    const first = await read("~/rotated.log");
+    if (first.type !== "file.data") throw new Error("no data");
+    const again = { offset: 32_768, version: first.version };
+    truncateSync(path, 100);
+    expect(await read("~/rotated.log", again)).toMatchObject({ error: "changed" });
+    // Replaced by a new file of the same size, as a log rotation or an editor's save does.
+    rmSync(path);
+    writeFileSync(join(dir, "other.log"), Buffer.alloc(FILE_LIMITS.textBytes + 10, 98));
+    renameSync(join(dir, "other.log"), path);
+    expect(await read("~/rotated.log", again)).toMatchObject({ error: "changed" });
+  });
+
+  it("says a short text file changed when it grows, as all of it is shown", async () => {
+    const path = join(dir, "short.log");
+    writeFileSync(path, "one\n");
+    const first = await read("~/short.log");
+    if (first.type !== "file.data") throw new Error("no data");
+    appendFileSync(path, "two\n");
+    expect(await read("~/short.log", { version: first.version })).toMatchObject({
       error: "changed",
     });
   });
@@ -218,5 +264,68 @@ describe("FileReads", () => {
     release();
     for (const reply of await Promise.all(pending)) expect(reply.type).toBe("file.data");
     expect((await two.read(request("~/a.txt"), undefined)).type).toBe("file.data");
+  });
+
+  /** File calls whose `open` waits until released, as on a dead network share. */
+  function stallingOpen() {
+    const opened: Awaited<ReturnType<FileIo["open"]>>[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((done) => {
+      release = done;
+    });
+    const io: FileIo = {
+      realpath: (path) => realpath(path),
+      lstat,
+      open: async (path, flags) => {
+        await gate;
+        const file = await open(path, flags);
+        opened.push(file);
+        return file;
+      },
+    };
+    return { io, opened, release };
+  }
+
+  it("answers failed at its deadline, frees the slot, and closes the file the late read opens", async () => {
+    writeFileSync(join(dir, "slow.txt"), "slow");
+    writeFileSync(join(dir, "fast.txt"), "fast");
+    const { io, opened, release } = stallingOpen();
+    const slots = new ReadSlots();
+    const stalled = new FileReads({ home: dir, slots, io, deadlineMs: 20 });
+    expect(await stalled.read(request("~/slow.txt", { reqId: "slow" }), undefined)).toEqual({
+      type: "file.error",
+      reqId: "slow",
+      error: "failed",
+    });
+    // The slot is back: another phone reads a different file.
+    const other = new FileReads({ home: dir, slots });
+    for (let i = 0; i < 3; i++)
+      expect((await other.read(request("~/fast.txt"), undefined)).type).toBe("file.data");
+    // Trying the stuck file again is refused at once, so stuck reads don't pile up.
+    expect(await other.read(request("~/slow.txt"), undefined)).toMatchObject({ error: "failed" });
+    expect(slots.stuck.size).toBe(1);
+    // The disk answers late: the file it opened is closed, and the path can be read again.
+    release();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.fd).toBe(-1);
+    expect(slots.stuck.size).toBe(0);
+    expect((await other.read(request("~/slow.txt"), undefined)).type).toBe("file.data");
+  });
+
+  it("refuses every read while stuck reads hold as many paths as there are slots", async () => {
+    for (const name of ["a", "b", "c", "d"]) writeFileSync(join(dir, `${name}.txt`), name);
+    const { io, release } = stallingOpen();
+    const slots = new ReadSlots();
+    const stalled = new FileReads({ home: dir, slots, io, deadlineMs: 10 });
+    for (const name of ["a", "b", "c"])
+      expect(await stalled.read(request(`~/${name}.txt`), undefined)).toMatchObject({
+        error: "failed",
+      });
+    const other = new FileReads({ home: dir, slots });
+    expect(await other.read(request("~/d.txt"), undefined)).toMatchObject({ error: "busy" });
+    release();
+    await new Promise((done) => setTimeout(done, 20));
+    expect((await other.read(request("~/d.txt"), undefined)).type).toBe("file.data");
   });
 });

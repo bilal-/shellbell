@@ -85,8 +85,42 @@ describe("loadFile", () => {
   });
 
   it("says the file changed when a later piece comes from another version", async () => {
-    const { read } = computer(new Uint8Array(PIECE * 3).fill(97), { change: PIECE * 2 });
+    const { read, asked } = computer(new Uint8Array(PIECE * 3).fill(97), { change: PIECE * 2 });
     expect(await loadFile(read, "s", "a.txt")).toEqual({ ok: false, error: "changed" });
+    // It tried once more from the start before saying so.
+    expect(asked.filter((offset) => offset === 0)).toHaveLength(2);
+  });
+
+  it("loads again from the start when the file changed once, as a log just written to", async () => {
+    const before = computer(new Uint8Array(PIECE * 3).fill(97), { change: PIECE });
+    const after = computer(new Uint8Array(PIECE * 3 + 5).fill(98));
+    let changed = false;
+    const read: ReadPiece = async (request) => {
+      if (changed) return after.read(request);
+      const reply = await before.read(request);
+      if (reply.type === "file.error") changed = true;
+      return reply;
+    };
+    const load = await loadFile(read, "s", "a.txt");
+    expect(load).toMatchObject({ ok: true, file: { kind: "text", size: PIECE * 3 + 5 } });
+    expect(load.ok && load.file.kind === "text" && load.file.text).toBe("b".repeat(PIECE * 3 + 5));
+  });
+
+  it("doesn't load again once cancelled", async () => {
+    const { read, asked } = computer(new Uint8Array(PIECE * 3).fill(97), { change: PIECE });
+    let cancelled = false;
+    const load = loadFile(
+      async (request) => {
+        const reply = await read(request);
+        if (reply.type === "file.error") cancelled = true;
+        return reply;
+      },
+      "s",
+      "a.txt",
+      () => cancelled,
+    );
+    expect(await load).toEqual({ ok: false, error: "changed" });
+    expect(asked.filter((offset) => offset === 0)).toHaveLength(1);
   });
 
   it("passes on the computer's reason, and no answer as offline", async () => {

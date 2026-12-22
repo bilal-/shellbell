@@ -1,4 +1,5 @@
-import { constants, type FileHandle, lstat, open, realpath } from "node:fs/promises";
+import * as fs from "node:fs/promises";
+import { constants, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -102,16 +103,34 @@ async function readAt(file: FileHandle, position: number, length: number): Promi
   return buffer.subarray(0, filled);
 }
 
+/** The file calls a read makes; tests swap in ones that stall, as a dead network share does. */
+export interface FileIo {
+  realpath: (path: string) => Promise<string>;
+  lstat: typeof fs.lstat;
+  open: (path: string, flags: number) => Promise<FileHandle>;
+}
+
+const NODE_IO: FileIo = { realpath: fs.realpath, lstat: fs.lstat, open: fs.open };
+
 /**
  * Reads one piece of a file for the phone's viewer. Read-only, regular files only, checked on
  * the opened file after every symlink is resolved, so a link to a device or pipe is refused and
  * a swap after the check can't change what is read. Pictures over their limit are refused
  * before any byte is read; text is sent up to its limit. Neither paths nor content are logged.
+ * Once `signal` aborts, the read stops at its next step and closes the file.
  */
 export async function readFilePiece(
   request: FileMessageOf<"file.read">,
   where: { home: string; cwd?: string | undefined },
+  options: { signal?: AbortSignal; io?: FileIo } = {},
 ): Promise<FileReply> {
+  const io = options.io ?? NODE_IO;
+  // Each step of a read whose answer is no longer wanted stops here; `finally` closes the file.
+  const step = async <T>(work: Promise<T>): Promise<T> => {
+    const value = await work;
+    options.signal?.throwIfAborted();
+    return value;
+  };
   const fail = (error: FileError): FileReply => ({
     type: "file.error",
     reqId: request.reqId,
@@ -121,34 +140,42 @@ export async function readFilePiece(
   if (target === null) return fail("no-folder");
   let file: FileHandle | null = null;
   try {
-    const real = await realpath(target);
+    const real = await step(io.realpath(target));
     if (real.length > FILE_LIMITS.pathChars) return fail("failed");
     // Checked before opening, so a device's driver is never opened at all; checked again on the
     // open file below, in case the path changed in between.
-    const before = await lstat(real);
+    const before = await step(io.lstat(real));
     if (before.isDirectory()) return fail("directory");
     if (!before.isFile()) return fail("not-file");
     // Non-blocking, so opening a pipe doesn't wait for a writer; no-follow, so a link swapped in
     // after `realpath` is refused rather than followed.
-    file = await open(
+    file = await io.open(
       real,
       constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY | constants.O_NOFOLLOW,
     );
-    const stat = await file.stat({ bigint: true });
+    options.signal?.throwIfAborted();
+    const stat = await step(file.stat({ bigint: true }));
     if (stat.isDirectory()) return fail("directory");
     if (!stat.isFile()) return fail("not-file");
     if (stat.size > BigInt(Number.MAX_SAFE_INTEGER)) return fail("not-file");
     const size = Number(stat.size);
-    const version = `${stat.dev}-${stat.ino}-${stat.size}-${stat.mtimeNs}`;
-    if (request.version !== undefined && request.version !== version) return fail("changed");
     const mime = IMAGE_TYPES[extname(real).toLowerCase()];
     const kind: FileKind = mime ? "image" : "text";
+    // Which file this is and, while all of it is shown, its size and last change: a piece from
+    // any other version would mix two files. A text file at or past the shown limit is its
+    // identity alone, so a log still growing past what the phone shows loads in pieces; a
+    // replacement (another inode) or a cut below the limit still reads as changed.
+    const version =
+      kind === "text" && size >= FILE_LIMITS.textBytes
+        ? `${stat.dev}-${stat.ino}-${FILE_LIMITS.textBytes}+`
+        : `${stat.dev}-${stat.ino}-${stat.size}-${stat.mtimeNs}`;
+    if (request.version !== undefined && request.version !== version) return fail("changed");
     if (kind === "image" && size > FILE_LIMITS.imageBytes) return fail("too-large");
-    const head = await readAt(file, 0, Math.min(SNIFF_BYTES, size));
+    const head = await step(readAt(file, 0, Math.min(SNIFF_BYTES, size)));
     if (mime ? !isSignature(mime, head) : head.includes(0)) return fail("binary");
     const end = fileServedBytes(kind, size);
     const from = Math.min(request.offset, end);
-    const bytes = await readAt(file, from, Math.min(request.length, end - from));
+    const bytes = await step(readAt(file, from, Math.min(request.length, end - from)));
     if (kind === "text" && bytes.includes(0)) return fail("binary");
     return {
       type: "file.data",
@@ -170,14 +197,26 @@ export async function readFilePiece(
 
 /**
  * Reads served at once across every phone. Each holds one of Node's four file threads while it
- * waits on the disk, and one stuck on a dead network share or a cloud file still downloading may
- * hold it for long: fewer than four leaves the service a thread for its own file work.
+ * waits on the disk: fewer than four leaves the service a thread for its own file work.
  */
 const READS_AT_ONCE = 3;
 
-/** The computer's read slots, shared by every phone's `FileReads`. */
+/**
+ * How long a read may wait on the disk before the phone is told it failed: under the phone's own
+ * 20 s wait, so the phone hears why. A file on a dead network share, or a cloud file still
+ * downloading, can hold `open` or `read` far longer.
+ */
+export const READ_DEADLINE_MS = 15_000;
+
+/**
+ * The computer's read slots, shared by every phone's `FileReads`, and the reads that ran past
+ * their deadline. Those give their slot back, since the phone has its answer, but Node can't
+ * cancel them: each still holds a file thread until the disk answers.
+ */
 export class ReadSlots {
   private used = 0;
+  /** Each path with reads past their deadline, and how many. */
+  readonly stuck = new Map<string, number>();
 
   take(): boolean {
     if (this.used >= READS_AT_ONCE) return false;
@@ -192,10 +231,14 @@ export class ReadSlots {
 
 /**
  * One phone's file reads: at most `FILE_LIMITS.inFlight` at once, and no more than the computer's
- * shared `slots` allow; the rest are answered busy.
+ * shared `slots` allow; the rest are answered busy. A read past its deadline is answered failed,
+ * and while it is still stuck, a new read of the same path is refused rather than sent to wait
+ * behind it on another thread, as are all reads while stuck ones hold as many paths as there are
+ * slots.
  */
 export class FileReads {
   private running = 0;
+  private readonly stuck: Map<string, number>;
 
   constructor(
     private readonly options: {
@@ -203,17 +246,53 @@ export class FileReads {
       /** Tests hold reads open here. */
       before?: () => Promise<void>;
       slots?: ReadSlots;
+      deadlineMs?: number;
+      io?: FileIo;
     } = {},
-  ) {}
+  ) {
+    this.stuck = options.slots?.stuck ?? new Map();
+  }
 
   async read(request: FileMessageOf<"file.read">, cwd: string | undefined): Promise<FileReply> {
+    const fail = (error: FileError): FileReply => ({
+      type: "file.error",
+      reqId: request.reqId,
+      error,
+    });
+    const where = { home: this.options.home ?? homedir(), cwd };
+    const path = resolveFilePath(request.path, where);
+    if (path !== null && this.stuck.has(path)) return fail("failed");
+    if (this.stuck.size >= READS_AT_ONCE) return fail("busy");
     if (this.running >= FILE_LIMITS.inFlight || this.options.slots?.take() === false)
-      return { type: "file.error", reqId: request.reqId, error: "busy" };
+      return fail("busy");
     this.running += 1;
-    try {
+    const abort = new AbortController();
+    const work = (async () => {
       await this.options.before?.();
-      return await readFilePiece(request, { home: this.options.home ?? homedir(), cwd });
+      return readFilePiece(request, where, { signal: abort.signal, io: this.options.io });
+    })();
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<null>((expire) => {
+      timer = setTimeout(() => expire(null), this.options.deadlineMs ?? READ_DEADLINE_MS);
+    });
+    try {
+      const reply = await Promise.race([work, deadline]);
+      if (reply) return reply;
+      // Too late: the phone gets its answer now, and the read stops at its next step, closing
+      // its file; its result is never sent.
+      abort.abort();
+      if (path !== null) {
+        this.stuck.set(path, (this.stuck.get(path) ?? 0) + 1);
+        const unstuck = () => {
+          const left = (this.stuck.get(path) ?? 1) - 1;
+          if (left > 0) this.stuck.set(path, left);
+          else this.stuck.delete(path);
+        };
+        work.then(unstuck, unstuck);
+      }
+      return fail("failed");
     } finally {
+      clearTimeout(timer);
       this.running -= 1;
       this.options.slots?.give();
     }

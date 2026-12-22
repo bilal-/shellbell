@@ -142,9 +142,15 @@ descriptor, so links to devices, pipes and sockets are refused. Pictures over
 binary. There is no folder listing, and neither paths nor content are logged. A
 paired phone already has a shell, so this adds a view, not a capability. Pieces
 travel only on the direct route and carry the file's version, so a file that
-changes mid-transfer is reported rather than mixed. The computer serves at most
-three reads at once across all phones, so a read stuck on a dead network share
-can't take every one of Node's file threads; more are answered busy.
+changes mid-transfer is reported rather than mixed; the phone loads it once more
+from the start before saying so. A text file at or past the 1 MB limit is
+versioned by its identity alone, so a log growing past what is shown still
+loads, while a replaced or cut file still reads as changed. The computer serves
+at most three reads at once across all phones, so a read stuck on a dead network
+share can't take every one of Node's file threads; more are answered busy. A
+read still waiting after 15 seconds, under the phone's 20, is answered failed
+and gives its slot back; until the disk answers, that path is refused, and all
+reads are while stuck ones hold three paths.
 
 ## Threat boundary
 
