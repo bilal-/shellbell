@@ -73,6 +73,7 @@ describe("Codex window titles", () => {
     expect(codexTitleParts("● ⠹ Fix the login | shellbell")).toEqual(parts);
     expect(codexTitleParts("[ ! ] Action Required | Fix the login | shellbell")).toEqual(parts);
     expect(codexTitleParts("[ . ] Action Required | Fix the login | shellbell")).toEqual(parts);
+    expect(codexTitleParts("[ ⠋ ] Action Required | Fix the login | shellbell")).toEqual(parts);
     // A name may itself hold the separator; the project never does.
     expect(codexTitleParts("A | B | shellbell")).toEqual({ name: "A | B", project: "shellbell" });
   });
@@ -85,6 +86,7 @@ describe("Codex window titles", () => {
     expect(codexTitleParts(" | shellbell")).toBeNull();
     expect(codexTitleParts("[ ! ] Action Required | shellbell")).toBeNull();
     expect(codexTitleParts("[ . ] Action Required")).toBeNull();
+    expect(codexTitleParts("[ ⠹ ] Action Required | shellbell")).toBeNull();
     // Must not fire: only Codex's own status label is dropped.
     expect(codexTitleParts("[ ! ] Recheck | Fix crash | shellbell")).toEqual({
       name: "[ ! ] Recheck | Fix crash",
