@@ -145,6 +145,13 @@ describe("ring end-to-end (spec 8.8, 10.8, 11.3): FakeRelay + real Agent/EventEn
   let conn: ReturnType<typeof makeConn>;
   let t = 1_000_000;
   const now = () => t;
+  // The service ticks every second; a longer jump with no tick reads as the computer sleeping.
+  const advance = (ms: number) => {
+    for (let left = ms; left > 0; left -= 1000) {
+      t += Math.min(1000, left);
+      agent.events.tick();
+    }
+  };
 
   beforeEach(async () => {
     t = 1_000_000;
@@ -194,7 +201,7 @@ describe("ring end-to-end (spec 8.8, 10.8, 11.3): FakeRelay + real Agent/EventEn
       command: "make",
       at: now(),
     });
-    t += 15_000;
+    advance(15_000);
     agent.events.onBackendEvent({
       type: "command-end",
       sessionId: "s-prompt",
@@ -215,9 +222,9 @@ describe("ring end-to-end (spec 8.8, 10.8, 11.3): FakeRelay + real Agent/EventEn
 
     // Scenario: idle -- >=1.5 s of activity then >=4 s of quiet rings once the 1 Hz sweep runs.
     agent.events.onBackendEvent({ type: "screen-changed", sessionId: "s-idle" });
-    t += 2000;
+    advance(2000);
     agent.events.onBackendEvent({ type: "screen-changed", sessionId: "s-idle" });
-    t += 5000;
+    advance(5000);
     agent.events.tick();
     await waitFor(() => conn.inner.some((m) => m.type === "event" && m.sessionId === "s-idle"));
     expect(conn.inner.find((m) => m.type === "event" && m.sessionId === "s-idle")).toMatchObject({
@@ -265,7 +272,7 @@ describe("ring end-to-end (spec 8.8, 10.8, 11.3): FakeRelay + real Agent/EventEn
       command: "ls",
       at: now(),
     });
-    t += 2000;
+    advance(2000);
     agent.events.onBackendEvent({
       type: "command-end",
       sessionId: "s-short",
@@ -289,7 +296,7 @@ describe("ring end-to-end (spec 8.8, 10.8, 11.3): FakeRelay + real Agent/EventEn
       command: "sleep 15",
       at: now(),
     });
-    t += 12_000;
+    advance(12_000);
     agent.events.onBackendEvent({
       type: "command-end",
       sessionId: "s-after-short",
