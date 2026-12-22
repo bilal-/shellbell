@@ -284,6 +284,16 @@ key after a final check, so a multi-select moves on only when the owner pressed
 its Next or Submit. Each key rechecks the session, backend and chat. A stop
 before any key says `prompt-changed`; after one, `delivery-unknown`.
 
+A No that only cancels, such as Codex's "No, and tell Codex what to do
+differently", is Esc followed by the owner's words as the next message. The words
+wait for the agent's own message prompt, framed the way only that agent frames it
+(Codex's `›` row above its status line, or Claude Code's `❯` row between its
+rules), so a shell prompt such as `❯ ` or `> ` never counts. Before the words are
+pasted and again before the Enter that sends them, the computer asks the backend
+afresh which agent runs in the pane (`ChatStatus.check`), not its cached status:
+if the agent quit after Esc, nothing more is typed and the answer ends with
+`delivery-unknown`.
+
 The separate transcript locator accepts exact UUIDs or explicit paths only in
 the supported Claude `projects/<project>/<id>.jsonl` and Codex dated rollout
 layouts (including legacy root-level rollouts). It does not read file contents.

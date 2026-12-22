@@ -1200,6 +1200,9 @@ export class Agent {
                     await send(keys);
                   },
                   read: () => this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS),
+                  // Words typed as a message: a fresh native proof that the same agent still
+                  // runs there, not the cached status, as a shell it quit to would run them.
+                  agentStillThere: () => this.chatStillHeld(msg.sessionId, msg.expect.chat),
                 });
               } catch (err) {
                 this.log.warn("answer stopped", {
@@ -1420,6 +1423,20 @@ export class Agent {
         throw new TerminalInputError("unchecked");
       }
       if (!this.chat.holds(sessionId, chat)) throw new TerminalInputError("conversation-changed");
+    }
+  }
+
+  /** A fresh native proof that the session still holds `chat`'s agent; false when it can't say. */
+  private async chatStillHeld(sessionId: string, chat: string): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CHAT_INPUT_PROOF_MS);
+    try {
+      const checked = await this.chat.check(sessionId, chat, controller.signal);
+      return checked.result === "ok";
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

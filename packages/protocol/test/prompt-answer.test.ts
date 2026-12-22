@@ -686,7 +686,14 @@ class FakeCodex {
     return codexScreen("codex-0.173-exec-curl-cancelled.txt", this.typed);
   };
   dialog = () => promptDialog(codexScreen("codex-0.173-exec-curl.txt"))!;
+  /** Whether Codex still runs; each proof asked for is counted. */
+  running = true;
+  proofs = 0;
   io = {
+    agentStillThere: async () => {
+      this.proofs++;
+      return this.running;
+    },
     send: async (keys: string) => {
       this.keys.push(keys);
       if (keys === "\x1b" && this.state === "dialog") this.state = "closing";
@@ -792,6 +799,121 @@ describe("Codex's No, and tell Codex what to do differently", () => {
       }),
     ).rejects.toMatchObject({ typed: false, message: "prompt-changed" });
     expect(fake.keys).toEqual([]);
+  });
+
+  it("proves Codex still runs before the words and again before Enter", async () => {
+    const fake = new FakeCodex();
+    await typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "stop" }, fake.io, {
+      pollMs: 1,
+      settleMs: 200,
+    });
+    expect(fake.proofs).toBe(2);
+  });
+
+  it("types no words when Codex quit after Esc", async () => {
+    const fake = new FakeCodex();
+    const send = fake.io.send;
+    fake.io.send = async (keys: string) => {
+      await send(keys);
+      if (keys === "\x1b") fake.running = false;
+    };
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "rm -rf build" }, fake.io, {
+        pollMs: 1,
+        settleMs: 200,
+      }),
+    ).rejects.toMatchObject({ typed: true, message: "agent-gone" });
+    expect(fake.keys).toEqual(["\x1b"]);
+  });
+
+  it("doesn't press Enter when Codex quit while the words were pasted", async () => {
+    const fake = new FakeCodex();
+    const send = fake.io.send;
+    fake.io.send = async (keys: string) => {
+      await send(keys);
+      if (keys.startsWith("\x1b[200~")) fake.running = false;
+    };
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "stop" }, fake.io, {
+        pollMs: 1,
+        settleMs: 200,
+      }),
+    ).rejects.toMatchObject({ message: "agent-gone" });
+    expect(fake.keys).not.toContain("\r");
+  });
+
+  it("types nothing at all without a way to prove the agent still runs", async () => {
+    const fake = new FakeCodex();
+    const { agentStillThere: _, ...io } = fake.io;
+    await expect(
+      typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "stop" }, io, {
+        pollMs: 1,
+        settleMs: 20,
+      }),
+    ).rejects.toMatchObject({ typed: false, message: "agent-unproved" });
+    expect(fake.keys).toEqual([]);
+  });
+
+  // A shell's prompt after the agent quit: the cursor sits after a marker an agent also uses.
+  for (const [name, rows] of [
+    ["a ❯ prompt", ["Codex exited.", "", "~/project main", "❯ "]],
+    ["a > prompt", ["Codex exited.", "", "> "]],
+    ["a › prompt with no status line", ["Codex exited.", "", "› ", ""]],
+    ["a ❯ prompt under a rule only", ["─".repeat(40), "❯ ", ""]],
+  ] as const) {
+    it(`doesn't take ${name} for the message prompt`, async () => {
+      const fake = new FakeCodex();
+      const read = fake.io.read;
+      let esc = false;
+      const send = fake.io.send;
+      fake.io.send = async (keys: string) => {
+        await send(keys);
+        if (keys === "\x1b") esc = true;
+      };
+      fake.io.read = async () => {
+        if (!esc) return read();
+        const y = rows.findIndex((r) => /^[›❯>]/.test(r));
+        return { cursor: { x: 2, y }, lines: rows.map((t) => ({ r: t ? [{ t }] : [] })) };
+      };
+      await expect(
+        typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "stop" }, fake.io, {
+          pollMs: 1,
+          settleMs: 20,
+          promptMs: 30,
+        }),
+      ).rejects.toMatchObject({ message: "prompt-not-back" });
+      expect(fake.keys).toEqual(["\x1b"]);
+    });
+  }
+
+  it("takes Claude Code's message prompt between its rules", async () => {
+    const fake = new FakeCodex();
+    const read = fake.io.read;
+    const send = fake.io.send;
+    let esc = false;
+    let typed = "";
+    fake.io.send = async (keys: string) => {
+      await send(keys);
+      if (keys === "\x1b") esc = true;
+      else if (keys.startsWith("\x1b[200~")) typed = keys.slice(6, -6);
+    };
+    fake.io.read = async () => {
+      if (!esc) return read();
+      const rows = [
+        "⏺ Stopped.",
+        "",
+        "─".repeat(40),
+        `❯ ${typed}`,
+        "─".repeat(40),
+        "  ? for shortcuts",
+      ];
+      return { cursor: { x: 2, y: 3 }, lines: rows.map((t) => ({ r: t ? [{ t }] : [] })) };
+    };
+    await typeAnswer(fake.dialog(), { kind: "instead", digit: "3", text: "stop" }, fake.io, {
+      pollMs: 1,
+      settleMs: 50,
+    });
+    expect(fake.keys).toEqual(["\x1b", pastedAnswer("stop"), "\r"]);
   });
 
   it("fits only a No that goes on to say what to do, without a field of its own", () => {
