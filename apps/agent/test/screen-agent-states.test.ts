@@ -212,6 +212,95 @@ describe("ScreenAgentStates", () => {
     expect(engine.stateOf("tmux:%1")).toBe("finished");
     dialogs.stop();
   });
+  it("shows an agent waiting on a dialog too tall to answer from the phone, and rings", async () => {
+    const engine = new EventEngine({
+      notifyMinCommandMs: 0,
+      idleQuietMs: 1000,
+      idleMinActiveMs: 0,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    const dialogs = new DialogWatch({
+      read: async (id) => {
+        const lines = screens.get(id);
+        return lines ? textScreen(lines) : null;
+      },
+      deliver: (e) => engine.onBackendEvent(e),
+    });
+    states.stop();
+    states = new ScreenAgentStates({
+      applies: () => true,
+      read: async (id) => {
+        const lines = screens.get(id);
+        return lines ? textScreen(lines) : null;
+      },
+      deliver: (e) => dialogs.onAgentState(e),
+    });
+    // A command over 24 rows: its header is too far above the choices to match the dialog whole.
+    const command = CODEX_ASKS.findIndex((row) => row.startsWith("  $ curl"));
+    const tall = [
+      ...CODEX_ASKS.slice(0, command + 1),
+      ...Array.from({ length: 30 }, (_, i) => `    -H 'X-Header-${i}: value'`),
+      ...CODEX_ASKS.slice(command + 1),
+    ];
+    screens.set("tmux:%1", CODEX_WORKING);
+    states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    screens.set("tmux:%1", tall);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(engine.stateOf("tmux:%1")).toBe("blocked");
+    expect(rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+    // Redrawn, it is the same question: no second ring, and no poll holding it.
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(rings).toHaveLength(1);
+    // Turned down at the computer: back at its prompt, with no work after it.
+    screens.set("tmux:%1", CODEX_IDLE);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(engine.stateOf("tmux:%1")).toBe("finished");
+    expect(rings).toHaveLength(1);
+    dialogs.stop();
+  });
+
+  it("shows an agent waiting on a dialog that appears while it shows stopped, too tall to answer", async () => {
+    const command = CODEX_ASKS.findIndex((row) => row.startsWith("  $ curl"));
+    const tall = [
+      ...CODEX_ASKS.slice(0, command + 1),
+      ...Array.from({ length: 30 }, (_, i) => `    --data 'line ${i}'`),
+      ...CODEX_ASKS.slice(command + 1),
+    ];
+    screens.set("tmux:%1", CODEX_IDLE);
+    states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    screens.set("tmux:%1", tall);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said()).toEqual(["tmux:%1 codex idle", "tmux:%1 codex blocked"]);
+    // Answered: work, then its end.
+    screens.set("tmux:%1", CODEX_WORKING);
+    states.onScreenChanged("tmux:%1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said().at(-1)).toBe("tmux:%1 codex working");
+  });
+
+  it("must not show an agent waiting on a numbered list in its conversation", async () => {
+    for (const [i, name] of [
+      "codex-0.173-reply-numbered-list.txt",
+      "codex-0.173-user-numbered-list.txt",
+      "codex-0.173-exec-curl-cancelled.txt",
+    ].entries())
+      screens.set(`tmux:%${i}`, rows(PROMPTS, name));
+    states.onSessions([0, 1, 2].map((i) => ({ id: `tmux:%${i}`, agent: { kind: "codex" } })));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(said().filter((s) => s.endsWith("blocked"))).toEqual([]);
+    screens.set("tmux:%9", CODEX_WORKING);
+    states.onSessions([{ id: "tmux:%9", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(said().at(-1)).toBe("tmux:%9 codex working");
+  });
+
   it("reads a working agent again with no redraw, so a lost last frame can't hold it working", async () => {
     screens.set("tmux:%1", CODEX_WORKING);
     states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
