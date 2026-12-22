@@ -1040,9 +1040,12 @@ folder (and reads it every second) and sits in front of the dialog watch. A file
 counts for a pane only when its markers name the pane, the pane's own conversation,
 proved natively as for Chat, is that session (so a nested `claude -p` or another
 window's session that inherited the markers changes nothing), its Claude process
-still runs and didn't start after the file was written (a reused process ID), and
-it isn't stale: `working` stands 10 minutes and `blocked` 30 minutes without a
-further hook event. A proof stands 20 seconds, then the pane is proved again, so a
+still runs and didn't start after the file was written (a reused process ID). While
+that process runs, its state stands however long a tool call or a question lasts, so
+a long turn in tmux or iTerm2 still ends in a finished ring; a crashed or killed
+Claude leaves no process, and its file stops counting. Only when the process's start
+time can't be read does a file go stale with time: `working` after 10 minutes and
+`blocked` after 30 minutes without a further hook event. A proof stands 20 seconds, then the pane is proved again, so a
 Claude suspended to the shell stops counting; a pane proved to run no session, or
 whose proof failed, is tried again after 2, 4, 8… seconds, at most once a minute,
 while a live file names it. A lookup that fails, times out, or finds none while the

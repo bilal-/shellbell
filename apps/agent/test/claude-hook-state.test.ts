@@ -842,6 +842,118 @@ describe("with the event engine, in a terminal with no agent state", () => {
   });
 });
 
+describe("a long turn or question in a terminal with no agent state (tmux, iTerm2)", () => {
+  const TMUX = "tmux:%1";
+  function setup(alive: () => boolean, startedAt: () => number | null) {
+    const h = harness();
+    let clock = 0;
+    const engine = new EventEngine({
+      notifyMinCommandMs: 1000,
+      idleQuietMs: 4000,
+      idleMinActiveMs: 1500,
+      now: () => clock,
+    });
+    const rings: Ring[] = [];
+    engine.on("ring", (r) => rings.push(r));
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [TMUX],
+      markers: () => ({ tmuxPane: "%1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => engine.onBackendEvent(e),
+      now: () => h.now(),
+      alive,
+      startedAt,
+      pollMs: 0,
+      watch: false,
+    });
+    onTestFinished(() => states.stop());
+    const settle = async () => {
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      states.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    /** Time passing in steps, as the service's poll reads the folder every second. */
+    const wait = async (ms: number) => {
+      for (let left = ms; left > 0; left -= 30_000) {
+        const step = Math.min(30_000, left);
+        h.advance(step);
+        clock += step;
+        await settle();
+      }
+    };
+    return { h, engine, rings, states, settle, wait };
+  }
+
+  it("a twelve-minute tool call still rings finished when Claude stops", async () => {
+    const t = setup(
+      () => true,
+      () => 1_000_000 - 60_000,
+    );
+    report(MAIN, "working", t.h.now(), { pane: "", tmux: "%1", event: "PreToolUse" });
+    await t.settle();
+    expect(t.engine.stateOf(TMUX)).toBe("running");
+    // One Bash call runs twelve minutes: no hook event the whole time.
+    await t.wait(12 * 60_000);
+    expect(t.states.hookState(TMUX)).toBe("working");
+    expect(t.engine.stateOf(TMUX)).toBe("running");
+    report(MAIN, "done", t.h.now(), { pane: "", tmux: "%1", event: "Stop", done: 1 });
+    await t.settle();
+    expect(t.engine.stateOf(TMUX)).toBe("finished");
+    expect(t.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
+  });
+
+  it("a question left open for 31 minutes is still waiting", async () => {
+    const t = setup(
+      () => true,
+      () => 1_000_000 - 60_000,
+    );
+    report(MAIN, "working", t.h.now(), { pane: "", tmux: "%1", event: "UserPromptSubmit" });
+    await t.settle();
+    t.h.advance(1000);
+    report(MAIN, "blocked", t.h.now(), { pane: "", tmux: "%1", event: "PermissionRequest" });
+    await t.settle();
+    expect(t.engine.stateOf(TMUX)).toBe("blocked");
+    await t.wait(31 * 60_000);
+    expect(t.states.hookState(TMUX)).toBe("blocked");
+    expect(t.engine.stateOf(TMUX)).toBe("blocked");
+    expect(t.rings.map((r) => r.reason)).toEqual(["agent-blocked"]);
+  });
+
+  it("must not fire: a Claude that died mid-turn doesn't stay working", async () => {
+    let alive = true;
+    const t = setup(
+      () => alive,
+      () => 1_000_000 - 60_000,
+    );
+    report(MAIN, "working", t.h.now(), { pane: "", tmux: "%1", event: "PreToolUse" });
+    await t.settle();
+    expect(t.engine.stateOf(TMUX)).toBe("running");
+    // Killed with no last hook: its process is gone.
+    await t.wait(60_000);
+    alive = false;
+    await t.wait(1000);
+    expect(t.states.hookState(TMUX)).toBeNull();
+    expect(t.engine.stateOf(TMUX)).not.toBe("running");
+    expect(t.rings).toEqual([]);
+  });
+
+  it("must not fire: a turn whose process can't be told from another still ages out", async () => {
+    const t = setup(
+      () => true,
+      () => null,
+    );
+    report(MAIN, "working", t.h.now(), { pane: "", tmux: "%1", event: "PreToolUse" });
+    await t.settle();
+    expect(t.engine.stateOf(TMUX)).toBe("running");
+    await t.wait(10 * 60_000);
+    expect(t.states.hookState(TMUX)).toBeNull();
+    expect(t.engine.stateOf(TMUX)).not.toBe("running");
+    expect(t.rings).toEqual([]);
+  });
+});
+
 describe("with the dialog watch and the event engine", () => {
   it("rings once for a question the hook reports, and once when the turn ends", async () => {
     const h = harness();
