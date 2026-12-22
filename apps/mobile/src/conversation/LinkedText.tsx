@@ -75,13 +75,16 @@ export function FileLink({
   );
 }
 
-/** A Markdown link's target as a file this session can open, or null. */
-export function useFileTarget(target: string): FileTarget | null {
+/**
+ * A Markdown link's target as a file this session can open, or null; with `literal`, a path as a
+ * tool wrote it, whose `%` and `#` are its own.
+ */
+export function useFileTarget(target: string, literal = false): FileTarget | null {
   const files = useContext(FileLinkContext);
   const relative = files?.relative ?? false;
   return useMemo(
-    () => (files ? fileLinkTarget(target, { relative }) : null),
-    [files, target, relative],
+    () => (files ? fileLinkTarget(target, { relative, literal }) : null),
+    [files, target, relative, literal],
   );
 }
 

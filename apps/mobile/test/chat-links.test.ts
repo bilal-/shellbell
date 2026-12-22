@@ -180,3 +180,38 @@ describe("review follow-ups", () => {
     expect(fileLinkTarget("README.md:3", here)).toEqual({ path: "README.md", line: 3 });
   });
 });
+
+describe("second review follow-ups", () => {
+  it("reads a path's `#L` line anchor as editors and GitHub write it", () => {
+    expect(found("See apps/agent/src/file-read.ts#L124 and `src/a.ts#L10-L20`.")).toEqual([
+      { text: "apps/agent/src/file-read.ts#L124", path: "apps/agent/src/file-read.ts", line: 124 },
+      { text: "src/a.ts#L10-L20", path: "src/a.ts", line: 10 },
+    ]);
+    expect(found("/tmp/x/a.ts#L3C7")).toEqual([
+      { text: "/tmp/x/a.ts#L3C7", path: "/tmp/x/a.ts", line: 3, column: 7 },
+    ]);
+    // Must not fire: any other fragment is no line, and the path with it isn't one.
+    expect(found("src/a.ts#intro and issue/#123 and src/b.ts#L")).toEqual([]);
+  });
+
+  it("links no folder: a path ending in a slash names no file", () => {
+    expect(found("Look in ~/Documents/, /tmp/, /Users/me/src/ and ./dist/")).toEqual([]);
+    expect(found("but ~/Documents/a.md")).toEqual([
+      { text: "~/Documents/a.md", path: "~/Documents/a.md" },
+    ]);
+  });
+
+  it("refuses a file URL on another host", () => {
+    expect(fileLinkTarget("file://remote-host/share/a.txt", here)).toBeNull();
+    expect(fileLinkTarget("file://localhost/tmp/a.txt", here)).toEqual({ path: "/tmp/a.txt" });
+  });
+
+  it("takes a tool's own path as it is, with no URL decoding or fragment", () => {
+    const literal = { relative: true, literal: true } as const;
+    expect(fileLinkTarget("docs/100%_done.md", literal)).toEqual({ path: "docs/100%_done.md" });
+    expect(fileLinkTarget("/tmp/a%20b.md", literal)).toEqual({ path: "/tmp/a%20b.md" });
+    expect(fileLinkTarget("src/c#/app.cs", literal)).toEqual({ path: "src/c#/app.cs" });
+    expect(fileLinkTarget("src/a.ts:12", literal)).toEqual({ path: "src/a.ts", line: 12 });
+    expect(fileLinkTarget("src/a.ts", { relative: false, literal: true })).toBeNull();
+  });
+});

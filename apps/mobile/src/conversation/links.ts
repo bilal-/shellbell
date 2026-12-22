@@ -20,6 +20,14 @@ export interface LinkOptions {
   readonly relative: boolean;
 }
 
+export interface FileLinkOptions extends LinkOptions {
+  /**
+   * The target is a path as a tool wrote it, such as a Read step's, not a link's: no `%` escape
+   * or `#` fragment in it means anything but itself.
+   */
+  readonly literal?: boolean;
+}
+
 const MAX_URL = 1800;
 const MAX_PATH = 4096;
 const MAX_SEGMENT = 255;
@@ -96,7 +104,8 @@ const HOST =
 
 /** Whether `path` (no line suffix) plausibly names a file, and may be looked up here. */
 function plausiblePath(path: string, options: LinkOptions): boolean {
-  if (path.length > MAX_PATH) return false;
+  // A folder, which the viewer can't open.
+  if (path.length > MAX_PATH || path.endsWith("/")) return false;
   if (path.startsWith("~/")) return path.length > 2 && segmentsOk(path.slice(2));
   if (path.startsWith("/")) {
     if (path.startsWith("//")) return false;
@@ -177,16 +186,22 @@ function trimToken(token: string): [number, number] {
 }
 /** What may come right before a path: nothing, a space, or an opening bracket or quote. */
 const BEFORE = /[\s([{<"'`=,]/;
-const LOCATION = /^([^:#%]+?)(?::(\d{1,7})(?::(\d{1,5})|-\d{1,7})?)?$/;
+const LOCATION =
+  /^([^:#%]+?)(?::(\d{1,7})(?::(\d{1,5})|-\d{1,7})?|#L(\d{1,7})(?:C(\d{1,5}))?(?:-L?\d{1,7})?)?$/;
 
-/** A path with an optional `:line` or `:line:column`, as compilers and agents write them. */
+/**
+ * A path with an optional `:line` or `:line:column`, as compilers and agents write them, or a
+ * `#L12`, `#L12C3` or `#L12-L20` anchor, as editors and GitHub do.
+ */
 function fileToken(token: string, options: LinkOptions): FileTarget | null {
   const match = LOCATION.exec(token);
   if (!match) return null;
   const path = match[1]!;
   if (!plausiblePath(path, options)) return null;
-  const line = match[2] === undefined ? undefined : Number(match[2]);
-  const column = match[3] === undefined ? undefined : Number(match[3]);
+  const lineText = match[2] ?? match[4];
+  const columnText = match[3] ?? match[5];
+  const line = lineText === undefined ? undefined : Number(lineText);
+  const column = columnText === undefined ? undefined : Number(columnText);
   return {
     path,
     ...(line !== undefined && line > 0 && { line }),
@@ -235,15 +250,22 @@ export function findLinks(text: string, options: LinkOptions): ChatLink[] {
  * or `./a.ts:12`. An explicit link needs no plausibility check, only a usable path; null for
  * anchors (`#intro`) and relative paths the session can't place.
  */
-export function fileLinkTarget(target: string, options: LinkOptions): FileTarget | null {
-  // A web address, or any scheme but `file:`, isn't a file here.
-  if (/^[a-zA-Z][\w+.-]*:(?!\d)/.test(target) && !/^file:/i.test(target)) return null;
-  let path = target.replace(/^["'`]+|["'`]+$/g, "");
+export function fileLinkTarget(target: string, options: FileLinkOptions): FileTarget | null {
+  let path = target;
   let line: number | undefined;
   let column: number | undefined;
-  const url = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(path);
-  if (url) path = url[1]!;
-  const hash = path.indexOf("#");
+  if (!options.literal) {
+    // A web address, or any scheme but `file:`, isn't a file here.
+    if (/^[a-zA-Z][\w+.-]*:(?!\d)/.test(target) && !/^file:/i.test(target)) return null;
+    path = target.replace(/^["'`]+|["'`]+$/g, "");
+    // A file URL names a file here only without a host, or with `localhost`.
+    if (/^file:/i.test(path)) {
+      const url = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(path);
+      if (!url) return null;
+      path = url[1]!;
+    }
+  }
+  const hash = options.literal ? -1 : path.indexOf("#");
   if (hash >= 0) {
     const fragment = /^#L(\d{1,7})(?:C(\d{1,5}))?(?:-L?\d+)?$/.exec(path.slice(hash));
     if (fragment) {
@@ -252,11 +274,12 @@ export function fileLinkTarget(target: string, options: LinkOptions): FileTarget
     }
     path = path.slice(0, hash);
   }
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    return null;
-  }
+  if (!options.literal)
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      return null;
+    }
   // `:12`, `:12:3`, or a range `:12-20` that opens at its first line.
   const suffix = /:(\d{1,7})(?::(\d{1,5})|-\d{1,7})?$/.exec(path);
   if (suffix && line === undefined) {
