@@ -314,7 +314,8 @@ describe("ScreenAgentStates", () => {
 
   describe("must not show an agent waiting on numbered text that is no dialog", () => {
     const history = rows(PROMPTS, "codex-0.173-user-numbered-list.txt");
-    const input = history.findLastIndex((row) => row.startsWith("› "));
+    const input =
+      history.length - 1 - [...history].reverse().findIndex((row) => row.startsWith("› "));
     /** The history screen with `draft` in Codex's input row, one row or several. */
     const drafted = (...draft: string[]) => [
       ...history.slice(0, input),
