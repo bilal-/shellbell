@@ -76,8 +76,9 @@ const QUOTE = /^ {0,3}>\s?(.*)$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 // Bounded spans, and no `[` inside a link label, keep long unclosed runs such as `[[[[` linear.
 // A file link's target may hold a route's own `[fp]` or `(group)` names, closed, as a path does.
+// Right after a name or a bracket, `handlers[type](event)` is code, not a link to a file.
 const INLINE =
-  /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|\[([^[\]\n]{1,500})\]\(((?:file:\/\/|(?![a-zA-Z][\w+.-]*:))(?:[\w./~#:+@%-]|\[[\w.@+-]{1,255}\]|\([\w.@+-]{1,255}\)){1,2000})\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
+  /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|(?<![\w)\]])\[([^[\]\n]{1,500})\]\(((?:file:\/\/|(?![a-zA-Z][\w+.-]*:))(?:[\w./~#:+@%-]|\[[\w.@+-]{1,255}\]|\([\w.@+-]{1,255}\)){1,2000})\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
 /** What one table may draw: an agent's reply is untrusted, and a sparse one could be vast. */
 export const TABLE_LIMITS = { columns: 12, rows: 100, cell: 200 } as const;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;

@@ -453,6 +453,10 @@ it("reads inline code, italics and links inside bold text", async () => {
     { kind: "text", text: " and " },
     { kind: "file", text: "x", target: "app/(tabs)/x.tsx:3" },
   ]);
+  // Must not fire: an indexed call in prose is code, not a link.
+  expect(markdownInline("call handlers[type](event) or fns[0](arg)")).toEqual([
+    { kind: "text", text: "call handlers[type](event) or fns[0](arg)" },
+  ]);
   // Must not fire: a bracket that closes nothing is no part of a path.
   expect(markdownInline("[a](src/[x.ts)")).toEqual([{ kind: "text", text: "[a](src/[x.ts)" }]);
   expect(markdownInline("__see [docs](https://a.dev) and *this*__")).toEqual([
