@@ -1,0 +1,1 @@
+Chat now shows everything your terminal does, for Claude Code, Codex and Antigravity. Tap web addresses and file paths: files open in a read-only viewer. Answer questions with several choices, with your own words too. Easier to read and to use with a screen reader. Needs Shellbell computer 0.19 or newer.
