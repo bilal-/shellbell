@@ -240,6 +240,13 @@ const READS_AT_ONCE = 3;
  */
 export const READ_DEADLINE_MS = 15_000;
 
+/** Reads past their deadline still holding a file thread, whatever their paths. */
+function stuckReads(stuck: ReadonlyMap<string, number>): number {
+  let total = 0;
+  for (const count of stuck.values()) total += count;
+  return total;
+}
+
 /**
  * The computer's read slots, shared by every phone's `FileReads`, and the reads that ran past
  * their deadline. Those give their slot back, since the phone has its answer, but Node can't
@@ -251,7 +258,7 @@ export class ReadSlots {
   readonly stuck = new Map<string, number>();
 
   take(): boolean {
-    if (this.used >= READS_AT_ONCE) return false;
+    if (this.used + stuckReads(this.stuck) >= READS_AT_ONCE) return false;
     this.used += 1;
     return true;
   }
@@ -265,8 +272,8 @@ export class ReadSlots {
  * One phone's file reads: at most `FILE_LIMITS.inFlight` at once, and no more than the computer's
  * shared `slots` allow; the rest are answered busy. A read past its deadline is answered failed,
  * and while it is still stuck, a new read of the same path is refused rather than sent to wait
- * behind it on another thread, as are all reads while stuck ones hold as many paths as there are
- * slots.
+ * behind it on another thread. A stuck read still holds a thread, so it counts against the
+ * shared slots until the disk answers.
  */
 export class FileReads {
   private running = 0;
@@ -296,7 +303,7 @@ export class FileReads {
     const where = { home: this.options.home ?? homedir(), cwd };
     const path = resolveFilePath(request.path, where);
     if (path !== null && this.stuck.has(path)) return fail("failed");
-    if (this.stuck.size >= READS_AT_ONCE) return fail("busy");
+    if (stuckReads(this.stuck) >= READS_AT_ONCE) return fail("busy");
     if (this.running >= FILE_LIMITS.inFlight || this.options.slots?.take() === false)
       return fail("busy");
     this.running += 1;

@@ -360,6 +360,25 @@ describe("FileReads", () => {
     expect((await other.read(request("~/slow.txt"), undefined)).type).toBe("file.data");
   });
 
+  it("counts each stuck read against the slots, even when they share a path", async () => {
+    writeFileSync(join(dir, "slow.txt"), "slow");
+    writeFileSync(join(dir, "d.txt"), "d");
+    const { io, release } = stallingOpen();
+    const slots = new ReadSlots();
+    const stalled = new FileReads({ home: dir, slots, io, deadlineMs: 10 });
+    // One viewer asks for three pieces of the same file at once, and all three get stuck.
+    const pieces = await Promise.all(
+      [0, 1, 2].map((i) => stalled.read(request("~/slow.txt", { reqId: `p${i}` }), undefined)),
+    );
+    for (const piece of pieces) expect(piece).toMatchObject({ error: "failed" });
+    expect(slots.stuck.size).toBe(1);
+    const other = new FileReads({ home: dir, slots });
+    expect(await other.read(request("~/d.txt"), undefined)).toMatchObject({ error: "busy" });
+    release();
+    await new Promise((done) => setTimeout(done, 20));
+    expect((await other.read(request("~/d.txt"), undefined)).type).toBe("file.data");
+  });
+
   it("refuses every read while stuck reads hold as many paths as there are slots", async () => {
     for (const name of ["a", "b", "c", "d"]) writeFileSync(join(dir, `${name}.txt`), name);
     const { io, release } = stallingOpen();
