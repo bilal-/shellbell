@@ -108,12 +108,25 @@ export async function loadFile(
   cancelled: () => boolean = () => false,
 ): Promise<FileLoad> {
   const piece = FILE_LIMITS.chunkBytes;
-  let first: FileReply;
+  // Reads from a viewer just closed may still hold the computer's slots; wait them out. Null
+  // once cancelled.
+  const readPiece = async (request: Parameters<ReadPiece>[0]): Promise<FileReply | null> => {
+    let reply = await read(request);
+    for (let tries = 0; reply.type === "file.error" && reply.error === "busy" && tries < 3; ) {
+      tries++;
+      await new Promise((done) => setTimeout(done, 200 * tries));
+      if (cancelled()) return null;
+      reply = await read(request);
+    }
+    return reply;
+  };
+  let first: FileReply | null;
   try {
-    first = await read({ sessionId, path, offset: 0, length: piece });
+    first = await readPiece({ sessionId, path, offset: 0, length: piece });
   } catch {
     return { ok: false, error: "offline" };
   }
+  if (!first) return { ok: false, error: "offline" };
   if (first.type === "file.error") return { ok: false, error: first.error };
   const served = fileServedBytes(first.kind, first.size);
   if (first.offset !== 0 || first.bytes.byteLength !== Math.min(piece, served))
@@ -128,16 +141,10 @@ export async function loadFile(
       const offset = offsets.shift();
       if (offset === undefined || failure || cancelled()) return;
       const length = Math.min(piece, served - offset);
-      let reply: FileReply;
+      let reply: FileReply | null;
       try {
-        reply = await read({ sessionId, path, offset, length, version: first.version });
-        // Reads from a viewer just closed may still hold the computer's slots; wait them out.
-        for (let tries = 0; reply.type === "file.error" && reply.error === "busy" && tries < 3; ) {
-          tries++;
-          await new Promise((done) => setTimeout(done, 200 * tries));
-          if (cancelled()) return;
-          reply = await read({ sessionId, path, offset, length, version: first.version });
-        }
+        reply = await readPiece({ sessionId, path, offset, length, version: first.version });
+        if (!reply) return;
       } catch {
         failure ??= "offline";
         return;

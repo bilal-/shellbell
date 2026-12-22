@@ -189,4 +189,18 @@ describe("base64", () => {
     const result = await loadFile(flaky, "s", "a.txt");
     expect(result.ok).toBe(true);
   });
+
+  it("retries the first piece too, as a viewer just closed may still hold the slots", async () => {
+    const content = new Uint8Array(PIECE * 2).fill(97);
+    const { read } = computer(content);
+    let busy = 2;
+    const flaky: ReadPiece = async (request) => {
+      if (busy-- > 0) return { type: "file.error", reqId: "r", error: "busy" };
+      return read(request);
+    };
+    expect((await loadFile(flaky, "s", "a.txt")).ok).toBe(true);
+    // Still busy after three tries: said so.
+    const always: ReadPiece = async () => ({ type: "file.error", reqId: "r", error: "busy" });
+    expect(await loadFile(always, "s", "a.txt")).toEqual({ ok: false, error: "busy" });
+  });
 });
