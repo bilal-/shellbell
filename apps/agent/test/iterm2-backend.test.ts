@@ -824,6 +824,39 @@ describe("ITerm2Backend", () => {
       }
     });
 
+    it("stops a folder read still running once a newer one starts, so only one runs", async () => {
+      const client = observedClient();
+      const signals: AbortSignal[] = [];
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: (pid, signal) => {
+            if (pid < 400) return Promise.resolve(cwds[pid]);
+            signals.push(signal);
+            return new Promise((done) => signal.addEventListener("abort", () => done(undefined)));
+          },
+        },
+      );
+      try {
+        await b.connect();
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd).toBe(FOLDER),
+        );
+        // A `node` job coming and going: each new process starts a read.
+        pidChanged(client, "CLAUDE", 401);
+        await vi.waitFor(() => expect(signals).toHaveLength(1));
+        pidChanged(client, "CLAUDE", 402);
+        await vi.waitFor(() => expect(signals).toHaveLength(2));
+        expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+      } finally {
+        await b.close();
+      }
+      // Closing stops the one left.
+      expect(signals[1]!.aborted).toBe(true);
+    });
+
     it("keeps no folder read for a job that ended while it was read", async () => {
       const client = observedClient();
       let release!: () => void;

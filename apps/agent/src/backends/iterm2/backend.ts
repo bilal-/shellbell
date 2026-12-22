@@ -180,6 +180,8 @@ export class ITerm2Backend implements TerminalBackend {
   private readonly jobFolders = new Map<string, { job: string; cwd: string }>();
   /** Each session's latest folder read, from one counter, so an older read never wins. */
   private readonly jobFolderReads = new Map<string, number>();
+  /** Stops each session's folder read still running once a newer one starts, so only one runs. */
+  private readonly jobFolderAborts = new Map<string, AbortController>();
   private jobFolderRead = 0;
   private readonly processCwd: (pid: number, signal: AbortSignal) => Promise<string | undefined>;
 
@@ -793,11 +795,7 @@ export class ITerm2Backend implements TerminalBackend {
    */
   private folderOf(n: Native): { cwd?: string; fromProcess: boolean } {
     const own = this.jobFolders.get(n.id);
-    if (
-      own &&
-      own.job === n.job &&
-      detectAgent(n.job, n.title) !== undefined
-    )
+    if (own && own.job === n.job && detectAgent(n.job, n.title) !== undefined)
       return { cwd: own.cwd, fromProcess: true };
     return { cwd: n.cwd, fromProcess: false };
   }
@@ -834,11 +832,15 @@ export class ITerm2Backend implements TerminalBackend {
     const n = this.sessions.get(id);
     const read = ++this.jobFolderRead;
     this.jobFolderReads.set(id, read);
+    this.jobFolderAborts.get(id)?.abort();
+    this.jobFolderAborts.delete(id);
     const job = n?.job;
     if (!n || !ITerm2Backend.mayReadFolder(job)) {
       this.jobFolders.delete(id);
       return;
     }
+    const abort = new AbortController();
+    this.jobFolderAborts.set(id, abort);
     const current = () =>
       this.ownsConnection(generation) &&
       this.jobFolderReads.get(id) === read &&
@@ -846,7 +848,11 @@ export class ITerm2Backend implements TerminalBackend {
     void (async () => {
       const pid = await this.rawVariable(id, "jobPid");
       if (typeof pid !== "number" || !current()) return;
-      const cwd = await this.processCwd(pid, AbortSignal.timeout(3000)).catch(() => undefined);
+      const cwd = await this.processCwd(
+        pid,
+        AbortSignal.any([abort.signal, AbortSignal.timeout(3000)]),
+      ).catch(() => undefined);
+      if (this.jobFolderAborts.get(id) === abort) this.jobFolderAborts.delete(id);
       // The job's name is asked for again: a seed that raced a job change may name a job that
       // has already gone, and its pid would then be the shell's.
       if (!current() || (await this.variable(id, "jobName")) !== job || !current()) return;
@@ -862,10 +868,14 @@ export class ITerm2Backend implements TerminalBackend {
     if (id === undefined) {
       this.jobFolders.clear();
       this.jobFolderReads.clear();
+      for (const abort of this.jobFolderAborts.values()) abort.abort();
+      this.jobFolderAborts.clear();
       return;
     }
     this.jobFolders.delete(id);
     this.jobFolderReads.delete(id);
+    this.jobFolderAborts.get(id)?.abort();
+    this.jobFolderAborts.delete(id);
   }
 
   private toInfo(n: Native): SessionInfo {
