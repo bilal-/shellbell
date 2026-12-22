@@ -47,9 +47,15 @@ const launcherPath = (p: AgyIntegrationPaths) => join(p.helperDir, LAUNCHER);
 const manifestPath = (p: AgyIntegrationPaths) => join(p.helperDir, MANIFEST);
 /**
  * Antigravity runs a hook's command with `sh -c`; `exec` (here and in the launcher) makes the
- * hook's parent Antigravity itself, so the hook can name it by its parent.
+ * hook's parent Antigravity itself, so the hook can name it by its parent. A launcher already
+ * removed, as Antigravity sessions started before `shellbell agents remove agy` may still run
+ * their hooks, is skipped quietly rather than failing each hook. An entry with the older command,
+ * `exec sh` alone, is no longer current: setup brings it up to date.
  */
-const command = (p: AgyIntegrationPaths) => `exec sh '${launcherPath(p).replaceAll("'", `'\\''`)}'`;
+const command = (p: AgyIntegrationPaths) => {
+  const launcher = `'${launcherPath(p).replaceAll("'", `'\\''`)}'`;
+  return `[ ! -f ${launcher} ] || exec sh ${launcher}`;
+};
 
 /** Shellbell's entry, as it is added. */
 function entry(p: AgyIntegrationPaths): Record<string, unknown> {

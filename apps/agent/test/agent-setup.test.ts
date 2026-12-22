@@ -387,7 +387,11 @@ describe("Antigravity setup", () => {
   const hooksFile = () => join(home, ".gemini", "config", "hooks.json");
   const text = () => readFileSync(hooksFile(), "utf8");
   const script = () => join(home, ".shellbell", "agy-state-hook.sh");
-  const handler = () => ({ type: "command", command: `exec sh '${script()}'`, timeout: 2 });
+  const handler = () => ({
+    type: "command",
+    command: `[ ! -f '${script()}' ] || exec sh '${script()}'`,
+    timeout: 2,
+  });
   /** The owner's own named hooks, like Herdr's, an MCP sync and sous, 2-space, no last newline. */
   const owner = {
     herdr: {
@@ -482,6 +486,35 @@ describe("Antigravity setup", () => {
     expect(JSON.parse(text())).toEqual({
       shellbell: { PreInvocation: [handler()], Stop: [handler()] },
     });
+  });
+
+  it("rewrites an install from before the missing-launcher guard, and the guard keeps a removed hook quiet", () => {
+    agy(JSON.stringify(owner));
+    setupAgents(where(), ["agy"]);
+    // As an older Shellbell left it: the same launcher, run with `exec sh` alone, recorded.
+    const unguarded = `exec sh '${script()}'`;
+    const old = JSON.parse(text());
+    old.shellbell = {
+      PreInvocation: [{ type: "command", command: unguarded, timeout: 2 }],
+      Stop: [{ type: "command", command: unguarded, timeout: 2 }],
+    };
+    writeFileSync(hooksFile(), JSON.stringify(old));
+    writeFileSync(
+      join(home, ".shellbell", "agy-hooks.json"),
+      JSON.stringify({ [hooksFile()]: [unguarded] }),
+    );
+    expect(entry()).toMatchObject({ state: "needs-setup" });
+    setupAgents(where(), ["agy"]);
+    expect(JSON.parse(text()).shellbell).toEqual({
+      PreInvocation: [handler()],
+      Stop: [handler()],
+    });
+    expect(entry()).toMatchObject({ state: "ready" });
+    // Removed while a session still runs the hook: the guarded command does nothing, and succeeds.
+    removeAgentSetup(where(), "agy");
+    expect(existsSync(script())).toBe(false);
+    expect(spawnSync("sh", ["-c", handler().command]).status).toBe(0);
+    expect(spawnSync("sh", ["-c", unguarded]).status).not.toBe(0);
   });
 
   it("keeps its hook while an entry the owner added to still runs it", () => {

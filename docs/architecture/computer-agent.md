@@ -1081,8 +1081,11 @@ commands it added in `agy-hooks.json` and replaces the file only if it is unchan
 for Claude Code). agy 1.6.1 runs it on PreInvocation and Stop (checked with throwaway
 runs in a private folder). Every event carries `conversationId` and
 `rootConversationId` (equal for the main conversation; a subagent has its own ID under
-its parent's root), and Stop carries `fullyIdle`. The command runs the same kind of
-launcher as Claude Code's, which runs a small Node script, `agy-state-hook.cjs`.
+its parent's root), and Stop carries `fullyIdle`. The command is the same kind of
+guarded launcher as Claude Code's, `[ ! -f L ] || exec sh L` for `L` =
+`…/agy-state-hook.sh` (so Antigravity sessions still running after `agents remove agy`
+skip it quietly; an entry with the older unguarded `exec sh L` reads as not current, so
+setup rewrites it), which runs a small Node script, `agy-state-hook.cjs`.
 Antigravity waits for each hook, so it only parses its input, writes one file and
 exits, in about 25 ms, with a 2-second limit; it prints nothing and always exits 0. It
 parses the whole input with `JSON.parse` and reads only top-level fields, and input
