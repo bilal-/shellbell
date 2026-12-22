@@ -1158,7 +1158,7 @@ agent, then on screen changes at most once a second, and every 5 seconds while t
 agent works, so a lost last frame can't hold it working. While nothing is known yet, a
 read that fails or can't say is tried again every 5 seconds, six times after the session
 starts and six times after each redraw. Each read may take 2 seconds, as nothing waits on
-it. With `--verbose`, a `screen state` debug line records each read whose outcome changed:
+it. A `screen state` line in the service log records each read whose outcome changed:
 a failed read and why (timeout, gone, error), or what the screen showed and why (such as
 `no-input-row` or `nothing-below`), with its row count, input row and cursor row, never
 its text. iTerm2 also logs once when a screen's row count differs from the layout's. A stop after work stands once

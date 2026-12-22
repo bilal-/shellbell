@@ -1504,7 +1504,7 @@ export class Agent {
   }
 
   /**
-   * A debug line for each read of an agent's screen whose outcome differs from the last one logged
+   * An info line for each read of an agent's screen whose outcome differs from the last one logged
    * for the session, and when reading starts or stops: what the screen showed and why, never its
    * text. A live run then says why an agent shows as it does.
    */
@@ -1521,7 +1521,7 @@ export class Agent {
         this.screenTraces.delete(this.screenTraces.keys().next().value!);
       this.screenTraces.set(sessionId, key);
     }
-    this.o.log.debug("screen state", {
+    this.o.log.info("screen state", {
       session: sessionId.slice(0, 16),
       ...trace,
       ...(failure && { failure }),

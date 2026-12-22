@@ -474,7 +474,7 @@ export class ITerm2Backend implements TerminalBackend {
       if (!this.gridMismatches.has(sessionId) && this.gridMismatches.size >= 256)
         this.gridMismatches.delete(this.gridMismatches.keys().next().value!);
       this.gridMismatches.set(sessionId, lines);
-      this.log.debug("screen rows differ from layout", {
+      this.log.info("screen rows differ from layout", {
         session: sessionId.slice(0, 8),
         rows: lines,
         layoutRows: native.rows,
