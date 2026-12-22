@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -51,9 +52,20 @@ const ROW = 1.32;
 const CELL = 0.6;
 /** JetBrains Mono's box-drawing glyphs are this many times the font size tall. */
 const TABLE_ROW = 1.15;
-/** Tap heights that hold at any text size; rows grow to them rather than shrink with text. */
-const WORK_TARGET = 40;
+/** The smallest tap target, in points, as on every other control in the app. */
+const TAP = 44;
+/** A work card's header is one control on its own, so it is a full tap tall at any text size. */
+const WORK_TARGET = TAP;
+/**
+ * Step rows sit in lists and stay compact: they are drawn this tall and reach a full tap with
+ * slop above and below.
+ */
 const STEP_TARGET = 32;
+/** Slop that makes a row drawn `height` tall a full tap. */
+const tapSlop = (height: number) => {
+  const slop = Math.max(0, (TAP - height) / 2);
+  return { top: slop, bottom: slop };
+};
 
 /** Prose is this many times the terminal's font size: about two points larger at phone sizes. */
 const PROSE = 1.2;
@@ -185,8 +197,8 @@ export const OpenQuestionContext = createContext<{
   pick: ((choice: string) => Promise<boolean>) | null;
 }>({ id: null, pick: null });
 
-/** The waiting card is up below the conversation, answering the agent's menu. */
-export const WaitingCardContext = createContext(false);
+/** The id of the question the waiting card below the conversation shows, or null. */
+export const WaitingCardContext = createContext<string | null>(null);
 
 /**
  * A terminal line: a one-character marker in a fixed gutter, then its content. Beside prose the
@@ -293,11 +305,43 @@ const COPIED_ICON = "\uF00C";
 /** Width kept clear at the right of a code block for its copy button, so no code sits under it. */
 const COPY_WIDTH = 36;
 
+/** How long a copy control shows it copied before it reads as a copy control again. */
+const COPIED_MS = 1500;
+
+/**
+ * Copies `text`, and says so for a moment: whether it just copied, and the copy itself. A
+ * timer left when the row goes away is cleared with it.
+ */
+function useCopy(text: string): [boolean, () => void] {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
+  const copy = () => {
+    void Clipboard.setStringAsync(text).then(() => {
+      if (!mounted.current) return;
+      if (timer.current) clearTimeout(timer.current);
+      setCopied(true);
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        setCopied(false);
+      }, COPIED_MS);
+    });
+  };
+  return [copied, copy];
+}
+
 function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
   const { text, small, mono, note } = useType();
   const lines = code.split("\n");
   const [all, setAll] = useState(lines.length <= CODE_LINES);
-  const [copied, setCopied] = useState(false);
+  const [copied, copy] = useCopy(code);
   return (
     <View
       style={{
@@ -321,9 +365,7 @@ function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
         accessibilityRole="button"
         accessibilityLabel={copied ? "Code copied" : "Copy code"}
         hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-        onPress={() => {
-          void Clipboard.setStringAsync(code).then(() => setCopied(true));
-        }}
+        onPress={copy}
         style={{
           position: "absolute",
           top: 0,
@@ -557,13 +599,7 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { lineHeight, small, note } = useType();
   const screenReader = useContext(ScreenReaderContext);
   const style = useContext(AgentStyleContext);
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void Clipboard.setStringAsync(entry.text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const [copied, copy] = useCopy(entry.text);
   const colors = useContext(ChatColorsContext);
   // A reply that opens with a list has its own marker on the first line; a second would double it.
   const leadsWithList = useMemo(() => markdownBlocks(entry.text)[0]?.kind === "list", [entry.text]);
@@ -946,6 +982,7 @@ function Step({
           })}
         disabled={!more && !openFile}
         onPress={() => (more ? setOpen((value) => !value) : openFile?.())}
+        hitSlop={tapSlop(Math.max(lineHeight, STEP_TARGET))}
         style={{ minHeight: Math.max(lineHeight, STEP_TARGET), justifyContent: "center" }}
       >
         <View style={{ flexDirection: "row" }}>
@@ -1097,9 +1134,7 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${row.title}${row.failed ? `, ${row.failed} failed` : ""}${
-          row.declined ? `, ${row.declined} declined` : ""
-        }`}
+        accessibilityLabel={workLabel(row, running ? { latest, time, others } : null)}
         onPress={() => setOpen((value) => !value)}
         // One blank row above and below, like every other block, and still a comfortable tap.
         style={{
@@ -1171,6 +1206,29 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
   );
 }
 
+/**
+ * What a work card's header says to a screen reader: what it shows. Running, the step that
+ * runs, how long, and how many more run; done, its summary and what still runs in the
+ * background. Then what failed or was declined.
+ */
+function workLabel(
+  row: Extract<ConversationRow, { kind: "work" }>,
+  running: { latest: ConversationStep; time: string | null; others: number } | null,
+): string {
+  const parts = running
+    ? [
+        `${running.latest.call?.text ?? row.title}${STATE_LABELS.running}`,
+        running.time,
+        running.others > 0 && `${running.others} more running`,
+      ]
+    : [row.title, row.background > 0 && `${row.background} in the background`];
+  parts.push(
+    row.failed > 0 && `${row.failed} failed`,
+    row.declined > 0 && `${row.declined} declined`,
+  );
+  return parts.filter(Boolean).join(", ");
+}
+
 function Summary({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { small, lineHeight, paragraph } = useType();
   const [open, setOpen] = useState(false);
@@ -1203,11 +1261,11 @@ function Question({ entry, answer }: { entry: Readonly<ConversationWireEntry>; a
   const { prose, note, lineHeight } = useType();
   const colors = useContext(ChatColorsContext);
   const open = useContext(OpenQuestionContext);
-  const card = useContext(WaitingCardContext);
+  const onCard = useContext(WaitingCardContext) === entry.id;
   const [picked, setPicked] = useState<string | null>(null);
   const tappable = open.id === entry.id && open.pick !== null && picked === null;
   // The waiting card below shows this question whole, with its controls: here it is one line.
-  if (entry.reply === "menu" && answer === undefined && card)
+  if (entry.reply === "menu" && answer === undefined && onCard)
     return (
       <View
         testID="agent-question"
@@ -1332,6 +1390,7 @@ function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
           accessibilityLabel={label}
           accessibilityState={{ expanded: open }}
           onPress={() => setOpen((value) => !value)}
+          hitSlop={tapSlop(STEP_TARGET)}
           style={{ minHeight: STEP_TARGET, justifyContent: "center" }}
         >
           {line}

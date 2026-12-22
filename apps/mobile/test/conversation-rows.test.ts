@@ -1,6 +1,8 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  CHECKLIST_KEY,
+  cardQuestion,
   conversationRows,
   runningJobs,
   stepState,
@@ -517,6 +519,9 @@ describe("terminal parity rows", () => {
     expect(rows.map((row) => row.kind)).toEqual(["assistant", "work", "checklist", "assistant"]);
     const checklist = rows[2]!;
     expect(checklist.kind === "checklist" && checklist.entry.text).toBe("Todos · 1 of 2 done");
+    // One key for the conversation's one list, whichever update it shows.
+    expect(checklist.key).toBe(CHECKLIST_KEY);
+    expect(conversationRows([first, result()])[0]!.key).toBe(CHECKLIST_KEY);
     // Its result paired with it, so the Bash step still has its own and nothing shows as running.
     const work = rows[1]!;
     expect(work.kind === "work" && work.steps.every((step) => step.result)).toBe(true);
@@ -694,6 +699,38 @@ describe("questions on the agent's menu", () => {
       result(),
     ]);
     expect(rows.map((row) => row.kind)).toEqual(["question", "work"]);
+  });
+
+  it("find the question the waiting card shows: the newest unanswered one, by its words", () => {
+    const older = ask("Which database should we use?");
+    const newer = ask("Which framework should we use for the new dashboard?");
+    const rows = conversationRows([older, entry("assistant", "One more thing."), newer]).reverse();
+    // The terminal wraps the question across rows, under the dialog's own header.
+    expect(
+      cardQuestion(rows, "☐ Framework\nWhich framework should we use for the new\ndashboard?"),
+    ).toBe(newer.id);
+    // Only its last row on screen is still that question.
+    expect(cardQuestion(rows, "for the new dashboard?")).toBe(newer.id);
+  });
+
+  it("find none when the waiting card asks something else", () => {
+    const older = ask("Which database should we use?");
+    const newer = ask("Which framework should we use?");
+    const rows = conversationRows([older, newer]).reverse();
+    // Must not fire: a permission dialog, the older question, no words, or no card at all.
+    expect(cardQuestion(rows, "Bash command\nmake test\nDo you want to proceed?")).toBeNull();
+    expect(cardQuestion(rows, "Which database should we use?")).toBeNull();
+    expect(cardQuestion(rows, "use?")).toBeNull();
+    expect(cardQuestion(rows, "")).toBeNull();
+    expect(cardQuestion(rows, null)).toBeNull();
+    // An answered question is not on the card, whatever the card says.
+    const answered = conversationRows([
+      newer,
+      entry("tool-result", "Tool result", {
+        detail: 'User has answered your questions: "Which framework should we use?"="Red".',
+      }),
+    ]).reverse();
+    expect(cardQuestion(answered, "Which framework should we use?")).toBeNull();
   });
 });
 

@@ -522,7 +522,9 @@ export function conversationRows(
     steps = steps.filter((step) => !plans.includes(step));
     const plan = plans.at(-1)?.call;
     const done = () => {
-      if (plan) rows.push({ kind: "checklist", key: plan.id, entry: plan });
+      // One checklist per conversation, with one key: each update of the list is the same row
+      // changing, not a new one that rises in and counts as a new message.
+      if (plan) rows.push({ kind: "checklist", key: CHECKLIST_KEY, entry: plan });
       steps = [];
       open = [];
     };
@@ -632,6 +634,38 @@ export function conversationRows(
   const plan = rows.findLastIndex((row) => row.kind === "checklist");
   const cleared = plan >= 0 && "entry" in rows[plan]! && !rows[plan]!.entry.detail?.trim();
   return rows.filter((row, index) => row.kind !== "checklist" || (index === plan && !cleared));
+}
+
+/** The key of the conversation's one checklist row, whichever update of the list it shows. */
+export const CHECKLIST_KEY = "checklist";
+
+/** Text compared without its spacing, as the terminal wraps a question wherever it fits. */
+const unspaced = (text: string) => text.replace(/\s+/g, "");
+/** A shorter piece of the card's words than this is too little to say which question it is. */
+const CARD_MATCH_MIN = 8;
+
+/**
+ * The question the waiting card shows, which Chat draws as one line above it: the newest of the
+ * agent's menu questions not yet answered, and only when the card's words are that question's.
+ * `rows` newest first. Its id, or null, so every other question shows whole.
+ */
+export function cardQuestion(
+  rows: readonly ConversationRow[],
+  card: string | null | undefined,
+): string | null {
+  const shown = card ? unspaced(card) : "";
+  if (!shown) return null;
+  const row = rows.find(
+    (row): row is QuestionRow =>
+      row.kind === "question" && row.entry.reply === "menu" && row.answer === undefined,
+  );
+  if (!row) return null;
+  const asked = unspaced(row.entry.text);
+  if (!asked) return null;
+  // The card can hold more than the question (a header, the rows around it), or only its last
+  // line when that is all the screen shows of it.
+  const same = shown.includes(asked) || (shown.length >= CARD_MATCH_MIN && asked.includes(shown));
+  return same ? row.entry.id : null;
 }
 
 /**

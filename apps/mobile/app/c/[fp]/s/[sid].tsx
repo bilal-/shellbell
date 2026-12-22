@@ -1187,7 +1187,11 @@ function SessionScreen() {
                     agent={agentKind}
                     liveTail={liveTail}
                     onPickAnswer={composerHold === null ? pickAnswer : undefined}
-                    waitingCard={waiting !== null}
+                    waitingQuestion={
+                      waiting
+                        ? [waiting.question, ...(dialog?.body ?? [])].filter(Boolean).join("\n")
+                        : null
+                    }
                     receipt={receiptUnder !== null ? receiptView : null}
                     receiptUnder={receiptUnder}
                   />

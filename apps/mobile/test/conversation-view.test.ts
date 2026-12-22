@@ -169,12 +169,22 @@ it("shows every call still waiting in the newest work as running", async () => {
     .queryAll((n) => typeof n.props.accessibilityLabel === "string")
     .map((n) => n.props.accessibilityLabel as string)
     .filter((label) => label.startsWith("Read ·"));
-  expect(labels).toEqual(["Read · a, running", "Read · b, running"]);
-  // Rows keep a comfortable tap height even though their text is terminal-sized.
-  const heights = row.container
+  // The card's header names its newest running step and how many more run, as it shows.
+  expect(labels).toEqual([
+    "Read · b, running, 1 more running",
+    "Read · a, running",
+    "Read · b, running",
+  ]);
+  // Rows take a full 44-point tap even though their text is terminal-sized: the card's header
+  // is drawn that tall, and its compact step rows reach it with slop above and below.
+  const taps = row.container
     .queryAll((n) => n.props.accessibilityState !== undefined && n.props.onPress)
-    .map((n) => n.props.style.minHeight);
-  expect(heights).toEqual([40, 32, 32]);
+    .map(
+      (n) => n.props.style.minHeight + (n.props.hitSlop?.top ?? 0) + (n.props.hitSlop?.bottom ?? 0),
+    );
+  expect(taps).toEqual([44, 44, 44]);
+  const steps = row.container.queryAll((n) => n.props.accessibilityLabel === "Read · a, running");
+  expect(steps[0]!.props.style.minHeight).toBe(32);
   await act(async () => {
     row.unmount();
     root.unmount();
@@ -298,6 +308,41 @@ it("puts a code block's copy button in its top-right corner, not on a row of its
   await act(async () => root.unmount());
 });
 
+it("shows a code block or reply as copied for a moment, and leaves no timer behind", async () => {
+  const { Markdown, Row } = await import("../src/conversation/ConversationRows");
+  vi.useFakeTimers();
+  const root = createRoot();
+  const label = (pattern: RegExp) =>
+    root.container.queryAll((n) => pattern.test(n.props.accessibilityLabel ?? ""))[0]!.props
+      .accessibilityLabel;
+  try {
+    await act(async () => root.render(createElement(Markdown, { text: "```\nls\n```" })));
+    const copy = root.container.queryAll((n) => n.props.accessibilityLabel === "Copy code")[0]!;
+    await act(async () => copy.props.onPress());
+    expect(label(/code/i)).toBe("Code copied");
+    await act(async () => vi.advanceTimersByTime(1500));
+    expect(label(/code/i)).toBe("Copy code");
+    // Gone before its moment is up, a row takes its timer with it.
+    await act(async () => copy.props.onPress());
+    await act(async () => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+    const reply = createRoot();
+    const row = { kind: "assistant", key: "r", entry: snapshot().entries[0] } as never;
+    await act(async () => reply.render(createElement(Row, { row, live: false })));
+    const marker = () => reply.container.queryAll((n) => n.type === "Text")[1]!.props.children;
+    const press = reply.container.queryAll((n) => typeof n.props.onLongPress === "function")[0]!;
+    await act(async () => press.props.onLongPress());
+    expect(marker()).toBe("✓");
+    await act(async () => vi.advanceTimersByTime(1500));
+    expect(marker()).not.toBe("✓");
+    await act(async () => press.props.onLongPress());
+    await act(async () => reply.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("draws task boxes as a check or an empty box in the marker column", async () => {
   const { Markdown } = await import("../src/conversation/ConversationRows");
   const { tokens } = await import("../src/theme/tokens");
@@ -369,6 +414,48 @@ it("mutes a question the owner dismissed, unlike a real answer", async () => {
   expect((await answer("Red, Blue")).color).toBe("#0f0");
   const dismissed = await answer("Not answered");
   expect(dismissed.color).toBe(tokens.textMuted);
+  await act(async () => root.unmount());
+});
+
+it("draws only the question the waiting card shows as one line, and every other one whole", async () => {
+  const ask = (n: number, text: string) => ({
+    id: String(n).padStart(22, "0"),
+    kind: "question" as const,
+    text,
+    reply: "menu" as const,
+    options: ["Red", "Blue"],
+  });
+  const entries = [
+    ask(1, "Which database should we use?"),
+    { id: "2".padStart(22, "0"), kind: "assistant" as const, text: "One more thing." },
+    ask(3, "Which framework should we use?"),
+  ];
+  const root = createRoot();
+  const show = (waitingQuestion: string | null) =>
+    act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries }),
+          onLoadOlder: vi.fn(),
+          waitingQuestion,
+        }),
+      ),
+    );
+  const flat = (n: { children: unknown[] }): string =>
+    n.children.map((c) => (typeof c === "string" ? c : flat(c as never))).join("");
+  const short = () =>
+    root.container
+      .queryAll((n) => n.props.testID === "agent-question")
+      .map(flat)
+      .filter((text) => text.endsWith(" · answer below"));
+  await show("☐ Framework\nWhich framework should\nwe use?");
+  expect(short()).toEqual(["Agent asks Which framework should we use? · answer below"]);
+  expect(root.container.queryAll((n) => n.props.testID === "agent-question")).toHaveLength(2);
+  // Must not fire: a card asking something else, such as a permission, leaves both whole.
+  await show("Bash command\nmake test\nDo you want to proceed?");
+  expect(short()).toEqual([]);
+  await show(null);
+  expect(short()).toEqual([]);
   await act(async () => root.unmount());
 });
 
@@ -842,6 +929,62 @@ describe("motion", () => {
     await act(async () => root.unmount());
   });
 
+  it("updates the checklist in place: no rise and no new message as the agent ticks it", async () => {
+    const todo = (n: number, done: number) => ({
+      id: String(n).padStart(22, "0"),
+      kind: "tool-call" as const,
+      text: `Todos · ${done} of 2 done`,
+      detail: done ? "✔ Write tests\n□ Ship" : "□ Write tests\n□ Ship",
+      style: "checklist" as const,
+    });
+    const result = (n: number) => ({
+      id: String(n).padStart(22, "0"),
+      kind: "tool-result" as const,
+      text: "Tool result",
+    });
+    const root = createRoot();
+    const show = (entries: import("@shellbell/protocol").ConversationWireEntry[]) =>
+      act(async () =>
+        root.render(
+          createElement(ConversationView, {
+            snapshot: snapshot({ entries }),
+            onLoadOlder: vi.fn(),
+          }),
+        ),
+      );
+    const first = [entry(1, "user"), todo(2, 0), result(3)];
+    await show(first);
+    const list = root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    // Scrolled up, where an arriving row would count as new.
+    await act(async () =>
+      list.props.onScroll({
+        nativeEvent: {
+          contentOffset: { y: 400 },
+          contentSize: { height: 5000 },
+          layoutMeasurement: { height: 800 },
+        },
+      }),
+    );
+    const checklist = () => root.container.queryAll((n) => n.props.testID === "plan-checklist");
+    const keys = () => (list.props.data as { key: string }[]).map((row) => row.key);
+    const before = keys();
+    await show([...first, todo(4, 1), result(5)]);
+    // The same row, now showing the newer list.
+    expect(keys()).toEqual(before);
+    expect(checklist()).toHaveLength(1);
+    expect(
+      checklist()[0]!
+        .queryAll((n) => n.type === "Text")
+        .some((n) => n.children.join("") === "Todos · 1 of 2 done"),
+    ).toBe(true);
+    expect(root.container.queryAll((n) => n.type === "RiseIn" && n.props.rise === true)).toEqual(
+      [],
+    );
+    const pill = root.container.queryAll((n) => n.props.accessibilityLabel?.includes?.("latest"));
+    expect(pill[0]!.props.accessibilityLabel).toBe("Go to latest message");
+    await act(async () => root.unmount());
+  });
+
   it("clears the new-messages button once the jump to the latest row is under way", async () => {
     vi.useFakeTimers();
     const root = createRoot();
@@ -1145,6 +1288,10 @@ describe("terminal parity rows", () => {
     const notice = output.container.queryAll(
       (n) => n.props.accessibilityState?.expanded === false,
     )[0]!;
+    // A compact row that still takes a full tap.
+    expect(
+      notice.props.style.minHeight + notice.props.hitSlop.top + notice.props.hitSlop.bottom,
+    ).toBe(44);
     await act(async () => notice.props.onPress());
     expect(words(output)).toContain("Context\nrow 2\nrow 3");
     await act(async () => output.unmount());
@@ -1320,6 +1467,43 @@ describe("running and background steps", () => {
     expect(pieces.at(-1)).toBe(" · 28s · 1\u00a0more running");
     expect(pieces.join("")).not.toMatch(/png…?28s/);
     await act(async () => root.unmount());
+  });
+
+  it("reads a card's running step, its time and what else runs to a screen reader", async () => {
+    const at = Date.now() - 28_000;
+    const running = await render(
+      [
+        { id: id(1), kind: "tool-call", text: "Bash · pnpm typecheck", at },
+        { id: id(2), kind: "tool-call", text: "Read · notes.md", at },
+      ],
+      { working: true, idle: false },
+    );
+    const header = () =>
+      running.root.container.queryAll((n) => n.props.accessibilityState?.expanded === false)[0]!;
+    expect(header().props.accessibilityLabel).toBe("Read · notes.md, running, 28s, 1 more running");
+    await act(async () => running.root.unmount());
+    // Done, its summary says what still runs in the background, as the card shows.
+    const done = await render(
+      [
+        { id: id(1), kind: "tool-call", text: "Bash · sleep 8", at },
+        {
+          id: id(2),
+          kind: "tool-result",
+          text: "Running in the background",
+          job: "jobAAAAAAAAA",
+          jobState: "started",
+        },
+        { id: id(3), kind: "tool-call", text: "Read · notes.md", at },
+        { id: id(4), kind: "tool-result", text: "Read 2 lines", failed: true },
+      ],
+      { working: false, idle: true },
+    );
+    const card = done.root.container.queryAll(
+      (n) => n.props.accessibilityState?.expanded === false,
+    )[0]!;
+    expect(card.props.accessibilityLabel).toMatch(/, 1 in the background, 1 failed$/);
+    expect(card.props.accessibilityLabel).not.toContain("running");
+    await act(async () => done.root.unmount());
   });
 
   it("says a call has no result once the agent is idle, without a spinner", async () => {
