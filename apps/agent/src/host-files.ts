@@ -36,6 +36,22 @@ export function privateDirectory(path: string, uid: number): Stats {
     throw new HostFileError("unsafe");
   return st;
 }
+/**
+ * The first folder above `path` (resolved) that someone other than `uid` or root could change:
+ * one they own, or one open to writing by group or others, sticky or not. Under such a folder,
+ * as under /tmp, the path itself can be removed and made again by someone else, as when /tmp is
+ * cleaned. Undefined when every folder up to the root is safe; missing folders are skipped.
+ */
+export function sharedAncestor(path: string, uid: number): string | undefined {
+  let dir = dirname(canonicalDestination(path));
+  for (;;) {
+    const st = optionalStat(dir);
+    if (st && ((st.uid !== uid && st.uid !== 0) || (st.mode & 0o022) !== 0)) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
 /** Resolve existing ancestors without requiring or creating the destination. */
 export function canonicalDestination(path: string): string {
   const absolute = resolve(path);

@@ -35,7 +35,7 @@ import {
   installGeminiIntegration,
   uninstallGeminiIntegration,
 } from "./gemini-integration.js";
-import { privateDirectory } from "./host-files.js";
+import { privateDirectory, sharedAncestor } from "./host-files.js";
 
 /**
  * The coding agents found on this computer, and whether the phone can show each one's whole
@@ -132,8 +132,24 @@ function skippedKinds(p: AgentSetupPaths): Set<string> {
  * macOS the state folder, on Linux a folder beside it, leaving the state folder for host
  * initialization. Either way it holds a script agents run, so it must be this user's private,
  * real folder (`privateDirectory`): one someone else made first, such as under /tmp, is refused.
+ * Setting up also refuses a folder under one others can change (`sharedAncestor`); removing
+ * doesn't, so hooks set up there by an older version can still be taken out.
  */
-function helperDir(p: AgentSetupPaths): void {
+function helperDir(p: AgentSetupPaths, install = false): void {
+  // Hooks are written into the agents' own lasting settings, so their scripts must stay where
+  // nobody else can put a script in their place later. Checked before anything is made.
+  if (install) {
+    let shared: string | undefined;
+    try {
+      shared = sharedAncestor(p.helperDir, process.getuid?.() ?? -1);
+    } catch {
+      shared = p.helperDir;
+    }
+    if (shared !== undefined)
+      throw new Error(
+        `Shellbell won't set up agent helpers in ${p.helperDir}: other people on this computer can change ${shared}, as they can /tmp, so they could later put their own script where the helper was. Use a folder in your home folder, such as the usual ~/.shellbell.`,
+      );
+  }
   mkdirSync(p.helperDir, { recursive: true, mode: 0o700 });
   try {
     privateDirectory(p.helperDir, process.getuid?.() ?? -1);
@@ -269,7 +285,7 @@ export function agentsToOffer(agents: readonly AgentSetupEntry[]): AgentSetupEnt
  */
 export function setupAgents(p: AgentSetupPaths, kinds?: readonly string[]): AgentSetupEntry[] {
   const wanted = (kind: string) => !kinds || kinds.includes(kind);
-  helperDir(p);
+  helperDir(p, true);
   const skipped = skippedKinds(p);
   for (const agent of detectAgents(p)) {
     if (!wanted(agent.kind)) continue;

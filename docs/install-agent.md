@@ -294,6 +294,12 @@ folders you trust. Shellbell never turns on hooks you turned off, and never rewr
 Gemini `settings.json` that has comments; it says how to finish instead. Other agents Shellbell recognises open as a terminal until their
 history can be read. `shellbell integration install codex`, from 0.12.0, still works.
 
+The helpers live in Shellbell's own folder, and your agents' settings point to them
+for good, so `shellbell agents setup` refuses a folder under one that other people on
+the computer can change, such as `/tmp`: once that folder is cleaned, someone else could
+put their own script where the helper was. The usual `~/.shellbell` is fine.
+`shellbell agents remove` still works there.
+
 `SHELLBELL_DIR` selects state before first installation. Later commands use the
 installed definition's directory; a conflicting explicit override is refused. Moving state is not an implicit upgrade operation. Live endpoint guards,
 sockets, PID files and unknown staging entries must not be deleted to bypass

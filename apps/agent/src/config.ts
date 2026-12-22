@@ -74,6 +74,15 @@ export interface Paths {
   linuxHost?: { uid: number; hostDigest: string; hostScope: string };
 }
 
+/**
+ * Where agent setup keeps its helper scripts, records and choices. On Linux, host admission
+ * accepts only Shellbell's own private files in the state folder, and an uninitialized one must
+ * not exist yet, so helpers live beside it instead. On macOS they stay in the state folder.
+ */
+export function agentHelperDir(stateDir = paths().dir, platform = process.platform): string {
+  return platform === "linux" ? `${stateDir}-agents` : stateDir;
+}
+
 export function paths(dir = process.env.SHELLBELL_DIR ?? join(homedir(), ".shellbell")): Paths {
   return {
     dir,

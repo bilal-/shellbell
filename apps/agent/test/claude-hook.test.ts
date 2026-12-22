@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { claudeStateDir } from "../src/claude-hook.js";
+import { CLAUDE_HOOK_SCRIPT, claudeStateDir } from "../src/claude-hook.js";
 import { parseClaudeHookRecord } from "../src/claude-hook-state.js";
 import { installClaudeIntegration } from "../src/claude-integration.js";
 
@@ -25,6 +25,8 @@ const OTHER = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 let dir: string;
 let state: string;
 let commands: Record<string, string>;
+/** How the shipped hook tells the time: when its process started. */
+const PROCESS_TIME = "const time = Math.floor(performance.timeOrigin) || Date.now();";
 /** The hook's clock: each event runs a millisecond after the last unless a test says otherwise. */
 let clock: number;
 
@@ -33,6 +35,12 @@ beforeEach(() => {
   const helperDir = join(dir, "helper");
   const settings = join(dir, "claude", "settings.json");
   installClaudeIntegration({ settings, helperDir });
+  // The tests' own clock, put into this throwaway copy only: the shipped hook reads none.
+  const script = join(helperDir, "claude-state-hook.cjs");
+  const shipped = readFileSync(script, "utf8");
+  const clocked = shipped.replace(PROCESS_TIME, "const time = Number(process.env.TEST_HOOK_TIME);");
+  expect(clocked).not.toBe(shipped);
+  writeFileSync(script, clocked);
   state = claudeStateDir(helperDir);
   const hooks = JSON.parse(readFileSync(settings, "utf8")).hooks as Record<
     string,
@@ -66,7 +74,7 @@ function run(
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HERDR_PANE_ID: "w1:p2",
-      SHELLBELL_TEST_HOOK_TIME: String(clock),
+      TEST_HOOK_TIME: String(clock),
       ...env,
     },
     encoding: "utf8",
@@ -102,6 +110,36 @@ const post = (id: string, tool = "Bash", extra: Record<string, unknown> = {}) =>
     tool_use_id: id,
     ...extra,
   });
+
+describe("the shipped hook's clock", () => {
+  it("reads no time from the environment, so a project's variable can't stop later events", () => {
+    expect(CLAUDE_HOOK_SCRIPT).toContain(PROCESS_TIME);
+    expect(CLAUDE_HOOK_SCRIPT).not.toMatch(/HOOK_TIME/);
+    // The shipped script again, run with a far-future time in its environment.
+    writeFileSync(join(dir, "helper", "claude-state-hook.cjs"), CLAUDE_HOOK_SCRIPT);
+    const poisoned = { TEST_HOOK_TIME: "9999999999999", SHELLBELL_TEST_HOOK_TIME: "9999999999999" };
+    for (const [event, extra] of [
+      ["UserPromptSubmit", { prompt: "go" }],
+      ["Stop", { background_tasks: [] }],
+    ] as const) {
+      const result = run({ ...base(), hook_event_name: event, ...extra }, { event, env: poisoned });
+      expect(result.status).toBe(0);
+    }
+    expect(current()).toMatchObject({ state: "done", done: 1 });
+    // A later turn, without the variable, still counts.
+    for (const [event, extra] of [
+      ["UserPromptSubmit", { prompt: "again" }],
+      ["Stop", { background_tasks: [] }],
+    ] as const) {
+      const result = run(
+        { ...base(), hook_event_name: event, ...extra },
+        { event, env: { TEST_HOOK_TIME: "" } },
+      );
+      expect(result.status).toBe(0);
+    }
+    expect(current()).toMatchObject({ state: "done", done: 2 });
+  });
+});
 
 describe("Claude Code state hook", () => {
   it("maps a whole turn: prompt, tools, a question, its answer and the end", () => {
@@ -415,8 +453,9 @@ describe("Claude Code state hook", () => {
   });
 
   it("stamps an event with when its process started, not when Node got round to it (Gemini 4a)", () => {
-    const launcher = /exec sh '([^']+)'/.exec(commands.Stop!)![1]!;
-    const script = /^script='([^']+)'$/m.exec(readFileSync(launcher, "utf8"))![1]!;
+    // The shipped hook, not the tests' clocked copy.
+    const script = join(dir, "shipped.cjs");
+    writeFileSync(script, CLAUDE_HOOK_SCRIPT);
     // A slow start, as when the machine is busy: 400 ms before the hook's own code runs.
     const slow = join(dir, "slow.cjs");
     writeFileSync(slow, "const t = Date.now(); while (Date.now() - t < 400);\n");
@@ -596,7 +635,7 @@ describe("Claude Code state hook: review r2", () => {
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
         HERDR_PANE_ID: "w1:p2",
-        SHELLBELL_TEST_HOOK_TIME: String(clock),
+        TEST_HOOK_TIME: String(clock),
       },
       stdio: ["pipe", "ignore", "ignore"],
     });

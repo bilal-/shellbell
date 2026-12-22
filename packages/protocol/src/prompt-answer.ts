@@ -162,14 +162,35 @@ function screenText(screen: PromptScreen): string {
     .replace(/\s+/g, "");
 }
 
+function rowText(screen: PromptScreen, y: number): string {
+  return screen.lines[y]?.r.map((run) => run.t).join("") ?? "";
+}
+
+/** Codex's status line under its message prompt, such as `? for shortcuts  100% context left`. */
+const CODEX_FOOTER = /\? for shortcuts|\b\d{1,3}% (?:context )?left\b/;
+/** Claude Code's rules above and below its message prompt. */
+const RULE = /^\s*─{8,}\s*$/;
+
 /**
- * The agent's message prompt with the cursor in it, such as Codex's `› ` once a dialog is gone:
- * the row the cursor is on starts with the prompt's marker, and no dialog is on screen.
+ * The agent's message prompt with the cursor in it, once a dialog is gone, framed the way only
+ * that agent frames it: Codex's `› ` with its status line just below, or Claude Code's `❯ `
+ * between its rules. A shell's prompt can start with `❯ ` or `> ` too, as when the agent has
+ * just quit, and the owner's words must never be typed there; so a marker alone never counts.
  */
-const MESSAGE_PROMPT = /^\s*[›❯>](?:\s|$)/u;
 function messagePrompt(screen: PromptScreen): boolean {
   const row = cursorRow(screen);
-  return !!row && MESSAGE_PROMPT.test(row.text) && promptDialog(screen) === null;
+  if (!row || promptDialog(screen) !== null) return false;
+  const y = row.y;
+  if (/^\s*›(?:\s|$)/u.test(row.text)) {
+    for (let below = y + 1; below <= y + 3; below++)
+      if (CODEX_FOOTER.test(rowText(screen, below))) return true;
+    return false;
+  }
+  return (
+    /^\s*❯(?:\s|$)/u.test(row.text) &&
+    RULE.test(rowText(screen, y - 1)) &&
+    RULE.test(rowText(screen, y + 1))
+  );
 }
 
 /** The message prompt's text: the rows from where it began down to the cursor's row. */
@@ -192,6 +213,12 @@ export interface AnswerIo {
   send(keys: string): Promise<void>;
   /** A fresh read of the session's screen, or null when it can't be read. */
   read(): Promise<PromptScreen | null>;
+  /**
+   * A fresh proof that the agent whose dialog this is still runs in the session, not a shell it
+   * quit to. Words typed as a message go only after it says so, twice: before they are pasted
+   * and before the Enter that sends them. Without it, no words are typed as a message.
+   */
+  agentStillThere?(): Promise<boolean>;
 }
 
 /**
@@ -302,6 +329,10 @@ export async function typeAnswer(
   }
 
   if (answer.kind === "instead") {
+    if (!io.agentStillThere) throw fail("agent-unproved");
+    const agentThere = async () => {
+      if (!(await io.agentStillThere!())) throw fail("agent-gone");
+    };
     // Still this very question, before Esc: Esc on another dialog would answer that one.
     await until((d) => sameQuestion(start, d), "prompt-changed");
     const words = cleanAnswer(answer.text).replace(/\s+/g, "");
@@ -319,6 +350,8 @@ export async function typeAnswer(
       if (Date.now() >= deadline) throw fail("prompt-not-back");
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
+    // The agent may have quit after Esc and left a shell: its prompt would run the words.
+    await agentThere();
     await send(pastedAnswer(answer.text));
     // Enter only once all the words show in the message prompt itself (its row down to the
     // cursor, as long words wrap), with no dialog come up since. Text the agent prints elsewhere,
@@ -335,6 +368,7 @@ export async function typeAnswer(
       if (Date.now() >= shown) throw fail("text-not-shown");
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
+    await agentThere();
     await send(ENTER);
     return;
   }

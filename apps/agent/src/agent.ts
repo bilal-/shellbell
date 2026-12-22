@@ -49,6 +49,7 @@ import { ClaudeHookStates } from "./claude-hook-state.js";
 import {
   type AgentConfig,
   AgentConfigSchema,
+  agentHelperDir,
   inspectConfig,
   loadPairings,
   type Pairing,
@@ -1055,7 +1056,11 @@ export class Agent {
       // Read-only and stateless: answered on the route that asked, never logged with its path.
       let reads = this.fileReads.get(link.phoneFp);
       if (!reads) {
-        reads = new FileReads({ slots: this.fileSlots });
+        reads = new FileReads({
+          slots: this.fileSlots,
+          // Its keys, pairings and agent hook scripts: never shown on a phone.
+          refused: [this.o.paths.dir, agentHelperDir(this.o.paths.dir)],
+        });
         this.fileReads.set(link.phoneFp, reads);
       }
       const cwd = this.sessions.find((session) => session.id === msg.sessionId)?.cwd;
@@ -1200,6 +1205,9 @@ export class Agent {
                     await send(keys);
                   },
                   read: () => this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS),
+                  // Words typed as a message: a fresh native proof that the same agent still
+                  // runs there, not the cached status, as a shell it quit to would run them.
+                  agentStillThere: () => this.chatStillHeld(msg.sessionId, msg.expect.chat),
                 });
               } catch (err) {
                 this.log.warn("answer stopped", {
@@ -1420,6 +1428,20 @@ export class Agent {
         throw new TerminalInputError("unchecked");
       }
       if (!this.chat.holds(sessionId, chat)) throw new TerminalInputError("conversation-changed");
+    }
+  }
+
+  /** A fresh native proof that the session still holds `chat`'s agent; false when it can't say. */
+  private async chatStillHeld(sessionId: string, chat: string): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CHAT_INPUT_PROOF_MS);
+    try {
+      const checked = await this.chat.check(sessionId, chat, controller.signal);
+      return checked.result === "ok";
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

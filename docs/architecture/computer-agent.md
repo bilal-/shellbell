@@ -284,6 +284,16 @@ key after a final check, so a multi-select moves on only when the owner pressed
 its Next or Submit. Each key rechecks the session, backend and chat. A stop
 before any key says `prompt-changed`; after one, `delivery-unknown`.
 
+A No that only cancels, such as Codex's "No, and tell Codex what to do
+differently", is Esc followed by the owner's words as the next message. The words
+wait for the agent's own message prompt, framed the way only that agent frames it
+(Codex's `›` row above its status line, or Claude Code's `❯` row between its
+rules), so a shell prompt such as `❯ ` or `> ` never counts. Before the words are
+pasted and again before the Enter that sends them, the computer asks the backend
+afresh which agent runs in the pane (`ChatStatus.check`), not its cached status:
+if the agent quit after Esc, nothing more is typed and the answer ends with
+`delivery-unknown`.
+
 The separate transcript locator accepts exact UUIDs or explicit paths only in
 the supported Claude `projects/<project>/<id>.jsonl` and Codex dated rollout
 layouts (including legacy root-level rollouts). It does not read file contents.
@@ -1016,8 +1026,9 @@ under a per-session lock: the state, the event, when the state began, a count of
 finished turns, the Claude process (the hook's parent), the pane markers
 (`$HERDR_PANE_ID`, `$TMUX_PANE`, `$ITERM_SESSION_ID`), and for the open questions and
 running calls only tool names and Claude's opaque call and subagent IDs. Background
-events can land out of order, so each is folded in by the time its process started:
-nothing older than the last start, stop or end of a turn can reopen it, and a call
+events can land out of order, so each is folded in by the time its process started
+(read from Node's own process clock, never from the environment, so a variable a
+project sets can't push every later event out): nothing older than the last start, stop or end of a turn can reopen it, and a call
 that ended before its start was seen never counts as running. UserPromptSubmit starts
 `working`, as does a main-session PreToolUse after Claude said it stopped (another
 Stop hook sent it on); a call's end never does, as one landing after the stop belongs

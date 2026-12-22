@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import { constants, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, isAbsolute, join, resolve } from "node:path";
+import { extname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   FILE_LIMITS,
   type FileError,
@@ -112,17 +112,47 @@ export interface FileIo {
 
 const NODE_IO: FileIo = { realpath: fs.realpath, lstat: fs.lstat, open: fs.open };
 
+/** A real path as compared against a private folder: macOS folders ignore case by default. */
+const comparable = (path: string) => (process.platform === "darwin" ? path.toLowerCase() : path);
+
+/**
+ * Whether `real`, a path with every link resolved, is one of `folders` or inside one. Each folder
+ * is resolved the same way when it exists, so a link into one, or another spelling of it, can't
+ * slip past.
+ */
+async function inPrivateFolder(
+  real: string,
+  folders: readonly string[],
+  io: FileIo,
+): Promise<boolean> {
+  const path = comparable(real);
+  for (const folder of folders) {
+    const resolved = await io.realpath(folder).catch(() => resolve(folder));
+    for (const candidate of new Set([comparable(resolved), comparable(resolve(folder))]))
+      if (
+        path === candidate ||
+        path.startsWith(candidate.endsWith(sep) ? candidate : candidate + sep)
+      )
+        return true;
+  }
+  return false;
+}
+
 /**
  * Reads one piece of a file for the phone's viewer. Read-only, regular files only, checked on
  * the opened file after every symlink is resolved, so a link to a device or pipe is refused and
  * a swap after the check can't change what is read. Pictures over their limit are refused
  * before any byte is read; text is sent up to its limit. Neither paths nor content are logged.
  * Once `signal` aborts, the read stops at its next step and closes the file.
+ *
+ * The viewer reads what the owner's account can, as the phone's own shell already can, except
+ * Shellbell's own `refused` folders (its keys, pairings and agent hook scripts): those are
+ * refused by their real path, so neither a link nor a file link's misleading label shows them.
  */
 export async function readFilePiece(
   request: FileMessageOf<"file.read">,
   where: { home: string; cwd?: string | undefined },
-  options: { signal?: AbortSignal; io?: FileIo } = {},
+  options: { signal?: AbortSignal; io?: FileIo; refused?: readonly string[] } = {},
 ): Promise<FileReply> {
   const io = options.io ?? NODE_IO;
   // Each step of a read whose answer is no longer wanted stops here; `finally` closes the file.
@@ -142,6 +172,8 @@ export async function readFilePiece(
   try {
     const real = await step(io.realpath(target));
     if (real.length > FILE_LIMITS.pathChars) return fail("failed");
+    if (options.refused?.length && (await step(inPrivateFolder(real, options.refused, io))))
+      return fail("denied");
     // Checked before opening, so a device's driver is never opened at all; checked again on the
     // open file below, in case the path changed in between.
     const before = await step(io.lstat(real));
@@ -248,6 +280,8 @@ export class FileReads {
       slots?: ReadSlots;
       deadlineMs?: number;
       io?: FileIo;
+      /** Shellbell's own folders, never read for a phone (see `readFilePiece`). */
+      refused?: readonly string[];
     } = {},
   ) {
     this.stuck = options.slots?.stuck ?? new Map();
@@ -269,7 +303,11 @@ export class FileReads {
     const abort = new AbortController();
     const work = (async () => {
       await this.options.before?.();
-      return readFilePiece(request, where, { signal: abort.signal, io: this.options.io });
+      return readFilePiece(request, where, {
+        signal: abort.signal,
+        io: this.options.io,
+        refused: this.options.refused,
+      });
     })();
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<null>((expire) => {

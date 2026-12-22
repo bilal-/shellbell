@@ -111,8 +111,8 @@ export const CLAUDE_HOOK_SCRIPT = String.raw`"use strict";
 // Remove it with: shellbell agents remove claude
 // When this process started, not when Node got round to running this: a background hook that
 // started before a turn ended can't land after it.
-const time =
-  Number(process.env.SHELLBELL_TEST_HOOK_TIME) || Math.floor(performance.timeOrigin) || Date.now();
+// Nothing from the environment: a variable a project sets could push every later event out.
+const time = Math.floor(performance.timeOrigin) || Date.now();
 const fs = require("node:fs");
 const path = require("node:path");
 const FORMAT = "shellbell-claude-state 2";

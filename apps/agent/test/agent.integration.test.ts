@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -33,6 +41,8 @@ import {
   pairingKeyBindingMessage,
   parseCtrl,
   parseQr,
+  pastedAnswer,
+  promptDialog,
   type RoutableEnvelope,
   randomBytes,
   type ScreenSnapshot,
@@ -1074,6 +1084,107 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
   }
 });
 
+it("types words after Codex's No only while Codex itself still runs there", async () => {
+  const session = "22222222-2222-4222-8222-222222222222";
+  let running = true;
+  let quitOnEsc = true;
+  const reference = vi.fn(async (_sessionId: string) =>
+    running
+      ? {
+          agent: "codex" as const,
+          kind: "id" as const,
+          value: session,
+          owner: "pane-generation-1",
+          waiting: true,
+        }
+      : null,
+  );
+  Object.assign(backend, { conversationReference: reference });
+  const locate = vi.spyOn(TranscriptLocator.prototype, "locate").mockResolvedValue({
+    status: "candidate",
+    candidate: { agent: "codex", path: `/test/${session}.jsonl`, session },
+  });
+  const fixture = (name: string) =>
+    readFileSync(
+      join(import.meta.dirname, "../../../packages/protocol/test/fixtures/prompt-screens", name),
+      "utf8",
+    )
+      .replace(/\n$/, "")
+      .split("\n");
+  const dialog = fixture("codex-0.173-exec-curl.txt");
+  const cancelled = fixture("codex-0.173-exec-curl-cancelled.txt");
+  const promptY =
+    cancelled.length - 1 - [...cancelled].reverse().findIndex((row) => row.startsWith("›"));
+  const rows = Math.max(dialog.length, cancelled.length);
+  backend.addSession("S5", { rows, cols: 100, lines: dialog });
+  backend.naming.set("S5", { project: "agent", agent: { kind: "codex" } });
+  const dialogY = dialog.findIndex((row) => /^\s*› 1\./.test(row));
+  backend.cursorRow.set("S5", dialogY);
+  // Esc cancels the dialog and Codex's message prompt comes back, showing what is pasted.
+  const sendText = backend.sendText.bind(backend);
+  backend.sendText = async (id, text) => {
+    await sendText(id, text);
+    if (text === "\x1b") {
+      backend.cursorRow.set("S5", promptY);
+      backend.setLines("S5", cancelled);
+      if (quitOnEsc) running = false;
+    } else if (text.startsWith("\x1b[200~")) {
+      const lines = [...cancelled];
+      lines[promptY] = `› ${text.slice(6, -6)}`;
+      backend.setLines("S5", lines);
+    }
+  };
+  const phone = await pairAndConnect();
+  try {
+    const chatOf = () =>
+      phone.inner
+        .filter((m): m is Extract<typeof m, { type: "sessions" }> => m.type === "sessions")
+        .at(-1)
+        ?.list.find((s) => s.id === "iterm2:S5")?.chat;
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() => chatOf()?.state === "found", 5000);
+    const chat = chatOf()!.id!;
+    const shown = async () => promptDialog((await backend.getScreen("S5")) as never)!.key;
+    const answer = async (reqId: string, prompt: string) => {
+      phone.send(
+        phone.phone.seal({
+          type: "input.answer",
+          reqId,
+          sessionId: "iterm2:S5",
+          answer: { kind: "instead", digit: "3", text: "rm -rf build" },
+          expect: { chat, prompt },
+        }),
+      );
+      await waitFor(() => phone.inner.some((m) => m.type === "ack" && m.reqId === reqId));
+      return phone.inner.find((m) => m.type === "ack" && m.reqId === reqId);
+    };
+    // Codex quit right after Esc: its prompt still shows, but nothing of the words is typed.
+    expect(await answer("quit", await shown())).toMatchObject({
+      ok: false,
+      error: "delivery-unknown",
+    });
+    expect(backend.sentText.map((sent) => sent.text)).toEqual(["\x1b"]);
+    // Codex back with the next command's approval, and staying: the words go in and are sent.
+    running = true;
+    quitOnEsc = false;
+    backend.cursorRow.set("S5", dialogY);
+    backend.setLines(
+      "S5",
+      dialog.map((row) => row.replaceAll("example.com", "example.org")),
+    );
+    expect(await answer("stays", await shown())).toMatchObject({ ok: true });
+    expect(backend.sentText.map((sent) => sent.text)).toEqual([
+      "\x1b",
+      "\x1b",
+      pastedAnswer("rm -rf build"),
+      "\r",
+    ]);
+  } finally {
+    phone.ws.close();
+    locate.mockRestore();
+  }
+});
+
 it("names the chat of a conversation's rows", async () => {
   const session = "11111111-1111-4111-8111-111111111111";
   const folder = join(agentPaths.dir, "claude-projects", "project");
@@ -2023,6 +2134,24 @@ describe("Agent end to end (fake relay, fake backend)", () => {
       path: join(files, "notes.md"),
     });
     expect(ph.inner.find((m) => m.type === "file.error")).toMatchObject({ error: "directory" });
+    // Shellbell's own keys and pairings are never shown, even through a link that looks harmless.
+    symlinkSync(join(agentPaths.dir, "identity.json"), join(files, "arch.md"));
+    ph.send(
+      ph.phone.seal({
+        type: "file.read",
+        reqId: "f3",
+        sessionId: "iterm2:S1",
+        path: join(files, "arch.md"),
+        offset: 0,
+        length: 1024,
+      }),
+    );
+    const f3 = () => ph.inner.find((m) => "reqId" in m && m.reqId === "f3");
+    await waitFor(() => !!f3());
+    expect(f3()).toMatchObject({
+      type: "file.error",
+      error: "denied",
+    });
     rmSync(files, { recursive: true, force: true });
 
     // --- a mismatched windowId is acked bad-window, not "failed" ---

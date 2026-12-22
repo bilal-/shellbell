@@ -140,7 +140,11 @@ following a late symlink, and serves regular files only, checked on the open fil
 descriptor, so links to devices, pipes and sockets are refused. Pictures over
 10 MB are refused before reading; text stops at 1 MB; a NUL byte makes a file
 binary. There is no folder listing, and neither paths nor content are logged. A
-paired phone already has a shell, so this adds a view, not a capability. Pieces
+paired phone already has a shell, so this adds a view, not a capability; but
+Shellbell's own state and agent helper folders (identity, pairings, hook scripts)
+are refused as `denied` by their real path, so a link whose label names a
+harmless file, or a symlink in a repository, can't put the computer's keys on
+the phone's screen. Pieces
 travel only on the direct route and carry the file's version, so a file that
 changes mid-transfer is reported rather than mixed; the phone loads it once more
 from the start before saying so. A text file at or past the 1 MB limit is
