@@ -120,11 +120,12 @@ const CODEX_ITEM = /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7\u26a0\u203a]|>_)/u;
 const CODEX_STATUS =
   /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7]\s+)?\S.{0,160}?\s\((?:\d{1,3}[hm]\s)*\d{1,2}s\s\u2022\s[^()]{1,40}?\bto interrupt\)(?:\s\u00b7\s.*)?$/u;
 /**
- * A numbered choice Codex highlights in a dialog or picker, drawn with the same `›`, with the
- * next choice indented under it. A draft typed as one numbered line is still the input row.
+ * The hint under an agent's dialog or picker, `Press enter to confirm or esc to cancel`, `enter
+ * select · esc back`, `Esc to cancel`: never under its input row. Codex draws a highlighted choice
+ * with its input row's `›`, so the hint, not the choices, tells a dialog from a numbered draft.
  */
-const CODEX_CHOICE = /^\u203a\s+\d+\.\s/u;
-const CODEX_NEXT_CHOICE = /^\s+\d+\.\s/u;
+const MENU_HINT =
+  /\b(?:press enter to (?:confirm|continue|select)|enter (?:to )?(?:select|confirm)|esc to (?:cancel|go back)|esc back)\b/i;
 /** How far above the input row the status may sit, with queued messages between. */
 const CODEX_STATUS_ROWS = 12;
 
@@ -147,13 +148,13 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
       break;
     }
   // Below the input row only its own wrapped draft, popups and footer, all indented, and at
-  // least the footer: a shell's `› codex` before Codex draws has none. A highlighted numbered
-  // choice is a dialog or picker, which can't say.
+  // least the footer: a shell's `› codex` before Codex draws has none. A row over a dialog's or
+  // picker's own hint is its highlighted choice, numbered or not, whichever is highlighted: it
+  // can't say. A numbered draft, one line or several, has Codex's footer under it instead.
   const below = rows.slice(prompt + 1, end);
   if (
     prompt < 0 ||
-    (CODEX_CHOICE.test(rows[prompt]!) &&
-      below.slice(0, 3).some((row) => CODEX_NEXT_CHOICE.test(row))) ||
+    below.some((row) => MENU_HINT.test(row)) ||
     !below.some((row) => row) ||
     below.some((row) => row && !/^\s/.test(row))
   )
@@ -164,4 +165,37 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
     if (CODEX_ITEM.test(row)) return "idle";
   }
   return "idle";
+}
+
+/** A numbered choice drawn highlighted, with any agent's marker. */
+const MARKED_CHOICE = /^\s*[\u276f\u203a\u25b6\u27a4\u25b8]\s*[1-9][.)]\s+\S/u;
+/** An agent's input row: its prompt mark, then a draft or nothing. */
+const INPUT_ROW = /^\s*[\u203a\u276f>](?:\s|$)/u;
+
+/**
+ * Whether the screen ends in an agent's menu waiting for an answer, by the agent's own hint under
+ * it: below the lowest highlighted numbered choice, the dialog's hint, and no input row of the
+ * agent's anywhere down to the screen's end. Conversation history always has the input row under
+ * it, and a numbered draft is in the input row, with no hint under it; neither counts. For a
+ * menu the dialog watch can't read whole, such as one too tall to match or with its top cut off.
+ */
+export function menuWaiting(screen: PromptScreen): boolean {
+  const rows = screen.lines.map((line) =>
+    line.r
+      .map((run) => run.t)
+      .join("")
+      .trimEnd(),
+  );
+  let marked = -1;
+  for (let i = rows.length - 1; i >= 0; i--)
+    if (MARKED_CHOICE.test(rows[i]!)) {
+      marked = i;
+      break;
+    }
+  if (marked < 0) return false;
+  const below = rows.slice(marked + 1);
+  return (
+    below.some((row) => MENU_HINT.test(row)) &&
+    !below.some((row) => INPUT_ROW.test(row) && !MARKED_CHOICE.test(row))
+  );
 }

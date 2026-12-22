@@ -674,15 +674,16 @@ describe("ITerm2Backend", () => {
         CODEX: HOME,
         AGY: FOLDER,
         SHELL: `${HOME}/notes`,
-        INTEGRATED: `${HOME}/code/shellbell`,
+        // Shell integration reports the folder of the last prompt: `cd` ran in the same line.
+        INTEGRATED: HOME,
       };
       client.vars = {
         CLAUDE: { jobPid: 101 },
         CODEX: { jobPid: 102 },
         AGY: { jobPid: 103 },
         SHELL: { jobPid: 104 },
-        // Shell integration records the last command; its reported folder is kept.
-        INTEGRATED: { jobPid: 105, lastCommand: "claude" },
+        // Shell integration records the last command: `cd ~/code/shellbell && claude`.
+        INTEGRATED: { jobPid: 105, lastCommand: "cd ~/code/shellbell && claude" },
       };
       return client;
     }
@@ -691,7 +692,7 @@ describe("ITerm2Backend", () => {
       102: FOLDER,
       103: FOLDER,
       104: "/elsewhere",
-      105: "/elsewhere",
+      105: `${HOME}/code/shellbell`,
     };
 
     it("names each agent's row by the folder its process runs in, with no stale task", async () => {
@@ -718,7 +719,9 @@ describe("ITerm2Backend", () => {
             agent,
           }));
         await vi.waitFor(async () =>
-          expect((await named()).slice(0, 2).map((s) => s.cwd)).toEqual([FOLDER, FOLDER]),
+          expect(
+            (await named()).filter((s) => s.id !== "SHELL").map((s) => s.cwd !== HOME),
+          ).toEqual([true, true, true, true]),
         );
         expect(await named()).toEqual([
           { id: "CLAUDE", cwd: FOLDER, project: "sb-loop", agent: { kind: "claude" } },
@@ -726,7 +729,7 @@ describe("ITerm2Backend", () => {
           { id: "AGY", cwd: FOLDER, project: "sb-loop", agent: { kind: "agy" } },
           // Must not fire: a plain shell keeps iTerm2's folder, and its process isn't asked.
           { id: "SHELL", cwd: `${HOME}/notes`, project: "notes", agent: undefined },
-          // Must not fire: with shell integration, iTerm2's folder stays.
+          // With shell integration too, the agent's own folder: iTerm2's is the prompt's, before `cd`.
           {
             id: "INTEGRATED",
             cwd: `${HOME}/code/shellbell`,
@@ -734,7 +737,7 @@ describe("ITerm2Backend", () => {
             agent: { kind: "claude", task: "Fix the login" },
           },
         ]);
-        expect(asked.sort()).toEqual([101, 102, 103]);
+        expect(asked.sort()).toEqual([101, 102, 103, 105]);
         expect(b.projectFolder("CLAUDE")).toBe(FOLDER);
         expect(b.projectFolder("SHELL")).toBe(`${HOME}/notes`);
         expect((await b.notificationFacts("CODEX"))?.cwd).toBe(FOLDER);
@@ -821,6 +824,126 @@ describe("ITerm2Backend", () => {
       }
     });
 
+    it("stops a folder read still running once a newer one starts, so only one runs", async () => {
+      const client = observedClient();
+      const signals: AbortSignal[] = [];
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: (pid, signal) => {
+            if (pid < 400) return Promise.resolve(cwds[pid]);
+            signals.push(signal);
+            return new Promise((done) => signal.addEventListener("abort", () => done(undefined)));
+          },
+        },
+      );
+      try {
+        await b.connect();
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd).toBe(FOLDER),
+        );
+        // A `node` job coming and going: each new process starts a read.
+        pidChanged(client, "CLAUDE", 401);
+        await vi.waitFor(() => expect(signals).toHaveLength(1));
+        pidChanged(client, "CLAUDE", 402);
+        await vi.waitFor(() => expect(signals).toHaveLength(2));
+        expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+      } finally {
+        await b.close();
+      }
+      // Closing stops the one left.
+      expect(signals[1]!.aborted).toBe(true);
+    });
+
+    it("must not read a local folder for a job iTerm2 says runs on another host", async () => {
+      const client = observedClient();
+      // `it2ssh`: iTerm2's SSH integration can name the remote job, whose pid isn't this Mac's.
+      client.vars.CLAUDE = { jobPid: 101, sshIntegrationLevel: 2 };
+      client.vars.CODEX = { jobPid: 102, isLocalhost: false };
+      const asked: number[] = [];
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => {
+            asked.push(pid);
+            return cwds[pid];
+          },
+        },
+      );
+      try {
+        await b.connect();
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "AGY")?.cwd).toBe(FOLDER),
+        );
+        const list = await b.listSessions();
+        expect(list.find((s) => s.id === "CLAUDE")?.cwd).toBe(HOME);
+        expect(list.find((s) => s.id === "CODEX")?.cwd).toBe(HOME);
+        expect(asked).not.toContain(101);
+        expect(asked).not.toContain(102);
+        expect((await b.notificationFacts("CLAUDE"))?.cwd).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("drops the folder of a job whose new process can't be read", async () => {
+      const client = observedClient();
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        // Pid 500 on this Mac is some other process.
+        { processCwd: async (pid) => (pid === 500 ? "/unrelated" : cwds[pid]) },
+      );
+      try {
+        await b.connect();
+        const cwdOf = async () => (await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd;
+        await vi.waitFor(async () => expect(await cwdOf()).toBe(FOLDER));
+        // The same agent, now over SSH integration: its earlier folder is no longer its own.
+        client.vars.CLAUDE = { jobPid: 500, sshIntegrationLevel: 2 };
+        pidChanged(client, "CLAUDE", 500);
+        await vi.waitFor(async () => expect(await cwdOf()).toBe(HOME));
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("keeps no folder read for a process replaced while it was read", async () => {
+      const client = observedClient();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => {
+            if (pid === 101) await held;
+            return cwds[pid];
+          },
+        },
+      );
+      try {
+        await b.connect();
+        // Same job name, another process, with no notification yet.
+        client.vars.CLAUDE = { jobPid: 999 };
+        release();
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(FOLDER),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+        expect((await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+
     it("keeps no folder read for a job that ended while it was read", async () => {
       const client = observedClient();
       let release!: () => void;
@@ -854,7 +977,7 @@ describe("ITerm2Backend", () => {
       }
     });
 
-    it("drops a folder read still running when shell integration shows itself", async () => {
+    it("keeps a folder read still running when shell integration shows itself", async () => {
       const client = observedClient();
       let release!: () => void;
       const held = new Promise<void>((resolve) => {
@@ -890,9 +1013,10 @@ describe("ITerm2Backend", () => {
           }),
         );
         release();
-        await new Promise((r) => setTimeout(r, 20));
-        expect(events.filter((e) => e === "title-changed:CODEX")).toEqual([]);
-        expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(HOME);
+        // A prompt says nothing of the agent's folder: the one read from its process stands.
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(FOLDER),
+        );
       } finally {
         await b.close();
       }
@@ -918,7 +1042,7 @@ describe("ITerm2Backend", () => {
       }
     });
 
-    it("marks a session with shell integration once it reports a prompt", async () => {
+    it("keeps the agent's own folder once shell integration reports a prompt", async () => {
       const client = observedClient();
       const b = new ITerm2Backend(
         client as never,
@@ -941,7 +1065,7 @@ describe("ITerm2Backend", () => {
             }),
           }),
         );
-        expect(await cwdOf()).toBe(HOME);
+        expect(await cwdOf()).toBe(FOLDER);
       } finally {
         await b.close();
       }

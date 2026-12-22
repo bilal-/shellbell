@@ -1,5 +1,5 @@
 import { dialogQuestion, type PromptScreen, promptDialog } from "@shellbell/protocol";
-import { readsAgentScreen, screenActivity } from "./agent-busy.js";
+import { menuWaiting, readsAgentScreen, screenActivity } from "./agent-busy.js";
 import type { AgentState, BackendEvent } from "./backends/types.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
@@ -37,7 +37,10 @@ export interface ScreenAgentStatesOptions {
 interface Tracked {
   /** The agent the terminal last named for the session. */
   agent: string;
-  /** The state last delivered; null before the screen said anything, or while another speaks. */
+  /**
+   * The state last delivered; null before the screen said anything, or while another speaks.
+   * `blocked` only for a question the dialog watch can't read whole (`check`).
+   */
   shown: AgentState | null;
   /** When reads began to show the agent stopped after work; null while they don't. */
   endingAt: number | null;
@@ -66,7 +69,9 @@ const RETRIES = 6;
  * Reads are bounded: one when a session first runs such an agent, then on screen changes at most
  * one per `gapMs`, trailing, so the last frame is always read, and every `pollMs` while the agent
  * works. A stop after work stands only once reads have shown it for `confirmMs`, so a frame
- * between two steps never ends the turn; a dialog on screen ends it at once. A screen that can't
+ * between two steps never ends the turn; a dialog on screen ends it at once. A question the phone
+ * can't answer, such as a menu cut off by a short pane or a dialog too tall to match whole, is
+ * still one: the agent is shown waiting on it straight away. A screen that can't
  * say, such as one half drawn, changes nothing. A quiet idle pane is not read again. When the
  * agent leaves the pane its state goes back to unknown.
  */
@@ -214,7 +219,16 @@ export class ScreenAgentStates {
     if (screen) s.dialog = dialog;
     if (this.o.defers?.(sessionId, s.agent)) {
       // Another source speaks: nothing to say, nor to poll for; a dialog it may not have seen is
-      // still the dialog watch's to read.
+      // still the dialog watch's to read. What the screen said before is withdrawn, so no one
+      // keeps it after the agent leaves (the other source's word stands over an `unknown`).
+      if (s.shown !== null)
+        this.o.deliver({
+          type: "agent-state",
+          sessionId,
+          state: "unknown",
+          agent: s.agent,
+          at: now,
+        });
       s.shown = null;
       s.endingAt = null;
       s.retries = 0;
@@ -228,7 +242,15 @@ export class ScreenAgentStates {
         : screen
           ? (screenActivity(s.agent, screen) ?? "unknown")
           : "unknown";
-    if (activity === "busy") {
+    // A question the dialog watch can't read whole, as it reads only dialogs the phone can
+    // answer: the screen shows it as waiting itself. Only on a screen that shows the agent
+    // neither at work nor at its input row, and only with the menu's own hint under it.
+    const asks =
+      dialog === null && screen !== null && activity === "unknown" && menuWaiting(screen);
+    if (asks) {
+      s.endingAt = null;
+      if (s.shown !== "blocked") this.deliver(sessionId, s, "blocked");
+    } else if (activity === "busy") {
       s.endingAt = null;
       if (s.shown !== "working") this.deliver(sessionId, s, "working");
     } else if (activity === "idle") {
@@ -239,7 +261,11 @@ export class ScreenAgentStates {
           s.endingAt = null;
           this.deliver(sessionId, s, "done");
         } else if (!s.again) this.schedule(sessionId, s, s.endingAt + this.confirmMs - now);
-      } else if (newDialog) this.o.dialogShown?.(sessionId);
+      } else if (s.shown === "blocked")
+        // The question went: answered with no work after it, or replaced by one the dialog watch
+        // reads, which a stop hands it.
+        this.deliver(sessionId, s, dialog !== null ? "done" : "idle");
+      else if (newDialog) this.o.dialogShown?.(sessionId);
     } else s.endingAt = null;
     if (s.again) this.schedule(sessionId, s, this.gapMs);
     else if (!s.timer && s.shown === "working") this.schedule(sessionId, s, this.pollMs);

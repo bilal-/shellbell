@@ -59,7 +59,7 @@ import { configRevision } from "./config-values.js";
 import { QuestionWatch } from "./conversation/question-watch.js";
 import { DialogWatch } from "./dialog-watch.js";
 import { EventEngine } from "./events.js";
-import { FileReads } from "./file-read.js";
+import { FileReads, ReadSlots } from "./file-read.js";
 import { hostPlatform } from "./host-platform.js";
 import { LOCAL_CONTROL_VERSION, type LocalRuntime, type LocalStatus } from "./local-status.js";
 import { type Logger, safeErrorName } from "./log.js";
@@ -193,6 +193,8 @@ export class Agent {
   private sessions: SessionInfo[] = [];
   /** Each paired phone's file reads, bounded per phone across its links. */
   private readonly fileReads = new Map<string, FileReads>();
+  /** Every phone's file reads share these, so they can't take all of Node's file threads. */
+  private readonly fileSlots = new ReadSlots();
   /** When screen activity last caused a session list, so activity times stay roughly current. */
   private activityPublished = 0;
   /** When phones on the direct route were last told this computer still answers. */
@@ -1038,7 +1040,7 @@ export class Agent {
       // Read-only and stateless: answered on the route that asked, never logged with its path.
       let reads = this.fileReads.get(link.phoneFp);
       if (!reads) {
-        reads = new FileReads();
+        reads = new FileReads({ slots: this.fileSlots });
         this.fileReads.set(link.phoneFp, reads);
       }
       const cwd = this.sessions.find((session) => session.id === msg.sessionId)?.cwd;

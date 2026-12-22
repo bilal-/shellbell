@@ -168,7 +168,32 @@ export async function readFilePiece(
   }
 }
 
-/** One phone's file reads: at most `FILE_LIMITS.inFlight` at once, the rest answered busy. */
+/**
+ * Reads served at once across every phone. Each holds one of Node's four file threads while it
+ * waits on the disk, and one stuck on a dead network share or a cloud file still downloading may
+ * hold it for long: fewer than four leaves the service a thread for its own file work.
+ */
+const READS_AT_ONCE = 3;
+
+/** The computer's read slots, shared by every phone's `FileReads`. */
+export class ReadSlots {
+  private used = 0;
+
+  take(): boolean {
+    if (this.used >= READS_AT_ONCE) return false;
+    this.used += 1;
+    return true;
+  }
+
+  give(): void {
+    this.used -= 1;
+  }
+}
+
+/**
+ * One phone's file reads: at most `FILE_LIMITS.inFlight` at once, and no more than the computer's
+ * shared `slots` allow; the rest are answered busy.
+ */
 export class FileReads {
   private running = 0;
 
@@ -177,11 +202,12 @@ export class FileReads {
       home?: string;
       /** Tests hold reads open here. */
       before?: () => Promise<void>;
+      slots?: ReadSlots;
     } = {},
   ) {}
 
   async read(request: FileMessageOf<"file.read">, cwd: string | undefined): Promise<FileReply> {
-    if (this.running >= FILE_LIMITS.inFlight)
+    if (this.running >= FILE_LIMITS.inFlight || this.options.slots?.take() === false)
       return { type: "file.error", reqId: request.reqId, error: "busy" };
     this.running += 1;
     try {
@@ -189,6 +215,7 @@ export class FileReads {
       return await readFilePiece(request, { home: this.options.home ?? homedir(), cwd });
     } finally {
       this.running -= 1;
+      this.options.slots?.give();
     }
   }
 }

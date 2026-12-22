@@ -761,7 +761,7 @@ const STEP_FILE = /^( · )([^\s…]*[./][^\s…]*)(.*)$/s;
 
 function StepSummary({ summary, kind }: { summary: string; kind: StepKind }) {
   const file = kind === "read" || kind === "edit" ? STEP_FILE.exec(summary) : null;
-  const target = useFileTarget(file?.[2] ?? "");
+  const target = useFileTarget(file?.[2] ?? "", true);
   if (!file || !target) return <Linked text={summary} />;
   return (
     <>
@@ -914,7 +914,7 @@ function Step({
   // Its file opens from the row: with a tap when there is nothing to expand, and as a screen
   // reader action either way, as links inside a row that is one stop can't be reached.
   const files = useContext(FileLinkContext);
-  const file = useFileTarget(stepFilePath(title, kind));
+  const file = useFileTarget(stepFilePath(title, kind), true);
   const openFile = file && files ? () => files.open(file) : null;
   // Its ticking time says it still runs; only a step with no time reads `…`, which beside a
   // time would look like its command was cut short.

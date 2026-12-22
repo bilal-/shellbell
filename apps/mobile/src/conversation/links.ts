@@ -20,6 +20,14 @@ export interface LinkOptions {
   readonly relative: boolean;
 }
 
+export interface FileLinkOptions extends LinkOptions {
+  /**
+   * The target is a path as a tool wrote it, such as a Read step's, not a link's: no `%` escape
+   * or `#` fragment in it means anything but itself.
+   */
+  readonly literal?: boolean;
+}
+
 const MAX_URL = 1800;
 const MAX_PATH = 4096;
 const MAX_SEGMENT = 255;
@@ -87,8 +95,14 @@ const ROOTS = new Set([
   "root",
   "nix",
 ]);
-/** A name, which may hold a bracketed part as routes do: `[fp]`, `(group)`, `[...slug]`. */
-const SEGMENT = /^(?:[\w.@+-]|\[[\w.@+-]+\]|\([\w.@+-]+\))+$/;
+/**
+ * A name, or a route's own bracketed segment, whole: `[fp]`, `[fp].tsx`, `[...slug]`,
+ * `[[...slug]]`, `(group)`. A call or an index such as `fn(x)` or `arr[0]` is no name.
+ */
+const SEGMENT =
+  /^(?:[\w.@+-]+|\[(?:\.\.\.)?[\w-]+\](?:\.[\w-]+)?|\[\[\.\.\.[\w-]+\]\](?:\.[\w-]+)?|\([\w-]+\))$/;
+/** A route's bracketed segment, which a bare relative path never starts with. */
+const ROUTE_SEGMENT = /^[[(]/;
 const EXTENSION = /\.[A-Za-z][A-Za-z0-9_-]{0,11}$/;
 /** A first folder that is really a web host, such as `github.com/owner/repo.git`. */
 const HOST =
@@ -96,7 +110,8 @@ const HOST =
 
 /** Whether `path` (no line suffix) plausibly names a file, and may be looked up here. */
 function plausiblePath(path: string, options: LinkOptions): boolean {
-  if (path.length > MAX_PATH) return false;
+  // A folder, which the viewer can't open.
+  if (path.length > MAX_PATH || path.endsWith("/")) return false;
   if (path.startsWith("~/")) return path.length > 2 && segmentsOk(path.slice(2));
   if (path.startsWith("/")) {
     if (path.startsWith("//")) return false;
@@ -114,7 +129,8 @@ function plausiblePath(path: string, options: LinkOptions): boolean {
   }
   const segments = path.split("/");
   if (segments.length < 2 || !segmentsOk(path)) return false;
-  if (HOST.test(segments[0]!)) return false;
+  // `(a+b)/total.count` and `[0]/item.width` are sums and indexes, not a route's folders.
+  if (HOST.test(segments[0]!) || ROUTE_SEGMENT.test(segments[0]!)) return false;
   return EXTENSION.test(segments.at(-1)!);
 }
 
@@ -136,11 +152,22 @@ const TOKEN = /[\w.@+\-/~:#%[\]()]+/g;
 const DIFF_HEADER = /^(?:--- |\+\+\+ |diff --git )/;
 const OPENERS: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
 
-/** Whether the bracket at `at` closes within its own segment, as in `[fp]/` or `(tabs)/`. */
+/**
+ * Whether the bracket at `at` closes within its own segment, as in `[fp]/` or `(tabs)/`, by
+ * nesting: in `[[fp]/a.ts]` the outer one closes past the slash. Read at most one segment's
+ * length, and never past a slash, so a long run of brackets stays linear.
+ */
 function opensInSegment(token: string, at: number): boolean {
-  const close = token.indexOf(OPENERS[token[at]!]!, at + 1);
-  const slash = token.indexOf("/", at + 1);
-  return close > at + 1 && (slash < 0 || close < slash);
+  const open = token[at]!;
+  const close = OPENERS[open]!;
+  let depth = 0;
+  for (let i = at; i < token.length && i <= at + MAX_SEGMENT; i++) {
+    const char = token[i]!;
+    if (char === "/") return false;
+    if (char === open) depth++;
+    else if (char === close && --depth === 0) return i > at + 1;
+  }
+  return false;
 }
 
 /**
@@ -177,16 +204,22 @@ function trimToken(token: string): [number, number] {
 }
 /** What may come right before a path: nothing, a space, or an opening bracket or quote. */
 const BEFORE = /[\s([{<"'`=,]/;
-const LOCATION = /^([^:#%]+?)(?::(\d{1,7})(?::(\d{1,5})|-\d{1,7})?)?$/;
+const LOCATION =
+  /^([^:#%]+?)(?::(\d{1,7})(?::(\d{1,5})|-\d{1,7})?|#L(\d{1,7})(?:C(\d{1,5}))?(?:-L?\d{1,7})?)?$/;
 
-/** A path with an optional `:line` or `:line:column`, as compilers and agents write them. */
+/**
+ * A path with an optional `:line` or `:line:column`, as compilers and agents write them, or a
+ * `#L12`, `#L12C3` or `#L12-L20` anchor, as editors and GitHub do.
+ */
 function fileToken(token: string, options: LinkOptions): FileTarget | null {
   const match = LOCATION.exec(token);
   if (!match) return null;
   const path = match[1]!;
   if (!plausiblePath(path, options)) return null;
-  const line = match[2] === undefined ? undefined : Number(match[2]);
-  const column = match[3] === undefined ? undefined : Number(match[3]);
+  const lineText = match[2] ?? match[4];
+  const columnText = match[3] ?? match[5];
+  const line = lineText === undefined ? undefined : Number(lineText);
+  const column = columnText === undefined ? undefined : Number(columnText);
   return {
     path,
     ...(line !== undefined && line > 0 && { line }),
@@ -223,6 +256,12 @@ export function findLinks(text: string, options: LinkOptions): ChatLink[] {
       start += 2;
       token = token.slice(2);
     }
+    // A Markdown link written out, `[label](src/a.ts)`, names the path inside it.
+    const markdown = /^\[[^[\]]*\]\(([^()]*)\)$/.exec(token);
+    if (markdown) {
+      start += token.length - markdown[1]!.length - 1;
+      token = markdown[1]!;
+    }
     if (!token.includes("/")) continue;
     const target = fileToken(token, options);
     if (target) links.push({ kind: "file", start, end: start + token.length, ...target });
@@ -235,15 +274,27 @@ export function findLinks(text: string, options: LinkOptions): ChatLink[] {
  * or `./a.ts:12`. An explicit link needs no plausibility check, only a usable path; null for
  * anchors (`#intro`) and relative paths the session can't place.
  */
-export function fileLinkTarget(target: string, options: LinkOptions): FileTarget | null {
-  // A web address, or any scheme but `file:`, isn't a file here.
-  if (/^[a-zA-Z][\w+.-]*:(?!\d)/.test(target) && !/^file:/i.test(target)) return null;
-  let path = target.replace(/^["'`]+|["'`]+$/g, "");
+export function fileLinkTarget(target: string, options: FileLinkOptions): FileTarget | null {
+  if (target.length > MAX_PATH + 64) return null;
+  let path = target;
   let line: number | undefined;
   let column: number | undefined;
-  const url = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(path);
-  if (url) path = url[1]!;
-  const hash = path.indexOf("#");
+  if (!options.literal) {
+    // A web address, or any scheme but `file:`, isn't a file here.
+    if (/^[a-zA-Z][\w+.-]*:(?!\d)/.test(target) && !/^file:/i.test(target)) return null;
+    let from = 0;
+    let to = target.length;
+    while (from < to && "\"'`".includes(target[from]!)) from++;
+    while (to > from && "\"'`".includes(target[to - 1]!)) to--;
+    path = target.slice(from, to);
+    // A file URL names a file here only without a host, or with `localhost`.
+    if (/^file:/i.test(path)) {
+      const url = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(path);
+      if (!url) return null;
+      path = url[1]!;
+    }
+  }
+  const hash = options.literal ? -1 : path.indexOf("#");
   if (hash >= 0) {
     const fragment = /^#L(\d{1,7})(?:C(\d{1,5}))?(?:-L?\d+)?$/.exec(path.slice(hash));
     if (fragment) {
@@ -252,11 +303,12 @@ export function fileLinkTarget(target: string, options: LinkOptions): FileTarget
     }
     path = path.slice(0, hash);
   }
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    return null;
-  }
+  if (!options.literal)
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      return null;
+    }
   // `:12`, `:12:3`, or a range `:12-20` that opens at its first line.
   const suffix = /:(\d{1,7})(?::(\d{1,5})|-\d{1,7})?$/.exec(path);
   if (suffix && line === undefined) {
@@ -268,6 +320,12 @@ export function fileLinkTarget(target: string, options: LinkOptions): FileTarget
   if (!path || path.length > MAX_PATH || /[\u0000-\u001f\u007f]/.test(path)) return null;
   if (!path.startsWith("/") && !path.startsWith("~/") && !options.relative) return null;
   if (path.startsWith("~") && !path.startsWith("~/")) return null;
+  // A folder can't be shown, and a web host written without its scheme, `example.com` or
+  // `github.com/owner/repo`, is no file here (a script such as `run.sh` is).
+  if (path.endsWith("/")) return null;
+  const first = path.split("/", 1)[0]!;
+  if (!options.literal && HOST.test(first) && (path.includes("/") || !/\.sh$/i.test(first)))
+    return null;
   return {
     path,
     ...(line !== undefined && line > 0 && { line }),

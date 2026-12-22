@@ -180,3 +180,85 @@ describe("review follow-ups", () => {
     expect(fileLinkTarget("README.md:3", here)).toEqual({ path: "README.md", line: 3 });
   });
 });
+
+describe("second review follow-ups", () => {
+  it("reads a path's `#L` line anchor as editors and GitHub write it", () => {
+    expect(found("See apps/agent/src/file-read.ts#L124 and `src/a.ts#L10-L20`.")).toEqual([
+      { text: "apps/agent/src/file-read.ts#L124", path: "apps/agent/src/file-read.ts", line: 124 },
+      { text: "src/a.ts#L10-L20", path: "src/a.ts", line: 10 },
+    ]);
+    expect(found("/tmp/x/a.ts#L3C7")).toEqual([
+      { text: "/tmp/x/a.ts#L3C7", path: "/tmp/x/a.ts", line: 3, column: 7 },
+    ]);
+    // Must not fire: any other fragment is no line, and the path with it isn't one.
+    expect(found("src/a.ts#intro and issue/#123 and src/b.ts#L")).toEqual([]);
+  });
+
+  it("links no folder: a path ending in a slash names no file", () => {
+    expect(found("Look in ~/Documents/, /tmp/, /Users/me/src/ and ./dist/")).toEqual([]);
+    expect(found("but ~/Documents/a.md")).toEqual([
+      { text: "~/Documents/a.md", path: "~/Documents/a.md" },
+    ]);
+  });
+
+  it("refuses a file URL on another host", () => {
+    expect(fileLinkTarget("file://remote-host/share/a.txt", here)).toBeNull();
+    expect(fileLinkTarget("file://localhost/tmp/a.txt", here)).toEqual({ path: "/tmp/a.txt" });
+  });
+
+  it("takes a tool's own path as it is, with no URL decoding or fragment", () => {
+    const literal = { relative: true, literal: true } as const;
+    expect(fileLinkTarget("docs/100%_done.md", literal)).toEqual({ path: "docs/100%_done.md" });
+    expect(fileLinkTarget("/tmp/a%20b.md", literal)).toEqual({ path: "/tmp/a%20b.md" });
+    expect(fileLinkTarget("src/c#/app.cs", literal)).toEqual({ path: "src/c#/app.cs" });
+    expect(fileLinkTarget("src/a.ts:12", literal)).toEqual({ path: "src/a.ts", line: 12 });
+    expect(fileLinkTarget("src/a.ts", { relative: false, literal: true })).toBeNull();
+  });
+});
+
+describe("third review follow-ups", () => {
+  // Must not fire: code that divides or indexes, with a dotted name after the slash.
+  it.each([
+    "fn(x)/row.height",
+    "(a+b)/total.count",
+    "arr[0]/item.width",
+    "client(s)/server.js",
+    "(n)/total.count and [i]/rows.length",
+  ])("finds no file in %j", (text) => {
+    expect(found(text)).toEqual([]);
+  });
+
+  it("still finds route files, and paths in a written-out Markdown link", () => {
+    expect(
+      found("app/c/[fp]/file.tsx, app/[...slug].tsx, app/[[...all]]/page.tsx, app/(tabs)/x.tsx"),
+    ).toEqual([
+      { text: "app/c/[fp]/file.tsx", path: "app/c/[fp]/file.tsx" },
+      { text: "app/[...slug].tsx", path: "app/[...slug].tsx" },
+      { text: "app/[[...all]]/page.tsx", path: "app/[[...all]]/page.tsx" },
+      { text: "app/(tabs)/x.tsx", path: "app/(tabs)/x.tsx" },
+    ]);
+    // The sentence's own brackets come off by nesting, the route's stay.
+    expect(found("see [a.ts](src/a.ts:3), [app/[fp]/file.tsx] and (app/(tabs)/x.tsx)")).toEqual([
+      { text: "src/a.ts:3", path: "src/a.ts", line: 3 },
+      { text: "app/[fp]/file.tsx", path: "app/[fp]/file.tsx" },
+      { text: "app/(tabs)/x.tsx", path: "app/(tabs)/x.tsx" },
+    ]);
+  });
+
+  it("refuses folders and web hosts as Markdown file targets", () => {
+    expect(fileLinkTarget("src/", here)).toBeNull();
+    expect(fileLinkTarget("~/", here)).toBeNull();
+    expect(fileLinkTarget("shellbell.dev", here)).toBeNull();
+    expect(fileLinkTarget("github.com/owner/repo", here)).toBeNull();
+    // Must not fire: a script, or a file in a folder named like a word.
+    expect(fileLinkTarget("install.sh", here)).toEqual({ path: "install.sh" });
+    expect(fileLinkTarget("docs/setup.md", here)).toEqual({ path: "docs/setup.md" });
+  });
+
+  it("trims quotes in linear time", () => {
+    const start = performance.now();
+    fileLinkTarget(`a${'"'.repeat(4000)}b`, here);
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(fileLinkTarget('"src/a.ts"', here)).toEqual({ path: "src/a.ts" });
+  });
+});

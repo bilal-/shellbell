@@ -164,10 +164,20 @@ const SETUP_COMMANDS: ReadonlySet<string> = new Set([
   "unset",
 ]);
 
-/** A title that is a typed command line: it starts with a setup word, or chains commands. */
+/**
+ * A title that is a typed command line: it starts with a setup word, a variable set for the
+ * command (`KEY=value codex`, whose value must never show as a task), or an agent's own command
+ * as typed (`claude --resume`), or it chains commands.
+ */
 function commandLineTitle(text: string): boolean {
   const first = text.trim().split(/\s+/, 1)[0] ?? "";
-  return SETUP_COMMANDS.has(first) || SHELL_COMMANDS.has(first) || /;|&&|\|\|/.test(text);
+  return (
+    SETUP_COMMANDS.has(first) ||
+    SHELL_COMMANDS.has(first) ||
+    /^[A-Za-z_]\w*=/.test(first) ||
+    (first === first.toLowerCase() && canonicalAgent(first) !== undefined) ||
+    /;|&&|\|\|/.test(text)
+  );
 }
 
 function taskText(
@@ -183,13 +193,15 @@ function taskText(
 ): string | undefined {
   if (!raw) return undefined;
   // A status glyph shows the agent set this title itself, so it can't be one the shell left.
-  const stale = context.titleMayBeStale === true && !hasStatusGlyph(raw);
+  let stale = context.titleMayBeStale === true && !hasStatusGlyph(raw);
   let text = stripStatusGlyphs(raw.replace(/[\r\n\t]+/g, " "));
   // Codex leads with what it is doing, `[ ! ] Action Required | `: a state, never the task.
   // What follows it is `<name> | <project>`, or the project alone, which is no task.
   if (kind === "codex") {
     const rest = codexTitleText(text);
     if (CODEX_STATUS.test(text) && !rest.includes(" | ")) return undefined;
+    // Its state in front shows Codex set the title itself.
+    if (CODEX_STATUS.test(text)) stale = false;
     text = rest;
   }
   // Gemini's title is its state and folder, never a task.
@@ -197,6 +209,8 @@ function taskText(
   // Pi titles the terminal `π - <folder>`, or `π - <session name> - <folder>`; only a session
   // name the owner chose is a task.
   if (kind === "pi" && /^\s*π\s+-\s+/u.test(text)) {
+    // Pi's own shape: Pi set the title itself.
+    stale = false;
     text = text.replace(/^\s*π\s+-\s+/u, "");
     for (const name of [context.folder, context.project])
       if (name && (text === name || text.endsWith(` - ${name}`)))
@@ -208,6 +222,13 @@ function taskText(
     if (text.endsWith(job)) text = text.slice(0, -job.length).trimEnd();
   }
   const suffix = / \| ([^|]+)$/.exec(text);
+  // Codex's own `<task> | <project>` with this session's project: Codex set it, even idle with
+  // no status glyph. A shell's typed pipe ends in a command, not the project.
+  const named = suffix?.[1]?.trim();
+  if (kind === "codex" && named && (named === context.project || named === context.folder))
+    stale = false;
+  // Any other ` | ` on a title Codex didn't set is a pipe the shell showed: `cat notes | codex`.
+  if (stale && kind === "codex" && suffix) return undefined;
   if (
     suffix &&
     (kind === "codex" ||

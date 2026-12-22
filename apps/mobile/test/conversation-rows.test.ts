@@ -445,6 +445,20 @@ it("reads inline code, italics and links inside bold text", async () => {
     { kind: "file", text: "b.ts", target: "src/b.ts#L3" },
     { kind: "text", text: " and [x](javascript:void)" },
   ]);
+  // A route's own brackets and groups are in the path.
+  expect(
+    markdownInline("[file.tsx](apps/mobile/app/c/[fp]/file.tsx) and [x](app/(tabs)/x.tsx:3)"),
+  ).toEqual([
+    { kind: "file", text: "file.tsx", target: "apps/mobile/app/c/[fp]/file.tsx" },
+    { kind: "text", text: " and " },
+    { kind: "file", text: "x", target: "app/(tabs)/x.tsx:3" },
+  ]);
+  // Must not fire: an indexed call in prose is code, not a link.
+  expect(markdownInline("call handlers[type](event) or fns[0](arg)")).toEqual([
+    { kind: "text", text: "call handlers[type](event) or fns[0](arg)" },
+  ]);
+  // Must not fire: a bracket that closes nothing is no part of a path.
+  expect(markdownInline("[a](src/[x.ts)")).toEqual([{ kind: "text", text: "[a](src/[x.ts)" }]);
   expect(markdownInline("__see [docs](https://a.dev) and *this*__")).toEqual([
     { kind: "bold", text: "see " },
     { kind: "link", text: "docs", url: "https://a.dev", strong: true },
