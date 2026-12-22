@@ -97,6 +97,14 @@ describe("ScreenAgentStates", () => {
     expect(delivered).toHaveLength(2);
   });
 
+  it("reads an idle Codex in a narrow iTerm2 window, its footer on two rows, as idle", async () => {
+    // As iTerm2 showed it at 80 columns by 25 rows: its last 25 rows.
+    screens.set("iterm2:a", rows(SCREENS, "codex-0.173-idle-80col.txt").slice(-25));
+    states.onSessions([{ id: "iterm2:a", agent: { kind: "codex" } }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(said()).toEqual(["iterm2:a codex idle"]);
+  });
+
   it("reads a working agent as working, and ends its turn once two reads show it stopped", async () => {
     screens.set("tmux:%1", CODEX_WORKING);
     states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);

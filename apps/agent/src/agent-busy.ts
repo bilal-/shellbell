@@ -88,10 +88,11 @@ function antigravityActivity(raw: readonly string[]): "busy" | "idle" | "unknown
     }
   if (prompt < 0) return "unknown";
   const top = prompt - 1;
-  // Its spinner: right above the box, with at most its own `└` detail lines between.
+  // Its spinner: right above the box, with at most its own `└` detail lines between. In a narrow
+  // pane a long label wraps, so its last row is no spinner: read it with the rows it began on.
   for (let i = top - 1; i >= Math.max(start, top - 8); i--) {
     const row = rows[i]!;
-    if (SPINNER.test(row)) return "busy";
+    if (SPINNER.test(row) || wrappedSpinner(rows, i, start)) return "busy";
     if (row && !row.startsWith("└")) break;
   }
   // Its tray: under the box's lower rule.
@@ -104,6 +105,24 @@ function antigravityActivity(raw: readonly string[]): "busy" | "idle" | "unknown
   if (bottom < 0) return "unknown";
   for (let i = bottom + 1; i < end; i++) if (SUBAGENT.test(rows[i]!)) return "busy";
   return "idle";
+}
+
+/** A spinner's first row, cut short: one that would read as a spinner whole doesn't wrap. */
+const SPINNER_HEAD = /^[\u2801-\u28ff]\s+\S/u;
+
+/**
+ * Whether `rows[end]` is the last row of a spinner whose label wrapped: a spinner's first row at
+ * most two rows up, no spinner alone, and one with the rows under it down to `end`.
+ */
+function wrappedSpinner(rows: readonly string[], end: number, start: number): boolean {
+  if (!rows[end]) return false;
+  for (let head = end - 1; head >= Math.max(start, end - 2); head--) {
+    const row = rows[head]!;
+    if (!row || row.startsWith("└")) return false;
+    if (SPINNER_HEAD.test(row))
+      return !SPINNER.test(row) && SPINNER.test(rows.slice(head, end + 1).join(" "));
+  }
+  return false;
 }
 
 /** Codex's input row: `› Ask Codex to do anything`, or the draft typed in it. */
@@ -126,15 +145,29 @@ const CODEX_STATUS =
  */
 const MENU_HINT =
   /\b(?:press enter to (?:confirm|continue|select)|enter (?:to )?(?:select|confirm)|esc to (?:cancel|go back)|esc back)\b/i;
-/** How far above the input row the status may sit, with queued messages between. */
-const CODEX_STATUS_ROWS = 12;
+/**
+ * The status cut off at the pane's edge after its timer, `• Working (1m 05s • esc to inte`: a
+ * narrow pane clips the row, and the live timer with its bullet still says it is the status.
+ */
+const CODEX_STATUS_CLIPPED =
+  /^(?:[\u2022\u25e6\u25cf\u25cb\u00b7]\s+)?\S.{0,160}?\s\((?:\d{1,3}[hm]\s)*\d{1,2}s\s\u2022(?:\s[^()]{0,40})?\u2026?$/u;
+/** The rest of a status that wrapped before its hint's bullet: `• esc to interrupt)`. */
+const CODEX_STATUS_TAIL = /^\u2022\s[^()]{1,40}?\bto interrupt\)(?:\s\u00b7\s.*)?$/u;
+/** How many rows a status may wrap onto in a narrow pane. */
+const CODEX_STATUS_WRAP = 3;
+/**
+ * How far above the input row the status may sit, with queued messages between, which a narrow
+ * pane wraps onto more rows.
+ */
+const CODEX_STATUS_ROWS = 20;
 
 /**
  * Codex's screen as text rows, top to bottom: `busy` while its status row with a live timer sits
  * above its input row (queued messages may come between), `idle` when the input row shows with
  * no status over it, `unknown` with no input row, such as the transcript viewer or a picker drawn
  * in its place. Text in the conversation never reads as work: the first history item above the
- * input row ends the search.
+ * input row ends the search. A narrow pane wraps Codex's rows: its footer, its placeholder or
+ * draft, a dialog's hint and its status may each take several rows.
  */
 export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknown" {
   const rows = raw.map((row) => row.trimEnd());
@@ -150,21 +183,46 @@ export function codexActivity(raw: readonly string[]): "busy" | "idle" | "unknow
   // Below the input row only its own wrapped draft, popups and footer, all indented, and at
   // least the footer: a shell's `› codex` before Codex draws has none. A row over a dialog's or
   // picker's own hint is its highlighted choice, numbered or not, whichever is highlighted: it
-  // can't say. A numbered draft, one line or several, has Codex's footer under it instead.
+  // can't say. A numbered draft, one line or several, has Codex's footer under it instead. In a
+  // narrow pane the hint wraps, so it is read across its rows too.
   const below = rows.slice(prompt + 1, end);
   if (
     prompt < 0 ||
     below.some((row) => MENU_HINT.test(row)) ||
+    MENU_HINT.test(below.map((row) => row.trim()).join(" ")) ||
     !below.some((row) => row) ||
     below.some((row) => row && !/^\s/.test(row))
   )
     return "unknown";
   for (let i = prompt - 1; i >= Math.max(0, prompt - CODEX_STATUS_ROWS); i--) {
     const row = rows[i]!;
-    if (CODEX_STATUS.test(row)) return "busy";
-    if (CODEX_ITEM.test(row)) return "idle";
+    if (codexStatus(rows, i, prompt)) return "busy";
+    if (CODEX_ITEM.test(row) && !CODEX_STATUS_TAIL.test(row)) return "idle";
   }
   return "idle";
+}
+
+/**
+ * Whether Codex's status starts at `rows[at]`, above the input row at `prompt`: whole on its row,
+ * clipped at the pane's edge after its timer, or wrapped onto the rows under it in a narrow pane.
+ * A status starts at the left edge, and the rows it wrapped onto start with no item's mark but
+ * the hint's own bullet, so a row quoting a status under an answer's first row is not one.
+ */
+function codexStatus(rows: readonly string[], at: number, prompt: number): boolean {
+  const row = rows[at]!;
+  if (CODEX_STATUS.test(row)) return true;
+  if (!row || /^\s/.test(row)) return false;
+  // Clipped, not wrapped: nothing of it under it, only a blank, its detail or a queued message.
+  const under = at + 1 < prompt ? rows[at + 1]!.trim() : "";
+  if (CODEX_STATUS_CLIPPED.test(row) && (!under || /^[\u2514\u21b3]/u.test(under))) return true;
+  let joined = row;
+  for (let i = at + 1; i < Math.min(prompt, at + 1 + CODEX_STATUS_WRAP); i++) {
+    const next = rows[i]!.trim();
+    if (!next || (CODEX_ITEM.test(next) && !CODEX_STATUS_TAIL.test(next))) return false;
+    joined += ` ${next}`;
+    if (CODEX_STATUS.test(joined)) return true;
+  }
+  return false;
 }
 
 /** A numbered choice drawn highlighted, with any agent's marker. */
