@@ -6,6 +6,29 @@ See [versioning and release rules](docs/versioning.md).
 
 ## Unreleased
 
+## 2026-12-22 — Computer 0.19.0 and mobile 1.4.0
+
+### Computer 0.19.0 — Mac build 108, npm CLI and Linux
+
+[Release downloads](https://github.com/bilal-/shellbell/releases/tag/shellbell%400.19.0)
+
+- Chat shows everything the terminal does for Claude Code, Codex and
+  Antigravity, with tappable links and files. Codex and Antigravity in tmux and
+  iTerm2 show idle, working and waiting like Herdr. No burst of notifications
+  when the computer wakes.
+- The Apple silicon Mac installer is signed, notarized and stapled. Linux
+  archives pass Ubuntu 22.04/24.04 installation, native WebRTC, tmux and
+  two-user checks on native ARM64 and emulated x64. The npm package matches the
+  verified release tarball.
+
+### Mobile 1.4.0 — Android build 35 and iOS build 31
+
+[Verified candidate](https://github.com/bilal-/shellbell/releases/tag/mobile-v1.4.0-beta.23.1)
+
+- Chat parity, links and the file viewer, typed answers to questions with
+  several choices, and screen-reader improvements (with computer 0.19).
+- On Play internal testing and TestFlight, and submitted for store review.
+
 ## 2026-11-29 — Computer 0.18.1
 
 ### Computer 0.18.1 — Mac build 71, npm CLI and Linux
