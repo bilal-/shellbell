@@ -1,5 +1,32 @@
 # @shellbell/mobile
 
+## 1.4.0
+
+### Minor Changes
+
+- 59949bd: Chat makes web addresses and file paths tappable. A web address asks before it opens, and one on your computer opens through Pages. A file the agent names, such as `src/app.ts:12` or `~/notes.md`, opens in a read-only viewer: text jumps to its line, and PNG, JPEG, GIF and WebP pictures fit the screen. Folders, missing files and files Shellbell can't show say why in plain words.
+
+### Patch Changes
+
+- f649d43: Antigravity in Chat now shows what its terminal shows: each command by its command line, marked failed when it exits with an error; edits and new files as a diff with their added and removed line counts; its step list as a checklist; whole error and quota messages; when a reply was interrupted, a tool was cancelled or permission was denied; and when you switch models.
+- 8e12f5c: Chat is easier to read. Your messages and the agent's replies use the phone's own font, a little larger and with more space between lines, while code, tables, diffs and tool steps keep the terminal font. A code block's copy button sits in its corner instead of on a row of its own. A single tool step between replies shows as one quiet line, and only two or more steps share a card. The button that jumps to the latest message sits at the right edge with a solid background.
+- e833c8b: Chat is easier to use with a screen reader and with a thumb. A work card reads out the step
+  that is running, how long it has run, how many more are running and what runs in the
+  background. Tool steps and notices take a full-size tap while staying compact. When the agent
+  asks a question on its menu, only the question the card below is answering shrinks to one
+  line; earlier questions stay whole. The todo list updates in place instead of arriving again as
+  a new message, and a copied code block or reply shows the check for a moment, then goes back
+  to its copy control.
+- 6dfe334: A file that hangs while it is read, such as one on a disconnected network share or a cloud file still downloading, now gives up after 15 seconds with a message to try again, instead of leaving other files on the computer unable to open. A log still being written to opens without "The file changed while it was loading": a long log keeps loading as it grows, and a short one is loaded again once before the viewer says it changed.
+- 3d10038: When an agent goes idle, the phone no longer throws away the older terminal rows you scrolled through. The agent's history from Herdr now joins below them without repeating rows. If the two can't be lined up, a dim line marks where rows may be missing, and you keep your place when you are scrolled up. After a reconnect, the phone also drops the gap line when the screen lines up with the rows it already has, and notices about lost rows take one line instead of two.
+- 69a1887: A link Shellbell won't open now says so instead of opening in the phone's browser, and Chat no longer makes a link of an address with a backslash, a hidden user name or a control character in it. Every way of writing the computer's own loopback address (any `127.x.x.x`, `127.1`, `localhost.`, `[::ffff:127.0.0.1]` and other spellings of `[::1]`) opens on the computer, not on the phone. Link words, the "Open link?" address and the waiting card no longer carry bidirectional characters that could make them read as something else. A file link opened while App Lock is on waits for the unlock before reading anything from the computer. For a request taller than the terminal, the waiting card points to the step above only when Chat holds it whole, and otherwise asks you to read it in the terminal before answering.
+- a1523e3: On a question that takes several choices, you can now type your own answer for "Type something else" in the card, and it is sent with the boxes you ticked. Before, the card told you to answer that part in the terminal.
+- Updated dependencies [d24d009]
+- Updated dependencies [59949bd]
+- Updated dependencies [69a1887]
+- Updated dependencies [a1523e3]
+  - @shellbell/protocol@0.7.0
+
 ## 1.3.0
 
 ### Minor Changes
