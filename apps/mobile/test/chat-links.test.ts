@@ -57,6 +57,11 @@ describe("web links", () => {
     for (const bidi of ["\u202e", "\u202a", "\u2066", "\u2069", "\u200e", "\u200f", "\u061c"])
       expect(webLink(`https://github.com/org${bidi}/moc.live`), bidi).toBeNull();
     expect(found("See https://github.com/org\u202Egpj.exe now")).toEqual([]);
+    // Must not fire: right-to-left prose often puts a mark straight after an address.
+    for (const mark of ["\u200f", "\u200e"])
+      expect(found(`راجع https://example.com/a${mark} الآن`), mark).toEqual([
+        { text: "https://example.com/a", url: "https://example.com/a" },
+      ]);
     // Must not fire: ordinary addresses, with queries, fragments, escapes and non-Latin paths.
     for (const url of [
       "https://example.com/a?b=c&d=%20#top",

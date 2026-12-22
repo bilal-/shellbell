@@ -36,7 +36,9 @@ const MAX_SEGMENT = 255;
 
 // Quotes, angle brackets, backticks and spaces end an address; parentheses may be inside one.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters end an address.
-const URL_RUN = /\bhttps?:\/\/[^\s<>"'`\\\u0000-\u001f\u007f]+/gi;
+// A bidirectional mark ends an address: right-to-left prose often puts one straight after it.
+const URL_RUN =
+  /\bhttps?:\/\/[^\s<>"'`\\\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gi;
 /** Characters a sentence puts after an address rather than in it. */
 const URL_TRAILING = /[.,;:!?*]$/;
 const CLOSERS: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
@@ -243,6 +245,9 @@ export function findLinks(text: string, options: LinkOptions): ChatLink[] {
     taken.push([match.index, match.index + match[0].length]);
     // Longer than any address worth opening, even with a sentence's punctuation after it.
     if (match[0].length > MAX_URL + 64) continue;
+    // A mark inside an address, not after it, can make the rest read as another address.
+    const after = match.index + match[0].length;
+    if (hasBidi(text.charAt(after)) && /\S/.test(text.charAt(after + 1))) continue;
     const url = webLink(trimUrl(match[0]));
     if (url) links.push({ kind: "web", start: match.index, end: match.index + url.length, url });
   }
