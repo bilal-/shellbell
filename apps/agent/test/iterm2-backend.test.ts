@@ -674,15 +674,16 @@ describe("ITerm2Backend", () => {
         CODEX: HOME,
         AGY: FOLDER,
         SHELL: `${HOME}/notes`,
-        INTEGRATED: `${HOME}/code/shellbell`,
+        // Shell integration reports the folder of the last prompt: `cd` ran in the same line.
+        INTEGRATED: HOME,
       };
       client.vars = {
         CLAUDE: { jobPid: 101 },
         CODEX: { jobPid: 102 },
         AGY: { jobPid: 103 },
         SHELL: { jobPid: 104 },
-        // Shell integration records the last command; its reported folder is kept.
-        INTEGRATED: { jobPid: 105, lastCommand: "claude" },
+        // Shell integration records the last command: `cd ~/code/shellbell && claude`.
+        INTEGRATED: { jobPid: 105, lastCommand: "cd ~/code/shellbell && claude" },
       };
       return client;
     }
@@ -691,7 +692,7 @@ describe("ITerm2Backend", () => {
       102: FOLDER,
       103: FOLDER,
       104: "/elsewhere",
-      105: "/elsewhere",
+      105: `${HOME}/code/shellbell`,
     };
 
     it("names each agent's row by the folder its process runs in, with no stale task", async () => {
@@ -718,7 +719,9 @@ describe("ITerm2Backend", () => {
             agent,
           }));
         await vi.waitFor(async () =>
-          expect((await named()).slice(0, 2).map((s) => s.cwd)).toEqual([FOLDER, FOLDER]),
+          expect(
+            (await named()).filter((s) => s.id !== "SHELL").map((s) => s.cwd !== HOME),
+          ).toEqual([true, true, true, true]),
         );
         expect(await named()).toEqual([
           { id: "CLAUDE", cwd: FOLDER, project: "sb-loop", agent: { kind: "claude" } },
@@ -726,7 +729,7 @@ describe("ITerm2Backend", () => {
           { id: "AGY", cwd: FOLDER, project: "sb-loop", agent: { kind: "agy" } },
           // Must not fire: a plain shell keeps iTerm2's folder, and its process isn't asked.
           { id: "SHELL", cwd: `${HOME}/notes`, project: "notes", agent: undefined },
-          // Must not fire: with shell integration, iTerm2's folder stays.
+          // With shell integration too, the agent's own folder: iTerm2's is the prompt's, before `cd`.
           {
             id: "INTEGRATED",
             cwd: `${HOME}/code/shellbell`,
@@ -734,7 +737,7 @@ describe("ITerm2Backend", () => {
             agent: { kind: "claude", task: "Fix the login" },
           },
         ]);
-        expect(asked.sort()).toEqual([101, 102, 103]);
+        expect(asked.sort()).toEqual([101, 102, 103, 105]);
         expect(b.projectFolder("CLAUDE")).toBe(FOLDER);
         expect(b.projectFolder("SHELL")).toBe(`${HOME}/notes`);
         expect((await b.notificationFacts("CODEX"))?.cwd).toBe(FOLDER);
@@ -854,7 +857,7 @@ describe("ITerm2Backend", () => {
       }
     });
 
-    it("drops a folder read still running when shell integration shows itself", async () => {
+    it("keeps a folder read still running when shell integration shows itself", async () => {
       const client = observedClient();
       let release!: () => void;
       const held = new Promise<void>((resolve) => {
@@ -890,9 +893,10 @@ describe("ITerm2Backend", () => {
           }),
         );
         release();
-        await new Promise((r) => setTimeout(r, 20));
-        expect(events.filter((e) => e === "title-changed:CODEX")).toEqual([]);
-        expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(HOME);
+        // A prompt says nothing of the agent's folder: the one read from its process stands.
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(FOLDER),
+        );
       } finally {
         await b.close();
       }
@@ -918,7 +922,7 @@ describe("ITerm2Backend", () => {
       }
     });
 
-    it("marks a session with shell integration once it reports a prompt", async () => {
+    it("keeps the agent's own folder once shell integration reports a prompt", async () => {
       const client = observedClient();
       const b = new ITerm2Backend(
         client as never,
@@ -941,7 +945,7 @@ describe("ITerm2Backend", () => {
             }),
           }),
         );
-        expect(await cwdOf()).toBe(HOME);
+        expect(await cwdOf()).toBe(FOLDER);
       } finally {
         await b.close();
       }
