@@ -165,4 +165,40 @@ describe("Mac service log", () => {
     ]);
     expect(readFileSync(file, "utf8")).not.toContain(secret);
   });
+
+  it("keeps screen-state diagnostics only as numbers and short lowercase words", () => {
+    const log = nativeServiceLogger(createLogger({ file, stdout: false }));
+    log.info("screen state", {
+      session: "iterm2:ABCDEF",
+      agent: "codex",
+      step: "read",
+      verdict: "unknown",
+      why: "no-input-row",
+      rows: 25,
+      inputRow: -1,
+      shown: null,
+    });
+    log.info("screen state", { agent: secret, why: "Has Capitals", rows: Number.NaN });
+    log.info("screen state", { why: "a-very-long-word-that-goes-on-and-on" });
+    const lines = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.map(({ t: _t, ...rest }) => rest)).toEqual([
+      {
+        level: "info",
+        msg: "screen state",
+        agent: "codex",
+        step: "read",
+        verdict: "unknown",
+        why: "no-input-row",
+        rows: 25,
+        inputRow: -1,
+      },
+      { level: "info", msg: "screen state" },
+      { level: "info", msg: "screen state" },
+    ]);
+    expect(readFileSync(file, "utf8")).not.toContain(secret);
+    expect(readFileSync(file, "utf8")).not.toContain("ABCDEF");
+  });
 });

@@ -141,6 +141,12 @@ names. macOS attaches its own timestamps and process metadata and controls log
 retention. These records are not sent to the relay. Exporting logs creates a
 separate local copy whose retention and sharing you control.
 
+The Mac app's service log (`agent.log` in its private state folder) keeps each
+event's fixed name, sanitized error types, and for terminal agents' on-screen
+state the agent kind, the verdict and its reason as short words, and row
+numbers. It never records session names, terminal or notification content,
+paths or identities, and it is not sent to the relay.
+
 ## Plugin registry requests
 
 The headless plugin browser lists Shellbell's local registry without network

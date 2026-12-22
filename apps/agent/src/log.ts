@@ -57,12 +57,44 @@ export function isSafeErrorName(value: unknown): value is string {
 }
 
 /**
- * The Mac service's log keeps each event's fixed message and a safe error type, never its other
- * fields, which can carry session names or terminal content.
+ * Fields the Mac service's log may keep for diagnosis, each only as a finite number or a short
+ * lowercase word: the screen states' verdicts and their reasons, never anything a user named.
+ */
+const DIAGNOSTIC_FIELDS = [
+  "agent",
+  "step",
+  "read",
+  "failure",
+  "verdict",
+  "why",
+  "shown",
+  "rows",
+  "layoutRows",
+  "inputRow",
+  "cursorRow",
+  "retries",
+] as const;
+const DIAGNOSTIC_WORD = /^[a-z][a-z-]{0,23}$/;
+
+/**
+ * The Mac service's log keeps each event's fixed message, a safe error type and the diagnostic
+ * fields above, never its other fields, which can carry session names or terminal content.
  */
 export function nativeServiceLogger(sink: Logger): Logger {
-  const keep = (fields?: Record<string, unknown>) =>
-    isSafeErrorName(fields?.err) ? { err: fields.err } : undefined;
+  const keep = (fields?: Record<string, unknown>) => {
+    if (!fields) return undefined;
+    const kept: Record<string, unknown> = {};
+    if (isSafeErrorName(fields.err)) kept.err = fields.err;
+    for (const key of DIAGNOSTIC_FIELDS) {
+      const value = fields[key];
+      if (
+        (typeof value === "number" && Number.isFinite(value)) ||
+        (typeof value === "string" && DIAGNOSTIC_WORD.test(value))
+      )
+        kept[key] = value;
+    }
+    return Object.keys(kept).length ? kept : undefined;
+  };
   const log: Logger = {
     debug: () => {},
     info: (msg, fields) => sink.info(msg, keep(fields)),
