@@ -36,7 +36,8 @@ export class FakeClient extends EventEmitter<{ notification: [Notification]; clo
   paths: Record<string, string> = {};
   /**
    * Other session variables by session, such as `jobPid` or `lastCommand`; a name listed here
-   * wins over the defaults above. `jobPid` and `lastCommand` are unset unless given here.
+   * wins over the defaults above. `jobPid`, `lastCommand`, `sshIntegrationLevel` and `isLocalhost` are unset unless given
+   * here.
    */
   vars: Record<string, Record<string, unknown>> = {};
   focused = "S2";
@@ -87,7 +88,10 @@ export class FakeClient extends EventEmitter<{ notification: [Notification]; clo
         const v =
           name && own && Object.hasOwn(own, name)
             ? JSON.stringify(own[name] ?? null)
-            : name === "jobPid" || name === "lastCommand"
+            : name === "jobPid" ||
+                name === "lastCommand" ||
+                name === "sshIntegrationLevel" ||
+                name === "isLocalhost"
               ? "null"
               : name === "session.name"
                 ? JSON.stringify(this.titles[sid] ?? `title-${sid}`)

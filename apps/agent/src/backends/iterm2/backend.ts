@@ -365,7 +365,7 @@ export class ITerm2Backend implements TerminalBackend {
           this.variable(sessionId, "terminalWindowName"),
           this.variable(sessionId, "path"),
         ]);
-        return { title, cwd: (await this.agentFolder(sessionId)) ?? path };
+        return { title, cwd: (await this.agentFolder(sessionId, signal)) ?? path };
       },
     });
   }
@@ -804,12 +804,41 @@ export class ITerm2Backend implements TerminalBackend {
    * The foreground agent's own folder, read now rather than from `jobFolders`, which can lag a
    * job change. Undefined for a shell, guest or unknown job.
    */
-  private async agentFolder(id: string): Promise<string | undefined> {
-    const n = this.sessions.get(id);
-    if (!n || !ITerm2Backend.mayReadFolder(n.job)) return undefined;
-    const pid = await this.rawVariable(id, "jobPid");
-    if (typeof pid !== "number") return undefined;
-    return this.processCwd(pid, AbortSignal.timeout(3000)).catch(() => undefined);
+  private async agentFolder(id: string, signal: AbortSignal): Promise<string | undefined> {
+    const job = this.sessions.get(id)?.job;
+    if (!ITerm2Backend.mayReadFolder(job)) return undefined;
+    const pid = await this.localJobPid(id);
+    if (pid === undefined || signal.aborted) return undefined;
+    const cwd = await this.processCwd(
+      pid,
+      AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+    ).catch(() => undefined);
+    // The job may have changed while it was read: its pid could then be another process's.
+    return cwd !== undefined && (await this.sameJob(id, job, pid)) ? cwd : undefined;
+  }
+
+  /**
+   * The foreground job's pid, when it is a process on this Mac: never with iTerm2's SSH
+   * integration (`it2ssh`), whose jobs can be on the remote host, nor in a session iTerm2 says is
+   * on another host.
+   */
+  private async localJobPid(id: string): Promise<number | undefined> {
+    const [pid, ssh, local] = await Promise.all([
+      this.rawVariable(id, "jobPid"),
+      this.rawVariable(id, "sshIntegrationLevel"),
+      this.rawVariable(id, "isLocalhost"),
+    ]);
+    if ((typeof ssh === "number" && ssh > 0) || local === false) return undefined;
+    return typeof pid === "number" ? pid : undefined;
+  }
+
+  /** Whether the session's foreground job is still `job`, with `pid`. */
+  private async sameJob(id: string, job: string, pid: number): Promise<boolean> {
+    const [name, now] = await Promise.all([
+      this.variable(id, "jobName"),
+      this.rawVariable(id, "jobPid"),
+    ]);
+    return name === job && now === pid;
   }
 
   /** A job that may be a local agent: not a shell, `ssh` or another guest. */
@@ -846,22 +875,36 @@ export class ITerm2Backend implements TerminalBackend {
       this.jobFolderReads.get(id) === read &&
       this.sessions.get(id)?.job === job;
     void (async () => {
-      const pid = await this.rawVariable(id, "jobPid");
-      if (typeof pid !== "number" || !current()) return;
-      const cwd = await this.processCwd(
-        pid,
-        AbortSignal.any([abort.signal, AbortSignal.timeout(3000)]),
-      ).catch(() => undefined);
-      if (this.jobFolderAborts.get(id) === abort) this.jobFolderAborts.delete(id);
-      // The job's name is asked for again: a seed that raced a job change may name a job that
-      // has already gone, and its pid would then be the shell's.
-      if (!current() || (await this.variable(id, "jobName")) !== job || !current()) return;
-      const before = this.jobFolders.get(id);
-      if (cwd) this.jobFolders.set(id, { job, cwd });
-      else this.jobFolders.delete(id);
-      if (before?.cwd !== cwd || before?.job !== job)
-        this.emit({ type: "title-changed", sessionId: id });
+      try {
+        const pid = await this.localJobPid(id);
+        if (!current()) return;
+        // No local process to read, such as a job on a remote host: the folder read for an
+        // earlier job is no longer this one's.
+        const cwd =
+          pid === undefined
+            ? undefined
+            : await this.processCwd(
+                pid,
+                AbortSignal.any([abort.signal, AbortSignal.timeout(3000)]),
+              ).catch(() => undefined);
+        // The job is asked for again: a seed that raced a job change may name a job that has
+        // already gone, and its pid would then be the shell's or another process's.
+        if (!current() || (pid !== undefined && !(await this.sameJob(id, job, pid))) || !current())
+          return;
+        this.setJobFolder(id, job, cwd);
+      } finally {
+        if (this.jobFolderAborts.get(id) === abort) this.jobFolderAborts.delete(id);
+      }
     })();
+  }
+
+  /** Keeps the folder read for a session's job, or drops it, and says so when that changes. */
+  private setJobFolder(id: string, job: string, cwd: string | undefined): void {
+    const before = this.jobFolders.get(id);
+    if (cwd) this.jobFolders.set(id, { job, cwd });
+    else this.jobFolders.delete(id);
+    if (before ? before.cwd !== cwd || before.job !== job : cwd !== undefined)
+      this.emit({ type: "title-changed", sessionId: id });
   }
 
   private forgetFolders(id?: string): void {

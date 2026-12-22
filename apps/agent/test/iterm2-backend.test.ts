@@ -857,6 +857,93 @@ describe("ITerm2Backend", () => {
       expect(signals[1]!.aborted).toBe(true);
     });
 
+    it("must not read a local folder for a job iTerm2 says runs on another host", async () => {
+      const client = observedClient();
+      // `it2ssh`: iTerm2's SSH integration can name the remote job, whose pid isn't this Mac's.
+      client.vars.CLAUDE = { jobPid: 101, sshIntegrationLevel: 2 };
+      client.vars.CODEX = { jobPid: 102, isLocalhost: false };
+      const asked: number[] = [];
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => {
+            asked.push(pid);
+            return cwds[pid];
+          },
+        },
+      );
+      try {
+        await b.connect();
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "AGY")?.cwd).toBe(FOLDER),
+        );
+        const list = await b.listSessions();
+        expect(list.find((s) => s.id === "CLAUDE")?.cwd).toBe(HOME);
+        expect(list.find((s) => s.id === "CODEX")?.cwd).toBe(HOME);
+        expect(asked).not.toContain(101);
+        expect(asked).not.toContain(102);
+        expect((await b.notificationFacts("CLAUDE"))?.cwd).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("drops the folder of a job whose new process can't be read", async () => {
+      const client = observedClient();
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        // Pid 500 on this Mac is some other process.
+        { processCwd: async (pid) => (pid === 500 ? "/unrelated" : cwds[pid]) },
+      );
+      try {
+        await b.connect();
+        const cwdOf = async () => (await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd;
+        await vi.waitFor(async () => expect(await cwdOf()).toBe(FOLDER));
+        // The same agent, now over SSH integration: its earlier folder is no longer its own.
+        client.vars.CLAUDE = { jobPid: 500, sshIntegrationLevel: 2 };
+        pidChanged(client, "CLAUDE", 500);
+        await vi.waitFor(async () => expect(await cwdOf()).toBe(HOME));
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("keeps no folder read for a process replaced while it was read", async () => {
+      const client = observedClient();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const b = new ITerm2Backend(
+        client as never,
+        log,
+        {},
+        {
+          processCwd: async (pid) => {
+            if (pid === 101) await held;
+            return cwds[pid];
+          },
+        },
+      );
+      try {
+        await b.connect();
+        // Same job name, another process, with no notification yet.
+        client.vars.CLAUDE = { jobPid: 999 };
+        release();
+        await vi.waitFor(async () =>
+          expect((await b.listSessions()).find((s) => s.id === "CODEX")?.cwd).toBe(FOLDER),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+        expect((await b.listSessions()).find((s) => s.id === "CLAUDE")?.cwd).toBe(HOME);
+      } finally {
+        await b.close();
+      }
+    });
+
     it("keeps no folder read for a job that ended while it was read", async () => {
       const client = observedClient();
       let release!: () => void;
