@@ -389,6 +389,63 @@ describe("ScreenAgentStates", () => {
     });
   });
 
+  describe("an Antigravity frame caught half drawn, quoting a menu (agy)", () => {
+    /** Antigravity's reply quoting another agent's dialog, above where its input box goes. */
+    const quoted = [
+      ...AGY_IDLE.slice(0, AGY_RULE),
+      "● Claude Code asks like this, and Shellbell reads it off the screen:",
+      "",
+      "  ❯ 1. Yes",
+      "    2. Yes, and don't ask again",
+      "    3. No",
+      "",
+      "  Esc to cancel · Tab to amend",
+    ];
+    const AGY_REPLIED = [...quoted, "", ...AGY_IDLE.slice(AGY_RULE)];
+    const cases: [string, readonly string[]][] = [
+      ["before its input box", [...quoted, "", "", "", ""]],
+      ["with the box's top rule alone", [...quoted, "", AGY_IDLE[AGY_RULE]!, "", ""]],
+      [
+        "with its own notice under the reply",
+        [...quoted, "", " ┃ Auto is now the default agent mode", " ┃ esc to dismiss"],
+      ],
+    ];
+    it.each(cases)("must not fire: %s", async (_name, half) => {
+      screens.set("tmux:%1", AGY_WORKING);
+      states.onSessions([{ id: "tmux:%1", agent: { kind: "agy" } }]);
+      await vi.advanceTimersByTimeAsync(0);
+      // The frame is read half drawn; the rest of it lands within moments.
+      screens.set("tmux:%1", half);
+      states.onScreenChanged("tmux:%1");
+      await vi.advanceTimersByTimeAsync(1000);
+      screens.set("tmux:%1", AGY_REPLIED);
+      states.onScreenChanged("tmux:%1");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(said()).toEqual(["tmux:%1 agy working", "tmux:%1 agy done"]);
+    });
+
+    it("a menu that stays is still one, once reads have shown it for a moment", async () => {
+      const menu = [
+        ...AGY_IDLE.slice(0, AGY_RULE),
+        "",
+        "❯ 1. Allow once",
+        "  2. Deny",
+        "",
+        "Esc to cancel",
+      ];
+      screens.set("tmux:%1", AGY_WORKING);
+      states.onSessions([{ id: "tmux:%1", agent: { kind: "agy" } }]);
+      await vi.advanceTimersByTimeAsync(0);
+      screens.set("tmux:%1", menu);
+      states.onScreenChanged("tmux:%1");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(said()).toEqual(["tmux:%1 agy working"]);
+      // Held with no redraw: read again once it has shown for the confirmation time.
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(said()).toEqual(["tmux:%1 agy working", "tmux:%1 agy blocked"]);
+    });
+  });
+
   it("reads a working agent again with no redraw, so a lost last frame can't hold it working", async () => {
     screens.set("tmux:%1", CODEX_WORKING);
     states.onSessions([{ id: "tmux:%1", agent: { kind: "codex" } }]);
