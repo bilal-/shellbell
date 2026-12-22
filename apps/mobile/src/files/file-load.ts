@@ -99,13 +99,26 @@ export function base64(bytes: Uint8Array): string {
 /**
  * Loads a file piece by piece, keeping `FILE_LIMITS.inFlight` requests out at once. Every piece
  * must come from the same version of the file and fill exactly the range asked for; anything
- * else means it changed under the transfer. `cancelled` stops asking for more.
+ * else means it changed under the transfer. A file that changed once, such as a short log just
+ * written to, is loaded again from the start before the viewer says so. `cancelled` stops asking
+ * for more.
  */
 export async function loadFile(
   read: ReadPiece,
   sessionId: string,
   path: string,
   cancelled: () => boolean = () => false,
+): Promise<FileLoad> {
+  const load = await loadOnce(read, sessionId, path, cancelled);
+  if (load.ok || load.error !== "changed" || cancelled()) return load;
+  return loadOnce(read, sessionId, path, cancelled);
+}
+
+async function loadOnce(
+  read: ReadPiece,
+  sessionId: string,
+  path: string,
+  cancelled: () => boolean,
 ): Promise<FileLoad> {
   const piece = FILE_LIMITS.chunkBytes;
   // Reads from a viewer just closed may still hold the computer's slots; wait them out. Null

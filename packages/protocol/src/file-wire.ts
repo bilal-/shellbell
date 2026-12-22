@@ -85,7 +85,10 @@ export const FileMessageSchema = z.discriminatedUnion("type", [
       mime: FileImageTypeSchema.optional(),
       /** The file's whole size; the computer sends at most the limit for its kind. */
       size,
-      /** Changes whenever the file does, so pieces from two versions never mix. */
+      /**
+       * Changes whenever the part of the file that is sent does, so pieces from two versions
+       * never mix. Text at or past its limit keeps its version while it grows.
+       */
       version: z.string().min(1).max(128),
       offset: size,
       bytes: Bytes().refine((value) => value.byteLength <= FILE_LIMITS.chunkBytes),
