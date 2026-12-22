@@ -199,6 +199,88 @@ describe("herdr naming", () => {
     });
   });
 
+  // Seen on a phone: `. ] Action Required | Count…` from Herdr's stripped title of a waiting Codex.
+  it("takes a waiting Codex pane's task from behind its status", () => {
+    const waiting = {
+      agent: "codex",
+      agent_status: "blocked",
+      cwd: "/private/tmp/example/sb-loop",
+      label: ". ] Action Required | Count the files | sb-loop",
+      terminal_title: "[ . ] Action Required | Count the files | sb-loop",
+      terminal_title_stripped: ". ] Action Required | Count the files | sb-loop",
+    };
+    const task = (pane: Partial<typeof waiting>) =>
+      herdrNaming({ ...waiting, ...pane }, "sb-loop").agent;
+    expect(task({})).toEqual({ kind: "codex", task: "Count the files" });
+    // Herdr's own fields alone, however much of the status its stripping left.
+    for (const stripped of [
+      ". ] Action Required | Count the files | sb-loop",
+      "! ] Action Required | Count the files | sb-loop",
+      "] Action Required | Count the files | sb-loop",
+      "Action Required | Count the files | sb-loop",
+      "[ ! ] Action Required | Count the files | sb-loop",
+    ])
+      expect(
+        task({ label: stripped, terminal_title: undefined, terminal_title_stripped: stripped }),
+        stripped,
+      ).toEqual({ kind: "codex", task: "Count the files" });
+    // Every form of Codex's own title.
+    for (const title of [
+      "[ ! ] Action Required | Count the files | sb-loop",
+      "[ . ] Action Required | Count the files | sb-loop",
+      "[ ⠋ ] Action Required | Count the files | sb-loop",
+      "⠋ [ ! ] Action Required | Count the files | sb-loop",
+      "● [ ! ] Action Required | Count the files | sb-loop",
+      "⠹ Count the files | sb-loop",
+      "● ⠹ Count the files | sb-loop",
+      "Count the files | sb-loop",
+    ])
+      expect(task({ terminal_title: title }), title).toEqual({
+        kind: "codex",
+        task: "Count the files",
+      });
+    // Waiting with no session name: the status and project are no task.
+    expect(
+      task({
+        label: ". ] Action Required | sb-loop",
+        terminal_title: "[ . ] Action Required | sb-loop",
+        terminal_title_stripped: ". ] Action Required | sb-loop",
+      }),
+    ).toEqual({ kind: "codex" });
+    // A label the owner gave the pane wins over the title.
+    expect(task({ label: "Release prep" })).toEqual({ kind: "codex", task: "Release prep" });
+    // Must not fire: the owner's own brackets and pipes.
+    expect(
+      task({
+        label: undefined,
+        terminal_title: "[ ! ] Recheck | sb-loop",
+        terminal_title_stripped: "[ ! ] Recheck | sb-loop",
+      }),
+    ).toEqual({ kind: "codex", task: "[ ! ] Recheck" });
+    expect(
+      task({
+        label: undefined,
+        terminal_title: "[WIP] a | b | sb-loop",
+        terminal_title_stripped: "[WIP] a | b | sb-loop",
+      }),
+    ).toEqual({ kind: "codex", task: "[WIP] a | b" });
+    expect(task({ terminal_title: "Action Required for login | sb-loop" })).toEqual({
+      kind: "codex",
+      task: "Action Required for login",
+    });
+    expect(
+      herdrNaming(
+        {
+          ...HERDR_CLAUDE,
+          label: "[ ! ] Action Required | keep this",
+          terminal_title: "✳ [ ! ] Action Required | keep this",
+          terminal_title_stripped: "[ ! ] Action Required | keep this",
+        },
+        "shellbell",
+      ).agent,
+    ).toEqual({ kind: "claude", task: "[ ! ] Action Required | keep this" });
+  });
+
   it("has no agent for a shell pane and uses the workspace, else the folder, as project", () => {
     expect(herdrNaming(HERDR_SHELL, "notes-ws")).toEqual({ project: "notes-ws" });
     expect(herdrNaming(HERDR_SHELL, undefined)).toEqual({ project: "notes" });
@@ -388,15 +470,61 @@ describe("terminal naming", () => {
     });
   });
 
-  it("keeps tmux naming of the same titles unchanged", () => {
-    // Without `titleMayBeStale`, as tmux names panes: the earlier behaviour stays.
-    expect(nameSession({ cwd: "/r/sb-loop", processName: "agy", title: "cd" }).agent).toEqual({
-      kind: "agy",
-      task: "cd",
+  it("takes no task from a typed line that only launches the agent", () => {
+    const typed = (processName: string, title: string) =>
+      nameSession({
+        cwd: "/private/tmp/example/sb-loop",
+        processName,
+        title,
+        titleMayBeStale: true,
+      }).agent;
+    for (const [processName, title] of [
+      ["agy", "env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SOCKET_PATH agy"],
+      ["agy", "env agy"],
+      ["claude", "ANTHROPIC_LOG=debug claude --resume"],
+      ["claude", "command claude"],
+      ["codex", "exec codex --full-auto"],
+      ["claude", "nohup claude"],
+      ["codex", "npx @openai/codex"],
+      ["codex", "pnpm dlx @openai/codex"],
+      ["claude", "bunx @anthropic-ai/claude-code"],
+      ["claude", "caffeinate -i claude"],
+      ["agy", "agy --yolo"],
+      ["claude", "/opt/homebrew/bin/claude --resume"],
+      ["codex", "~/.local/bin/codex"],
+    ])
+      expect(typed(processName!, title!), title).toEqual({ kind: processName });
+    // Must not fire: real tasks.
+    expect(typed("codex", "Run exactly this shell command: curl -sI http... | sb-loop")).toEqual({
+      kind: "codex",
+      task: "Run exactly this shell command: curl -sI http...",
     });
-    expect(
-      nameSession({ cwd: "/r/sb-loop", processName: "codex", title: "sb-loop" }).agent,
-    ).toEqual({ kind: "codex", task: "sb-loop" });
+    expect(typed("claude", "Claude fixes the login")).toEqual({
+      kind: "claude",
+      task: "Claude fixes the login",
+    });
+    expect(typed("claude", "Environment cleanup")).toEqual({
+      kind: "claude",
+      task: "Environment cleanup",
+    });
+  });
+
+  // iTerm2 session names of idle agents, and tmux pane titles a shell left: a path is no task.
+  it("takes no task from a title that is only a folder", () => {
+    const named = (processName: string, title: string) =>
+      nameSession({
+        cwd: "/private/tmp/example/sb-loop",
+        processName,
+        title,
+        titleMayBeStale: true,
+      }).agent;
+    expect(named("claude", "/private/tmp/example/sb-loop")).toEqual({ kind: "claude" });
+    expect(named("claude", "/private/tmp/example/sb-loop (claude)")).toEqual({ kind: "claude" });
+    expect(named("agy", "~/code/sb-loop")).toEqual({ kind: "agy" });
+    expect(named("codex", "sb-loop (codex)")).toEqual({ kind: "codex" });
+    expect(named("claude", "✳ Claude Code (claude)")).toEqual({ kind: "claude" });
+    expect(named("agy", "cd (agy)")).toEqual({ kind: "agy" });
+    expect(named("claude", "✳ sb-loop")).toEqual({ kind: "claude", task: "sb-loop" });
   });
 });
 

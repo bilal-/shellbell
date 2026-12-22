@@ -42,8 +42,13 @@ const GLYPHS = "\\u2800-\\u28FF\\u25D0-\\u25D3\\u2722\\u2733\\u2736\\u273B\\u273
 const LEADING_STATUS = new RegExp(`^[${GLYPHS}][${GLYPHS}\\uFE0F]*\\s+(?=\\S)`, "u");
 const BRAILLE_LEAD = /^[⠀-⣿]/u;
 const VERSION = /^v?\d+(?:\.\d+)+$/;
-/** Codex's status before its title, perhaps after its listening dot: `[ ! ] `, `[ . ] `. */
-const CODEX_STATUS = /^(?:● )?\[ [!.] \] /u;
+/**
+ * Codex's waiting status before its title, perhaps after its listening dot: `[ ! ] Action
+ * Required | `, blinking to `[ . ]`, or with a spinner frame in the brackets. Herdr's stripped
+ * title and label drop the front of it and can leave `. ] Action Required | `, `] Action
+ * Required | ` or `Action Required | `, so each of those is the same status.
+ */
+const CODEX_STATUS = /^(?:● )?(?:\[ ?)?(?:[!.\u2800-\u28FF] ?)?(?:\] )?Action Required(?: \| |$)/u;
 
 /** A title without its leading status glyph run; titles without one are only trimmed. */
 export function stripStatusGlyphs(title: string): string {
@@ -146,6 +151,8 @@ const SETUP_COMMANDS: ReadonlySet<string> = new Set([
   ".",
   "alias",
   "builtin",
+  "bunx",
+  "caffeinate",
   "cd",
   "clear",
   "command",
@@ -153,7 +160,11 @@ const SETUP_COMMANDS: ReadonlySet<string> = new Set([
   "eval",
   "exec",
   "export",
+  "nice",
   "nohup",
+  "npx",
+  "pnpm",
+  "pnpx",
   "popd",
   "pushd",
   "reset",
@@ -198,11 +209,13 @@ function taskText(
   // Codex leads with what it is doing, `[ ! ] Action Required | `: a state, never the task.
   // What follows it is `<name> | <project>`, or the project alone, which is no task.
   if (kind === "codex") {
-    const rest = codexTitleText(text);
-    if (CODEX_STATUS.test(text) && !rest.includes(" | ")) return undefined;
-    // Its state in front shows Codex set the title itself.
-    if (CODEX_STATUS.test(text)) stale = false;
-    text = rest;
+    const status = CODEX_STATUS.exec(text);
+    if (status) {
+      text = text.slice(status[0].length);
+      if (!text.includes(" | ")) return undefined;
+      // Its state in front shows Codex set the title itself.
+      stale = false;
+    } else text = codexTitleText(text);
   }
   // Gemini's title is its state and folder, never a task.
   if (kind === "gemini" && GEMINI_TITLE.test(text)) return undefined;
@@ -275,9 +288,10 @@ export function nameSession(input: {
   /** Default titles that are not a task, such as tmux's host-name pane title. */
   ignore?: readonly string[];
   /**
-   * iTerm2: a session name follows whatever last set the terminal's title, so it can still be
-   * what the shell showed before the agent started (the typed command line) or a folder name
-   * (Codex's idle title). Neither is taken as the task.
+   * The title follows whatever last set it, so it can still be what the shell showed before the
+   * agent started (the typed command line) or a folder name (Codex's idle title). Neither is
+   * taken as the task. True for iTerm2 session names and tmux pane titles: an agent that never
+   * sets one, such as Antigravity, leaves the shell's.
    */
   titleMayBeStale?: boolean;
 }): SessionNaming {
@@ -310,13 +324,22 @@ export interface HerdrNamingPane {
 /**
  * Herdr: the workspace label is the project (Herdr names workspaces after their repository unless
  * the user renames one); the pane's own `agent` names the agent and its `label` is the task.
+ * Herdr's default label is its stripped title, whose stripping cuts into Codex's `[ ! ]` status
+ * (`. ] Action Required | `), so a Codex pane reads its own title unless the owner relabelled it,
+ * as its conversation lookup does.
  */
 export function herdrNaming(pane: HerdrNamingPane, workspaceLabel: string | undefined) {
   const folder = projectFromCwd(pane.foreground_cwd ?? pane.cwd ?? undefined);
   const project = cleanLabel(workspaceLabel, PROJECT_MAX) ?? folder;
   const kind = agentKind(pane.agent || pane.display_agent || undefined);
   if (!kind) return withAgent(project, undefined);
-  const raw = pane.label || pane.terminal_title_stripped || pane.terminal_title || undefined;
+  const relabelled = pane.label && pane.label !== pane.terminal_title_stripped;
+  const raw =
+    (kind === "codex" && !relabelled && pane.terminal_title) ||
+    pane.label ||
+    pane.terminal_title_stripped ||
+    pane.terminal_title ||
+    undefined;
   const ignore = pane.display_agent ? [pane.display_agent] : [];
   return withAgent(project, kind, taskText(raw, kind, { project, folder, ignore }));
 }

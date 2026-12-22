@@ -601,9 +601,14 @@ for older phones and the phone's notification title cache.
   `node`, version-numbered or unknown foreground whose title starts with an agent status glyph
   (Braille spinner, quarter circle, Claude Code star, middle dot or asterisk). Shells and other
   programs are never agents.
-- `agent.task`: Herdr's pane `label`, else its stripped terminal title; elsewhere the pane title or
-  session name. The leading glyph run, Codex's trailing ` | <project>` and iTerm2's trailing
-  ` (<job>)` are removed. Text that only repeats the agent's name is omitted.
+- `agent.task`: Herdr's pane `label`, else its stripped terminal title (a Codex pane reads its
+  raw terminal title unless the owner relabelled it, since Herdr's stripping cuts into Codex's
+  `[ ! ]` status); elsewhere the pane title or session name. The leading glyph run, Codex's
+  `[ ! ] Action Required | ` status and trailing ` | <project>`, and iTerm2's trailing
+  ` (<job>)` are removed. Text that only repeats the agent's name is omitted. tmux pane titles
+  and iTerm2 session names can be what the shell left before the agent started, so unless the
+  agent set the title itself, a typed command line (`env -u X agy`, `KEY=value codex`,
+  `npx …`, `claude --resume`) or the folder name is no task.
 
 All values are bounded single lines without control or bidi characters; path- or origin-like
 text is omitted. Git runs only through the bounded, cached notification-context reader, never

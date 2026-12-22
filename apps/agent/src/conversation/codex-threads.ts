@@ -31,12 +31,13 @@ const NAME_CHARS = 48;
 const PROJECT_CHARS = 24;
 const SPINNER = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /;
 /**
- * Codex's status lead, blinking between `[ ! ]` and `[ . ]`. Action Required is the only label
- * Codex 0.173 writes there, so any other bracketed lead, `[ ! ] Recheck | `, is the owner's name.
+ * Codex's status lead, blinking between `[ ! ]` and `[ . ]`, or a spinner frame in the brackets.
+ * Action Required is the only label Codex 0.173 writes there, so any other bracketed lead,
+ * `[ ! ] Recheck | `, is the owner's name.
  */
-const ACTION_REQUIRED = /^\[ [!.] \] Action Required \| /;
+const ACTION_REQUIRED = /^\[ [!.⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \] Action Required \| /;
 /** The same status alone, when no name or project follows it. */
-const STATUS_ONLY = /^\[ [!.] \] Action Required$/;
+const STATUS_ONLY = /^\[ [!.⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \] Action Required$/;
 const INDEX_BYTES = 4 * 1024 * 1024;
 const META_BYTES = 1024 * 1024;
 const MISSING_MS = 10_000;

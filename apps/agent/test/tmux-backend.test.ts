@@ -2368,6 +2368,41 @@ describe("tmux session naming", () => {
     }
   });
 
+  // Seen on a phone: Antigravity never sets a title, so tmux's pane title stays the typed line.
+  it("takes no task from a typed command line, but keeps a task the agent set", async () => {
+    const { backend: b } = namingBackend(() => [
+      {
+        window: "agy",
+        title: "env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SOCKET_PATH agy",
+        path: "/private/tmp/example/sb-loop",
+        command: "agy",
+      },
+      {
+        window: "codex",
+        title: "Run exactly this shell command: curl -sI http... | sb-loop",
+        path: "/private/tmp/example/sb-loop",
+        command: "codex",
+      },
+      {
+        window: "claude",
+        title: "Claude fixes the login",
+        path: "/private/tmp/example/sb-loop",
+        command: "claude",
+      },
+    ]);
+    try {
+      await b.connect();
+      const list = await b.listSessions();
+      expect(list.map(({ agent }) => agent)).toEqual([
+        { kind: "agy" },
+        { kind: "codex", task: "Run exactly this shell command: curl -sI http..." },
+        { kind: "claude", task: "Claude fixes the login" },
+      ]);
+    } finally {
+      await b.close();
+    }
+  });
+
   it("republishes when only an agent's task moves under a manual window name", async () => {
     let title = "✳ First task";
     const { backend: b, controls } = namingBackend(() => [

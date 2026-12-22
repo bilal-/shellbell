@@ -82,6 +82,7 @@ function namingOf(p: PaneRow, host: string): SessionNaming {
     processName: p.currentCommand,
     title: p.paneTitle,
     ignore: [host],
+    titleMayBeStale: true,
   });
 }
 
