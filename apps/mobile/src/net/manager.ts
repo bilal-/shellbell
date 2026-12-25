@@ -416,7 +416,8 @@ class Manager {
     conversationCache.keep(fp, sessionId, {
       snapshot,
       // The chat these rows' own stream named, never a newer one the list already shows.
-      chat: snapshot.chat ?? undefined,
+      // Rows kept from before a reconnect name theirs apart, until the stream does.
+      chat: snapshot.chat ?? snapshot.heldChat ?? undefined,
       agent: session?.agent?.kind ?? session?.chat?.agent,
     });
   }
@@ -1213,7 +1214,9 @@ class Manager {
     // Readings in between can name no network at all; Wi-Fi to nothing known to cellular still
     // left the Wi-Fi path.
     if (knownNetwork(snapshot.type)) this.networkType = snapshot.type;
-    if (AppState.currentState !== "active") {
+    // Under Control Center the app is still in front: what changes there counts at once.
+    const state = AppState.currentState;
+    if (state !== "active" && (this.away || state !== "inactive")) {
       // A path change while away leaves stale sockets; finish the grace period now.
       if (
         this.away &&

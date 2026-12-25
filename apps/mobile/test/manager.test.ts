@@ -220,6 +220,24 @@ describe("ConnectionManager", () => {
     }
   });
 
+  it("notices the signal gone while Control Center covers the app", async () => {
+    const { networkSource, useNetworkStore } = await import("../src/store/network");
+    const { networkSnapshot } = await import("../src/net/network-monitor");
+    const { NETWORK_LOSS_MS } = await import("../src/net/manager");
+    useNetworkStore.getState().update(networkSnapshot({ type: "WIFI", isInternetReachable: true }));
+    const { connectionManager, conn } = await readyManager(undefined, networkSource);
+    try {
+      vi.useFakeTimers();
+      useNetworkStore.getState().update(networkSnapshot({ type: "NONE" }));
+      await setAppState("inactive");
+      vi.advanceTimersByTime(NETWORK_LOSS_MS);
+      expect(conn.networkChanged).toHaveBeenLastCalledWith(false);
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps its routes through a signal that is gone for a moment", async () => {
     const { networkSource, useNetworkStore } = await import("../src/store/network");
     const { networkSnapshot } = await import("../src/net/network-monitor");
@@ -455,6 +473,31 @@ describe("ConnectionManager", () => {
           ],
         });
         lease.release();
+        expect(conversationCache.peek("f1", "herdr:a")?.chat).toBe("c1");
+      } finally {
+        connectionManager.stop();
+        conversationCache.clear();
+      }
+    });
+
+    it("keeps the chat of rows left before the computer names it again", async () => {
+      const { conversationCache } = await import("../src/net/conversation-cache");
+      const { connectionManager, conn, lease } = await readyConversation();
+      try {
+        const subscription = conversationSubscriptions(conn).at(-1)!;
+        conn.opts.onInner(
+          {
+            type: "conversation.status",
+            subscriptionId: subscription.subscriptionId,
+            state: "ready",
+            chat: "c1",
+          },
+          100,
+        );
+        lease.release();
+        expect(conversationCache.peek("f1", "herdr:a")?.chat).toBe("c1");
+        // Back, and away again before the computer answers.
+        connectionManager.claimView("f1", "herdr:a").release();
         expect(conversationCache.peek("f1", "herdr:a")?.chat).toBe("c1");
       } finally {
         connectionManager.stop();

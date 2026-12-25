@@ -884,6 +884,48 @@ describe("recovery keeps loaded rows", () => {
     );
   });
 
+  const checklist = (value: number, text: string) => ({
+    id: id(value),
+    kind: "status" as const,
+    text,
+  });
+  it("shows no row twice when one between the kept rows has moved to the end", () => {
+    const f = fixture({
+      entries: [row(1), checklist(2, "□ Step"), row(3), row(4)],
+      chat: CHAT,
+    });
+    f.receive(
+      initial([again(1), again(3), again(4), checklist(105, "✔ Step")], {
+        generation: NEXT,
+        history: "complete",
+        olderCursor: null,
+      }),
+    );
+    f.receive(ready());
+    expect(texts(f)).toEqual(["Message 1", "Message 3", "Message 4", "✔ Step"]);
+  });
+
+  it("keeps the rows above when a row moved to the end and more history remains", () => {
+    const f = fixture({
+      entries: [row(1), row(2), checklist(3, "□ Step"), row(4), row(5)],
+      chat: CHAT,
+    });
+    f.receive(
+      initial([again(2), again(4), again(5), checklist(106, "✔ Step")], { generation: NEXT }),
+    );
+    f.receive(ready());
+    expect(texts(f)).toEqual(["Message 1", "Message 2", "Message 4", "Message 5", "✔ Step"]);
+    const ids = f.view.snapshot.entries.map((entry) => entry.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("drops another chat's rows when the chat is named before its first page", () => {
+    const f = fixture({ entries: [row(1), row(2), row(3)], chat: "another-chat" });
+    f.receive(ready());
+    f.receive(initial([again(3), again(4)], { generation: NEXT }));
+    expect(texts(f)).toEqual(["Message 3", "Message 4"]);
+  });
+
   it("never carries rows once chat is off or the session ended", () => {
     for (const reason of ["disabled", "ended"] as const) {
       const f = loaded();
@@ -948,5 +990,42 @@ describe("older pages recover by themselves", () => {
     end(f, "changed");
     expect(f.frames.at(-1)?.type).toBe("conversation.refresh");
     expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([id(3)]);
+  });
+
+  it("stops refreshing when the same older page is lost every time", () => {
+    const chat = id("chat");
+    const f = fixture({ entries: Array.from({ length: 9 }, (_, i) => row(i + 1)), chat });
+    const refreshes = () =>
+      f.frames.filter((frame) => frame.type === "conversation.refresh").length;
+    for (let round = 0; round < 8; round++) {
+      const generation = id(`round${round}`);
+      const base = 1000 * (round + 1);
+      const fresh = (n: number) => row(base + n, `Message ${n}`);
+      f.receive(initial([fresh(7), fresh(8), fresh(9)], { generation, batchId: id(`b${round}`) }));
+      f.receive({ type: "conversation.status", subscriptionId: SUB, state: "ready", chat });
+      const first = gets(f).at(-1) as { requestId: string };
+      f.receive({
+        ...initial([fresh(4), fresh(5), fresh(6)], { generation, batchId: id(`p${round}`) }),
+        operation: "prepend",
+        baseRevision: 1,
+        revision: 2,
+        anchor: id(base + 7),
+        requestId: first.requestId,
+        olderCursor: id(`next${round}`),
+      });
+      const second = gets(f).at(-1) as { requestId: string };
+      const before = refreshes();
+      f.receive({
+        type: "conversation.history.end",
+        subscriptionId: SUB,
+        generation,
+        requestId: second.requestId,
+        reason: "changed",
+      });
+      if (refreshes() === before) break;
+      f.clear(`c${round}`);
+    }
+    expect(refreshes()).toBe(2);
+    expect(f.view.snapshot.entries).toHaveLength(9);
   });
 });

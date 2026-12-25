@@ -88,14 +88,17 @@ function shortenedRow(held: Entry, shown: Entry): boolean {
   return held.text.startsWith(shown.text) && sameRow({ ...rest, text: shown.text }, short);
 }
 /**
- * How many rows of `held` lie above `page`, a new generation's first page of the same chat: the
- * page's first rows follow on from them, so page row `i` is held row `above + i`. Null when the
- * page doesn't line up with them. A row can have changed while away, so the first few page rows
- * are each tried as the match.
+ * Where `page`, a new generation's first page of the same chat, carries on in `held`: how many
+ * held rows lie `above` it, and the held row that page row `i` is, if any. Null when the two don't
+ * line up. A row can have changed or moved while away, so the first few page rows are each tried
+ * as the match.
  */
-function above(held: readonly Entry[], page: readonly Entry[]): number | null {
+function lineUp(
+  held: readonly Entry[],
+  page: readonly Entry[],
+): { above: number; rowOf: (index: number) => Entry | undefined } | null {
   const same = (a: Entry, b: Entry) => sameRow(a, b) || shortenedRow(a, b);
-  let best: { run: number; above: number } | null = null;
+  let best: { run: number; first: number; at: number } | null = null;
   for (let first = 0; first < Math.min(4, page.length); first++)
     for (let at = first; at < held.length; at++) {
       let run = 0;
@@ -107,10 +110,23 @@ function above(held: readonly Entry[], page: readonly Entry[]): number | null {
         run++;
       // The overlap runs to the end of the held rows, or at least two rows in.
       if (!run || (at + run < held.length && run < 2)) continue;
-      if (!best || run > best.run || (run === best.run && at - first > best.above))
-        best = { run, above: at - first };
+      if (!best || run > best.run || (run === best.run && at - first > best.at - best.first))
+        best = { run, first, at };
     }
-  return best ? best.above : null;
+  if (!best) return null;
+  const { first, at } = best;
+  let above = at - first;
+  // Held rows that moved to the end, as a checklist does, leave the page's first row further up.
+  if (first > 0 && !same(held[above]!, page[0]!))
+    for (let up = above - 1; up >= Math.max(0, above - 4); up--)
+      if (same(held[up]!, page[0]!)) {
+        above = up;
+        break;
+      }
+  return {
+    above,
+    rowOf: (index) => held[index < first ? above + index : at + index - first],
+  };
 }
 type HistoryRequest = {
   id: string;
@@ -641,14 +657,14 @@ export class MobileConversation {
       // it, once the generation names the same chat.
       const held = this.held;
       this.held = null;
-      const count = held ? above(held.entries, this.entries) : null;
+      const line = held && lineUp(held.entries, this.entries);
       this.older =
-        held && count
-          ? { entries: held.entries.slice(0, count), chat: held.chat, confirmed: false }
+        held && line?.above
+          ? { entries: held.entries.slice(0, line.above), chat: held.chat, confirmed: false }
           : null;
-      if (held && count !== null)
+      if (line)
         this.entries.forEach((entry, index) => {
-          const before = held.entries[count + index];
+          const before = line.rowOf(index);
           if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
         });
     } else if (batch.operation === "prepend" && this.older) {
@@ -683,7 +699,8 @@ export class MobileConversation {
       this.historyStatus = "idle";
       this.historyRetry = null;
       this.historyFailures = 0;
-      this.historyRefreshes = 0;
+      // While kept rows are still loading again, a place lost each time must not refresh forever.
+      if (!this.older) this.historyRefreshes = 0;
     }
     if (first > 0) {
       this.notice = "evicted";
@@ -697,6 +714,8 @@ export class MobileConversation {
     }
     this.acknowledge(batch);
     if (batch.operation === "prepend") this.restoreOlder();
+    // The ready status can come before the first page it is about.
+    else if (batch.operation === "reset" && this.chat !== null) this.confirmOlder();
     return true;
   }
 
@@ -713,6 +732,9 @@ export class MobileConversation {
     if (!older || older.confirmed) return;
     if (this.chat !== older.chat) {
       this.older = null;
+      this.aliases = new Map();
+      this.renamed = new WeakMap();
+      this.shown = null;
       return;
     }
     this.older = { ...older, confirmed: true };
