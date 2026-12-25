@@ -144,4 +144,48 @@ describe("Herdr content observation", () => {
     await vi.advanceTimersByTimeAsync(125);
     expect(changed).toHaveBeenCalledExactlyOnceWith("pane");
   });
+
+  it("sleeps until the earliest pane is due instead of ticking", async () => {
+    const reads = { a: 0, b: 0 };
+    const pane = (id: "a" | "b"): ObservedScreenTarget => ({
+      id,
+      identity: `native-${id}`,
+      current: () => true,
+      read: async () => {
+        reads[id]++;
+        return screen(id);
+      },
+    });
+    const targets = vi.fn(() => [pane("a"), pane("b")]);
+    observer = new HerdrScreenObserver({ targets, changed: vi.fn(), failed: vi.fn() });
+    observer.start();
+    await vi.advanceTimersByTimeAsync(125);
+    expect(reads).toEqual({ a: 1, b: 1 });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(targets).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toEqual({ a: 2, b: 2 });
+    // Watching one wakes for it alone, at its own pace.
+    observer.setWatched(["b"]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(reads).toEqual({ a: 2, b: 6 });
+  });
+
+  it("still finds panes after there were none, or after listing them failed", async () => {
+    let list: () => ObservedScreenTarget[] = () => [];
+    const failed = vi.fn();
+    const read = vi.fn(async () => screen("a"));
+    observer = new HerdrScreenObserver({ targets: () => list(), changed: vi.fn(), failed });
+    observer.start();
+    await vi.advanceTimersByTimeAsync(5000);
+    list = () => {
+      throw new Error("not ready");
+    };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(failed).toHaveBeenCalled();
+    // Nothing tells the observer about these: no new subscription and no viewer.
+    list = () => [{ id: "a", identity: "native-a", current: () => true, read }];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledOnce();
+  });
 });

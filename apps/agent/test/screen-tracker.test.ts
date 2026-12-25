@@ -983,3 +983,90 @@ describe("per-backend absoluteLines via BackendRegistry.capabilitiesOf (minor: w
     }
   });
 });
+
+describe("ScreenTracker idle timer gating", () => {
+  it("arms no timer when idle with nothing viewed and disarms once delivered frames settle", async () => {
+    const ticks = vi.spyOn(tracker as unknown as { tick: () => Promise<void> }, "tick");
+    // Started in beforeEach with no viewers: no timer armed, nothing fires over 60 s.
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ticks).not.toHaveBeenCalled();
+    expect(backend.getScreenCalls).toBe(0);
+
+    // Viewing arms the timer, delivers the initial snapshot, then disarms while quiet.
+    tracker.setViewed("p1", "S");
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(125);
+    expect(sent).toHaveLength(1);
+    expect(ticks).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ticks).toHaveBeenCalledTimes(1);
+    expect(backend.getScreenCalls).toBe(1);
+
+    // Output wakes the timer for one diff, then disarms again; dropping a dirty viewer disarms at once.
+    backend.appendLine("S", "d");
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(125);
+    expect(sent).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+
+    backend.appendLine("S", "e");
+    expect(vi.getTimerCount()).toBe(1);
+    tracker.dropViewer("p1");
+    expect(vi.getTimerCount()).toBe(0);
+    const beforeIdle = ticks.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ticks).toHaveBeenCalledTimes(beforeIdle);
+  });
+
+  it("disarms in scheduled delivery mode once every viewer accepts the prepared generation", async () => {
+    tracker.stop();
+    const received: InnerMessage[] = [];
+    let acceptNow = false;
+    tracker = new ScreenTracker({
+      backend,
+      log,
+      delivery: "scheduled",
+      now: () => Date.now(),
+      onReady: () => {
+        if (!acceptNow) return;
+        tracker.offerPrepared("p1", (msg) => {
+          received.push(msg);
+          return true;
+        });
+      },
+    });
+    const ticks = vi.spyOn(tracker as unknown as { tick: () => Promise<void> }, "tick");
+    tracker.start();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ticks).not.toHaveBeenCalled();
+
+    // Viewer waits without accepting on the first cycle: timer stays armed until accepted.
+    tracker.setViewed("p1", "S");
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(125);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(
+      tracker.offerPrepared("p1", (msg) => {
+        received.push(msg);
+        return true;
+      }),
+    ).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const settledTicks = ticks.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ticks).toHaveBeenCalledTimes(settledTicks);
+
+    // Accepting synchronously inside onReady disarms immediately after capture.
+    acceptNow = true;
+    backend.appendLine("S", "next");
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(125);
+    expect(received).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

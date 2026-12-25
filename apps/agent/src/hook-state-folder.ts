@@ -11,8 +11,25 @@ import { join } from "node:path";
 
 const stamp = (stat: Stats) => `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
 
+/** How often a watched folder is read anyway, in case the system dropped a change event. */
+const WATCHED_READ_MS = 15_000;
+
 /** The most files read in one pass. */
 const FILES = 1024;
+
+export interface HookFolderFollow {
+  /** The folder must be read again; the reader then follows it again. */
+  changed(): void;
+  /** Whether to watch the folder for changes between polls. */
+  watch: boolean;
+  /** How often to look without a watcher. 0 turns the timer off. */
+  pollMs: number;
+  /**
+   * Whether a process the records name has exited, which changes no file. Checked every
+   * `pollMs`, watched or not. Left out when there are no records.
+   */
+  exited?(): boolean;
+}
 
 /**
  * A folder of small state files an agent's hook writes, one per session or conversation, read
@@ -23,6 +40,9 @@ export class HookStateFolder<T> {
   private cache = new Map<string, { stamp: string; record: T | null }>();
   private watcher: FSWatcher | null = null;
   private pending: ReturnType<typeof setTimeout> | null = null;
+  private poll: ReturnType<typeof setTimeout> | null = null;
+  private following: HookFolderFollow | null = null;
+  private readAt = 0;
 
   constructor(
     readonly dir: string,
@@ -42,7 +62,7 @@ export class HookStateFolder<T> {
       names = readdirSync(this.dir).filter((name) => this.name.test(name));
     } catch {
       // Removed, such as by `shellbell agents remove`: a watch on it sees no new folder.
-      this.close();
+      this.unwatch();
       this.cache.clear();
       return out;
     }
@@ -86,29 +106,66 @@ export class HookStateFolder<T> {
     }
   }
 
-  /** Calls `changed` once for each burst of changes in the folder, while it exists. */
-  watch(changed: () => void): void {
+  /** Calls `changed` when the folder should be read again. Called after each read. */
+  follow(following: HookFolderFollow): void {
+    this.following = following;
+    this.readAt = Date.now();
+    if (following.watch) this.watch();
+    this.arm();
+  }
+
+  private arm(): void {
+    if (this.poll) clearTimeout(this.poll);
+    this.poll = null;
+    const following = this.following;
+    if (!following || following.pollMs <= 0) return;
+    const { changed, exited, pollMs } = following;
+    const wait = Math.max(pollMs, WATCHED_READ_MS);
+    this.poll = setTimeout(
+      () => {
+        if (!this.watcher || Date.now() - this.readAt >= wait || exited?.()) changed();
+        else this.arm();
+      },
+      this.watcher && !exited ? wait : pollMs,
+    );
+    this.poll.unref?.();
+  }
+
+  /** One read for each burst of changes in the folder, while it exists. */
+  private watch(): void {
     if (this.watcher) return;
     try {
-      this.watcher = watch(this.dir, { persistent: false }, () => {
+      const watcher = watch(this.dir, { persistent: false }, () => {
         if (this.pending) return;
         this.pending = setTimeout(() => {
           this.pending = null;
-          changed();
+          this.following?.changed();
         }, 25);
         this.pending.unref?.();
       });
-      this.watcher.on("error", () => this.close());
+      this.watcher = watcher;
+      watcher.on("error", () => {
+        if (this.watcher !== watcher) return;
+        this.unwatch();
+        this.arm();
+      });
     } catch {
       // No folder yet: the hook isn't set up. The next poll looks again.
       this.watcher = null;
     }
   }
 
-  close(): void {
+  private unwatch(): void {
     if (this.pending) clearTimeout(this.pending);
     this.pending = null;
     this.watcher?.close();
     this.watcher = null;
+  }
+
+  close(): void {
+    this.unwatch();
+    if (this.poll) clearTimeout(this.poll);
+    this.poll = null;
+    this.following = null;
   }
 }

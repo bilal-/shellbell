@@ -238,7 +238,7 @@ export interface AgyHookStatesOptions {
   graceMs?: number;
   /** How long a proof that the pane runs a conversation stands before it is checked again. */
   proofMs?: number;
-  /** How often the folder is read again. 0 turns the timer off. */
+  /** How often the folder is read again while no watcher is active. 0 turns the timer off. */
   pollMs?: number;
   /** Whether to watch the folder for changes between polls. */
   watch?: boolean;
@@ -336,7 +336,6 @@ export class AgyHookStates {
     { timer: ReturnType<typeof setTimeout>; due: number }
   >();
   private readonly aborts = new Set<AbortController>();
-  private poll: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
 
   constructor(private readonly o: AgyHookStatesOptions) {
@@ -352,17 +351,10 @@ export class AgyHookStates {
   start(): void {
     this.stopped = false;
     this.refresh();
-    const pollMs = this.o.pollMs ?? POLL_MS;
-    if (pollMs > 0) {
-      this.poll = setInterval(() => this.refresh(), pollMs);
-      this.poll.unref?.();
-    }
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.poll) clearInterval(this.poll);
-    this.poll = null;
     this.folder.close();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
@@ -451,7 +443,14 @@ export class AgyHookStates {
   refresh(): void {
     if (this.stopped) return;
     this.records = this.load();
-    if (this.o.watch !== false) this.folder.watch(() => this.refresh());
+    this.folder.follow({
+      changed: () => this.refresh(),
+      watch: this.o.watch !== false,
+      pollMs: this.o.pollMs ?? POLL_MS,
+      ...(this.records.length && {
+        exited: () => this.records.some((record) => !this.alive(record.pid)),
+      }),
+    });
     const ids = new Set<string>();
     for (const [id, verdict] of this.shown) if (verdict !== null) ids.add(id);
     if (this.records.length)
@@ -527,10 +526,9 @@ export class AgyHookStates {
         proof.at + (other ? PROVE_GAP_MS : proof.root ? this.proofMs : UNPROVEN_MS) - now,
       );
     // A proof still being made again stands only a little past its time.
-    const root =
-      proof && now - proof.at < (proof.root ? this.proofMs : UNPROVEN_MS) + PROVE_MS
-        ? proof.root
-        : null;
+    const proofLimit = proof ? (proof.root ? this.proofMs : UNPROVEN_MS) + PROVE_MS : 0;
+    const root = proof && now - proof.at < proofLimit ? proof.root : null;
+    if (proof?.pending && root) this.recheck(sessionId, proof.at + proofLimit - now);
     const mine = root ? candidates.filter((record) => record.root === root) : [];
     if (!mine.length) return null;
     const limits = { busyMs: this.busyMs, pendingMs: this.pendingMs };
@@ -701,14 +699,15 @@ export class AgyHookStates {
 
   private recheck(sessionId: string, delayMs: number): void {
     if (this.stopped) return;
-    const due = this.now() + Math.max(0, delayMs) + 1;
+    const wait = Math.ceil(Math.max(0, delayMs));
+    const due = this.now() + wait;
     const held = this.timers.get(sessionId);
     if (held && held.due <= due) return;
     if (held) clearTimeout(held.timer);
     const timer = setTimeout(() => {
       this.timers.delete(sessionId);
       this.resolve(sessionId);
-    }, due - this.now());
+    }, wait);
     timer.unref?.();
     this.timers.set(sessionId, { timer, due });
   }

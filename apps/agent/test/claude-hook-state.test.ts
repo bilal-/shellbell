@@ -1,5 +1,6 @@
 import {
   existsSync,
+  type FSWatcher,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,6 +17,7 @@ import {
   type ClaudeHookState,
   ClaudeHookStates,
   parseClaudeHookRecord,
+  processStartedAt,
 } from "../src/claude-hook-state.js";
 import type { ConversationReference } from "../src/conversation/reference.js";
 import { DialogWatch } from "../src/dialog-watch.js";
@@ -1431,5 +1433,204 @@ describe("ClaudeHookStates: review r2", () => {
     await h.settle();
     await h.settle();
     expect(h.states.hookState(PANE)).toBeNull();
+  });
+});
+
+describe("ClaudeHookStates: idle polling and async process start", () => {
+  it("asks ps asynchronously once per live process and treats unknown-yet PIDs safely", async () => {
+    // Real `ps` lookup returns a Promise and does not block or report synchronously.
+    const ownStart = processStartedAt(process.pid);
+    expect(ownStart).toBeInstanceOf(Promise);
+    const resolvedOwnStart = await ownStart;
+    expect(resolvedOwnStart).not.toBeNull();
+    expect(resolvedOwnStart!).toBeLessThanOrEqual(Date.now() + 1000);
+
+    const realDelivered: AgentStateEvent[] = [];
+    const realStates = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => realDelivered.push(e),
+      pollMs: 0,
+      watch: false,
+    });
+    onTestFinished(() => realStates.stop());
+    report(MAIN, "working", Date.now(), { pid: process.pid, event: "UserPromptSubmit" });
+    realStates.refresh();
+    // Not known synchronously while async `ps` is still in flight.
+    expect(realStates.hookState(PANE)).toBeNull();
+    await vi.waitFor(() => expect(realStates.hookState(PANE)).toBe("working"));
+    expect(realDelivered.map((e) => e.state)).toEqual(["working"]);
+    realStates.stop();
+    rmSync(join(dir, `${MAIN}.state`), { force: true });
+
+    // Controlled async `startedAt`: PID reuse while pending never reports a wrong state,
+    // and a live process is queried once across many refreshes until it exits.
+    let now = 1_000_000;
+    const alive = new Set<number>([200, 300]);
+    const calls = new Map<number, number>();
+    const pending = new Map<number, (started: number | null) => void>();
+    const delivered: AgentStateEvent[] = [];
+    let provenSession = MAIN;
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: provenSession, owner: "o" }),
+      deliver: (e) => delivered.push(e),
+      now: () => now,
+      alive: (pid) => alive.has(pid),
+      startedAt: (pid) => {
+        calls.set(pid, (calls.get(pid) ?? 0) + 1);
+        return new Promise<number | null>((resolve) => {
+          pending.set(pid, resolve);
+        });
+      },
+      pollMs: 0,
+      watch: false,
+    });
+    onTestFinished(() => states.stop());
+
+    // Stale `"blocked"` file whose PID 200 was reused by another process before `ps` answers.
+    report(MAIN, "blocked", now - 10_000, { pid: 200, event: "PermissionRequest" });
+    states.refresh();
+    states.onBackendState({ type: "agent-state", sessionId: PANE, state: "idle", at: now });
+    expect(calls.get(200)).toBe(1);
+    expect(states.hookState(PANE)).toBeNull();
+    expect(delivered.map((e) => e.state)).toEqual(["idle"]);
+
+    // `ps` reveals PID 200 started after the hook wrote: never delivers `"blocked"`.
+    pending.get(200)!(now - 2000);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(states.hookState(PANE)).toBeNull();
+    expect(delivered.map((e) => e.state)).toEqual(["idle"]);
+    expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false);
+
+    // Genuine live Claude process (PID 300): queried once across minutes of refreshes and `/clear`.
+    now += 1000;
+    report(MAIN, "working", now, { pid: 300, event: "UserPromptSubmit" });
+    states.refresh();
+    expect(calls.get(300)).toBe(1);
+    expect(states.hookState(PANE)).toBeNull();
+    pending.get(300)!(now - 5000);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(states.hookState(PANE)).toBe("working");
+    expect(delivered.map((e) => e.state)).toEqual(["idle", "working"]);
+
+    for (let step = 0; step < 10; step++) {
+      now += 30_000;
+      states.refresh();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    }
+    now += 5000;
+    provenSession = NESTED;
+    rmSync(join(dir, `${MAIN}.state`), { force: true });
+    report(NESTED, "done", now, { pid: 300, event: "Stop" });
+    states.refresh();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    states.refresh();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(states.hookState(PANE)).toBe("done");
+    expect(calls.get(300)).toBe(1);
+
+    // Once PID 300 exits and is later recycled by another process, `ps` is asked again.
+    alive.delete(300);
+    states.refresh();
+    now += 5000;
+    report(NESTED, "blocked", now - 4000, { pid: 300, event: "PermissionRequest" });
+    alive.add(300);
+    states.refresh();
+    expect(calls.get(300)).toBe(2);
+    expect(states.hookState(PANE)).toBeNull();
+    pending.get(300)!(now);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(states.hookState(PANE)).toBeNull();
+  });
+
+  it("notices within a second that a watched Claude process was killed", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    let alive = true;
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: () => {},
+      alive: () => alive,
+      startedAt: () => Date.now() - 10_000,
+    });
+    onTestFinished(() => states.stop());
+    report(MAIN, "working", Date.now(), { event: "UserPromptSubmit" });
+    states.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(states.hookState(PANE)).toBe("working");
+    const reads = vi.spyOn(states as unknown as { load: () => unknown }, "load");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads).not.toHaveBeenCalled();
+    alive = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toHaveBeenCalled();
+  });
+
+  it("picks up a missed watcher event on the slow poll, keeps exact grace timers, and falls back to 1 s on watcher error", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const procStartedAt = Date.now() - 10_000;
+    const delivered: AgentStateEvent[] = [];
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: (e) => delivered.push(e),
+      alive: () => true,
+      startedAt: () => procStartedAt,
+    });
+    onTestFinished(() => states.stop());
+    states.start();
+
+    const folder = (states as unknown as { folder: { watcher: FSWatcher | null } }).folder;
+    expect(folder.watcher).not.toBeNull();
+    // Drop OS change notifications while keeping the watcher open and healthy.
+    folder.watcher!.removeAllListeners("change");
+
+    report(MAIN, "working", Date.now(), { event: "UserPromptSubmit" });
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(states.hookState(PANE)).toBeNull();
+    expect(delivered).toEqual([]);
+
+    // The 15 s slow poll catches the missed watcher event.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states.hookState(PANE)).toBe("working");
+    expect(delivered.map((e) => e.state)).toEqual(["working"]);
+
+    // Grace deadline (3 s from hook.time) fires on its own exact timer before the next 15 s poll.
+    report(MAIN, "working", Date.now(), { event: "PostToolUse" });
+    states.refresh();
+    folder.watcher!.removeAllListeners("change");
+    await vi.advanceTimersByTimeAsync(500);
+    states.onBackendState({ type: "agent-state", sessionId: PANE, state: "idle", at: Date.now() });
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(delivered.map((e) => e.state)).toEqual(["working"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(delivered.map((e) => e.state)).toEqual(["working", "idle"]);
+
+    // If the folder is removed and the watcher errors, polling drops back to 1 s.
+    const oldWatcher = folder.watcher!;
+    rmSync(dir, { recursive: true, force: true });
+    oldWatcher.emit("error", new Error("watcher failed"));
+    expect(folder.watcher).toBeNull();
+    mkdirSync(dir);
+    // Suppress re-watching briefly by checking the very first 1 s recovery poll reads the new folder.
+    report(MAIN, "done", Date.now(), { event: "Stop" });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states.hookState(PANE)).toBe("done");
+    expect(folder.watcher).not.toBeNull();
   });
 });
