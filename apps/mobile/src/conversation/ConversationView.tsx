@@ -12,8 +12,6 @@ import {
   AgentNameContext,
   AgentStyleContext,
   ChatColorsContext,
-  ConversationTypeContext,
-  conversationType,
   LiveTailContext,
   OpenQuestionContext,
   Row,
@@ -33,6 +31,7 @@ import {
   runningNow,
   runningWork,
 } from "./conversation-rows";
+import { ConversationTypeContext, conversationType } from "./conversation-type";
 import { FileLinkContext, type FileOpener } from "./LinkedText";
 import { RiseIn } from "./motion";
 

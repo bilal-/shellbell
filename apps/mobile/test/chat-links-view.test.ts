@@ -15,7 +15,7 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 const openURL = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("expo-linking", () => ({ openURL }));
 
-const { Markdown } = await import("../src/conversation/ConversationRows");
+const { Markdown } = await import("../src/conversation/MarkdownView");
 const { FileLinkContext } = await import("../src/conversation/LinkedText");
 const { LocalLinkContext } = await import("../src/web/link-context");
 

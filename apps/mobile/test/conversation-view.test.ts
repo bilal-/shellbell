@@ -193,7 +193,7 @@ it("shows every call still waiting in the newest work as running", async () => {
 
 it("reads prose in the system face, a little larger than Terminal, and follows its font size", async () => {
   const { useUiStore } = await import("../src/store/computers");
-  const { conversationType } = await import("../src/conversation/ConversationRows");
+  const { conversationType } = await import("../src/conversation/conversation-type");
   const before = useUiStore.getState().fontSize;
   const root = createRoot();
   try {
@@ -236,7 +236,7 @@ it("reads prose in the system face, a little larger than Terminal, and follows i
 });
 
 it("keeps code, tables and inline code in the terminal font inside system-font prose", async () => {
-  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   const root = createRoot();
   await act(async () =>
     root.render(
@@ -285,7 +285,7 @@ it("keeps code, tables and inline code in the terminal font inside system-font p
 
 it("puts a code block's copy button in its top-right corner, not on a row of its own", async () => {
   const Clipboard = await import("expo-clipboard");
-  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   const root = createRoot();
   await act(async () =>
     root.render(createElement(Markdown, { text: "```\nREADME.md: 2 lines\n```" })),
@@ -309,7 +309,8 @@ it("puts a code block's copy button in its top-right corner, not on a row of its
 });
 
 it("shows a code block or reply as copied for a moment, and leaves no timer behind", async () => {
-  const { Markdown, Row } = await import("../src/conversation/ConversationRows");
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   vi.useFakeTimers();
   const root = createRoot();
   const label = (pattern: RegExp) =>
@@ -344,7 +345,7 @@ it("shows a code block or reply as copied for a moment, and leaves no timer behi
 });
 
 it("draws task boxes as a check or an empty box in the marker column", async () => {
-  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   const { tokens } = await import("../src/theme/tokens");
   const root = createRoot();
   await act(async () =>

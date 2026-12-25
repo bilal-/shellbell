@@ -2,12 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Image, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
-import {
-  ConversationTypeContext,
-  conversationType,
-  Markdown,
-} from "../conversation/ConversationRows";
+import { ConversationTypeContext, conversationType } from "../conversation/conversation-type";
 import { FileLinkContext, type FileOpener, useWebLink } from "../conversation/LinkedText";
+import { Markdown } from "../conversation/MarkdownView";
 import { useUiStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";

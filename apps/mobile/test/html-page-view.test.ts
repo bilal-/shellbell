@@ -15,7 +15,8 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-webview", () => ({ WebView: "WebView" }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("../src/conversation/ConversationRows", () => ({}));
+vi.mock("../src/conversation/conversation-type", () => ({}));
+vi.mock("../src/conversation/MarkdownView", () => ({}));
 vi.mock("../src/conversation/LinkedText", () => ({ useWebLink: () => openWeb }));
 vi.mock("../src/store/computers", () => ({ useUiStore: () => 14 }));
 
