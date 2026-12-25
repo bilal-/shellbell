@@ -488,7 +488,7 @@ export class ClaudeHookStates {
       kept.push(record);
       livePids.add(record.pid);
       // Also for a pane that is gone, which nothing else asks about: its process may be too.
-      if (!known) this.lookupStart(record.pid);
+      this.processStart(record.pid);
     }
     // Forget PIDs with no live record so a recycled PID later is always checked afresh.
     for (const pid of this.starts.keys()) {

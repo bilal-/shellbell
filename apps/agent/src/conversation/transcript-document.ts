@@ -250,6 +250,8 @@ export class TranscriptDocument {
   /** Folded-away links, to the ancestor their chain joins, so a later record naming one still links. */
   private folded = new Map<string, string | null | undefined>();
   private unplacedMain = -1;
+  /** The same for records no longer held, which no later projection can place. */
+  private unplacedGone = -1;
   private coveredThrough = 0;
   private lookups: {
     revision: number;
@@ -289,7 +291,7 @@ export class TranscriptDocument {
     this.bytes = 0;
     this.base = this.through = offset;
     this.coveredThrough = offset;
-    this.unplacedMain = -1;
+    this.unplacedMain = this.unplacedGone = -1;
     this.evicted = false;
     this.queue = [];
     this.requested = -1;
@@ -589,12 +591,13 @@ export class TranscriptDocument {
     const parent = node.parent && through(node.parent);
     if (!parent || !node.kept) return parent;
     const { main } = this.index();
-    if (main.has(parent)) return parent;
-    // The part a compaction kept can be written again after it: only one before it is its past.
+    // What a compaction kept can be written again after it: only what is before it is its past.
+    const start = main.get(node.id)?.start ?? Infinity;
+    const isPast = (id: string) => (main.get(id)?.start ?? Infinity) < start;
+    if (isPast(parent)) return parent;
     const kept = through(node.kept);
-    const self = main.get(node.id);
-    const target = kept ? main.get(kept) : undefined;
-    return self && target && target.start < self.start ? kept : parent;
+    if (kept && isPast(kept)) return kept;
+    return main.has(parent) ? undefined : parent;
   }
   /**
    * Adds to `dropped` what followed the message a compaction continues from, when the one it
@@ -692,6 +695,9 @@ export class TranscriptDocument {
     }
     this.latest = null;
     this.latestUnanchored = !anchor;
+    // A record without a place now, such as a compaction read before its next message, may have
+    // one in this projection.
+    this.unplacedMain = this.unplacedGone;
     const history: ConversationHistory = this.evicted
       ? "truncated"
       : this.base > 0
@@ -1285,6 +1291,6 @@ export class TranscriptDocument {
       record.node?.scope === "main" &&
       (record.node.results.length || record.node.role === "assistant")
     )
-      this.unplacedMain = Math.max(this.unplacedMain, record.start);
+      this.unplacedMain = this.unplacedGone = Math.max(this.unplacedMain, record.start);
   }
 }

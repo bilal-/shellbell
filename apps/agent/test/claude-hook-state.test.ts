@@ -1713,3 +1713,31 @@ it("clears a report left by a pane that is gone, though its process ID is in use
   states.refresh();
   await vi.waitFor(() => expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false));
 });
+
+it("clears a closed pane's report once another process took its ID", async () => {
+  let now = 1_000_000;
+  let listed = [PANE];
+  let started = 1;
+  const states = new ClaudeHookStates({
+    dir,
+    sessions: () => listed,
+    markers: () => ({ herdr: "w1:p1" }),
+    reference: async () => null,
+    deliver: () => {},
+    now: () => now,
+    alive: () => true,
+    startedAt: async () => started,
+    pollMs: 0,
+    watch: false,
+  });
+  onTestFinished(() => states.stop());
+  report(MAIN, "working", now, { event: "UserPromptSubmit" });
+  states.refresh();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  listed = [];
+  states.forget(PANE);
+  started = now + 60_000;
+  now += 6 * 60_000;
+  states.refresh();
+  await vi.waitFor(() => expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false));
+});

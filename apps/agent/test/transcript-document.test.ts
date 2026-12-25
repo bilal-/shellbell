@@ -182,6 +182,48 @@ describe("private physical history anchors", () => {
     ]);
   });
 
+  it("pages back past a compaction that was read before the message after it", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      message("answer", "root", "Answer", "assistant"),
+      message("ask", "answer", "Again"),
+      message("reply", "ask", "Reply", "assistant"),
+      message("note", "reply", "Left behind"),
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "never-written",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "reply" } },
+      },
+    );
+    f.document.snapshot();
+    f.append(message("next", "boundary", "Next", "assistant"));
+    const again = f.document.snapshot().entries.find((entry) => entry.text === "Again")!;
+    expect(f.document.anchor(again.id)).not.toBeNull();
+  });
+
+  it("never follows a compaction on to a message after it, even one it names", () => {
+    const f = source();
+    f.append(
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "tail",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "tail" } },
+      },
+      message("summary", "boundary", "Summary"),
+      message("tail", "summary", "Kept", "assistant"),
+    );
+    expect(f.document.snapshot().state).toBe("ready");
+  });
+
   it("still pages back past what a compaction left behind", () => {
     const f = source();
     f.append(

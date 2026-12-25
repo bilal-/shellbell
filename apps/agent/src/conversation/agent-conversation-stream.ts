@@ -721,19 +721,10 @@ export class AgentConversationStream {
     // Older pages start from an anchor only the reader that gave it accepts: the fresh reader
     // anchors the phone's oldest row again, or takes over the old anchor when the phone has
     // paged back past what it holds. Failing both, the phone asks for no older page from it.
-    if (reproved && this.cursor) {
-      const { local } = this.cursor;
-      const anchor = this.anchorAgain(snapshot.revision, this.cursor);
-      // Rows held here before it need no anchor.
-      const held = this.projection.findIndex((row) => row.local === local) > 0;
-      this.cursor = anchor || held ? { ...this.cursor, anchor } : null;
-    }
+    if (reproved && this.cursor) this.cursor = this.cursorAgain(snapshot.revision, this.cursor);
     // A page still on its way brings its own place to go on from.
     if (reproved && this.pending?.cursor)
-      this.pending.cursor = {
-        ...this.pending.cursor,
-        anchor: this.anchorAgain(snapshot.revision, this.pending.cursor),
-      };
+      this.pending.cursor = this.cursorAgain(snapshot.revision, this.pending.cursor);
     this.caughtUp = result.caughtUp;
     if (!this.generation) this.generation = this.id();
     const reference = this.follower?.reference;
@@ -845,16 +836,15 @@ export class AgentConversationStream {
     return { at, rows: this.projection.slice(start, end), after: at };
   }
 
-  /** A cursor's anchor from the reader in use now, or null when it can't vouch for that place. */
-  private anchorAgain(
-    revision: number,
-    cursor: NonNullable<AgentConversationStream["cursor"]>,
-  ): Readonly<TranscriptPageAnchor> | null {
+  /** A cursor as the reader in use now can go on from it, or null when nothing older can come. */
+  private cursorAgain(revision: number, cursor: Cursor): Cursor | null {
     const prior = cursor.anchor;
-    return (
+    const anchor =
       this.follower?.anchor?.(revision, cursor.local) ??
-      (prior && this.follower?.adopt?.(prior) ? prior : null)
-    );
+      (prior && this.follower?.adopt?.(prior) ? prior : null);
+    // Rows held here before it need no anchor.
+    const held = this.projection.findIndex((row) => row.local === cursor.local) > 0;
+    return anchor || held ? { ...cursor, anchor } : null;
   }
 
   /** The phone's oldest row is as old as the rows held here, so older ones come from the file. */
@@ -1236,6 +1226,7 @@ export class AgentConversationStream {
     this.projectionClipped = false;
     this.snapshot = null;
     this.snapshotCurrent = false;
+    this.tailWaits = false;
     this.pending = null;
     this.cursor = null;
     this.history = null;
