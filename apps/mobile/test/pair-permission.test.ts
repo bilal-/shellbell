@@ -26,6 +26,8 @@ vi.mock("expo-router", () => ({ useRouter: () => ({}) }));
 vi.mock("react-native", () => ({
   View: "View",
   Text: "Text",
+  useWindowDimensions: () => ({ width: 1280, height: 800 }),
+  ScrollView: "ScrollView",
   Pressable: "Pressable",
   Alert: {},
   Platform: { OS: "ios" },

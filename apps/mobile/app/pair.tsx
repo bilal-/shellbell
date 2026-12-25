@@ -14,6 +14,7 @@ import {
   Pressable,
   ScrollView,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { loadOrCreateIdentity, savePairSecret } from "../src/identity/keys";
@@ -76,6 +77,9 @@ export default function PairScreen() {
   // downloads, the camera never reads anything. Say so instead of leaving the camera silent.
   const [slowScan, setSlowScan] = useState(false);
   const scanning = step.kind === "scanning";
+  const { width, height } = useWindowDimensions();
+  // Room under it for the hint, on a phone held sideways too.
+  const finder = Math.min(300, width * 0.7, height * 0.45);
   useEffect(() => {
     setSlowScan(false);
     if (!scanning || Platform.OS !== "android") return;
@@ -293,7 +297,7 @@ export default function PairScreen() {
 
   if (step.kind === "scanning" && !perm?.granted)
     return (
-      <View style={[centered, { backgroundColor: tokens.bg }]}>
+      <ScrollView style={{ flex: 1, backgroundColor: tokens.bg }} contentContainerStyle={scrolled}>
         <Text style={{ color: tokens.text, textAlign: "center" }}>
           Shellbell needs the camera to scan the pairing code your computer shows.
         </Text>
@@ -327,7 +331,7 @@ export default function PairScreen() {
             {permissionError}
           </Text>
         ) : null}
-      </View>
+      </ScrollView>
     );
 
   if (step.kind === "scanning")
@@ -339,34 +343,33 @@ export default function PairScreen() {
           onBarcodeScanned={onScan}
           onMountError={() => setStep({ kind: "failed", failure: CAMERA_FAILED })}
         />
-        <View style={[centered, { padding: 0 }]} pointerEvents="none">
-          <View
-            style={{
-              width: "70%",
-              maxWidth: 300,
-              aspectRatio: 1,
-              borderWidth: 3,
-              borderRadius: 16,
-              borderColor: tokens.text,
-            }}
-          />
-        </View>
-        <View
-          accessibilityLiveRegion="polite"
-          style={{ position: "absolute", bottom: 32, left: 20, right: 20, alignItems: "center" }}
-        >
-          <Text style={[scanLabel, step.notice ? { color: tokens.accents.rose } : null]}>
-            {step.notice ??
-              (slowScan
-                ? "Not reading the code? Make sure Google Play services is installed and up to date."
-                : "Point at the QR code on your computer")}
-          </Text>
-          {step.notice || slowScan ? null : (
-            <Text style={[scanLabel, { color: tokens.textMuted, marginTop: 6 }]}>
-              No code yet? On your computer choose Pair Device… in Shellbell’s menu, or run
-              shellbell pair. Get Shellbell from shellbell.dev.
+        <View style={[centered, { paddingBottom: 32 }]} pointerEvents="none">
+          <View style={{ flex: 1, justifyContent: "center" }}>
+            <View
+              style={{
+                // Both sides given: `aspectRatio` squares the width before `maxWidth` narrows it.
+                width: finder,
+                height: finder,
+                borderWidth: 3,
+                borderRadius: 16,
+                borderColor: tokens.text,
+              }}
+            />
+          </View>
+          <View accessibilityLiveRegion="polite" style={{ alignItems: "center", maxWidth: COLUMN }}>
+            <Text style={[scanLabel, step.notice ? { color: tokens.accents.rose } : null]}>
+              {step.notice ??
+                (slowScan
+                  ? "Not reading the code? Make sure Google Play services is installed and up to date."
+                  : "Point at the QR code on your computer")}
             </Text>
-          )}
+            {step.notice || slowScan ? null : (
+              <Text style={[scanLabel, { color: tokens.textMuted, marginTop: 6 }]}>
+                No code yet? On your computer choose Pair Device… in Shellbell’s menu, or run
+                shellbell pair. Get Shellbell from shellbell.dev.
+              </Text>
+            )}
+          </View>
         </View>
       </View>
     );
@@ -381,10 +384,7 @@ export default function PairScreen() {
   if (step.kind === "failed") {
     const { failure } = step;
     return (
-      <ScrollView
-        style={{ flex: 1, backgroundColor: tokens.bg }}
-        contentContainerStyle={[centered, { flexGrow: 1 }]}
-      >
+      <ScrollView style={{ flex: 1, backgroundColor: tokens.bg }} contentContainerStyle={scrolled}>
         <Text accessibilityRole="alert" style={title}>
           {failure.title}
         </Text>
@@ -409,7 +409,15 @@ export default function PairScreen() {
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: tokens.bg }}
-      contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 20, gap: 12 }}
+      contentContainerStyle={{
+        flexGrow: 1,
+        justifyContent: "center",
+        width: "100%",
+        maxWidth: COLUMN,
+        alignSelf: "center",
+        padding: 20,
+        gap: 12,
+      }}
     >
       <View style={card}>
         <Text style={{ color: tokens.text, fontSize: 20, fontWeight: "600" }}>
@@ -499,6 +507,8 @@ export default function PairScreen() {
   );
 }
 
+/** Buttons and cards keep to a hand's width on a tablet. */
+const COLUMN = 480;
 const centered = {
   flex: 1,
   alignItems: "center",
@@ -506,6 +516,8 @@ const centered = {
   gap: 12,
   padding: 24,
 } as const;
+/** Centred while it fits, and scrolling once large text needs more room. */
+const scrolled = { ...centered, flex: undefined, flexGrow: 1 } as const;
 const title = { color: tokens.text, fontSize: 22, fontWeight: "600", textAlign: "center" } as const;
 const muted = { color: tokens.textMuted, textAlign: "center" } as const;
 const cardText = { color: tokens.textMuted } as const;
@@ -527,7 +539,9 @@ const card = {
   backgroundColor: tokens.surface,
 } as const;
 const primaryButton = {
-  alignSelf: "stretch",
+  alignSelf: "center",
+  width: "100%",
+  maxWidth: COLUMN,
   backgroundColor: tokens.accents.emerald,
   padding: 14,
   borderRadius: tokens.radius.md,

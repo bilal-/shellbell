@@ -54,6 +54,7 @@ vi.mock("expo-router", () => ({ useRouter: () => ({ replace: flow.replace }) }))
 vi.mock("react-native", () => ({
   View: "View",
   Text: "Text",
+  useWindowDimensions: () => ({ width: 1280, height: 800 }),
   Pressable: "Pressable",
   ScrollView: "ScrollView",
   ActivityIndicator: "ActivityIndicator",
@@ -160,6 +161,20 @@ const paired = (fp: string) =>
     relayUrl: "wss://relay.shellbell.dev",
     secret: {},
   }) as PairingResult;
+
+it("frames the code with a square that fits a tablet held sideways", async () => {
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(PairScreen)));
+    const frame = root.container.queryAll(
+      (node) => node.type === "View" && node.props.style?.borderWidth === 3,
+    )[0]!;
+    expect(frame.props.style).toMatchObject({ width: 300, height: 300 });
+    expect(text(root)).toContain("No code yet?");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("turns the camera off once a code is read, and counts Pair computer as relay consent", async () => {
   const root = await render();

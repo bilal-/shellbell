@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 
 interface EmptyStateProps {
@@ -11,17 +11,8 @@ interface EmptyStateProps {
 
 /** One sentence, one action (spec 10.9). */
 export function EmptyState({ text, action, children }: EmptyStateProps) {
-  return (
-    <View
-      style={{
-        flex: 1,
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 16,
-        padding: 24,
-        backgroundColor: tokens.bg,
-      }}
-    >
+  const content = (
+    <>
       <Text style={{ color: tokens.textMuted, fontSize: 15, textAlign: "center" }}>{text}</Text>
       {children}
       {action ? (
@@ -42,6 +33,19 @@ export function EmptyState({ text, action, children }: EmptyStateProps) {
           <Text style={{ color: tokens.text, fontSize: 15 }}>{action.label}</Text>
         </Pressable>
       ) : null}
-    </View>
+    </>
+  );
+  // More than a sentence can outgrow a small screen at large text, so it scrolls.
+  return children ? (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: tokens.bg }}
+      contentContainerStyle={{ ...centred, flexGrow: 1 }}
+    >
+      {content}
+    </ScrollView>
+  ) : (
+    <View style={{ ...centred, flex: 1, backgroundColor: tokens.bg }}>{content}</View>
   );
 }
+
+const centred = { alignItems: "center", justifyContent: "center", gap: 16, padding: 24 } as const;

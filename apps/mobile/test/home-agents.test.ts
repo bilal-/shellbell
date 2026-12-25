@@ -20,6 +20,7 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Pressable: "Pressable",
   Text: "Text",
+  ScrollView: "ScrollView",
   View: "View",
 }));
 vi.mock("react-native-safe-area-context", () => ({
