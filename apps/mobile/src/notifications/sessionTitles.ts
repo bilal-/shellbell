@@ -18,15 +18,57 @@ const KEY = "shellbell.sessionTitles";
 
 type Book = Record<string, Record<string, SessionLabel>>;
 
-function read(storage: TitleStorage): Book {
-  const raw = storage.getItemSync(KEY);
+/**
+ * Parsed book per storage instance: avoids a synchronous SQLite read and `JSON.parse` on every
+ * `sessions` message while keeping test storages isolated.
+ */
+const books = new WeakMap<TitleStorage, Book>();
+
+function parseBook(raw: string | null): Book {
   if (!raw) return {};
   try {
-    return JSON.parse(raw) as Book;
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Book) : {};
   } catch {
     // A corrupt value must not break rings. Start over rather than throw in a background task.
     return {};
   }
+}
+
+function read(storage: TitleStorage): Book {
+  const cached = books.get(storage);
+  if (cached) return cached;
+  const book = parseBook(storage.getItemSync(KEY));
+  books.set(storage, book);
+  return book;
+}
+
+/**
+ * Status glyphs coding agents animate in terminal titles (~1/s): Braille spinners (U+2800-28FF),
+ * quarter circles, Claude Code's stars/dots/asterisk, Codex's listening dot, bracketed Braille
+ * frames, and Codex's blinking `[ ! ]` / `[ . ]` lead before `Action Required`.
+ */
+const SPINNER_GLYPHS =
+  "\\u2800-\\u28FF\\u25CF\\u25D0-\\u25D3\\u2722\\u2733\\u2736\\u273B\\u273D\\u00B7\\u2022*";
+const LEADING_SPINNER = new RegExp(
+  `^\\s*(?:[${SPINNER_GLYPHS}][${SPINNER_GLYPHS}\\uFE0F]*\\s+)+(?=\\S)`,
+  "u",
+);
+const BRACKETED_BRAILLE = /^\s*\[\s*[\u2800-\u28FF]+\s*\]\s+(?=\S)/u;
+const CODEX_BLINK = /^\s*\[\s*[!.]\s*\]\s+(?=Action Required(?:\s*\||$))/u;
+const TRAILING_BRAILLE = /\s+[\u2801-\u28FF]+$/u;
+
+export function stripTitleSpinner(title: string): string {
+  let next = title;
+  for (;;) {
+    const stripped = next
+      .replace(LEADING_SPINNER, "")
+      .replace(BRACKETED_BRAILLE, "")
+      .replace(CODEX_BLINK, "");
+    if (stripped === next) break;
+    next = stripped;
+  }
+  return next.replace(TRAILING_BRAILLE, "");
 }
 
 export interface SessionLike {
@@ -55,7 +97,7 @@ export function saveSessionTitles(
   const book = read(storage);
   const next: Record<string, SessionLabel> = {};
   for (const s of sessions.slice(0, MAX_SESSIONS_PER_COMPUTER)) {
-    next[s.id] = { title: s.title, backend: s.backend };
+    next[s.id] = { title: stripTitleSpinner(s.title), backend: s.backend };
   }
   const previous = book[fp];
   if (
@@ -63,7 +105,9 @@ export function saveSessionTitles(
     Object.keys(previous).length === Object.keys(next).length &&
     Object.entries(next).every(
       ([id, label]) =>
-        previous[id]?.title === label.title && previous[id]?.backend === label.backend,
+        Object.hasOwn(previous, id) &&
+        previous[id]?.title === label.title &&
+        previous[id]?.backend === label.backend,
     )
   )
     return;
@@ -87,8 +131,12 @@ export function evictUnpairedComputers(pairedFps: readonly string[], storage: Ti
   const book = read(storage);
   const paired = new Set(pairedFps);
   const next: Book = {};
+  let changed = false;
   for (const fp of Object.keys(book)) {
     if (paired.has(fp)) next[fp] = book[fp] as Record<string, SessionLabel>;
+    else changed = true;
   }
+  if (!changed) return;
+  books.set(storage, next);
   storage.setItemSync(KEY, JSON.stringify(next));
 }

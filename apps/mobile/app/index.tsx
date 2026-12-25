@@ -2,7 +2,8 @@ import { FlashList } from "@shopify/flash-list";
 import { Link, useRouter } from "expo-router";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useComputersStore } from "../src/store/computers";
+import { useShallow } from "zustand/react/shallow";
+import { type Computer, useComputersStore } from "../src/store/computers";
 import { useConnectionsStore } from "../src/store/connections";
 import { useNetworkStore } from "../src/store/network";
 import { tokens } from "../src/theme/tokens";
@@ -23,11 +24,69 @@ const ERROR_TEXT: Record<string, string> = {
   storage: "pairing unavailable",
 };
 
+/** Selects only the label, tone and session count shown on one computer's card. */
+function ComputerRow({
+  item,
+  columns,
+  onOpen,
+}: {
+  item: Computer;
+  columns: number;
+  onOpen: () => void;
+}) {
+  const network = useNetworkStore((s) => s.snapshot);
+  const { label, direct, sessions } = useConnectionsStore(
+    useShallow((s) => {
+      const c = s.byComputer[item.fp];
+      const transport = transportPresentation(c, network);
+      const text = c?.error
+        ? (ERROR_TEXT[c.error] ?? "needs attention")
+        : network.internet === "offline" && c?.status !== "online"
+          ? "no internet"
+          : c?.offlineReason === "computer"
+            ? "computer offline"
+            : transport.label;
+      return {
+        label: text,
+        direct: transport.tone === "direct",
+        sessions: c?.sessions.length ?? 0,
+      };
+    }),
+  );
+  const accentKey = item.accent as keyof typeof tokens.accents;
+  const accent = tokens.accents[accentKey] ?? tokens.accents.emerald;
+  return (
+    <View style={{ paddingHorizontal: columns > 1 ? 4 : 0 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${item.name}, ${label}, ${sessions} ${sessions === 1 ? "session" : "sessions"}`}
+        accessibilityHint="Open terminal sessions"
+        onPress={onOpen}
+      >
+        <Card accent={accent}>
+          <Text style={{ color: tokens.text, fontSize: 17, fontWeight: "600" }}>{item.name}</Text>
+          <View
+            style={{
+              flexDirection: "row",
+              gap: 8,
+              marginTop: 6,
+              alignItems: "center",
+            }}
+          >
+            <Pill color={direct ? tokens.accents.emerald : tokens.textFaint} text={label} />
+            <Text style={{ color: tokens.textMuted }}>
+              {sessions} {sessions === 1 ? "session" : "sessions"}
+            </Text>
+          </View>
+        </Card>
+      </Pressable>
+    </View>
+  );
+}
+
 export default function Computers() {
   const insets = useSafeAreaInsets();
   const computers = useComputersStore((s) => s.computers);
-  const conns = useConnectionsStore((s) => s.byComputer);
-  const network = useNetworkStore((s) => s.snapshot);
   const router = useRouter();
   const { available: wide } = useSplitView();
   const columns = wide && computers.length > 1 ? 2 : 1;
@@ -52,54 +111,13 @@ export default function Computers() {
           data={computers}
           keyExtractor={(c) => c.fp}
           contentContainerStyle={{ padding: 12, paddingBottom: 112 }}
-          renderItem={({ item }) => {
-            const c = conns[item.fp];
-            const accentKey = item.accent as keyof typeof tokens.accents;
-            const accent = tokens.accents[accentKey] ?? tokens.accents.emerald;
-            const transport = transportPresentation(c, network);
-            const label = c?.error
-              ? (ERROR_TEXT[c.error] ?? "needs attention")
-              : network.internet === "offline" && c?.status !== "online"
-                ? "no internet"
-                : c?.offlineReason === "computer"
-                  ? "computer offline"
-                  : transport.label;
-            return (
-              <View style={{ paddingHorizontal: columns > 1 ? 4 : 0 }}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`${item.name}, ${label}, ${c?.sessions.length ?? 0} ${c?.sessions.length === 1 ? "session" : "sessions"}`}
-                  accessibilityHint="Open terminal sessions"
-                  onPress={() => router.push(`/c/${item.fp}`)}
-                >
-                  <Card accent={accent}>
-                    <Text style={{ color: tokens.text, fontSize: 17, fontWeight: "600" }}>
-                      {item.name}
-                    </Text>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        gap: 8,
-                        marginTop: 6,
-                        alignItems: "center",
-                      }}
-                    >
-                      <Pill
-                        color={
-                          transport.tone === "direct" ? tokens.accents.emerald : tokens.textFaint
-                        }
-                        text={label}
-                      />
-                      <Text style={{ color: tokens.textMuted }}>
-                        {c?.sessions.length ?? 0}{" "}
-                        {c?.sessions.length === 1 ? "session" : "sessions"}
-                      </Text>
-                    </View>
-                  </Card>
-                </Pressable>
-              </View>
-            );
-          }}
+          renderItem={({ item }) => (
+            <ComputerRow
+              item={item}
+              columns={columns}
+              onOpen={() => router.push(`/c/${item.fp}`)}
+            />
+          )}
         />
       )}
       {computers.length > 0 ? (

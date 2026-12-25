@@ -1,9 +1,15 @@
 import type { NetworkSnapshot } from "../net/network-monitor";
 import type { ComputerConn } from "../store/connections";
 
+export type ConnectionNoticeSource =
+  | ComputerConn
+  | (Pick<ComputerConn, "status" | "quiet" | "transport" | "offlineReason"> & {
+      readonly sessions: { readonly length: number };
+    });
+
 /** Relay loss alone cannot establish that the computer is offline. */
 export function connectionNotice(
-  connection: ComputerConn | undefined,
+  connection: ConnectionNoticeSource | undefined,
   network: NetworkSnapshot,
   computerName = "Computer",
 ): string {

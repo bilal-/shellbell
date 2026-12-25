@@ -15,8 +15,18 @@ export interface TransportIndicator {
   word: string | null;
 }
 
+export type TransportPauseSource =
+  | ComputerConn
+  | Pick<ComputerConn, "status" | "transport" | "quiet">;
+
+export type TransportStateSource =
+  | ComputerConn
+  | (Pick<ComputerConn, "status" | "offlineReason" | "quiet" | "transport"> & {
+      readonly sessions: { readonly length: number };
+    });
+
 export function transportIndicator(
-  connection: ComputerConn | undefined,
+  connection: TransportStateSource | undefined,
   network: NetworkSnapshot,
 ): TransportIndicator {
   if (connection?.status === "error") return { tone: "error", word: "Needs attention" };
@@ -27,7 +37,7 @@ export function transportIndicator(
 }
 
 /** Terminal traffic is held back: show the transport's own banner. */
-export function transportPaused(connection: ComputerConn | undefined): boolean {
+export function transportPaused(connection: TransportPauseSource | undefined): boolean {
   return (
     connection?.status !== "online" ||
     connection.transport?.ready === false ||
@@ -50,7 +60,7 @@ function directRetryDetail(failure: string | null): string {
 }
 
 export function transportPresentation(
-  connection: ComputerConn | undefined,
+  connection: TransportStateSource | undefined,
   network: NetworkSnapshot,
 ): TransportPresentation {
   const base = { tone: "pending" as const, busy: true };
