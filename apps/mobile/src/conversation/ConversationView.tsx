@@ -34,6 +34,7 @@ import {
 import { ConversationTypeContext, conversationType } from "./conversation-type";
 import { FileLinkContext, type FileOpener } from "./LinkedText";
 import { RiseIn } from "./motion";
+import { useReplyAnnouncement } from "./useReplyAnnouncement";
 
 /** How long after arriving a row still rises in when its cell first mounts. */
 const ARRIVAL_MS = 400;
@@ -187,6 +188,7 @@ function Conversation({
     return [...built].reverse();
   }, [snapshot.entries]);
   const turn = useMemo(() => ({ working, idle }), [working, idle]);
+  useReplyAnnouncement(rows, turn, agentName(agent) ?? "Agent");
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;
   const cardShows = useMemo(() => cardQuestion(rows, waitingQuestion), [rows, waitingQuestion]);

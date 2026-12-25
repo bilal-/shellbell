@@ -8,7 +8,16 @@ import { describe, expect, it, vi } from "vitest";
 const scrollToEnd = vi.hoisted(() => vi.fn());
 const dismissKeyboard = vi.hoisted(() => vi.fn());
 
+const native = vi.hoisted(() => ({ os: "android", said: [] as string[] }));
 vi.mock("react-native", () => ({
+  Platform: {
+    get OS() {
+      return native.os;
+    },
+  },
+  AccessibilityInfo: {
+    announceForAccessibilityWithOptions: (text: string) => native.said.push(text),
+  },
   View: "View",
   Text: "Text",
   ScrollView: ({ ref, ...props }: { ref?: Ref<unknown>; children?: ReactNode }) => {
@@ -248,6 +257,19 @@ describe("the waiting card's controls for each kind of question", () => {
     } finally {
       await act(async () => card.root.unmount());
     }
+  });
+
+  it("tells VoiceOver what the agent asks, once, as Android's live region does", async () => {
+    for (const os of ["android", "ios"]) {
+      native.os = os;
+      const card = await mount("claude-2.1.353-bash-tall.txt", (d) => ({
+        ...d,
+        body: ["Remove the old build?"],
+      }));
+      await act(async () => card.root.unmount());
+    }
+    native.os = "android";
+    expect(native.said).toEqual(["Claude is waiting for you. Remove the old build?"]);
   });
 
   it("draws the request without bidirectional controls, and answers by its digit", async () => {

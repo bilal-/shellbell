@@ -1,0 +1,80 @@
+import { act, createElement } from "react";
+import { createRoot } from "test-renderer";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConversationRow } from "../src/conversation/conversation-rows";
+
+const native = vi.hoisted(() => ({ said: [] as string[], os: "ios" }));
+vi.mock("react-native", () => ({
+  Platform: {
+    get OS() {
+      return native.os;
+    },
+  },
+  AccessibilityInfo: {
+    announceForAccessibilityWithOptions: (text: string) => native.said.push(text),
+  },
+  View: "View",
+  Text: "Text",
+}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0 }) }));
+
+const { Toast } = await import("../src/ui/Toast");
+const { useReplyAnnouncement } = await import("../src/conversation/useReplyAnnouncement");
+
+const row = (kind: string, key: string, text = "") =>
+  ({ kind, key, entry: { id: key, text } }) as unknown as ConversationRow;
+const Replies = (props: { rows: ConversationRow[]; working: boolean }) => {
+  useReplyAnnouncement(props.rows, { working: props.working, idle: !props.working }, "Claude");
+  return null;
+};
+
+beforeEach(() => {
+  native.said = [];
+  native.os = "ios";
+});
+
+describe("announcements", () => {
+  it("says a toast on iOS, and leaves it to the live region on Android", async () => {
+    for (const os of ["ios", "android"]) {
+      native.os = os;
+      const root = createRoot();
+      await act(async () => root.render(createElement(Toast, { text: "Not sent", onDone() {} })));
+      await act(async () => root.unmount());
+    }
+    expect(native.said).toEqual(["Not sent"]);
+  });
+
+  it("says the reply once, when the turn is over and its record is here", async () => {
+    const root = createRoot();
+    const show = (working: boolean, rows: ConversationRow[]) =>
+      act(async () => root.render(createElement(Replies, { working, rows })));
+    const old = [row("assistant", "a1", "Old answer")];
+    await show(false, old);
+    expect(native.said).toEqual([]);
+    await show(true, old);
+    const looking = [row("assistant", "a2", "Looking"), row("user", "u2", "Fix it"), ...old];
+    await show(true, looking);
+    // Idle on screen before the closing reply is recorded: nothing older is read as the answer.
+    await show(false, [row("work", "w2"), ...looking]);
+    expect(native.said).toEqual([]);
+    const done = [
+      row("notice", "n2", "Worked for 9s"),
+      row("assistant", "a3", "**Done**, in `x.ts`"),
+      row("work", "w2"),
+      ...looking,
+    ];
+    await show(false, done);
+    await show(false, [...done]);
+    expect(native.said).toEqual(["Claude replied: Done, in x.ts"]);
+    await act(async () => root.unmount());
+  });
+
+  it("does not repeat an old answer while the whole new turn is still to be recorded", async () => {
+    const root = createRoot();
+    const rows = [row("assistant", "a1", "Old answer")];
+    for (const working of [true, false])
+      await act(async () => root.render(createElement(Replies, { working, rows })));
+    expect(native.said).toEqual([]);
+    await act(async () => root.unmount());
+  });
+});

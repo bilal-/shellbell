@@ -1,6 +1,7 @@
 import { Pressable, Text, View } from "react-native";
 import { agentName } from "../input/agentPrompt";
 import { tokens } from "../theme/tokens";
+import { useLiveRegion } from "../ui/announce";
 
 /** Chat before the computer's first page: never the terminal, never a timer. */
 export function ChatOpening({ agent }: { agent: string | undefined }) {
@@ -81,6 +82,7 @@ export function ChatUnavailableBanner({
 
 /** A short line at the top of Chat when the session's chat was replaced. */
 export function ChatNotice({ text }: { text: string }) {
+  useLiveRegion(text);
   return (
     <Text
       testID="chat-notice"

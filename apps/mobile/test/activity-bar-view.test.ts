@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 
-vi.mock("react-native", () => ({ Text: "Text", View: "View", Pressable: "Pressable" }));
+vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  Text: "Text",
+  View: "View",
+  Pressable: "Pressable",
+}));
 vi.mock("../src/conversation/motion", () => ({
   BreathingDot: "BreathingDot",
   CheckIn: (props: { children?: unknown }) =>

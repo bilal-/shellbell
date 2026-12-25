@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { agentName } from "../input/agentPrompt";
 import { FONT, tokens } from "../theme/tokens";
+import { useLiveRegion } from "../ui/announce";
 import { withoutBidi } from "../util/bidi";
 import { BreathingDot } from "./motion";
 
@@ -151,6 +152,7 @@ export function WaitingCard({
   const escapeReady = dialog === null || answerable;
   const name = agentName(agent);
   const title = name ? `${name} is waiting for you` : "Waiting for you";
+  useLiveRegion(dialog ? `${title}. ${dialog.body.join(" ")}` : title);
   // The owner's own ticks, for this question; a new question starts from what the terminal shows.
   const id = dialog ? questionOf(dialog) : "";
   const [boxes, setBoxes] = useState<{ id: string; digits: Set<string> } | null>(null);

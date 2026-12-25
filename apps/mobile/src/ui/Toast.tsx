@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { tokens } from "../theme/tokens";
+import { useLiveRegion } from "./announce";
 
 const AUTO_HIDE_MS = 3_000;
 /** Clears a screen's header row, so the toast sits just under it. */
@@ -20,6 +21,7 @@ export function Toast({ text, onDone }: ToastProps) {
 
 function ToastMessage({ text, onDone }: ToastProps) {
   const insets = useSafeAreaInsets();
+  useLiveRegion(text);
   useEffect(() => {
     const timer = setTimeout(onDone, AUTO_HIDE_MS);
     return () => clearTimeout(timer);

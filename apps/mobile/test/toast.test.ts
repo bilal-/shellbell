@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { Toast } from "../src/ui/Toast";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-vi.mock("react-native", () => ({ View: "View", Text: "Text" }));
+vi.mock("react-native", () => ({ Platform: { OS: "android" }, View: "View", Text: "Text" }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 30, bottom: 20, left: 0, right: 0 }),
 }));
