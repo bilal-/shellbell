@@ -69,6 +69,7 @@ import {
   receiptFromOutcome,
   receiptPlace,
 } from "../../../../src/conversation/receipt";
+import { useChatRows } from "../../../../src/conversation/useChatRows";
 import {
   dialogMaxHeight,
   requestAbove,
@@ -84,12 +85,7 @@ import { terminalInputFacts } from "../../../../src/input/terminalFacts";
 import { returnHadShift, useHardwareKeyboard } from "../../../../src/input/useHardwareKeyboard";
 import { useScreenReader } from "../../../../src/input/useScreenReader";
 import { useTerminalSend } from "../../../../src/input/useTerminalSend";
-import { conversationCache } from "../../../../src/net/conversation-cache";
 import { connectionManager, type FocusedViewLease } from "../../../../src/net/manager";
-import {
-  type MobileConversationSnapshot,
-  withoutGap,
-} from "../../../../src/net/mobile-conversation";
 import { dismissComputerNotifications } from "../../../../src/notifications";
 import { ScreenView } from "../../../../src/screen/ScreenView";
 import { chosenModeKey, useChosenModes } from "../../../../src/store/chosen-modes";
@@ -126,38 +122,6 @@ const CARD_CHROME_HEIGHT = 94;
 const ABOVE_CARD_HEIGHT = 48;
 /** How long a dialog shows before its choices take a tap. */
 const ANSWER_ARM_MS = 400;
-/** One read-only copy per kept snapshot, so the memoised conversation isn't redrawn per frame. */
-const readOnlyCopies = new WeakMap<
-  Readonly<MobileConversationSnapshot>,
-  Readonly<MobileConversationSnapshot>
->();
-
-/** The last rows Chat showed, kept read-only under the banner while it can't update. */
-function lastRowsSnapshot(
-  snapshot: Readonly<MobileConversationSnapshot>,
-): Readonly<MobileConversationSnapshot> {
-  let copy = readOnlyCopies.get(snapshot);
-  if (!copy) {
-    copy = readOnlyCopy(snapshot);
-    readOnlyCopies.set(snapshot, copy);
-  }
-  return copy;
-}
-
-function readOnlyCopy(
-  snapshot: Readonly<MobileConversationSnapshot>,
-): Readonly<MobileConversationSnapshot> {
-  return {
-    ...snapshot,
-    entries: withoutGap(snapshot.entries),
-    state: "ready",
-    historyStatus: "idle",
-    canRequestOlder: false,
-    caughtUp: null,
-    notice: null,
-    reason: null,
-  };
-}
 
 /**
  * The route's screen. Each session gets a screen of its own: when the route's computer or session
@@ -401,38 +365,31 @@ function SessionScreen() {
         toast: `${agentName(exitedAgent) ?? "The agent"} exited`,
       }));
   }, [inChatWithAgent, running, ended, exitedAgent, fp]);
-  // Rows stay on screen, read-only, while the computer can't send new ones: under a banner or
-  // or dimmed while it opens the same chat again. Memory only.
-  const lastRows = useRef<{
-    chat: string | undefined;
-    agent: string | undefined;
-    snapshot: Readonly<MobileConversationSnapshot>;
-  } | null>(null);
+  const {
+    chatRows,
+    listKey,
+    liveEntries,
+    streamChat,
+    staleRows,
+    notStarted,
+    conversationShown,
+    dimmed: rowsDimmed,
+    release,
+  } = useChatRows({
+    fp,
+    sessionId,
+    conversation,
+    chat,
+    agentKind,
+    chatOffered,
+    conversationState,
+    shows,
+    covered,
+  });
   releaseRows.current = () => {
-    lastRows.current = null;
+    release();
     keptList.current = null;
   };
-  // Gone with the view, once the owner turns chat off, and while another screen covers this one.
-  // A chat known to be fresh and empty has replaced theirs.
-  const notStarted = chat?.state === "none" && chat.reason === "not-started";
-  const noRows = !chatOffered || conversationState === "disabled" || covered.current || notStarted;
-  if (noRows) lastRows.current = null;
-  // Coming back within two minutes: the rows kept in memory show at once, dimmed, until the
-  // computer's first page replaces them.
-  if (!lastRows.current && !noRows) {
-    const kept = conversationCache.peek(fp ?? "", sessionId);
-    if (kept) lastRows.current = { ...kept };
-  }
-  const liveEntries = conversation?.snapshot.entries.length ?? 0;
-  /** The chat the rows on screen belong to, as their own stream named it. */
-  const streamChat = conversation?.snapshot.chat ?? undefined;
-  /**
-   * The session list already names another chat than the rows on screen: the computer has
-   * moved on, and its clear and first page for the new chat haven't arrived yet.
-   */
-  const rowsChat = streamChat ?? heldChat;
-  const staleRows =
-    liveEntries > 0 && chatId !== undefined && rowsChat !== undefined && rowsChat !== chatId;
   /**
    * Input from Chat names the chat of the rows on screen, and only while the session list
    * agrees. A computer that tracks chats but whose stream hasn't named one yet gets no input.
@@ -440,7 +397,7 @@ function SessionScreen() {
   // A new agent's first message names the session's start id: there is no stream to name one.
   // Once its conversation is found, input goes back to naming the stream's own chat.
   const inputChat = notStarted
-    ? chat.id
+    ? chat?.id
     : chat?.state === "found" && !staleRows
       ? streamChat
       : undefined;
@@ -460,27 +417,6 @@ function SessionScreen() {
       : null,
     toast,
   });
-  if (conversation && liveEntries > 0 && !covered.current && !notStarted)
-    lastRows.current = {
-      // The chat their own stream named, the same rule the cache keeps them by.
-      chat: rowsChat,
-      agent: agentKind,
-      snapshot: conversation.snapshot,
-    };
-  // Rows belong to one chat: a different chat never shows them, dimmed or not.
-  const keptRows =
-    lastRows.current && (chatId === undefined || lastRows.current.chat === chatId)
-      ? lastRows.current
-      : null;
-  /** The same chat opening again: its earlier rows stay, dimmed, until the new page swaps in. */
-  const dimmedRows = staleRows
-    ? // Rows held through a reconnect go once the session names another chat.
-      heldChat === undefined
-      ? lastRows.current
-      : null
-    : shows === "opening" && liveEntries === 0 && keptRows && keptRows.chat === chatId
-      ? keptRows
-      : null;
   // A first message to a new agent: until its conversation's first page arrives, Chat stays an
   // empty chat rather than flashing "Opening…", and the receipt holds the message meanwhile.
   const fromStart = useRef({ on: false });
@@ -517,12 +453,6 @@ function SessionScreen() {
   const receiptWaits = receiptAt.held;
   // Under its own message once it is in the chat, even with newer ones after it or the owner
   // scrolled up to older ones.
-  const conversationShown =
-    !!conversation &&
-    shows !== "start" &&
-    shows !== "unavailable-banner" &&
-    !staleRows &&
-    (shows === "conversation" || conversation.snapshot.entries.length > 0);
   const receiptUnder = conversationShown ? receiptAt.under : null;
   // Kept while the receipt stays the same, so the conversation showing it isn't drawn again for
   // every terminal frame.
@@ -549,49 +479,6 @@ function SessionScreen() {
     );
     return () => clearTimeout(timer);
   }, [sentId, setReceipt]);
-  /**
-   * Under a banner, only the same agent's last rows stay, and never under a chat the session
-   * list names as another one.
-   */
-  const readOnlyRows =
-    shows === "unavailable-banner" &&
-    lastRows.current &&
-    (!chat?.agent || lastRows.current.agent === chat.agent) &&
-    (chatId === undefined || lastRows.current.chat === chatId)
-      ? lastRows.current
-      : null;
-  const chatRows =
-    shows === "unavailable-banner"
-      ? readOnlyRows && {
-          from: "read-only" as const,
-          snapshot: lastRowsSnapshot(readOnlyRows.snapshot),
-          agent: readOnlyRows.agent,
-          chat: readOnlyRows.chat,
-        }
-      : conversation && conversationShown
-        ? {
-            from: "live" as const,
-            snapshot: conversation.snapshot,
-            agent: agentKind,
-            chat: rowsChat,
-          }
-        : dimmedRows && {
-            from: "dimmed" as const,
-            snapshot: lastRowsSnapshot(dimmedRows.snapshot),
-            agent: dimmedRows.agent,
-            chat: dimmedRows.chat,
-          };
-  // The list starts over only for another chat, not when a chat's name arrives or it reconnects.
-  const listChat = useRef<{ chat: string | undefined; count: number }>({
-    chat: undefined,
-    count: 0,
-  });
-  if (chatRows?.chat !== undefined && chatRows.chat !== listChat.current.chat)
-    listChat.current = {
-      chat: chatRows.chat,
-      count: listChat.current.count + (listChat.current.chat === undefined ? 0 : 1),
-    };
-  const listKey = `${sessionId}:${listChat.current.count}`;
   const keptList = useRef<{
     sessionId: string;
     chat: string | undefined;
@@ -722,7 +609,7 @@ function SessionScreen() {
     shows,
     chat,
     waiting: waiting !== null,
-    dimmed: dimmedRows !== null || (chat?.state === "found" && !inputChat),
+    dimmed: rowsDimmed || (chat?.state === "found" && !inputChat),
     agent: agentKind,
   });
   // The card takes the answer, so a composer held shut under it would only take its room. A
