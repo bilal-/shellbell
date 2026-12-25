@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Linking, Switch, Text, View } from "react-native";
 import { connectionManager } from "../net/manager";
 import { useComputersStore } from "../store/computers";
@@ -29,13 +29,22 @@ export function ComputerNotifications({ fp, enabled }: { fp: string; enabled: bo
     return () => subscription.remove();
   }, [check]);
   const blocked = permission?.granted === false;
+  // Allowed at last, here or in Settings: no computer could be told how to ring this phone before.
+  const wasBlocked = useRef(false);
+  useEffect(() => {
+    if (blocked) wasBlocked.current = true;
+    else if (permission && wasBlocked.current) {
+      wasBlocked.current = false;
+      for (const computer of useComputersStore.getState().computers)
+        if (computer.pushEnabled && !computer.removing)
+          void registerPushTokenWhenConnected(computer.fp);
+    }
+  }, [blocked, permission]);
 
   const allow = async () => {
     try {
       if (!permission?.canAskAgain) return await Linking.openSettings();
-      const next = await expoNotificationsApi.requestPermissions();
-      setPermission(next);
-      if (next.granted) await registerPushTokenWhenConnected(fp);
+      setPermission(await expoNotificationsApi.requestPermissions());
     } catch {
       void check();
     }

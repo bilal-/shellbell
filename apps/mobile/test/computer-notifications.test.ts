@@ -10,6 +10,7 @@ const phone = vi.hoisted(() => ({
   register: vi.fn().mockResolvedValue(undefined),
   settings: vi.fn().mockResolvedValue(undefined),
   update: vi.fn(),
+  computers: [] as { fp: string; pushEnabled: boolean; removing?: boolean }[],
   toggle: vi.fn(),
   foreground: (_state: string) => {},
 }));
@@ -35,10 +36,16 @@ vi.mock("../src/notifications", () => ({
 }));
 vi.mock("../src/net/manager", () => ({ connectionManager: { notifyPushToggle: phone.toggle } }));
 vi.mock("../src/store/computers", () => ({
-  useComputersStore: (selector: (state: object) => unknown) => selector({ update: phone.update }),
+  useComputersStore: Object.assign(
+    (selector: (state: object) => unknown) => selector({ update: phone.update }),
+    { getState: () => ({ computers: phone.computers }) },
+  ),
 }));
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  phone.computers = [{ fp: "computer", pushEnabled: true }];
+});
 
 async function mount(enabled = true) {
   const root = createRoot();
@@ -67,6 +74,27 @@ it("shows off while the phone blocks notifications, and on once Settings allows 
     await act(async () => phone.foreground("active"));
     expect(m.toggle().props.value).toBe(true);
     expect(m.button("Open Settings")).toBeUndefined();
+  } finally {
+    await m.unmount();
+  }
+});
+
+it("registers every computer that may ring once Settings allows it, and only then", async () => {
+  phone.permission = { granted: false, canAskAgain: false };
+  phone.computers = [
+    { fp: "computer", pushEnabled: true },
+    { fp: "other", pushEnabled: true },
+    { fp: "quiet", pushEnabled: false },
+    { fp: "leaving", pushEnabled: true, removing: true },
+  ];
+  const m = await mount();
+  try {
+    await act(async () => phone.foreground("active"));
+    expect(phone.register).not.toHaveBeenCalled();
+    phone.permission = { granted: true, canAskAgain: true };
+    await act(async () => phone.foreground("active"));
+    await act(async () => phone.foreground("active"));
+    expect(phone.register.mock.calls).toEqual([["computer"], ["other"]]);
   } finally {
     await m.unmount();
   }

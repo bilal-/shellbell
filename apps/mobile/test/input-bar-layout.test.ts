@@ -532,7 +532,10 @@ describe("mounted compact input", () => {
   });
 
   describe("a draft completed with Tab that may not have arrived", () => {
-    const mount = async (onTypeDraft: (data: string, reqId: string) => Promise<unknown>) => {
+    const mount = async (
+      onTypeDraft: (data: string, reqId: string) => Promise<unknown>,
+      onSubmitLine?: () => Promise<true>,
+    ) => {
       const root = createRoot();
       const controls = new TerminalControls();
       controls.bind(vi.fn(() => true));
@@ -549,6 +552,7 @@ describe("mounted compact input", () => {
             terminalControls: controls,
             onTerminalInput: () => true,
             onTypeDraft: onTypeDraft as never,
+            onSubmitLine,
           }),
         ),
       );
@@ -559,11 +563,17 @@ describe("mounted compact input", () => {
         )[0]!;
       const tab = () => act(async () => tabKey().props.onPress());
       const type = (value: string) => act(async () => field.props.onChangeText(value));
+      const send = () =>
+        act(async () => {
+          void root.container
+            .queryAll((n) => n.type === "Pressable" && n.props.accessibilityLabel === "Send")[0]!
+            .props.onPress();
+        });
       const done = async () => {
         await act(async () => root.unmount());
         native.newReqId.mockReset().mockReturnValue("r1");
       };
-      return { field, tab, tabKey, type, done };
+      return { field, tab, tabKey, type, send, done };
     };
 
     it.each(["not-sent", "delivery-unknown", false])(
@@ -620,6 +630,53 @@ describe("mounted compact input", () => {
           for (const done of settle) done("delivery-unknown");
         });
         expect(bar.field.props.value).toBe("cd src/app");
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("keeps that order when typing goes on in between, or the later one fails first", async () => {
+      for (const later of [false, true]) {
+        const settle: ((value: unknown) => void)[] = [];
+        const bar = await mount(() => new Promise((resolve) => settle.push(resolve)));
+        try {
+          await bar.type("cd ");
+          await bar.tab();
+          await bar.type("src/");
+          await bar.tab();
+          const [first, second] = later ? [1, 0] : [0, 1];
+          await act(async () => settle[first]!("delivery-unknown"));
+          await bar.type(`${bar.field.props.value}main`);
+          await act(async () => settle[second]!("delivery-unknown"));
+          expect(bar.field.props.value).toBe("cd src/main");
+        } finally {
+          await bar.done();
+        }
+      }
+    });
+
+    it("clears a sent line even when a draft comes back while it is being sent", async () => {
+      let failTab!: (value: unknown) => void;
+      let sent!: (value: true) => void;
+      const bar = await mount(
+        () =>
+          new Promise((resolve) => {
+            failTab = resolve;
+          }),
+        () =>
+          new Promise((resolve) => {
+            sent = resolve;
+          }),
+      );
+      try {
+        await bar.type("ls");
+        await bar.tab();
+        await bar.type("pwd");
+        await bar.send();
+        await act(async () => failTab(false));
+        expect(bar.field.props.value).toBe("pwd");
+        await act(async () => sent(true));
+        expect(bar.field.props.value).toBe("ls");
       } finally {
         await bar.done();
       }

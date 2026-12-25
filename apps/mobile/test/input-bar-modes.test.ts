@@ -467,6 +467,27 @@ describe("Secret input", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it("never takes a password for a retry of the same words sent as a line", async () => {
+    const { root, render } = setup();
+    const onSubmitLine = vi.fn(
+      async (_line: string, _reqId: string, _options?: { secret: true }) => "not-sent" as const,
+    );
+    let id = 0;
+    native.newReqId.mockImplementation(() => `s${++id}`);
+    try {
+      await render({ onSubmitLine, secretPrompt: true });
+      await act(async () => field(root, "Command draft")!.props.onChangeText("hunter2"));
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
+      await act(async () => field(root, "Secret input")!.props.onChangeText("hunter2"));
+      await act(async () => pressable(root, "Send secret")[0]!.props.onPress());
+      expect(onSubmitLine.mock.calls.map(([, reqId]) => reqId)).toEqual(["s1", "s2"]);
+    } finally {
+      native.newReqId.mockImplementation(() => "r1");
+      await act(async () => root.unmount());
+    }
+  });
 });
 
 describe("send outcomes", () => {

@@ -282,7 +282,8 @@ export function InputBar({
       return false;
     }
     // Explicit retries keep their identity while delivery is unconfirmed.
-    if (retry.current?.line !== line) retry.current = { line, reqId: c.newReqId(), secret };
+    if (retry.current?.line !== line || retry.current.secret !== secret)
+      retry.current = { line, reqId: c.newReqId(), secret };
     const { reqId } = retry.current;
     submission.current = true;
     setSubmitting(true);
@@ -400,25 +401,40 @@ export function InputBar({
   };
   const submit = async () => {
     const line = text;
-    if (!line.trim() || !(await sendLine(line))) return;
-    if (latest.current === line) edit("");
-    setHistIdx(-1);
-    setInputHeight(INPUT_MIN_HEIGHT);
+    if (!line.trim() || afterSend.current) return;
+    const waiting: (() => void)[] = [];
+    afterSend.current = waiting;
+    try {
+      if (!(await sendLine(line))) return;
+      if (latest.current === line) edit("");
+      setHistIdx(-1);
+      setInputHeight(INPUT_MIN_HEIGHT);
+    } finally {
+      afterSend.current = null;
+      for (const bringBack of waiting) bringBack();
+    }
   };
   /** A draft whose Tab may not have arrived, back in the field untouched. */
   const tabRetry = useRef<{ draft: string; reqId: string } | null>(null);
-  /** How much of the field is drafts that came back, so a later one goes behind them. */
-  const cameBack = useRef(0);
+  /** Drafts that came back, at the front of the field in the order their Tabs were pressed. */
+  const cameBack = useRef<{ order: number; draft: string }[]>([]);
+  const tabs = useRef(0);
+  /** While a line is being sent, drafts wait here: the sent line must clear without them. */
+  const afterSend = useRef<(() => void)[] | null>(null);
   const edit = (value: string) => {
     latest.current = value;
     tabRetry.current = null;
-    cameBack.current = 0;
+    // Typing after them leaves them in place; changing them makes them part of the new words.
+    if (!value.startsWith(cameBack.current.map((back) => back.draft).join("")))
+      cameBack.current = [];
     setText(value);
   };
-  const restore = (draft: string) => {
-    const at = cameBack.current;
+  const restore = (draft: string, order: number) => {
+    const earlier = cameBack.current.filter((back) => back.order < order);
+    const later = cameBack.current.filter((back) => back.order > order);
+    const at = earlier.reduce((length, back) => length + back.draft.length, 0);
     latest.current = latest.current.slice(0, at) + draft + latest.current.slice(at);
-    cameBack.current = at + draft.length;
+    cameBack.current = [...earlier, { order, draft }, ...later];
     setText(latest.current);
   };
   /** Types the draft and Tab; whether it was handed over. A failed delivery restores the draft. */
@@ -434,16 +450,22 @@ export function InputBar({
       : fire({ type: "input.text", reqId, sessionId, text: `${draft}\t` });
     if (!sent) return false;
     if (onTypeDraft) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    void sent.then((outcome) => {
+    const order = ++tabs.current;
+    const settled = (outcome: Awaited<typeof sent>) => {
       if (delivered(outcome) || !mounted.current) return;
-      restore(draft);
+      if (afterSend.current) {
+        afterSend.current.push(() => settled(outcome));
+        return;
+      }
+      restore(draft, order);
       const unknown =
         outcome === INPUT_DELIVERY_UNKNOWN ||
         receiptFromOutcome(reqId, outcome, agent?.kind).state === "unknown";
       if (unknown || outcome === INPUT_NOT_SENT) tabRetry.current = { draft, reqId };
       if (unknown)
         toast("Not sure Tab reached your computer. Check the terminal before sending this again.");
-    });
+    };
+    void sent.then(settled);
     return true;
   };
   /**
