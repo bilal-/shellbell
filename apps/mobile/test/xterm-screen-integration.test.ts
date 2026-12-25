@@ -715,10 +715,6 @@ it("keeps viewport feedback out of repaint frames and restores the latest anchor
       expect(frames()).toHaveLength(1);
     }
     await act(async () => web().props.onRenderProcessGone());
-    const reload = root.container.queryAll(
-      (node) => node.type === "Text" && node.props.children === "Reload terminal renderer",
-    )[0]!;
-    await act(async () => reload.parent!.props.onPress());
     await message({ type: "ready", document: "second" });
     expect(frames()).toHaveLength(2);
     expect(frames()[1]).toMatchObject({ initialAnchor: "old:9", document: "second", revision: 1 });
@@ -1017,7 +1013,9 @@ it.each(["onRenderProcessGone", "onContentProcessDidTerminate", "onError", "runt
       expect(onVtError).toHaveBeenCalledExactlyOnceWith(log, "renderer");
       expect(log.isRestoring).toBe(true);
       expect(log.hasRetained).toBe(true);
-      expect(m.words()).toContain("Reload terminal renderer");
+      // Stopped by the system, it starts again by itself; a page that failed waits for a tap.
+      const stopped = event === "onRenderProcessGone" || event === "onContentProcessDidTerminate";
+      expect(m.words().includes("Reload terminal renderer")).toBe(!stopped);
     } finally {
       await m.close();
       log.dispose();
@@ -1082,9 +1080,9 @@ it("offers Reload again after a native crash followed by a rejected restore, the
     await m.message({ type: "ack", document: "original", revision: 1 });
     log.apply(0);
     await act(async () => m.web().props.onRenderProcessGone());
-    expect(reload()).toBeDefined();
+    expect(reload()).toBeUndefined();
     for (const document of ["retry-one", "retry-two"]) {
-      await act(async () => reload()!.parent!.props.onPress());
+      if (document === "retry-two") await act(async () => reload()!.parent!.props.onPress());
       await m.message({ type: "ready", document });
       await m.message({ type: "ack", document, revision: 1 });
       const script = scripts.filter((value) => value.startsWith("window.shellbellVt(")).at(-1)!;
@@ -1121,5 +1119,31 @@ it("sends the terminal page its font once the page has loaded", async () => {
     expect(scripts).toContain("window.shellbellFont(null);true;");
   } finally {
     await m.close();
+  }
+});
+
+it("starts a stopped terminal again by itself, once the app is in front, but not in a loop", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const m = await mountTerminal({});
+  const stop = () => act(async () => m.web().props.onRenderProcessGone());
+  const stopped = () => m.words().includes("Reload terminal renderer");
+  try {
+    await m.message({ type: "ready", document: "one" });
+    appState.currentState = "background";
+    await stop();
+    expect(stopped()).toBe(true);
+    appState.currentState = "active";
+    await act(async () => appState.listener("active"));
+    expect(stopped()).toBe(false);
+    await m.message({ type: "ready", document: "two" });
+    await stop();
+    expect(stopped()).toBe(true);
+    vi.setSystemTime(Date.now() + 60_000);
+    await act(async () => appState.listener("active"));
+    expect(stopped()).toBe(false);
+  } finally {
+    appState.currentState = "active";
+    await m.close();
+    vi.useRealTimers();
   }
 });

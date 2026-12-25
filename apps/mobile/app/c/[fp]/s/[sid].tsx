@@ -1076,9 +1076,11 @@ function SessionScreen() {
                 onVtStatus={(status) => {
                   if (stream.vt) setVtContext({ log: stream.vt.log, status });
                 }}
-                onVtError={(source, reason) =>
-                  focusedLease?.rendererError(source, reason, viewRevision)
-                }
+                onVtError={(source, reason) => {
+                  // What it last drew is no longer the terminal's screen, for Chat's card either.
+                  setVtContext(null);
+                  focusedLease?.rendererError(source, reason, viewRevision);
+                }}
                 onVtReady={(source) => focusedLease?.rendererReady(source, viewRevision)}
                 stream={stream}
                 fallbackScreen={fallbackScreen}

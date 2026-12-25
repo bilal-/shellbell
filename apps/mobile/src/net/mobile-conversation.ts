@@ -65,6 +65,8 @@ type Retained = { entry: Readonly<ConversationWireEntry>; bytes: number };
 type Entry = Readonly<ConversationWireEntry>;
 /** Two rows the computer sent, perhaps in different generations, show the same thing. */
 function sameRow(a: Entry, b: Entry): boolean {
+  // Settles nearly every pair at once: lining up a long chat compares thousands.
+  if (a.kind !== b.kind || a.text !== b.text) return false;
   const { id: _a, ...left } = a;
   const { id: _b, ...right } = b;
   const keys = Object.keys(left).sort();

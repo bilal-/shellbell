@@ -95,6 +95,10 @@ function gapLine(label: string): TerminalRow["line"] {
   return line;
 }
 
+const STOPPED = "Terminal renderer was stopped by the system";
+/** Stopped twice within this long, the terminal waits for a tap instead of restarting itself. */
+const RESTART_AGAIN_MS = 60_000;
+
 /** Offline xterm.js (MIT). Keys stay native; explicit live-cell clicks are validated here. */
 export function XtermView({
   rows,
@@ -332,6 +336,7 @@ export function XtermView({
       clearTimeout(timeout.current);
       clearTimeout(vtTimeout.current);
       if (state !== "active") return;
+      restartStopped.current();
       const rawPending = vtBridge.pendingOperation;
       if (rawPending) armVtWatchdog(vtBridge, rawPending);
       if (pending.current) armWatchdog("Terminal renderer stopped responding");
@@ -655,6 +660,32 @@ export function XtermView({
     blockRawRenderer.current();
     setError(message);
   };
+  const restart = () => {
+    clearTimeout(timeout.current);
+    clearTimeout(vtTimeout.current);
+    document.current = null;
+    vtDocument.current = null;
+    bridge.detach();
+    vtBridge.detach();
+    pending.current = 0;
+    setError(null);
+    setVtError(null);
+    reportedFailure.current = null;
+    setReload((value) => value + 1);
+  };
+  // Android stops the page of a terminal hidden under Chat first when memory runs short. Its log
+  // is still here, so it is drawn again by itself; one that keeps stopping waits for a tap.
+  const restartedAt = useRef(Number.NEGATIVE_INFINITY);
+  const restartStopped = useRef(() => {});
+  restartStopped.current = () => {
+    if (error !== STOPPED || AppState.currentState !== "active") return;
+    if (Date.now() - restartedAt.current < RESTART_AGAIN_MS) return;
+    restartedAt.current = Date.now();
+    restart();
+  };
+  useEffect(() => {
+    if (error === STOPPED) restartStopped.current();
+  }, [error]);
   // The 4 MB offline document is immutable. Frame updates go through the bridge,
   // never through repeated Fabric prop reconciliation of the embedded font/JS.
   // Event dispatch reads fresh callbacks/rows without rebuilding the native view.
@@ -680,12 +711,8 @@ export function XtermView({
         keyboardDisplayRequiresUserAction={false}
         hideKeyboardAccessoryView
         automaticallyAdjustContentInsets={false}
-        onContentProcessDidTerminate={() =>
-          surfaceError.current("Terminal renderer was stopped by the system")
-        }
-        onRenderProcessGone={() =>
-          surfaceError.current("Terminal renderer was stopped by the system")
-        }
+        onContentProcessDidTerminate={() => surfaceError.current(STOPPED)}
+        onRenderProcessGone={() => surfaceError.current(STOPPED)}
         onError={() => surfaceError.current("Terminal renderer could not load")}
         onLoadEnd={() => {
           if (!document.current) {
@@ -821,22 +848,7 @@ export function XtermView({
           <Text accessibilityRole="alert" style={{ color: tokens.text }}>
             {displayError}
           </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              clearTimeout(timeout.current);
-              clearTimeout(vtTimeout.current);
-              document.current = null;
-              vtDocument.current = null;
-              bridge.detach();
-              vtBridge.detach();
-              pending.current = 0;
-              setError(null);
-              setVtError(null);
-              reportedFailure.current = null;
-              setReload((value) => value + 1);
-            }}
-          >
+          <Pressable accessibilityRole="button" onPress={restart}>
             <Text style={{ color: tokens.accents.emerald, paddingVertical: 12 }}>
               Reload terminal renderer
             </Text>
