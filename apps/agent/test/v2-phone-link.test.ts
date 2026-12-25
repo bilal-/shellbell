@@ -62,7 +62,7 @@ describe("V2PhoneLink diagnostics", () => {
     await vi.waitFor(() =>
       expect(infos.at(-1)).toEqual([
         "v2 direct route",
-        { path: "internet", rttMs: 23, setupMs: 840, phone: "phone-fi" },
+        { via: "internet", rttMs: 23, setupMs: 840, phone: "phone-fi" },
       ]),
     );
     expect(infos.filter(([msg]) => msg === "v2 direct route")).toHaveLength(1);

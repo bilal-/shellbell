@@ -58,7 +58,8 @@ export function isSafeErrorName(value: unknown): value is string {
 
 /**
  * Fields the Mac service's log may keep for diagnosis, each only as a finite number or a short
- * lowercase word: the screen states' verdicts and their reasons, never anything a user named.
+ * lowercase word: the screen states' verdicts and their reasons, and how a phone's route was made
+ * or lost, never anything a user named or an address.
  */
 const DIAGNOSTIC_FIELDS = [
   "agent",
@@ -76,6 +77,13 @@ const DIAGNOSTIC_FIELDS = [
   "cursorLead1",
   "cursorRuns",
   "retries",
+  "route",
+  "via",
+  "rttMs",
+  "setupMs",
+  "stage",
+  "phase",
+  "code",
 ] as const;
 const DIAGNOSTIC_WORD = /^[a-z][a-z-]{0,23}$/;
 
