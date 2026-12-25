@@ -12,13 +12,14 @@ import { statePill } from "../util/session-state";
 import type { SessionType } from "../util/session-types";
 import { AppIcon } from "./AppIcon";
 import { Pill } from "./Pill";
+import { useLargeText } from "./text-scale";
 
 /** Matches the subtitle's 12 pt line so an agent row and a folder row are the same height. */
 const SUBTITLE_LINE = 16;
 
 /**
  * One session in a computer's list: project as the title, then the agent and its task or the
- * home-relative folder. Both lines truncate with an ellipsis; the pills never shrink.
+ * home-relative folder. Both lines truncate with an ellipsis, later at large text sizes.
  */
 function typePill(type: SessionType) {
   return (
@@ -69,6 +70,9 @@ export function SessionRow({
   selected?: boolean;
 }) {
   const pill = status ?? statePill(session.state);
+  const large = useLargeText();
+  /** The state and place join the pills under the title, which keeps the row's width. */
+  const stacked = compact || large;
   const full = sessionSubtitle(session);
   // The agent's pill names it already; the line under the title keeps the task, or the folder.
   const subtitle =
@@ -129,7 +133,7 @@ export function SessionRow({
         }}
       />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={{ color: tokens.text, fontSize: 15 }} numberOfLines={1}>
+        <Text style={{ color: tokens.text, fontSize: 15 }} numberOfLines={large ? 2 : 1}>
           {sessionTitle(session)}
         </Text>
         {subtitle ? (
@@ -149,16 +153,17 @@ export function SessionRow({
                 lineHeight: SUBTITLE_LINE,
                 flexShrink: 1,
               }}
-              numberOfLines={1}
+              numberOfLines={large ? 2 : 1}
               ellipsizeMode="tail"
             >
               {subtitle.text}
             </Text>
           </View>
         ) : null}
-        {types || (compact && pill) ? (
+        {types || (stacked && (pill || (place && !compact))) ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
-            {compact && pill ? <Pill tone={pill.tone} text={pill.label} /> : null}
+            {stacked && pill ? <Pill tone={pill.tone} text={pill.label} /> : null}
+            {stacked && !compact && place ? <Pill tone="muted" text={place} /> : null}
             {[compact && types?.runs ? null : types?.terminal, types?.runs].map((type) => {
               if (!type) return null;
               const pill = typePill(type);
@@ -179,8 +184,8 @@ export function SessionRow({
           </View>
         ) : null}
       </View>
-      {place && !compact ? <Pill tone="muted" text={place} /> : null}
-      {pill && !compact ? <Pill tone={pill.tone} text={pill.label} /> : null}
+      {place && !stacked ? <Pill tone="muted" text={place} /> : null}
+      {pill && !stacked ? <Pill tone={pill.tone} text={pill.label} /> : null}
       {unread ? (
         <View
           style={{

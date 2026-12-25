@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { agentHarness } from "../agents/registry";
 import { tokens } from "../theme/tokens";
+import { useLargeText } from "../ui/text-scale";
 import { ACTIVITY_FRESH_MS, activityBar } from "./activity";
 import { footerLine, readAgentFooter, readAgentStatus } from "./agentStatus";
 import { BreathingDot } from "./motion";
@@ -43,6 +44,7 @@ export function ActivityBar({
   waiting: boolean;
   secret: boolean;
 }) {
+  const large = useLargeText();
   // Only re-renders this bar once a second while it shows work; the time itself is read below.
   const [, setTick] = useState(0);
   const at = Date.now();
@@ -134,8 +136,13 @@ export function ActivityBar({
       >
         <BreathingDot color={color} size={12} />
         <View style={{ flexShrink: 1 }}>
-          <View style={{ flexDirection: "row", gap: 10 }}>
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: tokens.text, fontSize: 13 }}>
+          <View
+            style={{ flexDirection: "row", flexWrap: large ? "wrap" : "nowrap", columnGap: 10 }}
+          >
+            <Text
+              numberOfLines={large ? 2 : 1}
+              style={{ flexShrink: 1, color: tokens.text, fontSize: 13 }}
+            >
               {bar.label}
             </Text>
             {bar.elapsed || bar.detail ? (
@@ -156,7 +163,7 @@ export function ActivityBar({
           {bar.info ? (
             <Text
               testID="activity-info"
-              numberOfLines={1}
+              numberOfLines={large ? 3 : 1}
               style={{ color: tokens.textMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}
             >
               {bar.info}
@@ -166,7 +173,7 @@ export function ActivityBar({
           {bar.problem ? (
             <Text
               testID="activity-problem"
-              numberOfLines={2}
+              numberOfLines={large ? 5 : 2}
               style={{ color: tokens.accents.amber, fontSize: 13 }}
             >
               {bar.problem}

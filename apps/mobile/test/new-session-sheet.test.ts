@@ -9,6 +9,7 @@ const native = vi.hoisted(() => ({
   keyboard: false,
   width: 390,
   height: 844,
+  fontScale: 1,
   size: { cols: 54, rows: 40 },
   listeners: new Map<string, () => void>(),
 }));
@@ -45,7 +46,11 @@ vi.mock("react-native", () => ({
       return { remove: () => native.listeners.delete(name) };
     },
   },
-  useWindowDimensions: () => ({ width: native.width, height: native.height }),
+  useWindowDimensions: () => ({
+    width: native.width,
+    height: native.height,
+    fontScale: native.fontScale,
+  }),
   TextInput: "TextInput",
   Pressable: "Pressable",
   ScrollView: "ScrollView",
@@ -110,6 +115,7 @@ describe("new session picker", () => {
     native.keyboard = false;
     native.width = 390;
     native.height = 844;
+    native.fontScale = 1;
     native.size = { cols: 54, rows: 40 };
     screen.focused = true;
     useConnectionsStore.setState({ byComputer: {} });

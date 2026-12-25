@@ -32,6 +32,7 @@ import { AppIcon } from "./AppIcon";
 import { useFocusScope } from "./focus-scope";
 import { LiveText } from "./LiveText";
 import { useSplitView } from "./split-view";
+import { useTextScale } from "./text-scale";
 
 export const CONNECTION_DROPPED_TEXT =
   "Connection dropped before the computer answered. Check your computer, then try again.";
@@ -65,6 +66,7 @@ export function NewSessionSheet({
   const insets = useSafeAreaInsets();
   // The size a session gets is the pane it opens in, not the whole window.
   const { detail: window } = useSplitView();
+  const textScale = useTextScale();
   const [keyboardVisible, setKeyboardVisible] = useState(Keyboard.isVisible());
   const openContext = useMemo(() => ({ fp, visible }), [fp, visible]);
   const latestContext = useRef(openContext);
@@ -103,7 +105,8 @@ export function NewSessionSheet({
     sizeValid &&
     !creating &&
     !(sizeMode === "phone" && keyboardVisible);
-  const compact = window.height < 500;
+  // Larger text fills the sheet sooner, as a shorter window does.
+  const compact = window.height < 500 * textScale;
 
   useEffect(() => {
     const shown = Keyboard.addListener("keyboardDidShow", () => setKeyboardVisible(true));

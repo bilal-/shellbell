@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   Text: "Text",
   View: "View",
   Pressable: "Pressable",

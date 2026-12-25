@@ -25,22 +25,28 @@ export function SessionDetailsSheet({
       accessibilityLabel="Session details"
     >
       {session ? (
-        <View style={{ gap: 12 }}>
-          <Text
-            accessibilityRole="header"
-            numberOfLines={1}
-            style={{ color: tokens.text, fontSize: 20, fontWeight: "600" }}
+        <>
+          {/* Done stays put; the details scroll when they are taller than the screen. */}
+          <ScrollView
+            testID="session-details"
+            style={{ flexGrow: 0, flexShrink: 1 }}
+            contentContainerStyle={{ gap: 12 }}
           >
-            {sessionTitle(session)}
-          </Text>
-          {sessionDetails(session, catalog).map((line) => (
-            <View key={line.label} accessible style={{ gap: 2 }}>
-              <Text style={{ color: tokens.textMuted, fontSize: 13 }}>{line.label}</Text>
-              <Text selectable style={{ color: tokens.text, fontSize: 15 }}>
-                {line.value}
-              </Text>
-            </View>
-          ))}
+            <Text
+              accessibilityRole="header"
+              style={{ color: tokens.text, fontSize: 20, fontWeight: "600" }}
+            >
+              {sessionTitle(session)}
+            </Text>
+            {sessionDetails(session, catalog).map((line) => (
+              <View key={line.label} accessible style={{ gap: 2 }}>
+                <Text style={{ color: tokens.textMuted, fontSize: 13 }}>{line.label}</Text>
+                <Text selectable style={{ color: tokens.text, fontSize: 15 }}>
+                  {line.value}
+                </Text>
+              </View>
+            ))}
+          </ScrollView>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Done"
@@ -49,7 +55,7 @@ export function SessionDetailsSheet({
           >
             <Text style={{ color: tokens.text, fontSize: 15 }}>Done</Text>
           </Pressable>
-        </View>
+        </>
       ) : null}
     </Sheet>
   );

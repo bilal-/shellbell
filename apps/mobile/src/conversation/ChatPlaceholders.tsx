@@ -36,7 +36,7 @@ export function ChatStart({
   );
 }
 
-/** One line over Chat saying it can't update now, with the way to the terminal. */
+/** A strip over Chat saying it can't update now, with the way to the terminal. */
 export function ChatUnavailableBanner({
   text = "Chat isn’t available right now.",
   onShowTerminal,
@@ -50,8 +50,9 @@ export function ChatUnavailableBanner({
       testID="chat-unavailable"
       style={{
         flexDirection: "row",
+        flexWrap: "wrap",
         alignItems: "center",
-        gap: 12,
+        columnGap: 12,
         paddingLeft: 12,
         backgroundColor: tokens.surface2,
       }}
@@ -59,8 +60,16 @@ export function ChatUnavailableBanner({
       <Text
         accessibilityRole="text"
         accessibilityLiveRegion="polite"
-        numberOfLines={1}
-        style={{ flex: 1, color: tokens.text, fontSize: 14 }}
+        // The only place that says why, so it is never cut short: it wraps, and once the button
+        // leaves it less than half the strip the button goes below.
+        style={{
+          flexGrow: 1,
+          flexShrink: 1,
+          flexBasis: "50%",
+          paddingVertical: 6,
+          color: tokens.text,
+          fontSize: 14,
+        }}
       >
         {text}
       </Text>
@@ -70,6 +79,7 @@ export function ChatUnavailableBanner({
         onPress={onShowTerminal}
         style={({ pressed }) => ({
           minHeight: 44,
+          marginLeft: "auto",
           paddingHorizontal: 12,
           justifyContent: "center",
           opacity: pressed ? 0.6 : 1,

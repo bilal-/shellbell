@@ -12,6 +12,7 @@ import type { TerminalControls } from "../terminal/controls";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
 import { Bar } from "../ui/Bar";
+import { useTextScale } from "../ui/text-scale";
 import { transportPaused } from "../util/transport-state";
 import { agentName, agentPlaceholder } from "./agentPrompt";
 import {
@@ -22,7 +23,7 @@ import {
   NOT_SENT_OFFLINE,
   NOT_SENT_PAUSED,
 } from "./fireInput";
-import { clampInputHeight, INPUT_MIN_HEIGHT } from "./height";
+import { clampInputHeight, INPUT_MIN_HEIGHT, inputMinHeight } from "./height";
 import { COMPOSER_IME, SECRET_IME } from "./imeProps";
 import { keyPresentation } from "./keyPresentation";
 import { LiveKeysField } from "./LiveKeysField";
@@ -186,11 +187,15 @@ export function InputBar({
   const waiting = sessionState === "blocked" && mode === "command";
   // An agent's keys row already leads with Esc and Enter; generic y/n chips would repeat them.
   const replyChips = showChips && !agent;
+  const textScale = useTextScale();
+  /** One line of the field, which grows with the system's text size. */
+  const lineHeight = inputMinHeight(textScale);
   const layout = composerLayout(
     availableHeight,
     inputHeight,
     replyChips || offerSecret,
     accessories,
+    textScale,
   );
   const ime = COMPOSER_IME;
   const conn = () => connectionManager.get(fp);
@@ -603,6 +608,8 @@ export function InputBar({
                 minHeight: REPLY_CHIP_HEIGHT,
                 flexDirection: "row",
                 gap: 8,
+                paddingHorizontal: 12,
+                paddingVertical: 4,
                 borderRadius: tokens.radius.sm,
                 borderWidth: 1,
                 borderColor: tokens.border,
@@ -613,7 +620,7 @@ export function InputBar({
               }}
             >
               <AppIcon name="lock" size={16} color={tokens.textMuted} />
-              <Text style={{ color: tokens.text, fontSize: 13, fontWeight: "600" }}>
+              <Text style={{ flexShrink: 1, color: tokens.text, fontSize: 13, fontWeight: "600" }}>
                 Password prompt · type it securely
               </Text>
             </Pressable>
@@ -677,7 +684,7 @@ export function InputBar({
                     paddingVertical: 10,
                     paddingHorizontal: 8,
                     fontSize: 15,
-                    height: Math.min(layout.inputHeight, INPUT_MIN_HEIGHT),
+                    height: lineHeight,
                   }}
                 />
                 <Pressable
@@ -725,7 +732,7 @@ export function InputBar({
                   onBytes={(data) => batcher.current?.push(data)}
                   autoFocus={focusNext.current}
                   editable={connected && !held}
-                  height={Math.min(layout.inputHeight, INPUT_MIN_HEIGHT)}
+                  height={lineHeight}
                   onFocusChange={(focused) => {
                     fieldFocused.current = focused;
                   }}
@@ -768,20 +775,14 @@ export function InputBar({
                   <View
                     accessible={false}
                     importantForAccessibility="no"
-                    style={{ height: INPUT_MIN_HEIGHT, justifyContent: "center" }}
+                    style={{ height: lineHeight, justifyContent: "center" }}
                   >
                     <AppIcon name="agent" size={16} color={tokens.textMuted} />
                   </View>
                 ) : (
-                  <Text
-                    style={{
-                      color: tokens.textMuted,
-                      fontWeight: "700",
-                      lineHeight: INPUT_MIN_HEIGHT,
-                    }}
-                  >
-                    $
-                  </Text>
+                  <View style={{ height: lineHeight, justifyContent: "center" }}>
+                    <Text style={{ color: tokens.textMuted, fontWeight: "700" }}>$</Text>
+                  </View>
                 )}
                 <TextInput
                   accessibilityLabel="Command draft"
@@ -815,7 +816,9 @@ export function InputBar({
                   submitBehavior={returnSends ? "submit" : "newline"}
                   disableFullscreenUI
                   onContentSizeChange={(event) =>
-                    setInputHeight(clampInputHeight(event.nativeEvent.contentSize.height))
+                    setInputHeight(
+                      clampInputHeight(event.nativeEvent.contentSize.height, textScale),
+                    )
                   }
                   placeholder={
                     held && holdReason

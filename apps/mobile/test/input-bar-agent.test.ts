@@ -18,6 +18,7 @@ vi.mock("react-native", async () => {
     Platform: { OS: "ios" },
     AccessibilityInfo: { announceForAccessibilityWithOptions: vi.fn() },
     Keyboard: { dismiss: vi.fn() },
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
     View: host("View"),
     Text: host("Text"),
     Pressable: host("Pressable"),
