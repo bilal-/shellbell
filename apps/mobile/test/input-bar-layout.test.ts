@@ -529,6 +529,124 @@ describe("mounted compact input", () => {
     }
   });
 
+  describe("a draft completed with Tab that may not have arrived", () => {
+    const mount = async (onTypeDraft: (data: string, reqId: string) => Promise<unknown>) => {
+      const root = createRoot();
+      const controls = new TerminalControls();
+      controls.bind(vi.fn(() => true));
+      let id = 0;
+      native.newReqId.mockReset().mockImplementation(() => `id${++id}`);
+      useConnectionsStore.getState().patch("f", () => ({ status: "online", toast: undefined }));
+      await act(async () =>
+        root.render(
+          createElement(InputBar, {
+            fp: "f",
+            sessionId: "tmux:a",
+            accent: "#0f0",
+            showChips: false,
+            terminalControls: controls,
+            onTerminalInput: () => true,
+            onTypeDraft: onTypeDraft as never,
+          }),
+        ),
+      );
+      const field = root.container.queryAll((n) => n.type === "TextInput")[0]!;
+      const tab = () =>
+        act(async () =>
+          root.container
+            .queryAll((n) => n.type === "Pressable" && n.props.accessibilityLabel === "Tab")[0]!
+            .props.onPress(),
+        );
+      const type = (value: string) => act(async () => field.props.onChangeText(value));
+      const done = async () => {
+        await act(async () => root.unmount());
+        native.newReqId.mockReset().mockReturnValue("r1");
+      };
+      return { field, tab, type, done };
+    };
+
+    it.each(["not-sent", "delivery-unknown", false])(
+      "brings the draft back in front of what was typed since (%s)",
+      async (outcome) => {
+        let settle!: (value: unknown) => void;
+        const onTypeDraft = vi.fn(
+          () =>
+            new Promise((resolve) => {
+              settle = resolve;
+            }),
+        );
+        const bar = await mount(onTypeDraft);
+        try {
+          await bar.type("git ch");
+          await bar.tab();
+          expect(onTypeDraft).toHaveBeenCalledExactlyOnceWith("git ch\t", "id1");
+          expect(bar.field.props.value).toBe("");
+          await bar.type("eck");
+          await act(async () => settle(outcome));
+          expect(bar.field.props.value).toBe("git check");
+        } finally {
+          await bar.done();
+        }
+      },
+    );
+
+    it("repeats an unconfirmed Tab as the same request, and a delivered one as a new request", async () => {
+      const onTypeDraft = vi
+        .fn<(data: string, reqId: string) => Promise<unknown>>()
+        .mockResolvedValueOnce("delivery-unknown")
+        .mockResolvedValue(true);
+      const bar = await mount(onTypeDraft);
+      try {
+        await bar.type("cd ");
+        await bar.tab();
+        expect(bar.field.props.value).toBe("cd ");
+        expect(useConnectionsStore.getState().read("f").toast).toMatch(/not sure/i);
+        await bar.tab();
+        expect(bar.field.props.value).toBe("");
+        await bar.type("cd ");
+        await bar.tab();
+        expect(onTypeDraft.mock.calls.map(([, reqId]) => reqId)).toEqual(["id1", "id1", "id2"]);
+      } finally {
+        await bar.done();
+      }
+    });
+  });
+
+  it("keeps a refused line and its identity without saying it may have run", async () => {
+    const { NotSentError } = await import("../src/net/connection");
+    const root = createRoot();
+    native.newReqId.mockReset().mockReturnValueOnce("first").mockReturnValue("fresh");
+    native.request.mockReset().mockRejectedValueOnce(new NotSentError());
+    native.request.mockResolvedValue({ type: "ack", reqId: "first", ok: true });
+    try {
+      useConnectionsStore.getState().patch("f", () => ({ status: "online", toast: undefined }));
+      await act(async () =>
+        root.render(
+          createElement(InputBar, {
+            fp: "f",
+            sessionId: "fixture",
+            accent: "#0f0",
+            showChips: false,
+          }),
+        ),
+      );
+      const field = root.container.queryAll((node) => node.type === "TextInput")[0]!;
+      await act(async () => field.props.onChangeText("rm old"));
+      await act(async () => field.props.onSubmitEditing());
+      expect(field.props.value).toBe("rm old");
+      expect(useConnectionsStore.getState().read("f").toast).toMatch(/^Not sent/);
+      await act(async () => field.props.onSubmitEditing());
+      expect(native.request.mock.calls.map(([message]) => message.reqId)).toEqual([
+        "first",
+        "first",
+      ]);
+      expect(field.props.value).toBe("");
+    } finally {
+      native.newReqId.mockReset().mockReturnValue("r1");
+      await act(async () => root.unmount());
+    }
+  });
+
   it("does not complete a draft with Tab while that draft is being sent", async () => {
     const root = createRoot();
     const controls = new TerminalControls();

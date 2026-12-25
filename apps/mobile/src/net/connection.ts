@@ -51,6 +51,23 @@ export class DeliveryUnknownError extends Error {
   }
 }
 
+/** The phone itself refused the message, so none of it left: sending it again can't run it twice. */
+export class NotSentError extends Error {
+  constructor() {
+    super("not sent: the connection did not take the message");
+    this.name = "NotSentError";
+  }
+}
+
+interface PendingRequest {
+  promise: Promise<InnerMessageLooseOf<"ack">>;
+  resolve: (a: InnerMessageLooseOf<"ack">) => void;
+  reject: (e: Error) => void;
+  /** Still being handed to the route, which can go down (`dropped`) while refusing it. */
+  admitting: boolean;
+  dropped?: boolean;
+}
+
 type WsLike = {
   binaryType: string;
   readyState: number;
@@ -164,14 +181,7 @@ export class ComputerConnection {
   private keepalive: ReturnType<typeof setInterval> | null = null;
   private generation = 0;
   private minFrameMs = 125;
-  private readonly pending = new Map<
-    string,
-    {
-      promise: Promise<InnerMessageLooseOf<"ack">>;
-      resolve: (a: InnerMessageLooseOf<"ack">) => void;
-      reject: (e: Error) => void;
-    }
-  >();
+  private readonly pending = new Map<string, PendingRequest>();
 
   /** File pieces asked for, by request id; a route change fails them like any request. */
   private readonly fileReads = new Map<
@@ -274,7 +284,7 @@ export class ComputerConnection {
   }
 
   pendingReqIds(): string[] {
-    return [...this.pending.keys()];
+    return [...this.pending].filter(([, p]) => !p.admitting).map(([id]) => id);
   }
 
   connect(): void {
@@ -403,18 +413,19 @@ export class ComputerConnection {
       resolve = res;
       reject = rej;
     });
-    const record = { promise, resolve, reject };
+    const record: PendingRequest = { promise, resolve, reject, admitting: true };
     this.pending.set(reqId, record);
     let admitted = false;
     try {
       admitted = this.send(msg);
     } catch {
-      // Local serialization or socket failure has the same unknown delivery result.
+      // Encoding failed before anything was handed to the route.
     }
-    if (!admitted && this.pending.get(reqId) === record) {
-      this.pending.delete(reqId);
-      reject(new DeliveryUnknownError());
-    }
+    record.admitting = false;
+    if (!admitted) {
+      if (this.pending.get(reqId) === record) this.pending.delete(reqId);
+      reject(new NotSentError());
+    } else if (record.dropped) reject(new DeliveryUnknownError());
     return promise;
   }
 
@@ -953,7 +964,9 @@ export class ComputerConnection {
   private failPending(): void {
     for (const [id, p] of this.pending) {
       this.pending.delete(id);
-      p.reject(new DeliveryUnknownError());
+      // A refused send can take the route down with it; `request` then knows which error is true.
+      if (p.admitting) p.dropped = true;
+      else p.reject(new DeliveryUnknownError());
     }
     for (const [id, read] of this.fileReads) {
       this.fileReads.delete(id);

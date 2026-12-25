@@ -87,6 +87,7 @@ import {
   type ComposedInputResult,
   fireInput,
   INPUT_DELIVERY_UNKNOWN,
+  INPUT_NOT_SENT,
   NOT_SENT_OFFLINE,
   NOT_SENT_PAUSED,
   withDeliveryTimeout,
@@ -323,17 +324,31 @@ function SessionScreen() {
       return "Too long to send in one go. Send a shorter part.";
     return fireInput(c, message, pendingInputHooks(fp ?? "", sessionId));
   };
+  const sayRefusal = (outcome: unknown) => {
+    const result = receiptFromOutcome("", outcome, agentKind);
+    if (result.state === "refused") toast(result.text);
+    return result;
+  };
   const sendTerminalInput = (data: string, paste = false, submit = false) => {
     const sent = fireTerminalInput(data, paste, submit);
     if (typeof sent === "string") {
       if (sent) toast(sent);
       return false;
     }
-    void sent.then((outcome) => {
-      const result = receiptFromOutcome("", outcome, agentKind);
-      if (result.state === "refused") toast(result.text);
-    });
+    void sent.then(sayRefusal);
     return true;
+  };
+  /** Types a draft into the terminal's own line, and says whether it got there. */
+  const typeDraft = async (data: string, reqId: string): Promise<ComposedInputResult> => {
+    const sent = fireTerminalInput(data, false, false, reqId);
+    if (typeof sent === "string") {
+      if (sent) toast(sent);
+      return INPUT_NOT_SENT;
+    }
+    const outcome = await sent;
+    if (outcome === INPUT_NOT_SENT) return outcome;
+    const { state } = sayRefusal(outcome);
+    return state === "unknown" ? INPUT_DELIVERY_UNKNOWN : state === "sent";
   };
   /**
    * The composer's send. In Chat its outcome is the receipt under the conversation; in Terminal a
@@ -375,7 +390,7 @@ function SessionScreen() {
     );
     if (typeof sent === "string") {
       report(localRefusal(reqId, sent || refusalText(undefined, agent)));
-      return false;
+      return INPUT_NOT_SENT;
     }
     const outcome = await withDeliveryTimeout(sent, (late) =>
       report(receiptFromOutcome(reqId, late, agent)),
@@ -383,6 +398,7 @@ function SessionScreen() {
     const result = receiptFromOutcome(reqId, outcome, agent);
     report(result);
     if (result.state === "unknown") return INPUT_DELIVERY_UNKNOWN;
+    if (outcome === INPUT_NOT_SENT) return INPUT_NOT_SENT;
     return result.state === "sent";
   };
   const mouseMode = mouseSupported && inputReady && !readingMode && mouseOn;
@@ -871,7 +887,7 @@ function SessionScreen() {
     if (!c) return false;
     const result = await submitTerminalLine(choice, c.newReqId());
     // Not sure it arrived: never offered again, as a second tap could answer twice.
-    return result !== false;
+    return result === true || result === INPUT_DELIVERY_UNKNOWN;
   };
   const pickAnswer = useCallback((choice: string) => pickRef.current(choice), []);
   const sendEscape = () => {
@@ -1329,6 +1345,7 @@ function SessionScreen() {
             <InputBar
               onSubmitLine={submitTerminalLine}
               onTerminalInput={terminalSupported ? (data) => sendTerminalInput(data) : undefined}
+              onTypeDraft={terminalSupported ? typeDraft : undefined}
               // A raw stream's xterm knows best, but only for terminals whose computer tracks it;
               // Herdr's stream is redrawn without the alternate screen, so it stays unknown.
               alternateScreen={

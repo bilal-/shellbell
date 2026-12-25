@@ -2597,7 +2597,7 @@ describe("mounted focused session route", () => {
         await act(async () => {
           accepted = await input().props.onSubmitLine("界".repeat(20_000), "oversized");
         });
-        expect(accepted).toBe(false);
+        expect(accepted).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
         // Keys and drafts completed with Tab go out as exact terminal bytes, not through xterm.
         expect(input().props.onTerminalInput("git ch\t")).toBe(true);
@@ -2608,11 +2608,31 @@ describe("mounted focused session route", () => {
           data: "git ch\t",
         });
         connection.request.mockClear();
+        const { NotSentError } = await import("../src/net/connection");
+        for (const [reply, outcome] of [
+          [() => Promise.resolve({ type: "ack", reqId: "tab", ok: true }), true],
+          [() => Promise.resolve({ type: "ack", reqId: "tab", ok: false }), false],
+          [() => Promise.reject(new NotSentError()), "not-sent"],
+          [() => Promise.reject(new DeliveryUnknownError()), "delivery-unknown"],
+        ] as const) {
+          connection.request.mockImplementationOnce(reply as never);
+          await act(async () => {
+            accepted = await input().props.onTypeDraft("git ch\t", "tab");
+          });
+          expect(accepted).toBe(outcome);
+          expect(connection.request).toHaveBeenLastCalledWith({
+            type: "input.terminal",
+            reqId: "tab",
+            sessionId: "tmux:a",
+            data: "git ch\t",
+          });
+        }
+        connection.request.mockClear();
         connection.online = false;
         await act(async () => {
           accepted = await input().props.onSubmitLine("keep this", "offline");
         });
-        expect(accepted).toBe(false);
+        expect(accepted).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
       } finally {
         await act(async () => root.unmount());

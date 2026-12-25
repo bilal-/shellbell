@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/net/connection", () => ({ DeliveryUnknownError: class extends Error {} }));
+vi.mock("../src/net/connection", () => ({
+  DeliveryUnknownError: class extends Error {},
+  NotSentError: class extends Error {},
+}));
 
-const { INPUT_DELIVERY_UNKNOWN, withDeliveryTimeout } = await import("../src/input/fireInput");
+const { INPUT_DELIVERY_UNKNOWN, INPUT_NOT_SENT, withDeliveryTimeout } = await import(
+  "../src/input/fireInput"
+);
 const {
   receiptFromOutcome,
   receiptHeld,
@@ -60,6 +65,12 @@ describe("send receipt", () => {
     expect(refusalText("conversation-changed", undefined)).toBe(
       "The agent’s conversation changed. Check it before sending again.",
     );
+  });
+
+  it("says a send the phone refused was not sent, not that it may have arrived", () => {
+    const receipt = receiptFromOutcome("r1", INPUT_NOT_SENT, "codex");
+    expect(receipt.state).toBe("refused");
+    expect(receipt.text).toMatch(/^Not sent/);
   });
 
   it("keeps an unknown outcome unknown, from the phone or the computer", () => {

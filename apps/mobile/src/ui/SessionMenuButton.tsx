@@ -9,7 +9,9 @@ import { type MutableRefObject, memo, useCallback, useRef, useState } from "reac
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useShallow } from "zustand/react/shallow";
+import { NotSentError } from "../net/connection";
 import { connectionManager } from "../net/manager";
+import { NOT_SENT_TOAST } from "../net/toasts";
 import { useCloseWhenHidden } from "../security/screen-hidden";
 import { openBesideList } from "../sessions/open-session";
 import { useConnectionsStore } from "../store/connections";
@@ -198,8 +200,12 @@ const SessionMenuSheet = memo(
       setOpen(false);
       try {
         await action();
-      } catch {
-        toast("No response from your computer. Check the session list before trying again.");
+      } catch (failure) {
+        toast(
+          failure instanceof NotSentError
+            ? NOT_SENT_TOAST
+            : "No response from your computer. Check the session list before trying again.",
+        );
       } finally {
         requestPending.current = false;
         setPending(false);

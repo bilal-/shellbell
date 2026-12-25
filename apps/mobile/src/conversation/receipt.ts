@@ -1,6 +1,7 @@
 import { CONVERSATION_LIMITS, type ConversationQueued } from "@shellbell/protocol";
 import { agentName } from "../input/agentPrompt";
-import { INPUT_DELIVERY_UNKNOWN } from "../input/fireInput";
+import { INPUT_DELIVERY_UNKNOWN, INPUT_NOT_SENT } from "../input/fireInput";
+import { NOT_SENT_TOAST } from "../net/toasts";
 
 /** How long a confirmed send says "Sent" before it fades (owner decision D2). */
 export const RECEIPT_SENT_FADE_MS = 5000;
@@ -114,6 +115,7 @@ export function receiptFromOutcome(
   agent: string | undefined,
 ): SendReceipt {
   if (outcome === INPUT_DELIVERY_UNKNOWN) return { id, state: "unknown", text: unknownText(agent) };
+  if (outcome === INPUT_NOT_SENT) return localRefusal(id, NOT_SENT_TOAST);
   if (typeof outcome === "object" && outcome !== null && "ok" in outcome) {
     if (outcome.ok === true) return { id, state: "sent", text: `Sent to ${who(agent)}` };
     const error = "error" in outcome && typeof outcome.error === "string" ? outcome.error : "";

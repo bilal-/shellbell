@@ -13,8 +13,9 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { DeliveryUnknownError } from "../net/connection";
+import { DeliveryUnknownError, NotSentError } from "../net/connection";
 import { connectionManager } from "../net/manager";
+import { NOT_SENT_TOAST } from "../net/toasts";
 import { useCloseWhenHidden } from "../security/screen-hidden";
 import { useConnectionsStore } from "../store/connections";
 import { customTerminalSize } from "../terminal/initial-size";
@@ -225,9 +226,11 @@ export function NewSessionSheet({
       if (latestContext.current !== requestContext) return;
       // Never retried automatically: the computer may already have opened the window.
       setError(
-        failure instanceof DeliveryUnknownError
-          ? CONNECTION_DROPPED_TEXT
-          : "No response from your computer. Check the session list before trying again; a session may have been created.",
+        failure instanceof NotSentError
+          ? NOT_SENT_TOAST
+          : failure instanceof DeliveryUnknownError
+            ? CONNECTION_DROPPED_TEXT
+            : "No response from your computer. Check the session list before trying again; a session may have been created.",
       );
     } finally {
       creationPending.current = false;

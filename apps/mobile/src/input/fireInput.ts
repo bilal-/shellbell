@@ -1,12 +1,15 @@
 import type { InnerMessageLoose } from "@shellbell/protocol";
-import { DeliveryUnknownError } from "../net/connection";
-import { LOST_INPUT_TOAST } from "../net/toasts";
+import { DeliveryUnknownError, NotSentError } from "../net/connection";
+import { LOST_INPUT_TOAST, NOT_SENT_TOAST } from "../net/toasts";
+
 export const INPUT_DELIVERY_UNKNOWN = "delivery-unknown";
+/** The phone refused the send, so none of it reached the computer. */
+export const INPUT_NOT_SENT = "not-sent";
 /** Why a send didn't leave the phone, said the same wherever input is sent. */
 export const NOT_SENT_PAUSED = "Not sent while the connection is paused. Your draft is still here.";
 export const NOT_SENT_OFFLINE =
   "Not sent: your computer isn’t connected. Your draft is still here.";
-export type ComposedInputResult = boolean | typeof INPUT_DELIVERY_UNKNOWN;
+export type ComposedInputResult = boolean | typeof INPUT_DELIVERY_UNKNOWN | typeof INPUT_NOT_SENT;
 
 export interface FireHooks {
   track: (reqId: string) => void;
@@ -19,15 +22,9 @@ export interface RequestingConn {
 }
 
 /**
- * Task 8 review: `InputBar.fire` used to register `pendingInputs` *before* attempting delivery.
- * When the connection existed but wasn't `"online"` (e.g. mid-reconnect), `request()` rejects
- * synchronously with `DeliveryUnknownError` before ever reaching `ComputerConnection`'s own
- * `pending` map -- so the tracked entry was never cleared by an ack or a close event (orphaned
- * forever, M5) and no lost-input toast ever appeared for a keystroke that plainly never sent.
- *
- * Fixed here by only tracking once the connection is genuinely online, and by *always* cleaning
- * up + toasting on a `DeliveryUnknownError`, regardless of which path produced it (a synchronous
- * offline rejection, or a later mid-flight drop).
+ * Sends input and resolves with its ack, `INPUT_NOT_SENT` when the phone refused it, or
+ * `INPUT_DELIVERY_UNKNOWN` when the route dropped before the ack. The entry in `pendingInputs` is
+ * made only while online and always cleared on failure, which is also always said in a toast.
  */
 export function fireInput(
   conn: RequestingConn,
@@ -36,8 +33,15 @@ export function fireInput(
 ): Promise<unknown> {
   if (conn.status === "online") hooks.track(msg.reqId);
   return conn.request(msg).catch((e: unknown) => {
-    hooks.untrack(msg.reqId, e instanceof DeliveryUnknownError ? LOST_INPUT_TOAST : undefined);
-    if (e instanceof DeliveryUnknownError) return INPUT_DELIVERY_UNKNOWN;
+    if (e instanceof NotSentError) {
+      hooks.untrack(msg.reqId, NOT_SENT_TOAST);
+      return INPUT_NOT_SENT;
+    }
+    if (e instanceof DeliveryUnknownError) {
+      hooks.untrack(msg.reqId, LOST_INPUT_TOAST);
+      return INPUT_DELIVERY_UNKNOWN;
+    }
+    hooks.untrack(msg.reqId);
   });
 }
 

@@ -28,6 +28,7 @@ import {
   ComputerConnection,
   type ConnectionOptions,
   DeliveryUnknownError,
+  NotSentError,
   SIGN_IN_MS,
   type StatusExtra,
 } from "../src/net/connection.js";
@@ -612,6 +613,36 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it.each([
+    { left: false, error: NotSentError },
+    { left: true, error: DeliveryUnknownError },
+  ])(
+    "tells a refused send from a lost one when the route drops under it (left: $left)",
+    async ({ left, error }) => {
+      const pair = await scriptedPair();
+      try {
+        const inside = pair.c as unknown as {
+          endpoint: { sendTerminal: (bytes: Uint8Array) => boolean };
+          failPending: () => void;
+        };
+        let lost: string[] = ["unset"];
+        vi.spyOn(inside.endpoint, "sendTerminal").mockImplementationOnce(() => {
+          lost = pair.c.pendingReqIds();
+          inside.failPending();
+          return left;
+        });
+        await expect(
+          pair.c.request({ type: "input.line", reqId: "a", sessionId: "fixture", text: "x" }),
+        ).rejects.toBeInstanceOf(error);
+        // `request` reports this one itself, so the route's own "input lost" notice leaves it out.
+        expect(lost).toEqual([]);
+        expect(pair.c.pendingReqIds()).toEqual([]);
+      } finally {
+        pair.c.close();
+      }
+    },
+  );
+
   it("rejects uncertain input on handoff and never sends it again", async () => {
     const pair = await scriptedPair();
     try {
@@ -1008,7 +1039,7 @@ describe("ComputerConnection", () => {
         { type: "session.create", reqId: "c", in: { kind: "tab", backend: "iterm2" } },
         { type: "session.focus", reqId: "f", sessionId: "iterm2:s" },
       ] as const)
-        await expect(pair.c.request(message)).rejects.toBeInstanceOf(DeliveryUnknownError);
+        await expect(pair.c.request(message)).rejects.toBeInstanceOf(NotSentError);
       expect(pair.c.send({ type: "subscribe", sessionId: "iterm2:s" })).toBe(true);
       await waitFor(() => pair.first.received.length === 1);
       expect(pair.first.received.map((m) => m.type)).toEqual(["subscribe"]);
@@ -1138,7 +1169,7 @@ describe("ComputerConnection", () => {
     }
   });
 
-  it("converts a local request serialization exception to payload-free delivery unknown", async () => {
+  it("converts a local request serialization exception to a payload-free not-sent error", async () => {
     const pair = await scriptedPair();
     try {
       const message = {
@@ -1150,7 +1181,7 @@ describe("ComputerConnection", () => {
         },
       };
       const pending = pair.c.request(message);
-      await expect(pending).rejects.toBeInstanceOf(DeliveryUnknownError);
+      await expect(pending).rejects.toBeInstanceOf(NotSentError);
       expect(pair.c.pendingReqIds()).toEqual([]);
       expect(pair.first.received).toEqual([]);
     } finally {

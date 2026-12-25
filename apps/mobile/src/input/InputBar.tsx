@@ -18,6 +18,7 @@ import {
   type ComposedInputResult,
   fireInput,
   INPUT_DELIVERY_UNKNOWN,
+  INPUT_NOT_SENT,
   NOT_SENT_OFFLINE,
   NOT_SENT_PAUSED,
 } from "./fireInput";
@@ -60,6 +61,11 @@ const HISTORY_ACTIONS = [{ name: "longpress", label: "Previous command" }];
  * keystroke goes to the terminal, for full-screen programs. A physical keyboard bypasses all of
  * this and types into xterm directly.
  */
+/** The computer took it: `true`, or an ack that says so. */
+const delivered = (outcome: unknown): boolean =>
+  outcome === true ||
+  (typeof outcome === "object" && outcome !== null && "ok" in outcome && outcome.ok === true);
+
 export function InputBar({
   fp,
   sessionId,
@@ -71,6 +77,7 @@ export function InputBar({
   returnAddsLine,
   onSubmitLine,
   onTerminalInput,
+  onTypeDraft,
   alternateScreen,
   liveKeysAllowed = true,
   secretPrompt = false,
@@ -100,6 +107,8 @@ export function InputBar({
   ) => Promise<ComposedInputResult>;
   /** Exact terminal bytes, without the xterm round trip. */
   onTerminalInput?: (data: string) => boolean;
+  /** Types a draft into the terminal's own line, resolving once the computer has it or can't. */
+  onTypeDraft?: (data: string, reqId: string) => Promise<ComposedInputResult>;
   /** The host's report that a full-screen program is running; `undefined` when unknown. */
   alternateScreen?: boolean;
   /** Guessed or unknown source facts cannot enable per-keystroke input. */
@@ -289,10 +298,10 @@ export function InputBar({
           );
         return false;
       }
+      // An earlier try of this line may still be unconfirmed, so it keeps its identity.
+      if (outcome === INPUT_NOT_SENT) return false;
       retry.current = null;
-      const accepted =
-        outcome === true ||
-        (typeof outcome === "object" && outcome !== null && "ok" in outcome && outcome.ok === true);
+      const accepted = delivered(outcome);
       // `onSubmitLine` reports its own refusals; a direct line's refusal is said here.
       if (!accepted && !onSubmitLine && typeof outcome === "object" && outcome !== null)
         toast(
@@ -391,9 +400,35 @@ export function InputBar({
     setHistIdx(-1);
     setInputHeight(INPUT_MIN_HEIGHT);
   };
+  const tabRetry = useRef<{ draft: string; reqId: string } | null>(null);
+  /** Types the draft and Tab; whether it was handed over. A failed delivery restores the draft. */
+  const typeDraft = (draft: string): boolean => {
+    const c = conn();
+    if (terminalControls && !onTypeDraft) return sendText(`${draft}\t`);
+    if (!connected || !c?.online) return false;
+    // Tab again on a draft that came back is the same request, so it is never typed twice.
+    const reqId = tabRetry.current?.draft === draft ? tabRetry.current.reqId : c.newReqId();
+    tabRetry.current = null;
+    flushLive();
+    const sent = onTypeDraft
+      ? onTypeDraft(`${draft}\t`, reqId)
+      : fire({ type: "input.text", reqId, sessionId, text: `${draft}\t` });
+    if (!sent) return false;
+    if (onTypeDraft) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void sent.then((outcome) => {
+      if (delivered(outcome) || !mounted.current) return;
+      if (outcome === INPUT_DELIVERY_UNKNOWN || outcome === INPUT_NOT_SENT)
+        tabRetry.current = { draft, reqId };
+      setText((current) => draft + current);
+      if (outcome === INPUT_DELIVERY_UNKNOWN)
+        toast("Not sure Tab reached your computer. Check the terminal before sending this again.");
+    });
+    return true;
+  };
   /**
    * Tab completes what the draft started: the draft is typed into the shell's own line (no
-   * Return) followed by Tab, in one message, and the field clears for the rest of the command.
+   * Return) followed by Tab, in one message, and the field clears for the rest of the command. If
+   * it doesn't get there, the draft comes back in front of whatever was typed since.
    * A multi-line draft would run its first lines, so Tab is then just Tab. While the draft is
    * being sent with Return, Tab is just Tab too, so the line is not typed a second time.
    */
@@ -406,7 +441,7 @@ export function InputBar({
       text.trim() &&
       !/[\r\n]/.test(text)
     ) {
-      if (!sendText(`${text}\t`)) return false;
+      if (!typeDraft(text)) return false;
       setText("");
       setHistIdx(-1);
       setInputHeight(INPUT_MIN_HEIGHT);
