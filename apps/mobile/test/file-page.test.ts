@@ -55,9 +55,47 @@ describe("a Markdown file", () => {
       { kind: "paragraph" },
     ]);
   });
-  it("stays quick on long unclosed marks", () => {
+  it("keeps a document that only begins with a line, and drops real front matter", () => {
+    expect(words("---\n\nIntro\n\n---\nMore")).toEqual(["rule", "Intro", "rule", "More"]);
+    expect(words("---\ntitle: x\n\ntags:\n  - a\n---\nMore")).toEqual(["More"]);
+    expect(words("---\n---\nMore")).toEqual(["More"]);
+  });
+  it("agrees with the renderer about where code is", () => {
+    // Inline code on a line of its own opens nothing, so the comment after it still goes.
+    const inline = documentBlocks("```one``` is code\n\n<!-- gone -->\n\nkept");
+    expect(inline.map((block) => block.kind)).toEqual(["paragraph", "paragraph"]);
+    const item = documentBlocks("- item\n\n    ```\n    <p>kept</p>\n    ```\n");
+    expect(item.find((block) => block.kind === "code")).toMatchObject({ text: "<p>kept</p>" });
+  });
+  it("keeps the links, breaks and comments around inline code", () => {
+    expect(documentBlocks('See <a href="./setup (1).md">Setup</a>')[0]).toMatchObject({
+      inline: [{ text: "See " }, { text: "Setup", target: "./setup%20%281%29.md" }],
+    });
+    expect(words("one<br>two<br/>\nthree")).toEqual(["one\ntwo\nthree"]);
+    expect(words("Run `x` <!--\ndraft\n-->")).toEqual(["Run x"]);
+    expect(words("- [`fn`](#fn) and `<b>`")).toHaveLength(1);
+    expect(JSON.stringify(documentBlocks("[`fn`](#fn) and `<b>`"))).not.toContain("#fn");
+  });
+  it("shows a badge written as tags as its picture", () => {
+    expect(documentBlocks('<a href="https://ci.example"><img src="ci.svg" alt="CI"></a>')).toEqual([
+      { kind: "picture", alt: "CI", target: "ci.svg" },
+    ]);
+  });
+  it.each([
+    "<!--",
+    "![",
+    "[![a](",
+    "[![a](b)](",
+    "[a](#",
+    "<p ",
+    "<a ",
+    "<a>",
+    "<img ",
+    "`a``",
+    "<br ",
+  ])("stays quick on a line full of unclosed %s", (mark) => {
     const start = performance.now();
-    documentBlocks(`${"<!--".repeat(20_000)}\n${"![".repeat(50_000)}\n${"<p ".repeat(30_000)}`);
+    documentBlocks(mark.repeat(200_000 / mark.length));
     expect(performance.now() - start).toBeLessThan(1500);
   });
 });
@@ -70,7 +108,7 @@ describe("an HTML file", () => {
       return files[path] ?? { ok: false, error: "missing" };
     };
   it("carries the styles, scripts and pictures beside it", async () => {
-    const page = await htmlPage(
+    const { html: page } = await htmlPage(
       {
         path: "/r/report.html",
         text: '<head></head><link rel="stylesheet" href="css/a.css?v=1"><script defer src=\'b.js\'></script><img src="c.png">',
@@ -87,27 +125,29 @@ describe("an HTML file", () => {
     expect(page).toContain('href="data:text/css;charset=utf-8;base64,Ynt9"');
     expect(page).toContain('<script defer src="data:text/javascript;charset=utf-8;base64,MQ=="');
     expect(page).toContain('<img src="data:image/png;base64,AAAA">');
-    expect(page).toContain('<head><meta name="viewport"');
+    expect(page).toMatch(/^<meta http-equiv="Content-Security-Policy"[^<]*><meta name="viewport"/);
   });
   it("never reads what a page has no use for, or outside its folder", async () => {
     const asked: string[] = [];
     const html =
       '<script src=".env"></script><link href="id_rsa"><img src="../../secret.png"><script src="/etc/x.js"></script><script src="https://cdn.example/x.js"></script><img src="//e.example/a.png">';
-    const page = await htmlPage({ path: "/r/a.html", text: html }, load({}, asked));
+    const { html: page } = await htmlPage({ path: "/r/a.html", text: html }, load({}, asked));
     expect(asked).toEqual([]);
     expect(page).toContain(html);
   });
   it("refuses a link that leads to another kind of file or out of the folder", async () => {
-    const page = await htmlPage(
+    const { html: page } = await htmlPage(
       { path: "/r/a.html", text: '<script src="a.js"></script><script src="b.js"></script>' },
       load({ "/r/a.js": text("/r/.env", "KEY"), "/r/b.js": text("/other/b.js", "1") }),
     );
-    expect(page).not.toContain("data:");
+    expect(page).toContain('<script src="a.js"></script><script src="b.js"></script>');
   });
   it("knows its own address, files beside it, and the web", () => {
     const path = "/r/my report #1.html";
     const at = pageAddress(path);
-    expect(pageLink(at, path)).toEqual({ kind: "here" });
+    // Itself again would ask a server that isn't there.
+    for (const again of [at, `${at}?tab=1`, `${at}?tab=1#part`])
+      expect(pageLink(again, path)).toEqual({ kind: "none" });
     expect(pageLink(`${at}#part`, path)).toEqual({ kind: "here" });
     expect(pageLink(new URL("two.html?x=1", at).href, path)).toEqual({
       kind: "file",
@@ -118,4 +158,58 @@ describe("an HTML file", () => {
     expect(pageLink("tel:123", path)).toEqual({ kind: "none" });
     expect(pageLink("file:///etc/passwd", path)).toEqual({ kind: "none" });
   });
+  const page = async (
+    path: string,
+    html: string,
+    files: Record<string, FileLoad> = {},
+    web = false,
+  ) => htmlPage({ path, text: html }, load(files), { web });
+  it("is offline, whatever comes first in it, until its web content is allowed", async () => {
+    const script = "<script>fetch('https://e.example/')</script>";
+    const offline = await page("/r/a.html", `<!-- a --><!DOCTYPE html>${script}<head></head>`);
+    expect(offline.html).toMatch(
+      /^<!-- a --><!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src data:/,
+    );
+    expect(offline.usesWeb).toBe(true);
+    const online = await page("/r/a.html", script, {}, true);
+    expect(online.html).not.toContain("Content-Security-Policy");
+  });
+  it("says it uses the web only when it asks for something there", async () => {
+    const link = '<a href="https://example.com">x</a><svg xmlns="http://www.w3.org/2000/svg"/>';
+    expect((await page("/r/a.html", link)).usesWeb).toBe(false);
+    for (const html of [
+      '<script src="https://cdn.example/x.js"></script>',
+      '<link rel="stylesheet" href="//cdn.example/x.css">',
+      "<style>@import 'https://cdn.example/x.css'</style>",
+    ])
+      expect((await page("/r/a.html", html)).usesWeb).toBe(true);
+    const beside = { "/r/a.css": text("/r/a.css", "b{background:url(https://e.example/a.png)}") };
+    expect((await page("/r/a.html", '<link href="a.css">', beside)).usesWeb).toBe(true);
+  });
+  it("takes nothing in at the top of the disk, or words named as a picture", async () => {
+    const asked: string[] = [];
+    await htmlPage({ path: "/a.html", text: '<script src="etc/x.js"></script>' }, load({}, asked));
+    expect(asked).toEqual([]);
+    const { html } = await page("/r/a.html", '<img src="logo.png">', {
+      "/r/logo.png": text("/r/logo.png", "KEY"),
+    });
+    expect(html).toContain('<img src="logo.png">');
+  });
+  it("stops reading once the page is left", async () => {
+    const asked: string[] = [];
+    await htmlPage(
+      { path: "/r/a.html", text: '<img src="1.png"><img src="2.png"><img src="3.png">' },
+      load({}, asked),
+      { cancelled: () => asked.length > 0 },
+    );
+    expect(asked).toHaveLength(1);
+  });
+  it.each(["<meta ", "<img ", "<script src", "<head ", "<!--"])(
+    "stays quick on a page full of unclosed %s",
+    async (mark) => {
+      const start = performance.now();
+      await page("/r/a.html", mark.repeat(1_000_000 / mark.length));
+      expect(performance.now() - start).toBeLessThan(1500);
+    },
+  );
 });

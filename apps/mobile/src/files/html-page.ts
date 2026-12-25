@@ -6,9 +6,10 @@ import { folderOf, isInside, pathFrom } from "./file-page";
  * An HTML file as one self-contained page. The page view can't reach the computer's files, so the
  * style sheets, scripts and pictures next to the file are read here and written into it.
  *
- * The page is untrusted and may run scripts and use the network, as in a browser, so what is
- * written into it is only what a page has a use for: those kinds of file, by their real names,
- * from its own folder and below. It can't ask for a key or a `.env` by calling it a script.
+ * The page is untrusted and may run scripts, so what is written into it is only what a page has a
+ * use for: those kinds of file, by their real names, from its own folder and below. It can't ask
+ * for a key or a `.env` by calling it a script. Its scripts can read what is written in, which a
+ * browser would not allow, so the page stays offline until the person reading lets it on the web.
  */
 const PAGE_LIMITS = { files: 40, bytes: 12_000_000, atOnce: 2 } as const;
 
@@ -23,7 +24,7 @@ const PICTURES = {
   svg: "image/svg+xml",
 } as const;
 
-const TAG = /<(link|script|img)\b[^>]{0,8000}>/gi;
+const TAG = /<(link|script|img)\b[^<>]{0,8000}>/gi;
 const REFERENCE = {
   link: /(\shref\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i,
   script: /(\ssrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i,
@@ -57,23 +58,59 @@ function named(tag: string, text: string): { path: string; before: string; whole
   return { path: match[2] ?? match[3] ?? match[4] ?? "", before: match[1]!, whole: match[0] };
 }
 
-/** A page made for a phone says so; any other would be drawn desktop-wide and tiny. */
-function withViewport(html: string): string {
-  if (/<meta\b[^>]*\bname\s*=\s*["']?viewport/i.test(html)) return html;
-  const meta = '<meta name="viewport" content="width=device-width, initial-scale=1">';
-  const place =
-    /<head\b[^>]*>/i.exec(html) ?? /<html\b[^>]*>/i.exec(html) ?? /^\s*<!doctype[^>]*>/i.exec(html);
-  const at = place ? place.index + place[0].length : 0;
-  return html.slice(0, at) + meta + html.slice(at);
+/**
+ * What a page may use while it is offline: itself, and what was written into it. Only a frame
+ * with its own words or `blob:` is let in, as those keep these rules; a `data:` one would not.
+ */
+const OFFLINE =
+  "default-src data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src blob:; worker-src blob:; object-src 'none'; form-action 'none'; base-uri 'none'";
+
+const WEB_TAG =
+  /<(?:link|script|img|iframe|source|video|audio|embed|object)\b[^<>]{0,8000}?\s(?:src|srcset|href|data)\s{0,20}=\s{0,20}["']?\s{0,20}(?:https?:)?\/\//i;
+const WEB_USE =
+  /(?:@import\s{0,20}(?:url\()?|url\(|fetch\(|import\(?|from)\s{0,20}["'`]?(?:https?:)?\/\//i;
+
+export interface HtmlDocument {
+  readonly html: string;
+  /** Whether it, or a style sheet or script beside it, asks for anything from the web. */
+  readonly usesWeb: boolean;
+}
+
+/** Where a page's own markup begins: past its doctype, before anything that could run. */
+function pageStart(html: string): number {
+  let at = 0;
+  for (;;) {
+    while (at < html.length && /\s|\uFEFF/.test(html[at]!)) at++;
+    if (!html.startsWith("<!--", at)) break;
+    const end = html.indexOf("-->", at + 4);
+    if (end < 0) return 0;
+    at = end + 3;
+  }
+  const doctype = /^<!doctype[^<>]{0,1000}>/i.exec(html.slice(at, at + 1100));
+  return doctype ? at + doctype[0].length : 0;
+}
+
+/** The page with the app's own rules first, where no script of its own can come before them. */
+function withRules(html: string, original: string, web: boolean): string {
+  const rules = web ? "" : `<meta http-equiv="Content-Security-Policy" content="${OFFLINE}">`;
+  // A page made for a phone says so; any other would be drawn desktop-wide and tiny.
+  const viewport = /<meta\b[^<>]{0,2000}?\bname\s{0,20}=\s{0,20}["']?viewport/i.test(original)
+    ? ""
+    : '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  const at = pageStart(html);
+  return html.slice(0, at) + rules + viewport + html.slice(at);
 }
 
 export async function htmlPage(
   file: { readonly path: string; readonly text: string },
   load: (path: string) => Promise<FileLoad>,
-): Promise<string> {
+  options: { readonly web?: boolean; readonly cancelled?: () => boolean } = {},
+): Promise<HtmlDocument> {
   const folder = folderOf(file.path);
   const wanted = new Map<string, Tag>();
-  for (const match of file.text.matchAll(TAG)) {
+  // At the top of the disk, "its own folder" would be the whole computer.
+  const tags = folder === "/" ? [] : file.text.matchAll(TAG);
+  for (const match of tags) {
     const tag = match[1]!.toLowerCase() as Tag;
     const reference = named(tag, match[0]);
     const path = reference && localPath(folder, reference.path);
@@ -82,8 +119,10 @@ export async function htmlPage(
   const loaded = new Map<string, string>();
   const queue = [...wanted];
   let bytes = 0;
+  let usesWeb = WEB_TAG.test(file.text) || WEB_USE.test(file.text);
   const worker = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
+      if (options.cancelled?.()) return;
       const [path, tag] = next;
       const result = await load(path);
       if (!result.ok) continue;
@@ -93,7 +132,10 @@ export async function htmlPage(
       if (!type || !isInside(folder, found.path) || bytes + found.size > PAGE_LIMITS.bytes)
         continue;
       if (found.kind === "text" && found.truncated) continue;
+      // Words named as a picture aren't one; an SVG is both.
+      if (tag === "img" && found.kind !== "image" && type !== PICTURES.svg) continue;
       bytes += found.size;
+      if (found.kind === "text" && WEB_USE.test(found.text)) usesWeb = true;
       loaded.set(
         path,
         found.kind === "image"
@@ -109,7 +151,7 @@ export async function htmlPage(
     const data = path && loaded.get(path);
     return data ? text.replace(reference.whole, () => `${reference.before}"${data}"`) : text;
   });
-  return withViewport(html);
+  return { html: withRules(html, file.text, options.web === true), usesWeb };
 }
 
 /**
@@ -122,19 +164,21 @@ export function pageAddress(path: string): string {
   return PAGE_ORIGIN + path.split("/").map(encodeURIComponent).join("/");
 }
 
-/** What following `url` from the page at `path` means. */
+/** What following `url` from the page at `path` means. Only a place within it stays here. */
 export function pageLink(
   url: string,
   path: string,
 ): { kind: "here" } | { kind: "file"; path: string } | { kind: "web" } | { kind: "none" } {
   if (/^about:(?:blank|srcdoc)/i.test(url)) return { kind: "here" };
+  if (url.startsWith(`${pageAddress(path)}#`)) return { kind: "here" };
   if (url === PAGE_ORIGIN || url.startsWith(`${PAGE_ORIGIN}/`)) {
     try {
-      const target = decodeURIComponent(url.slice(PAGE_ORIGIN.length).replace(/[?#].*$/, ""));
-      if (target === path) return { kind: "here" };
-      return target.length > 1 && !target.endsWith("/")
-        ? { kind: "file", path: target }
-        : { kind: "none" };
+      const named = decodeURIComponent(url.slice(PAGE_ORIGIN.length).replace(/[?#].*$/, ""));
+      const target = pathFrom("/", named);
+      // Itself again, as from a form: there is no server to ask, so nothing to load.
+      return target === path || target === "/" || named.endsWith("/")
+        ? { kind: "none" }
+        : { kind: "file", path: target };
     } catch {
       return { kind: "none" };
     }

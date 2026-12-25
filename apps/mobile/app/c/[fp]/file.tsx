@@ -30,6 +30,7 @@ import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
 import { FONT, tokens } from "../../../src/theme/tokens";
 import { useSplitView } from "../../../src/ui/split-view";
+import { TextButton } from "../../../src/ui/TextButton";
 import { sidFromRoute } from "../../../src/util/routes";
 import { computerName } from "../../../src/web/links";
 
@@ -112,10 +113,10 @@ export default function FileScreen() {
     [fp, sid],
   );
   const loadBeside = useCallback(
-    async (beside: string): Promise<FileLoad> => {
+    async (beside: string, cancelled?: () => boolean): Promise<FileLoad> => {
       const connection = connectionManager.get(fp);
       if (!connection?.online) return { ok: false, error: "offline" };
-      return loadFile((request) => connection.readFile(request), sid, beside);
+      return loadFile((request) => connection.readFile(request), sid, beside, cancelled);
     },
     [fp, sid],
   );
@@ -130,7 +131,7 @@ export default function FileScreen() {
             ? () => (
                 <View style={{ flexDirection: "row" }}>
                   {shows === "source" ? (
-                    <HeaderText
+                    <TextButton
                       role="switch"
                       label="Wrap long lines"
                       on={wrap}
@@ -139,7 +140,7 @@ export default function FileScreen() {
                     />
                   ) : null}
                   {page ? (
-                    <HeaderText
+                    <TextButton
                       label={shows === "page" ? "Show source" : "Show page"}
                       text={shows === "page" ? "Source" : "Page"}
                       onPress={() => setPicked(shows === "page" ? "source" : "page")}
@@ -209,35 +210,6 @@ export default function FileScreen() {
         <TextFile text={load.file.text} wrap={wrap} line={line} />
       )}
     </View>
-  );
-}
-
-function HeaderText({
-  text,
-  label,
-  onPress,
-  role = "button",
-  on,
-}: {
-  text: string;
-  label: string;
-  onPress: () => void;
-  role?: "button" | "switch";
-  on?: boolean;
-}) {
-  return (
-    <Pressable
-      accessibilityRole={role}
-      accessibilityLabel={label}
-      accessibilityState={on === undefined ? undefined : { checked: on }}
-      onPress={onPress}
-      hitSlop={8}
-      style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }}
-    >
-      <Text style={{ color: on === false ? tokens.textMuted : tokens.text, fontSize: 15 }}>
-        {text}
-      </Text>
-    </Pressable>
   );
 }
 

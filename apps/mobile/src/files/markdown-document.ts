@@ -1,4 +1,4 @@
-import { type MarkdownBlock, markdownBlocks } from "../conversation/markdown";
+import { closesFence, fenceOf, type MarkdownBlock, markdownBlocks } from "../conversation/markdown";
 
 /**
  * A Markdown file as blocks to show. Files hold what agent replies don't: lines an editor
@@ -8,23 +8,96 @@ export type DocumentBlock =
   | MarkdownBlock
   | { readonly kind: "picture"; readonly alt: string; readonly target: string };
 
-const FENCE = /^\s*(`{3,}|~{3,})/;
-const FRONT_MATTER = /^---[ \t]*\n[\s\S]{0,20000}?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/;
+/** Settings at the top, which start with a name: `---` before anything else is only a line. */
+const FRONT_MATTER =
+  /^---[ \t]*\n(?:[\w"'-][^\n:]{0,200}:(?=\s)[\s\S]{0,20000}?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/;
+// Each mark below stops at the next one like it, so a file full of unclosed ones stays quick.
 /** A picture, alone or inside a link as a badge is. */
 const PICTURE =
-  /\[?!\[([^\]\n]{0,500})\]\(\s*<?([^\s)>]{1,2000})>?[^)\n]{0,500}\)(?:\]\([^)\n]{0,2000}\))?/g;
-const IMG_TAG = /<img\b[^>\n]{0,4000}>/gi;
+  /\[?!\[([^[\]\n]{0,500})\]\([ \t]{0,20}<?([^\s()<>]{1,2000})>?(?:[ \t][^()\n]{0,500})?\)(?:\]\([^()\n]{0,2000}\))?/g;
+const IMG_TAG = /<img\b[^<>\n]{0,4000}>/gi;
+const LINK_TAG = /<a\b([^<>\n]{0,4000})>([^<>\n]{1,1000})<\/a>/gi;
 /** Tags that only lay out what is inside them. Anything else in angle brackets stays as written. */
 const LAYOUT_TAG =
   /<\/?(?:p|div|center|details|summary|a|picture|source|span|sub|sup|kbd|b|i|em|strong|h[1-6])(?:\s[^<>\n]{0,4000})?\/?>/gi;
 
 /** A link within the document, as a table of contents has: its words, as it can't jump there. */
-const ANCHOR = /(?<!!)\[([^[\]\n]{1,500})\]\(#[^)\n]{0,500}\)/g;
+const ANCHOR = /(?<!!)\[([^[\]\n]{1,500})\]\(#[^()\n]{0,500}\)/g;
 
 function attribute(tag: string, name: string): string {
   const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag);
   return match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
 }
+
+/** `line` with its inline code swapped for marks nothing else reads, and how to put it back. */
+function withoutCode(line: string): { text: string; restore: (text: string) => string } {
+  const runs = line.includes("`") ? [...line.matchAll(/`+/g)] : [];
+  if (runs.length < 2) return { text: line, restore: (text) => text };
+  // The next run as long as each one closes it.
+  const closer = new Map<number, number>();
+  const nextOf = new Map<number, number>();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const length = runs[i]![0].length;
+    const next = nextOf.get(length);
+    if (next !== undefined) closer.set(i, next);
+    nextOf.set(length, i);
+  }
+  const code: string[] = [];
+  let text = "";
+  let from = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const close = closer.get(i);
+    if (close === undefined) continue;
+    const end = runs[close]!.index + runs[close]![0].length;
+    text += `${line.slice(from, runs[i]!.index)}\u0001${code.length}\u0002`;
+    code.push(line.slice(runs[i]!.index, end));
+    from = end;
+    i = close;
+  }
+  return {
+    text: text + line.slice(from),
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: marks no text file has.
+    restore: (kept) => kept.replace(/\u0001(\d+)\u0002/g, (mark, n) => code[Number(n)] ?? mark),
+  };
+}
+
+/** `line` without its comments, and whether one is still open at its end. */
+function withoutComments(line: string): { text: string; open: boolean } {
+  let text = "";
+  let from = 0;
+  for (;;) {
+    const start = line.indexOf("<!--", from);
+    if (start < 0) return { text: text + line.slice(from), open: false };
+    text += line.slice(from, start);
+    const end = line.indexOf("-->", start + 4);
+    if (end < 0) return { text, open: true };
+    from = end + 3;
+  }
+}
+
+/** The HTML that READMEs lay out with, as the Markdown that says the same. */
+function withoutTags(line: string): string {
+  // A line break inside a heading or a table row would end it.
+  const oneLine = /^\s*(?:#|\|)/.test(line);
+  const ends = line.trimEnd().length;
+  return line
+    .replace(/<br\s{0,20}\/?>/gi, (tag, at: number) =>
+      oneLine || at + tag.length >= ends ? "  " : "  \n",
+    )
+    .replace(IMG_TAG, (tag) => {
+      const target = attribute(tag, "src");
+      return target ? `![${attribute(tag, "alt").replace(/[[\]]/g, "")}](${inLink(target)})` : "";
+    })
+    .replace(LINK_TAG, (_, attributes: string, words: string) => {
+      const target = attribute(attributes, "href");
+      return target ? `[${words.trim()}](${inLink(target)})` : words;
+    })
+    .replace(LAYOUT_TAG, "");
+}
+
+/** An address as a Markdown link can hold it. */
+const inLink = (target: string) =>
+  target.trim().replace(/[\s()<>]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
 export function documentBlocks(source: string): DocumentBlock[] {
   const lines = source
@@ -36,21 +109,24 @@ export function documentBlocks(source: string): DocumentBlock[] {
   let pending: string[] = [];
   let fence: string | null = null;
   let comment = false;
+  /** In a list, code may be indented as deep as its item. */
+  let list = false;
   const flush = () => {
     if (pending.length) blocks.push(...markdownBlocks(pending.join("\n"), { wrapped: true }));
     pending = [];
   };
   for (const raw of lines) {
-    const marker = FENCE.exec(raw)?.[1];
     if (fence) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      if (closesFence(raw, fence)) fence = null;
       pending.push(raw);
       continue;
     }
-    if (marker && !comment) {
-      fence = marker;
-      pending.push(raw);
-      continue;
+    if (!comment) {
+      fence = fenceOf(list ? raw.trimStart() : raw)?.marker ?? null;
+      if (fence) {
+        pending.push(raw);
+        continue;
+      }
     }
     let line = raw;
     if (comment) {
@@ -60,25 +136,14 @@ export function documentBlocks(source: string): DocumentBlock[] {
       line = line.slice(end + 3);
       if (!line.trim()) continue;
     }
-    // Inline code may be about these very marks, so a line with any keeps all of its own.
-    if (line.includes("`")) {
-      pending.push(line);
-      continue;
-    }
+    if (line.trim()) list = /^\s*(?:[-*+]|\d{1,9}[.)])\s/.test(line) || (list && /^\s/.test(line));
+    // Inline code may be about these very marks, so it is left out of all this.
+    const { text, restore } = withoutCode(line);
+    line = text;
     if (line.includes("<")) {
-      line = line.replace(/<!--.*?-->/g, "");
-      const open = line.indexOf("<!--");
-      if (open >= 0) {
-        comment = true;
-        line = line.slice(0, open);
-      }
-      line = line
-        .replace(IMG_TAG, (tag) => {
-          const target = attribute(tag, "src");
-          return target ? `![${attribute(tag, "alt").replace(/[[\]]/g, "")}](${target})` : "";
-        })
-        .replace(/<br\s*\/?>/gi, "  ")
-        .replace(LAYOUT_TAG, "");
+      const kept = withoutComments(line);
+      comment = kept.open;
+      line = withoutTags(kept.text);
       // Only marks were here: a blank line, so what is around them stays apart.
       if (!line.trim()) {
         pending.push("");
@@ -90,11 +155,11 @@ export function documentBlocks(source: string): DocumentBlock[] {
     if (pictures.length && !line.replace(PICTURE, "").trim()) {
       flush();
       for (const [, alt, target] of pictures)
-        blocks.push({ kind: "picture", alt: alt!, target: target! });
+        blocks.push({ kind: "picture", alt: restore(alt!), target: target! });
     } else
       pending.push(
         // Among words, a picture is its description.
-        pictures.length ? line.replace(PICTURE, (_, alt: string) => alt) : line,
+        restore(pictures.length ? line.replace(PICTURE, (_, alt: string) => alt) : line),
       );
   }
   flush();

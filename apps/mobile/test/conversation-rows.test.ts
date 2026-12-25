@@ -1006,3 +1006,19 @@ describe("rows rebuilt as a chat grows", () => {
     expect(after.at(-1)).toMatchObject({ entry: { text: "Written" } });
   });
 });
+
+it("reads code indented under a list item, after a blank line and after more code", () => {
+  const blocks = markdownBlocks(
+    "- one\n\n    ```\n    a\n    ```\n\n    ```\n    b\n    ```\nback",
+  );
+  expect(blocks.map((block) => (block.kind === "code" ? block.text : block.kind))).toEqual([
+    "list",
+    "a",
+    "b",
+    "paragraph",
+  ]);
+  // Back at the margin the list is over, and such an indent means nothing again.
+  expect(markdownBlocks("- one\n\nwords\n\n    ```\n    a").some((b) => b.kind === "code")).toBe(
+    false,
+  );
+});

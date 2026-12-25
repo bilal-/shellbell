@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Image, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
@@ -10,15 +10,16 @@ import {
 import { FileLinkContext, type FileOpener, useWebLink } from "../conversation/LinkedText";
 import { useUiStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
+import { TextButton } from "../ui/TextButton";
 import type { FileLoad } from "./file-load";
 import { folderOf, pathFrom } from "./file-page";
-import { htmlPage, pageAddress, pageLink } from "./html-page";
+import { type HtmlDocument, htmlPage, pageAddress, pageLink } from "./html-page";
 import { type DocumentBlock, documentBlocks } from "./markdown-document";
 
 interface PageProps {
   readonly file: { readonly path: string; readonly text: string };
   /** Reads another file the page names, from the same computer. */
-  readonly load: (path: string) => Promise<FileLoad>;
+  readonly load: (path: string, cancelled?: () => boolean) => Promise<FileLoad>;
   readonly onOpen: FileOpener["open"];
 }
 
@@ -60,7 +61,7 @@ export function MarkdownPage({ file, load, onOpen }: PageProps) {
       }}
     >
       {item.kind === "picture" ? (
-        <DocumentPicture picture={item} folder={folder} load={load} />
+        <DocumentPicture key={item.target} picture={item} folder={folder} load={load} />
       ) : (
         <Markdown blocks={[item]} />
       )}
@@ -105,7 +106,7 @@ function DocumentPicture({
     } catch {
       // As written, then.
     }
-    void load(pathFrom(folder, path)).then((result) => {
+    void load(pathFrom(folder, path), () => gone).then((result) => {
       if (gone) return;
       if (result.ok && result.file.kind === "image") setUri(result.file.uri);
       else setFailed(true);
@@ -141,46 +142,96 @@ function DocumentPicture({
   );
 }
 
+/** How soon after a touch a page may leave for somewhere else: a tap did it, not a script. */
+const TAP_MS = 1500;
+
 /**
- * An HTML file as a browser shows it, kept to itself: no storage left behind, no way into the app,
- * and every link it follows comes back here to open as a file or, once agreed to, in the browser.
+ * An HTML file as a browser shows it, kept to itself: offline until its web content is allowed, no
+ * storage left behind, no way into the app. A link that was tapped comes back here, to open as a
+ * file or, once agreed to, in the browser.
  */
 export function HtmlPage({ file, load, onOpen }: PageProps) {
   const openWeb = useWebLink();
-  const [html, setHtml] = useState<string | null>(null);
+  const [web, setWeb] = useState(false);
+  const [page, setPage] = useState<HtmlDocument | null>(null);
+  const touchedAt = useRef(Number.NEGATIVE_INFINITY);
+  const drawn = useRef(false);
+  const { path, text } = file;
   useEffect(() => {
     let gone = false;
-    setHtml(null);
-    void htmlPage(file, load).then((page) => {
-      if (!gone) setHtml(page);
-    });
+    drawn.current = false;
+    setPage(null);
+    const cancelled = () => gone;
+    void htmlPage({ path, text }, (beside) => load(beside, cancelled), { web, cancelled }).then(
+      (made) => {
+        if (!gone) setPage(made);
+      },
+    );
     return () => {
       gone = true;
     };
-  }, [file, load]);
-  if (html === null) return <Loading label="Loading page" />;
+  }, [path, text, load, web]);
+  if (!page) return <Loading label="Loading page" />;
   const follow = (url: string): boolean => {
-    const link = pageLink(url, file.path);
-    if (link.kind === "file") onOpen({ path: link.path });
-    else if (link.kind === "web") openWeb(url);
-    return link.kind === "here";
+    // The page itself, as it first loads.
+    if (!drawn.current && url === pageAddress(path)) return true;
+    const link = pageLink(url, path);
+    if (link.kind === "here") return true;
+    // One tap, one place: a script can't open files or ask about links by itself.
+    const tapped = Date.now() - touchedAt.current < TAP_MS;
+    touchedAt.current = Number.NEGATIVE_INFINITY;
+    if (tapped && link.kind === "file") onOpen({ path: link.path });
+    else if (tapped && link.kind === "web") openWeb(url);
+    return false;
   };
   return (
-    <WebView
-      testID="html-page"
-      source={{ html, baseUrl: pageAddress(file.path) }}
-      originWhitelist={["*"]}
-      incognito
-      sharedCookiesEnabled={false}
-      thirdPartyCookiesEnabled={false}
-      allowFileAccess={false}
-      setSupportMultipleWindows={false}
-      // A page with no background of its own expects a browser's white, not the app's black.
-      style={{ flex: 1, backgroundColor: "#ffffff" }}
-      // A frame inside the page, such as an embedded map, loads in place.
-      onShouldStartLoadWithRequest={(request) =>
-        request.isTopFrame === false || follow(request.url)
-      }
-    />
+    <View
+      style={{ flex: 1 }}
+      onTouchStart={() => {
+        touchedAt.current = Date.now();
+      }}
+    >
+      {page.usesWeb && !web ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingLeft: 16,
+            borderBottomWidth: 1,
+            borderBottomColor: tokens.border,
+          }}
+        >
+          <Text style={{ flex: 1, color: tokens.textMuted, fontSize: 13 }}>
+            Some of this page is on the web.
+          </Text>
+          <TextButton label="Load web content" text="Load" onPress={() => setWeb(true)} />
+        </View>
+      ) : null}
+      <WebView
+        key={web ? "web" : "offline"}
+        testID="html-page"
+        source={{ html: page.html, baseUrl: pageAddress(path) }}
+        originWhitelist={["*"]}
+        incognito
+        sharedCookiesEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        allowFileAccess={false}
+        setSupportMultipleWindows={false}
+        // A page with no background of its own expects a browser's white, not the app's black.
+        style={{ flex: 1, backgroundColor: "#ffffff" }}
+        onLoadEnd={() => {
+          drawn.current = true;
+        }}
+        onOpenWindow={(event) => {
+          follow(event.nativeEvent.targetUrl);
+        }}
+        // A frame inside the page, such as an embedded map, loads in place.
+        onShouldStartLoadWithRequest={(request) =>
+          request.isTopFrame === false
+            ? /^(?:https?|about|data|blob):/i.test(request.url)
+            : follow(request.url)
+        }
+      />
+    </View>
   );
 }

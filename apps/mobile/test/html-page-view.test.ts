@@ -1,0 +1,79 @@
+import { act, createElement } from "react";
+import { createRoot } from "test-renderer";
+import { expect, it, vi } from "vitest";
+import { pageAddress } from "../src/files/html-page";
+
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+const openWeb = vi.hoisted(() => vi.fn());
+vi.mock("react-native", () => ({
+  ActivityIndicator: "ActivityIndicator",
+  FlatList: "FlatList",
+  Image: "Image",
+  Pressable: "Pressable",
+  Text: "Text",
+  View: "View",
+}));
+vi.mock("react-native-webview", () => ({ WebView: "WebView" }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../src/conversation/ConversationRows", () => ({}));
+vi.mock("../src/conversation/LinkedText", () => ({ useWebLink: () => openWeb }));
+vi.mock("../src/store/computers", () => ({ useUiStore: () => 14 }));
+
+const { HtmlPage } = await import("../src/files/PageFile");
+
+const PATH = "/r/a.html";
+
+async function show(text: string) {
+  const onOpen = vi.fn();
+  const load = vi.fn(async () => ({ ok: false, error: "missing" }) as const);
+  const file = { path: PATH, text };
+  const root = createRoot();
+  await act(async () => root.render(createElement(HtmlPage, { file, load, onOpen })));
+  const web = () => root.container.queryAll((node) => node.type === "WebView")[0]!;
+  return {
+    onOpen,
+    web,
+    go: (url: string, isTopFrame = true): boolean =>
+      web().props.onShouldStartLoadWithRequest({ url, isTopFrame }),
+    tap: () => web().parent!.props.onTouchStart(),
+    button: () =>
+      root.container.queryAll((node) => node.props.accessibilityLabel === "Load web content")[0],
+    close: () => act(async () => root.unmount()),
+  };
+}
+
+it("goes nowhere unless a link was tapped, and once for each tap", async () => {
+  openWeb.mockClear();
+  const page = await show("<p>hi</p>");
+  expect(page.go(pageAddress(PATH))).toBe(true);
+  page.web().props.onLoadEnd();
+  expect(page.go(pageAddress("/etc/hosts"))).toBe(false);
+  expect(page.go("https://e.example/")).toBe(false);
+  expect(page.onOpen).not.toHaveBeenCalled();
+  expect(openWeb).not.toHaveBeenCalled();
+  page.tap();
+  expect(page.go(pageAddress("/r/b.md"))).toBe(false);
+  expect(page.go(pageAddress("/r/c.md"))).toBe(false);
+  expect(page.onOpen).toHaveBeenCalledExactlyOnceWith({ path: "/r/b.md" });
+  // A link meant for a new window comes another way.
+  page.tap();
+  page.web().props.onOpenWindow({ nativeEvent: { targetUrl: "https://e.example/" } });
+  expect(openWeb).toHaveBeenCalledExactlyOnceWith("https://e.example/");
+  // Places within the page need no tap; loading it again would find no server.
+  expect(page.go(`${pageAddress(PATH)}#part`)).toBe(true);
+  expect(page.go(pageAddress(PATH))).toBe(false);
+  expect(page.go("tel:1", false)).toBe(false);
+  await page.close();
+});
+
+it("loads web content only once asked to", async () => {
+  const plain = await show("<p>hi</p>");
+  expect(plain.button()).toBeUndefined();
+  await plain.close();
+  const page = await show('<script src="https://cdn.example/x.js"></script>');
+  expect(page.web().props.source.html).toContain("Content-Security-Policy");
+  await act(async () => page.button()!.props.onPress());
+  expect(page.web().props.source.html).not.toContain("Content-Security-Policy");
+  expect(page.button()).toBeUndefined();
+  await page.close();
+});

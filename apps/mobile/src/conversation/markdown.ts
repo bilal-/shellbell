@@ -52,12 +52,16 @@ const FENCE_START = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * A code fence's marker and language. A backtick fence's info string can't contain backticks
  * (CommonMark), so ```inline``` stays inline code. Two simple steps keep long lines linear.
  */
-function fenceOf(line: string): { marker: string; language: string } | null {
+export function fenceOf(line: string): { marker: string; language: string } | null {
   const start = FENCE_START.exec(line);
   if (!start) return null;
   const [, marker, rest] = start as unknown as [string, string, string];
   if (marker[0] === "`" && rest.includes("`")) return null;
   return { marker, language: /^\s*([\w+-]*)/.exec(rest)![1]! };
+}
+/** Whether `line` ends the code that `marker` began. */
+export function closesFence(line: string, marker: string): boolean {
+  return line.trim().startsWith(marker[0]!.repeat(marker.length));
 }
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
@@ -146,8 +150,8 @@ export function markdownBlocks(
   const blocks: MarkdownBlock[] = [];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   let paragraph: string[] = [];
-  /** The previous block was a list that a code block inside it ended; its fence may be indented. */
-  let afterList = false;
+  /** Under a list, until a line back at the margin: code in an item is indented as it is. */
+  let inList = false;
   const endParagraph = () => {
     if (paragraph.length)
       blocks.push({ kind: "paragraph", inline: markdownInline(joinLines(paragraph, wrapped)) });
@@ -155,8 +159,7 @@ export function markdownBlocks(
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    const fence = fenceOf(afterList ? line.trimStart() : line);
-    afterList = false;
+    const fence = fenceOf(inList ? line.trimStart() : line);
     if (fence) {
       endParagraph();
       const marker = fence.marker;
@@ -165,7 +168,7 @@ export function markdownBlocks(
       const body: string[] = [];
       let open = true;
       for (i++; i < lines.length; i++) {
-        if (lines[i]!.trim().startsWith(marker[0]!.repeat(marker.length))) {
+        if (closesFence(lines[i]!, marker)) {
           open = false;
           break;
         }
@@ -184,6 +187,7 @@ export function markdownBlocks(
       endParagraph();
       continue;
     }
+    if (!/^\s/.test(line)) inList = false;
     if (RULE.test(line) && !paragraph.length) {
       blocks.push({ kind: "rule" });
       continue;
@@ -252,7 +256,6 @@ export function markdownBlocks(
           });
         } else if (fenceOf(lines[i]!.trimStart())) {
           // A code block inside an item ends the list here and is read as code below.
-          afterList = true;
           break;
         } else if (lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
           // A wrapped line continues the previous item.
@@ -262,6 +265,7 @@ export function markdownBlocks(
       }
       i--;
       blocks.push({ kind: "list", ordered, items });
+      inList = true;
       continue;
     }
     const quote = QUOTE.exec(line);

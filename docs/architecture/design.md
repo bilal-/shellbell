@@ -161,10 +161,13 @@ line, and HTML past the 1 MB limit, open as source. A Markdown page uses Chat's 
 renderer: its links and pictures are found from the file's folder, and pictures on
 the web are named rather than fetched, so opening one contacts nobody. An HTML page
 is untrusted: it runs in a WebView with no bridge to the app, no kept storage and
-no file access, though its scripts can use the network as in a browser. Before it
-loads, the phone writes in the style sheets, scripts and pictures it names, but
+no file access. Its scripts can read what the phone writes into it, so a content
+policy placed ahead of its own markup keeps it offline until the person reading
+taps Load on a page that asks for the web. It can go somewhere else only just
+after a touch, once for each. Before it loads, the phone writes in the style sheets, scripts and pictures it names, but
 only files of those kinds, by their real paths, in the page's own folder or below;
-a page can't obtain a key or a `.env` by calling it a script. Its address is under
+a page can't obtain a key or a `.env` by calling it a script, and one at the top of
+the disk gets nothing. Its address is under
 the reserved `file.shellbell.invalid`, so its links come back to the app: a file
 opens in the viewer, and a web address is shown and confirmed first.
 
