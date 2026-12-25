@@ -914,14 +914,17 @@ export class AgentConversationStream {
   ): Projected[] {
     const rows: Projected[] = [];
     const newestFirst = operation !== "patch";
+    const empty = this.message(operation, [], anchor, requestId, "0".repeat(22), after);
+    // The list's own header is a byte longer once it holds more than 23 rows.
+    let bytes = encodeCbor(empty).byteLength + 1;
     for (let i = 0; i < Math.min(source.length, CONVERSATION_LIMITS.entriesPerBatch); i++) {
       const whole = source[newestFirst ? source.length - i - 1 : i]!;
       const row = operation === "reset" ? shortStep(whole) : whole;
-      const next = newestFirst ? [row, ...rows] : [...rows, row];
-      const batch = this.message(operation, next, anchor, requestId, "0".repeat(22), after);
-      if (encodeCbor(batch).byteLength > CONVERSATION_LIMITS.batchBytes) break;
-      rows.splice(0, rows.length, ...next);
+      bytes += encodeCbor(row.entry).byteLength;
+      if (bytes > CONVERSATION_LIMITS.batchBytes) break;
+      rows.push(row);
     }
+    if (newestFirst) rows.reverse();
     return rows;
   }
 
