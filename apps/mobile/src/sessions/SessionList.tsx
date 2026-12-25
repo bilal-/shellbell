@@ -47,7 +47,10 @@ const ERROR_COPY: Record<string, { text: string; action?: string }> = {
   superseded: { text: "This computer is open in another Shellbell session.", action: "Retry" },
   rejected: { text: "The relay rejected this phone's identity.", action: "Re-pair" },
   relay: { text: "The relay refused the connection.", action: "Retry" },
-  "upgrade-required": { text: "This pairing requires a newer Shellbell connection protocol." },
+  "upgrade-required": {
+    text: "This phone was paired by an older version of Shellbell. Pair it again to reconnect.",
+    action: "Re-pair",
+  },
   storage: {
     text: "Shellbell could not read this computer's saved pairing. Unlock your phone, then leave Shellbell and come back.",
   },
@@ -212,6 +215,7 @@ export function SessionList({
             sessionsComplete: c.sessionsComplete,
             status: c.status,
             error: c.error,
+            offlineReason: c.offlineReason,
             unread: c.unread,
           }
         : undefined;
@@ -443,7 +447,15 @@ export function SessionList({
     );
   }
   if (allSessions.length === 0 && conn?.status !== "online")
-    return withStatus(<EmptyState text={notice} />);
+    return withStatus(
+      <EmptyState
+        text={
+          network.internet !== "offline" && conn?.offlineReason === "computer"
+            ? `${notice}. Wake it and check that Shellbell is running there. This list opens by itself once it is.`
+            : notice
+        }
+      />,
+    );
 
   if (view === "agents") {
     if (!agentList.length)

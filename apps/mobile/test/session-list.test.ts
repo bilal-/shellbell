@@ -132,6 +132,32 @@ it.each(["relay", "superseded"] as const)(
   },
 );
 
+it("says what to do about an offline computer and a pairing too old to use", async () => {
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "offline", offlineReason: "computer" }));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    const empty = () => root.container.queryAll((node) => node.type === "EmptyState")[0]!;
+    expect(empty().props.text).toMatch(/^Fixture is offline\. Wake it and check that Shellbell/);
+    await act(async () =>
+      useConnectionsStore.getState().patch("computer", () => ({ offlineReason: "relay" })),
+    );
+    expect(empty().props.text).toBe("Connecting…");
+    await act(async () =>
+      useConnectionsStore
+        .getState()
+        .patch("computer", () => ({ status: "error", error: "upgrade-required" })),
+    );
+    expect(empty().props.text).toMatch(/Pair it again/);
+    expect(empty().props.action.label).toBe("Re-pair");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("uses the advertised adapter label in headers and pills, including catalog-only updates", async () => {
   useConnectionsStore.setState({ byComputer: {} });
   useConnectionsStore.getState().patch("computer", () => ({

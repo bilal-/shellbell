@@ -1,9 +1,9 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { RelaySetting } from "../../../src/components/RelaySetting";
-import { connectionManager } from "../../../src/net/manager";
 import { unpairComputer } from "../../../src/net/unpair-computer";
+import { ComputerNotifications } from "../../../src/notifications/ComputerNotifications";
 import { useComputersStore } from "../../../src/store/computers";
 import { useConnectionsStore } from "../../../src/store/connections";
 import { tokens } from "../../../src/theme/tokens";
@@ -111,17 +111,7 @@ export default function ComputerSettings() {
         </View>
       </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <Text style={{ color: tokens.text, fontSize: 15 }}>Notifications for this computer</Text>
-        <Switch
-          accessibilityLabel="Notifications for this computer"
-          value={computer.pushEnabled}
-          onValueChange={(v) => {
-            update(fp, { pushEnabled: v });
-            connectionManager.notifyPushToggle(fp, v);
-          }}
-        />
-      </View>
+      <ComputerNotifications fp={fp} enabled={computer.pushEnabled} />
 
       <View style={{ gap: 8 }}>
         <Pressable

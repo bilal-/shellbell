@@ -11,6 +11,7 @@ import { tokens } from "../src/theme/tokens";
 import { AppIcon } from "../src/ui/AppIcon";
 import { Card } from "../src/ui/Card";
 import { EmptyState } from "../src/ui/EmptyState";
+import { PairingSteps } from "../src/ui/PairingSteps";
 import { Pill } from "../src/ui/Pill";
 import { useSplitView } from "../src/ui/split-view";
 import { sidToRoute } from "../src/util/routes";
@@ -22,7 +23,7 @@ const ERROR_TEXT: Record<string, string> = {
   superseded: "open on another device",
   rejected: "rejected by relay",
   relay: "relay error",
-  "upgrade-required": "update required",
+  "upgrade-required": "re-pair needed",
   storage: "pairing unavailable",
 };
 
@@ -106,7 +107,9 @@ export default function Computers() {
         <EmptyState
           text="No computers yet."
           action={{ label: "Pair a computer", onPress: () => router.push("/pair") }}
-        />
+        >
+          <PairingSteps />
+        </EmptyState>
       ) : (
         <FlashList
           key={columns}

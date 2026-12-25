@@ -1,13 +1,16 @@
+import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 
 interface EmptyStateProps {
   text: string;
   action?: { label: string; onPress: () => void };
+  /** What to do first, between the sentence and its action. */
+  children?: ReactNode;
 }
 
 /** One sentence, one action (spec 10.9). */
-export function EmptyState({ text, action }: EmptyStateProps) {
+export function EmptyState({ text, action, children }: EmptyStateProps) {
   return (
     <View
       style={{
@@ -20,6 +23,7 @@ export function EmptyState({ text, action }: EmptyStateProps) {
       }}
     >
       <Text style={{ color: tokens.textMuted, fontSize: 15, textAlign: "center" }}>{text}</Text>
+      {children}
       {action ? (
         <Pressable
           accessibilityRole="button"

@@ -37,6 +37,7 @@ import { commitNewPairing, PairingConflictError } from "../src/notifications/cle
 import { useComputersStore } from "../src/store/computers";
 import { acceptRelay } from "../src/store/consent";
 import { FONT, tokens } from "../src/theme/tokens";
+import { PairingSteps } from "../src/ui/PairingSteps";
 import { isCustomRelay, relayTrustMessage } from "../src/util/relay-trust";
 
 const APP_VERSION = Constants.expoConfig?.version ?? "0.1.0";
@@ -296,6 +297,7 @@ export default function PairScreen() {
         <Text style={{ color: tokens.text, textAlign: "center" }}>
           Shellbell needs the camera to scan the pairing code your computer shows.
         </Text>
+        <PairingSteps />
         <Pressable
           accessibilityRole="button"
           disabled={perm === null}
@@ -359,6 +361,12 @@ export default function PairScreen() {
                 ? "Not reading the code? Make sure Google Play services is installed and up to date."
                 : "Point at the QR code on your computer")}
           </Text>
+          {step.notice || slowScan ? null : (
+            <Text style={[scanLabel, { color: tokens.textMuted, marginTop: 6 }]}>
+              No code yet? On your computer choose Pair Device… in Shellbell’s menu, or run
+              shellbell pair. Get Shellbell from shellbell.dev.
+            </Text>
+          )}
         </View>
       </View>
     );

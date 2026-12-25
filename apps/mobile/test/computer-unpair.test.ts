@@ -35,6 +35,9 @@ vi.mock("expo-sqlite/kv-store", () => ({
   default: { getItemSync: () => null, setItemSync() {} },
 }));
 vi.mock("../src/components/RelaySetting", () => ({ RelaySetting: "RelaySetting" }));
+vi.mock("../src/notifications/ComputerNotifications", () => ({
+  ComputerNotifications: "ComputerNotifications",
+}));
 vi.mock("../src/identity/keys", () => ({
   loadPairSecret: platform.loadPairSecret,
   loadExistingIdentity: platform.loadExistingIdentity,

@@ -118,3 +118,19 @@ it("keeps a phone's home to its computers", async () => {
   expect(screen.rows()).toHaveLength(0);
   await screen.close();
 });
+
+it("tells someone with no computer yet where the pairing code comes from", async () => {
+  useComputersStore.setState({ computers: [] });
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computers)));
+    const words = root.container
+      .queryAll((node) => node.type === "Text")
+      .map((node) => [node.props.children].flat().join(""))
+      .join(" ");
+    expect(words).toContain("install Shellbell from shellbell.dev");
+    expect(words).toContain("shellbell pair");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
