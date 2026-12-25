@@ -2753,6 +2753,28 @@ describe("ConnectionManager", () => {
       }
     });
 
+    it("forgets the built-up wait even while a try from the silence is still under way", async () => {
+      const { STREAM_LIMITS } = await import("@shellbell/protocol");
+      const { connectionManager, conn, lease, subscriptions } = await boundedView();
+      try {
+        for (const delay of [250, 1000, 2000, 5000]) {
+          vi.advanceTimersByTime(STREAM_LIMITS.progressMs);
+          vi.advanceTimersByTime(delay);
+        }
+        // The fifth try has just gone out; no wait is running.
+        const before = subscriptions().length;
+        conn.opts.onQuiet?.(true);
+        conn.opts.onQuiet?.(false);
+        expect(subscriptions()).toHaveLength(before);
+        vi.advanceTimersByTime(STREAM_LIMITS.progressMs + 250);
+        expect(subscriptions()).toHaveLength(before + 1);
+        lease.release();
+      } finally {
+        connectionManager.stop();
+        vi.useRealTimers();
+      }
+    });
+
     it("treats a transiently closed stream as stale when the same handshake reports online", async () => {
       const { STREAM_LIMITS } = await import("@shellbell/protocol");
       const { connectionManager, conn, lease, subscriptions } = await boundedView();

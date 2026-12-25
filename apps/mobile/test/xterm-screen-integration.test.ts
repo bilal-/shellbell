@@ -1123,7 +1123,7 @@ it("sends the terminal page its font once the page has loaded", async () => {
 });
 
 it("starts a stopped terminal again by itself, once the app is in front, but not in a loop", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const m = await mountTerminal({});
   const stop = () => act(async () => m.web().props.onRenderProcessGone());
   const stopped = () => m.words().includes("Reload terminal renderer");
@@ -1138,6 +1138,10 @@ it("starts a stopped terminal again by itself, once the app is in front, but not
     await m.message({ type: "ready", document: "two" });
     await stop();
     expect(stopped()).toBe(true);
+    // Back too soon: it still waits, and nothing times out a page that isn't there.
+    await act(async () => appState.listener("active"));
+    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(m.words()).toContain("Terminal renderer was stopped by the system");
     vi.setSystemTime(Date.now() + 60_000);
     await act(async () => appState.listener("active"));
     expect(stopped()).toBe(false);

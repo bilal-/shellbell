@@ -335,8 +335,8 @@ export function XtermView({
     const subscription = AppState.addEventListener("change", (state) => {
       clearTimeout(timeout.current);
       clearTimeout(vtTimeout.current);
-      if (state !== "active") return;
-      restartStopped.current();
+      // One that failed and waits for a tap has no page to watch: a watchdog would only change why.
+      if (state !== "active" || !restartStopped.current()) return;
       const rawPending = vtBridge.pendingOperation;
       if (rawPending) armVtWatchdog(vtBridge, rawPending);
       if (pending.current) armWatchdog("Terminal renderer stopped responding");
@@ -676,12 +676,15 @@ export function XtermView({
   // Android stops the page of a terminal hidden under Chat first when memory runs short. Its log
   // is still here, so it is drawn again by itself; one that keeps stopping waits for a tap.
   const restartedAt = useRef(Number.NEGATIVE_INFINITY);
-  const restartStopped = useRef(() => {});
+  /** Restarts a stopped page if it may; whether there is a page running or starting now. */
+  const restartStopped = useRef((): boolean => true);
   restartStopped.current = () => {
-    if (error !== STOPPED || AppState.currentState !== "active") return;
-    if (Date.now() - restartedAt.current < RESTART_AGAIN_MS) return;
+    if (!error) return true;
+    if (error !== STOPPED || AppState.currentState !== "active") return false;
+    if (Date.now() - restartedAt.current < RESTART_AGAIN_MS) return false;
     restartedAt.current = Date.now();
     restart();
+    return true;
   };
   useEffect(() => {
     if (error === STOPPED) restartStopped.current();

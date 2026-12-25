@@ -758,9 +758,12 @@ class Manager {
   private answeringAgain(conn: ComputerConnection): void {
     const owner = this.active;
     const retry = this.viewRetry;
-    if (!retry?.timer || !conn.online || owner?.connection !== conn || !this.current(owner)) return;
-    this.clearRetryTimer();
+    if (!retry || !conn.online || owner?.connection !== conn || !this.current(owner)) return;
+    if (this.retryFor(owner) !== retry) return;
+    // Also with a try under way: if that one fails, the next must not wait as if still silent.
     retry.attempts = 0;
+    if (!retry.timer) return;
+    this.clearRetryTimer();
     if (this.retryRemaining(owner)) this.retryNow(owner);
   }
 
