@@ -1,4 +1,10 @@
-import { closesFence, fenceOf, type MarkdownBlock, markdownBlocks } from "../conversation/markdown";
+import {
+  closesFence,
+  fenceOf,
+  type MarkdownBlock,
+  markdownBlocks,
+  startsList,
+} from "../conversation/markdown";
 
 /**
  * A Markdown file as blocks to show. Files hold what agent replies don't: lines an editor
@@ -77,12 +83,13 @@ function withoutComments(line: string): { text: string; open: boolean } {
 
 /** The HTML that READMEs lay out with, as the Markdown that says the same. */
 function withoutTags(line: string): string {
-  // A line break inside a heading or a table row would end it.
-  const oneLine = /^\s*(?:#|\|)/.test(line);
+  // A line break inside a heading, a table row or a list item would end it.
+  const oneLine = /^\s*(?:#|\|)/.test(line) || startsList(line, false);
+  const quoted = /^ {0,3}>/.test(line);
   const ends = line.trimEnd().length;
   return line
     .replace(/<br\s{0,20}\/?>/gi, (tag, at: number) =>
-      oneLine || at + tag.length >= ends ? "  " : "  \n",
+      oneLine || at + tag.length >= ends ? "  " : quoted ? "  \n> " : "  \n",
     )
     .replace(IMG_TAG, (tag) => {
       const target = attribute(tag, "src");
@@ -111,9 +118,14 @@ export function documentBlocks(source: string): DocumentBlock[] {
   let comment = false;
   /** In a list, code may be indented as deep as its item. */
   let list = false;
+  /** Whether what is pending began under a list, as after a picture in one. */
+  let pendingInList = false;
+  let paragraph = false;
   const flush = () => {
-    if (pending.length) blocks.push(...markdownBlocks(pending.join("\n"), { wrapped: true }));
+    if (pending.length)
+      blocks.push(...markdownBlocks(pending.join("\n"), { wrapped: true, inList: pendingInList }));
     pending = [];
+    pendingInList = list;
   };
   for (const raw of lines) {
     if (fence) {
@@ -122,8 +134,10 @@ export function documentBlocks(source: string): DocumentBlock[] {
       continue;
     }
     if (!comment) {
+      if (/^[^\s<]/.test(raw)) list = startsList(raw, paragraph);
       fence = fenceOf(list ? raw.trimStart() : raw)?.marker ?? null;
       if (fence) {
+        paragraph = false;
         pending.push(raw);
         continue;
       }
@@ -136,7 +150,6 @@ export function documentBlocks(source: string): DocumentBlock[] {
       line = line.slice(end + 3);
       if (!line.trim()) continue;
     }
-    if (line.trim()) list = /^\s*(?:[-*+]|\d{1,9}[.)])\s/.test(line) || (list && /^\s/.test(line));
     // Inline code may be about these very marks, so it is left out of all this.
     const { text, restore } = withoutCode(line);
     line = text;
@@ -147,9 +160,12 @@ export function documentBlocks(source: string): DocumentBlock[] {
       // Only marks were here: a blank line, so what is around them stays apart.
       if (!line.trim()) {
         pending.push("");
+        paragraph = false;
         continue;
       }
     }
+    if (line.trim()) list = startsList(line, paragraph) || (list && /^\s/.test(line));
+    paragraph = !!line.trim() && !list;
     line = line.replace(ANCHOR, "$1");
     const pictures = line.includes("![") ? [...line.matchAll(PICTURE)] : [];
     if (pictures.length && !line.replace(PICTURE, "").trim()) {

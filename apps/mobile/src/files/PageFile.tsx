@@ -13,7 +13,7 @@ import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";
 import type { FileLoad } from "./file-load";
 import { folderOf, pathFrom } from "./file-page";
-import { type HtmlDocument, htmlPage, pageAddress, pageLink } from "./html-page";
+import { type HtmlDocument, htmlPage, OFFLINE_SCRIPT, pageAddress, pageLink } from "./html-page";
 import { type DocumentBlock, documentBlocks } from "./markdown-document";
 
 interface PageProps {
@@ -214,6 +214,8 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
           testID="html-page"
           source={{ html: page.html, baseUrl: pageAddress(path) }}
           originWhitelist={["*"]}
+          injectedJavaScriptBeforeContentLoaded={web ? undefined : OFFLINE_SCRIPT}
+          injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
           incognito
           sharedCookiesEnabled={false}
           thirdPartyCookiesEnabled={false}
@@ -230,7 +232,7 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
           // A frame inside the page, such as an embedded map, loads in place.
           onShouldStartLoadWithRequest={(request) =>
             request.isTopFrame === false
-              ? /^(?:https?|about|data|blob):/i.test(request.url)
+              ? (web ? /^(?:https?|about|data|blob):/i : /^(?:about|blob):/i).test(request.url)
               : follow(request.url)
           }
         />

@@ -68,7 +68,15 @@ const OFFLINE =
 const WEB_TAG =
   /<(?:link|script|img|iframe|source|video|audio|embed|object)\b[^<>]{0,8000}?\s(?:src|srcset|href|data)\s{0,20}=\s{0,20}["']?\s{0,20}(?:https?:)?\/\//i;
 const WEB_USE =
-  /(?:@import\s{0,20}(?:url\()?|url\(|fetch\(|import\(?|from)\s{0,20}["'`]?(?:https?:)?\/\//i;
+  /(?:@import\s{0,20}(?:url\()?|url\(|fetch\(|import\(?|from)\s{0,20}["'`]?(?:https?:)?\/\/|srcset\s{0,20}=\s{0,20}["'][^"'<>]{0,8000}?https?:/i;
+/** An address in quotes, as scripts hold what they will ask for; `w3.org` only names formats. */
+const WEB_ADDRESS = /["'`]\s{0,20}(?:https?|wss?):\/\/(?!www\.w3\.org\/)/i;
+/** Tags whose addresses load nothing by themselves. */
+const IDLE_TAG =
+  /<(?:a|area|meta|base|form|html|link\s[^<>]{0,2000}?rel=["']?canonical)\b[^<>]{0,8000}>/gi;
+
+const asksWeb = (text: string) =>
+  WEB_TAG.test(text) || WEB_USE.test(text) || WEB_ADDRESS.test(text.replace(IDLE_TAG, ""));
 
 export interface HtmlDocument {
   readonly html: string;
@@ -76,29 +84,28 @@ export interface HtmlDocument {
   readonly usesWeb: boolean;
 }
 
-/** Where a page's own markup begins: past its doctype, before anything that could run. */
-function pageStart(html: string): number {
-  let at = 0;
-  for (;;) {
-    while (at < html.length && /\s|\uFEFF/.test(html[at]!)) at++;
-    if (!html.startsWith("<!--", at)) break;
-    const end = html.indexOf("-->", at + 4);
-    if (end < 0) return 0;
-    at = end + 3;
-  }
-  const doctype = /^<!doctype[^<>]{0,1000}>/i.exec(html.slice(at, at + 1100));
-  return doctype ? at + doctype[0].length : 0;
-}
+/**
+ * Run ahead of an offline page's own scripts, in each frame: a call between browsers reaches the
+ * network whatever the content policy says.
+ */
+export const OFFLINE_SCRIPT =
+  "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) { try { delete window[name]; } catch {} } true;";
 
-/** The page with the app's own rules first, where no script of its own can come before them. */
+/**
+ * The page with the app's own rules ahead of every character of it: a page can hide a script
+ * wherever it looks as if nothing could run yet, and a policy after one is ignored.
+ */
 function withRules(html: string, original: string, web: boolean): string {
-  const rules = web ? "" : `<meta http-equiv="Content-Security-Policy" content="${OFFLINE}">`;
+  // The page's own doctype goes first too, as it decides how the rest is laid out.
+  const doctype = /<!doctype[^<>]{0,1000}>/i.exec(html.slice(0, 5000))?.[0] ?? "";
+  const rules = web
+    ? ""
+    : `<meta http-equiv="Content-Security-Policy" content="${OFFLINE}"><meta http-equiv="x-dns-prefetch-control" content="off"><script>${OFFLINE_SCRIPT}</script>`;
   // A page made for a phone says so; any other would be drawn desktop-wide and tiny.
   const viewport = /<meta\b[^<>]{0,2000}?\bname\s{0,20}=\s{0,20}["']?viewport/i.test(original)
     ? ""
     : '<meta name="viewport" content="width=device-width, initial-scale=1">';
-  const at = pageStart(html);
-  return html.slice(0, at) + rules + viewport + html.slice(at);
+  return doctype + rules + viewport + html.replace(/^\uFEFF/, "");
 }
 
 export async function htmlPage(
@@ -119,7 +126,7 @@ export async function htmlPage(
   const loaded = new Map<string, string>();
   const queue = [...wanted];
   let bytes = 0;
-  let usesWeb = WEB_TAG.test(file.text) || WEB_USE.test(file.text);
+  let usesWeb = asksWeb(file.text);
   const worker = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       if (options.cancelled?.()) return;
@@ -135,7 +142,7 @@ export async function htmlPage(
       // Words named as a picture aren't one; an SVG is both.
       if (tag === "img" && found.kind !== "image" && type !== PICTURES.svg) continue;
       bytes += found.size;
-      if (found.kind === "text" && WEB_USE.test(found.text)) usesWeb = true;
+      if (found.kind === "text" && asksWeb(found.text)) usesWeb = true;
       loaded.set(
         path,
         found.kind === "image"
@@ -170,11 +177,12 @@ export function pageLink(
   path: string,
 ): { kind: "here" } | { kind: "file"; path: string } | { kind: "web" } | { kind: "none" } {
   if (/^about:(?:blank|srcdoc)/i.test(url)) return { kind: "here" };
-  if (url.startsWith(`${pageAddress(path)}#`)) return { kind: "here" };
   if (url === PAGE_ORIGIN || url.startsWith(`${PAGE_ORIGIN}/`)) {
     try {
-      const named = decodeURIComponent(url.slice(PAGE_ORIGIN.length).replace(/[?#].*$/, ""));
+      const rest = url.slice(PAGE_ORIGIN.length);
+      const named = decodeURIComponent(rest.replace(/[?#].*$/, ""));
       const target = pathFrom("/", named);
+      if (target === path && /^[^?#]*#/.test(rest)) return { kind: "here" };
       // Itself again, as from a form: there is no server to ask, so nothing to load.
       return target === path || target === "/" || named.endsWith("/")
         ? { kind: "none" }

@@ -163,8 +163,11 @@ the web are named rather than fetched, so opening one contacts nobody. An HTML p
 is untrusted: it runs in a WebView with no bridge to the app, no kept storage and
 no file access. Its scripts can read what the phone writes into it, so a content
 policy placed ahead of its own markup keeps it offline until the person reading
-taps Load on a page that asks for the web. It can go somewhere else only just
-after a touch, once for each. Before it loads, the phone writes in the style sheets, scripts and pictures it names, but
+taps Load on a page that asks for the web. The policy goes ahead of the file's
+first character, and calls between browsers (WebRTC), which no policy covers, are
+removed in every frame. It can go somewhere else only just after a touch, once for
+each. A patch to the WebView library (`patches/`) makes Android say which frame is
+going somewhere, and refuse when the app is too busy to answer. Before it loads, the phone writes in the style sheets, scripts and pictures it names, but
 only files of those kinds, by their real paths, in the page's own folder or below;
 a page can't obtain a key or a `.env` by calling it a script, and one at the top of
 the disk gets nothing. Its address is under

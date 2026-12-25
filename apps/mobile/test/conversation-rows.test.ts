@@ -1022,3 +1022,28 @@ it("reads code indented under a list item, after a blank line and after more cod
     false,
   );
 });
+
+it("ends a list at code on the margin", () => {
+  const source = "- item\n\n```\na\n```\n\n    ```words\n    more";
+  expect(markdownBlocks(source).map((block) => block.kind)).toEqual(["list", "code", "paragraph"]);
+});
+
+it("reads a heading's words without the marks that close it", () => {
+  const text = (source: string) => {
+    const [block] = markdownBlocks(source);
+    return block?.kind === "heading" ? block.inline.map((part) => part.text).join("") : null;
+  };
+  expect(text("## Title ##  ")).toBe("Title");
+  expect(text("# a # b")).toBe("a # b");
+});
+
+it.each([
+  ["a heading", `# a${" ".repeat(50_000)}b`],
+  ["a heading's marks", `# a${"#".repeat(100_000)}b`],
+  ["a table's rule", `| a\n---${" ".repeat(100_000)}x`],
+  ["a wrapped item", `- a\n${"  x\n".repeat(50_000)}`],
+])("stays quick on a long line in %s", (_, source) => {
+  const start = performance.now();
+  markdownBlocks(source);
+  expect(performance.now() - start).toBeLessThan(1500);
+});

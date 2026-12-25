@@ -80,3 +80,12 @@ it("loads web content only once asked to", async () => {
   expect(page.button()).toBeUndefined();
   await page.close();
 });
+
+it("lets a frame reach the web only once that is allowed", async () => {
+  const page = await show('<iframe src="https://e.example/"></iframe>');
+  expect(page.go("https://e.example/", false)).toBe(false);
+  expect(page.go("about:srcdoc", false)).toBe(true);
+  await act(async () => page.button()!.props.onPress());
+  expect(page.go("https://e.example/", false)).toBe(true);
+  await page.close();
+});

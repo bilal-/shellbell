@@ -67,6 +67,27 @@ describe("a Markdown file", () => {
     const item = documentBlocks("- item\n\n    ```\n    <p>kept</p>\n    ```\n");
     expect(item.find((block) => block.kind === "code")).toMatchObject({ text: "<p>kept</p>" });
   });
+  it.each([
+    ["after a picture", "10. Look:\n\n    ![a](b.png)\n\n    ```\n    <p>kept</p>\n    ```"],
+    ["under a task without a bullet", "[x] step\n    ```\n    <p>kept</p>\n    ```"],
+    ["after a comment at the margin", "- item\n<!-- c -->\n    ```\n    <p>kept</p>\n    ```"],
+  ])("finds code in a list %s", (_, source) => {
+    const code = documentBlocks(source).filter((block) => block.kind === "code");
+    expect(code).toMatchObject([{ text: "<p>kept</p>", open: false }]);
+  });
+  it("keeps code that shows a fence of its own", () => {
+    const source = '```markdown\n```html\n<img src="x.png">\n```\nafter';
+    expect(documentBlocks(source)).toMatchObject([
+      { kind: "code", text: '```html\n<img src="x.png">' },
+      { kind: "paragraph" },
+    ]);
+  });
+  it("keeps a list or a quote whole around a line break", () => {
+    expect(documentBlocks("1. First<br>detail\n2. Second")).toMatchObject([
+      { kind: "list", items: [{}, {}] },
+    ]);
+    expect(words("> one<br>two")).toEqual(["one\ntwo"]);
+  });
   it("keeps the links, breaks and comments around inline code", () => {
     expect(documentBlocks('See <a href="./setup (1).md">Setup</a>')[0]).toMatchObject({
       inline: [{ text: "See " }, { text: "Setup", target: "./setup%20%281%29.md" }],
@@ -125,7 +146,9 @@ describe("an HTML file", () => {
     expect(page).toContain('href="data:text/css;charset=utf-8;base64,Ynt9"');
     expect(page).toContain('<script defer src="data:text/javascript;charset=utf-8;base64,MQ=="');
     expect(page).toContain('<img src="data:image/png;base64,AAAA">');
-    expect(page).toMatch(/^<meta http-equiv="Content-Security-Policy"[^<]*><meta name="viewport"/);
+    expect(page).toMatch(
+      /^<meta http-equiv="Content-Security-Policy"[^<]*><meta [^<]*><script>[^<]*<\/script><meta name="viewport"/,
+    );
   });
   it("never reads what a page has no use for, or outside its folder", async () => {
     const asked: string[] = [];
@@ -168,11 +191,29 @@ describe("an HTML file", () => {
     const script = "<script>fetch('https://e.example/')</script>";
     const offline = await page("/r/a.html", `<!-- a --><!DOCTYPE html>${script}<head></head>`);
     expect(offline.html).toMatch(
-      /^<!-- a --><!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src data:/,
+      /^<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src data:/,
     );
     expect(offline.usesWeb).toBe(true);
     const online = await page("/r/a.html", script, {}, true);
     expect(online.html).not.toContain("Content-Security-Policy");
+  });
+  it.each([
+    "<!--><script>x()</script>--><!DOCTYPE html>",
+    "<!--a--!><script>x()</script>--><!DOCTYPE html>",
+    "\u00A0<!DOCTYPE html><script>x()</script>",
+    "\uFEFF\uFEFF<!DOCTYPE html><script>x()</script>",
+    '<?xml version="1.0"?><!DOCTYPE html><script>x()</script>',
+  ])("puts its rules ahead of anything %j could run", async (start) => {
+    const { html } = await page("/r/a.html", start);
+    expect(html).toMatch(/^<!DOCTYPE html><meta http-equiv="Content-Security-Policy"/);
+    expect(html).toContain("RTCPeerConnection");
+    expect(html.indexOf("x()")).toBeGreaterThan(html.indexOf("RTCPeerConnection"));
+  });
+  it("stays on the page for a place in it, however its own address is written", () => {
+    const path = "/app/[fp]/a.html";
+    expect(pageLink("https://file.shellbell.invalid/app/[fp]/a.html#part", path)).toEqual({
+      kind: "here",
+    });
   });
   it("says it uses the web only when it asks for something there", async () => {
     const link = '<a href="https://example.com">x</a><svg xmlns="http://www.w3.org/2000/svg"/>';
@@ -181,6 +222,10 @@ describe("an HTML file", () => {
       '<script src="https://cdn.example/x.js"></script>',
       '<link rel="stylesheet" href="//cdn.example/x.css">',
       "<style>@import 'https://cdn.example/x.css'</style>",
+      '<script>const url = "https://api.example/x.json"; fetch(url)</script>',
+      "<script>new WebSocket('wss://e.example')</script>",
+      '<img src="a.png" srcset="a.png 1x, https://e.example/b.png 2x">',
+      '<video poster="https://e.example/a.png"></video>',
     ])
       expect((await page("/r/a.html", html)).usesWeb).toBe(true);
     const beside = { "/r/a.css": text("/r/a.css", "b{background:url(https://e.example/a.png)}") };

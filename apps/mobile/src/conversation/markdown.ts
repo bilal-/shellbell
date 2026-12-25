@@ -61,9 +61,17 @@ export function fenceOf(line: string): { marker: string; language: string } | nu
 }
 /** Whether `line` ends the code that `marker` began. */
 export function closesFence(line: string, marker: string): boolean {
-  return line.trim().startsWith(marker[0]!.repeat(marker.length));
+  const mark = line.trim();
+  return mark.length >= marker.length && mark === marker[0]!.repeat(mark.length);
 }
-const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const HEADING = /^ {0,3}(#{1,6})\s+(.*)$/;
+/** A heading's words without its closing `#`s, one step at a time so long lines stay linear. */
+function headingText(text: string): string {
+  const kept = text.trimEnd();
+  let end = kept.length;
+  while (kept[end - 1] === "#") end--;
+  return kept.slice(0, end).trimEnd();
+}
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 /** A task box at the start of an item, `[x]`, `[ ]` or `[]`. */
 const TASK = /^\[([ xX]?)\]\s+(.*)$/;
@@ -85,7 +93,8 @@ const INLINE =
   /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|(?<![\w)\]])\[([^[\]\n]{1,500})\]\(((?:file:\/\/|(?![a-zA-Z][\w+.-]*:))(?:[\w./~#:+@%-]|\[[\w.@+-]{1,255}\]|\([\w.@+-]{1,255}\)){1,2000})\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
 /** What one table may draw: an agent's reply is untrusted, and a sparse one could be vast. */
 export const TABLE_LIMITS = { columns: 12, rows: 100, cell: 200 } as const;
-const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+// Each space belongs to the mark before it, so a long run of them is read once.
+const TABLE_RULE = /^\s*(?:\|\s*)?:?-+:?\s*(?:\|\s*:?-+:?\s*)*(?:\|\s*)?$/;
 /** A table's cells, as plain text: its column grid can't hold styled runs. */
 function tableCells(line: string): string[] {
   const cells = line
@@ -102,6 +111,11 @@ function tableCells(line: string): string[] {
 }
 /** A bullet, or a numbered item from 1, can start a list straight under a paragraph line. */
 const LIST_START = /^\s*(?:[-*+]|1[.)])\s/;
+
+/** Whether `line` begins a list, `inParagraph` when it comes straight under a paragraph's line. */
+export function startsList(line: string, inParagraph: boolean): boolean {
+  return !!itemOf(line) && (!inParagraph || LIST_START.test(line) || TASK_LINE.test(line));
+}
 
 export function markdownInline(text: string): MarkdownInline[] {
   const parts: MarkdownInline[] = [];
@@ -142,16 +156,18 @@ function joinLines(lines: readonly string[], wrapped: boolean): string {
   return text;
 }
 
-/** `wrapped`: the source is a document whose lines its editor wrapped (see `joinLines`). */
+/**
+ * `wrapped`: the source is a document whose lines its editor wrapped (see `joinLines`).
+ * `inList`: it goes on under a list, until a line back at the margin: code in an item is indented
+ * as the item is.
+ */
 export function markdownBlocks(
   source: string,
-  { wrapped = false }: { wrapped?: boolean } = {},
+  { wrapped = false, inList = false }: { wrapped?: boolean; inList?: boolean } = {},
 ): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   let paragraph: string[] = [];
-  /** Under a list, until a line back at the margin: code in an item is indented as it is. */
-  let inList = false;
   const endParagraph = () => {
     if (paragraph.length)
       blocks.push({ kind: "paragraph", inline: markdownInline(joinLines(paragraph, wrapped)) });
@@ -159,6 +175,7 @@ export function markdownBlocks(
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (/^\S/.test(line)) inList = false;
     const fence = fenceOf(inList ? line.trimStart() : line);
     if (fence) {
       endParagraph();
@@ -187,7 +204,6 @@ export function markdownBlocks(
       endParagraph();
       continue;
     }
-    if (!/^\s/.test(line)) inList = false;
     if (RULE.test(line) && !paragraph.length) {
       blocks.push({ kind: "rule" });
       continue;
@@ -225,12 +241,12 @@ export function markdownBlocks(
       blocks.push({
         kind: "heading",
         level: heading[1]!.length,
-        inline: markdownInline(heading[2]!),
+        inline: markdownInline(headingText(heading[2]!)),
       });
       continue;
     }
     const first = itemOf(line);
-    if (first && (!paragraph.length || LIST_START.test(line) || TASK_LINE.test(line))) {
+    if (first && startsList(line, paragraph.length > 0)) {
       endParagraph();
       const items: {
         key: string;
@@ -260,7 +276,7 @@ export function markdownBlocks(
         } else if (lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
           // A wrapped line continues the previous item.
           const previous = items.at(-1)!;
-          previous.inline = [...previous.inline, ...markdownInline(` ${lines[i]!.trim()}`)];
+          previous.inline.push(...markdownInline(` ${lines[i]!.trim()}`));
         } else break;
       }
       i--;
