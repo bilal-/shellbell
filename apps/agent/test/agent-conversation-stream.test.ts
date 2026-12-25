@@ -1522,6 +1522,49 @@ describe("owned Conversation source", () => {
     f.source.close();
   });
 
+  it("reads an older page from the file while the agent keeps writing", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    const anchor = { agent: "claude", start: 0, end: 100 } as TranscriptPageAnchor;
+    f.follower.anchor = () => anchor;
+    f.follower.older = vi.fn(
+      async (): Promise<TranscriptOlder> => ({
+        status: "page",
+        entries: [{ entry: row(-1), anchor: null }],
+        history: "complete",
+        branch: { kind: "claude", nodes: [] },
+      }),
+    );
+    await f.step();
+    await f.step();
+    const initial = f.batches()[0]!;
+    f.acknowledge();
+    // The request arrives while a read that found a new line is under way: that read holds
+    // nothing older, and must not answer for the page.
+    f.state.snapshot = { ...snapshot(4, 2), history: "unloaded" };
+    vi.mocked(f.follower.poll).mockImplementationOnce(async () => {
+      f.receive({
+        type: "conversation.history.get",
+        subscriptionId: id("sub"),
+        generation: initial.generation,
+        requestId: id("older"),
+        cursor: initial.olderCursor!,
+      });
+      return { status: "snapshot", snapshot: f.state.snapshot, discontinuity: 0, caughtUp: true };
+    });
+    await f.step();
+    for (let i = 0; i < 6 && f.batches().at(-1)!.operation !== "prepend"; i++) {
+      if (f.batches().length > 1) f.acknowledge();
+      await f.step();
+    }
+    expect(f.batches().at(-1)).toMatchObject({
+      operation: "prepend",
+      entries: [{ text: "Reply -1" }],
+    });
+    expect(f.frames.some((frame) => frame.type === "conversation.history.end")).toBe(false);
+    f.source.close();
+  });
+
   it("waits for applied ACK, revalidates retransmission, and rejects invented retained boundaries", async () => {
     const f = fixture(3);
     await f.step();

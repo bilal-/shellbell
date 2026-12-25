@@ -125,8 +125,39 @@ describe("private physical history anchors", () => {
       expect(f.document.snapshot().entries.at(-1)!.text).toBe("New");
     },
   );
+  it("continues past a compaction that names a message never written", () => {
+    const f = source();
+    const boundary = (named: string) => ({
+      type: "system",
+      subtype: "compact_boundary",
+      uuid: "boundary",
+      parentUuid: null,
+      logicalParentUuid: named,
+      sessionId: session,
+      compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "answer" } },
+    });
+    const before = [
+      message("root", null, "Question"),
+      message("answer", "root", "Answer", "assistant"),
+      message("note", "answer", "Note"),
+    ];
+    const after = message("next", "boundary", "Next", "assistant");
+    f.append(...before, boundary("never-written"), after);
+    expect(f.document.snapshot()).toMatchObject({ state: "ready", history: "complete" });
+    expect(f.document.snapshot().entries.map((entry) => entry.text)).toEqual([
+      "Question",
+      "Answer",
+      "Conversation compacted",
+      "Next",
+    ]);
+    // The message it names wins when the file has it.
+    const g = source();
+    g.append(...before, boundary("note"), after);
+    expect(g.document.snapshot().entries.map((entry) => entry.text)).toContain("Note");
+  });
+
   it.each([true, false])(
-    "keeps an unsafe cut invalid after eviction (observed before eviction: %s)",
+    "keeps paging from an issued cut when tool output lands after it (observed: %s)",
     (observed) => {
       const f = source();
       const records = [
@@ -150,7 +181,11 @@ describe("private physical history anchors", () => {
       prior.snapshot();
       const previouslyIssued = prior.anchor(records[4]!.entries[0]!.id)!;
       expect(previouslyIssued).toBeTruthy();
-      if (observed) expect(live.permits(previouslyIssued)).toBe(false);
+      if (observed) {
+        // No new cut starts here, but the page already offered from it can still be read.
+        expect(live.permits(previouslyIssued)).toBe(true);
+        expect(live.permits({ ...previouslyIssued, recordHash: "other" })).toBe(false);
+      }
       for (let offset = 0; offset < 2304; offset += 64) {
         live.append(
           Array.from({ length: 64 }, (_, j) => {
@@ -160,7 +195,7 @@ describe("private physical history anchors", () => {
         );
       }
       live.snapshot();
-      expect(live.permits(previouslyIssued)).toBe(false);
+      expect(live.permits(previouslyIssued)).toBe(true);
     },
   );
 

@@ -81,6 +81,8 @@ export interface TranscriptFollower {
   confirm(revision: number): Promise<TranscriptConfirmation>;
   /** Private capabilities minted from this follower's proven projection, never phone input. */
   anchor?(revision: number, entryId: string): Readonly<TranscriptPageAnchor> | null;
+  /** Accepts an anchor an earlier reader of this same conversation gave, if it still holds. */
+  adopt?(anchor: Readonly<TranscriptPageAnchor>): boolean;
   older?(anchor: Readonly<TranscriptPageAnchor>): Promise<TranscriptOlder>;
   cancelOlder?(): void;
   /**
@@ -300,6 +302,14 @@ class Follower implements TranscriptFollower {
     return anchor;
   }
 
+  adopt(anchor: Readonly<TranscriptPageAnchor>): boolean {
+    if (!this.available() || this.currentRevision === null) return false;
+    // The page read checks the anchor's record against the file by hash before using it.
+    if (!this.antigravity && !this.document?.permits(anchor)) return false;
+    this.anchors.add(anchor);
+    return true;
+  }
+
   older(anchor: Readonly<TranscriptPageAnchor>): Promise<TranscriptOlder> {
     return this.run(async () => {
       if (this.antigravity) {
@@ -334,8 +344,10 @@ class Follower implements TranscriptFollower {
         if (proof.status === "busy") return proof;
         history.proved = true;
       }
-      if (this.raw || this.header || this.file.size !== this.decoder?.offset)
-        return { status: "refresh" };
+      // Lines written since the last poll don't hold a page up: it ends at a record already read,
+      // and the file only grows. An agent at work writes every moment, and waiting for it to
+      // pause would leave the owner unable to scroll back until it does.
+      if (this.raw || this.header) return { status: "refresh" };
       if (!this.document?.permits(anchor)) {
         this.cancelOlder();
         return { status: "unavailable" };
@@ -346,19 +358,15 @@ class Follower implements TranscriptFollower {
       if (!this.available()) return this.stopResult();
       if (this.history !== history) return { status: "unavailable" };
       if (result.status === "stopped") return this.stop(result.reason);
-      if (this.file.size !== this.decoder?.offset) {
-        this.cancelOlder();
-        return { status: "refresh" };
-      }
       if (result.status === "page") {
         // The full proof the page goes out under, however long the read took.
         const proof = await this.file.verify();
         if (!this.available()) return this.stopResult();
         if (this.history !== history) return { status: "unavailable" };
         if (proof.status === "stopped") return this.stop(proof.reason);
-        if (proof.status === "busy" || proof.size !== this.decoder?.offset) {
+        if (proof.status === "busy") {
           this.cancelOlder();
-          return proof.status === "busy" ? proof : { status: "refresh" };
+          return proof;
         }
         for (const item of result.entries) if (item.anchor) this.anchors.add(item.anchor);
       }

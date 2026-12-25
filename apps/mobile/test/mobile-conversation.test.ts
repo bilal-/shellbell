@@ -863,6 +863,26 @@ describe("recovery keeps loaded rows", () => {
     expect(f.view.snapshot.entries[5]).toMatchObject({ id: id(6), text: "Message 6, longer" });
   });
 
+  it("lines older rows up with a first page whose large steps came shortened", () => {
+    const step = (n: number, short = false): ConversationWireEntry => ({
+      id: id(short ? 100 + n : n),
+      kind: n % 2 ? "tool-call" : "tool-result",
+      text: `${n} ${"x".repeat(short ? 510 : 6000)}`,
+      ...(short ? { truncated: true as const } : { detail: `Detail ${n}` }),
+    });
+    const f = fixture({ entries: [1, 2, 3, 4, 5, 6].map((n) => step(n)), chat: CHAT });
+    // Every other row on the first page is shortened, so no two whole rows match in a run.
+    f.receive(
+      initial([step(3, true), { ...step(4), id: id(104) }, step(5, true), step(6, true)], {
+        generation: NEXT,
+      }),
+    );
+    f.receive(ready());
+    expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((n) => id(n)),
+    );
+  });
+
   it("never carries rows once chat is off or the session ended", () => {
     for (const reason of ["disabled", "ended"] as const) {
       const f = loaded();

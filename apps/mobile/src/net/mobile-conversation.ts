@@ -78,12 +78,23 @@ function sameRow(a: Entry, b: Entry): boolean {
   );
 }
 /**
+ * `shown` is `held` as a first page sends a large step: its text cut short, without its detail.
+ * The whole step follows as a patch, so the two are the same row.
+ */
+function shortenedRow(held: Entry, shown: Entry): boolean {
+  if (!shown.truncated || shown.detail !== undefined || !shown.text) return false;
+  const { detail: _detail, truncated: _truncated, ...rest } = held;
+  const { truncated: _shown, ...short } = shown;
+  return held.text.startsWith(shown.text) && sameRow({ ...rest, text: shown.text }, short);
+}
+/**
  * How many rows of `held` lie above `page`, a new generation's first page of the same chat: the
  * page's first rows follow on from them, so page row `i` is held row `above + i`. Null when the
- * page doesn't line up with them. A row the first page shortens may differ, so the first few page
- * rows are each tried as the match.
+ * page doesn't line up with them. A row can have changed while away, so the first few page rows
+ * are each tried as the match.
  */
 function above(held: readonly Entry[], page: readonly Entry[]): number | null {
+  const same = (a: Entry, b: Entry) => sameRow(a, b) || shortenedRow(a, b);
   let best: { run: number; above: number } | null = null;
   for (let first = 0; first < Math.min(4, page.length); first++)
     for (let at = first; at < held.length; at++) {
@@ -91,7 +102,7 @@ function above(held: readonly Entry[], page: readonly Entry[]): number | null {
       while (
         at + run < held.length &&
         first + run < page.length &&
-        sameRow(held[at + run]!, page[first + run]!)
+        same(held[at + run]!, page[first + run]!)
       )
         run++;
       // The overlap runs to the end of the held rows, or at least two rows in.

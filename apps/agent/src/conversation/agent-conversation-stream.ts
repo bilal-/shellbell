@@ -364,8 +364,7 @@ export class AgentConversationStream {
         !this.pending &&
         this.cursor?.anchor &&
         follower.older &&
-        this.applied[0]?.local === this.cursor.local &&
-        this.projection.findIndex((row) => row.local === this.cursor!.local) <= 0
+        this.pagesFromFile()
       ) {
         const result = await follower.older(this.cursor.anchor);
         if (!current() || this.follower !== follower) return;
@@ -606,10 +605,14 @@ export class AgentConversationStream {
         return;
       }
       if (result.status === "catching-up") {
-        if (this.options.now() - this.reproving.since >= CONVERSATION_LIMITS.progressMs) {
+        if (result.pending) {
+          // Still reading: a window past screenshots takes many reads, each with its own proof.
+          this.reproving.since = this.options.now();
+          this.due = this.options.now();
+        } else if (this.options.now() - this.reproving.since >= CONVERSATION_LIMITS.progressMs) {
           this.reproving = null;
           this.invalidate("changed");
-        } else if (result.pending) this.due = this.options.now();
+        }
         return;
       }
       this.reproving = null;
@@ -713,9 +716,13 @@ export class AgentConversationStream {
     this.snapshot = this.projectionClipped ? { ...snapshot, history: "truncated" } : snapshot;
     this.snapshotCurrent = true;
     // Older pages start from an anchor only the reader that gave it accepts: the fresh reader
-    // anchors the phone's oldest row again, or the phone asks for no older page from it.
+    // anchors the phone's oldest row again, or takes over the old anchor when the phone has
+    // paged back past what it holds. Failing both, the phone asks for no older page from it.
     if (reproved && this.cursor) {
-      const anchor = this.follower?.anchor?.(snapshot.revision, this.cursor.local) ?? null;
+      const prior = this.cursor.anchor;
+      const anchor =
+        this.follower?.anchor?.(snapshot.revision, this.cursor.local) ??
+        (prior && this.follower?.adopt?.(prior) ? prior : null);
       this.cursor = anchor ? { ...this.cursor, anchor } : null;
     }
     this.caughtUp = result.caughtUp;
@@ -829,6 +836,17 @@ export class AgentConversationStream {
     return { at, rows: this.projection.slice(start, end), after: at };
   }
 
+  /** The phone's oldest row is as old as the rows held here, so older ones come from the file. */
+  private pagesFromFile(): boolean {
+    const oldest = this.cursor?.local;
+    return (
+      !!this.cursor?.anchor &&
+      !!this.follower?.older &&
+      this.applied[0]?.local === oldest &&
+      this.projection.findIndex((row) => row.local === oldest) <= 0
+    );
+  }
+
   private prepare(): void {
     if (this.pending || !this.snapshot?.branch || !this.generation) return;
     if (
@@ -836,7 +854,8 @@ export class AgentConversationStream {
     ) {
       this.queueControl(this.readyStatus());
     }
-    if (this.history) {
+    // A page the file holds stays asked for while newer rows go out; the next pass reads it.
+    if (this.history && !this.pagesFromFile()) {
       const request = this.history;
       const first = this.applied[0];
       const index = this.projection.findIndex((row) => row.local === first?.local);

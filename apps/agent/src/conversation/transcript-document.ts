@@ -585,8 +585,12 @@ export class TranscriptDocument {
    * written into records, so a record's fingerprint is the same in every window.
    */
   private parentOf(node: Readonly<TranscriptNode>): string | null | undefined {
-    const parent = node.parent;
-    return parent && this.folded.has(parent) ? this.folded.get(parent) : parent;
+    const through = (id: string) => (this.folded.has(id) ? this.folded.get(id) : id);
+    const parent = node.parent && through(node.parent);
+    if (!parent || !node.kept) return parent;
+    const { main } = this.index();
+    const kept = through(node.kept);
+    return !main.has(parent) && kept && main.has(kept) ? kept : parent;
   }
   private parentRecord(
     node: Readonly<TranscriptNode>,
@@ -624,26 +628,28 @@ export class TranscriptDocument {
     return this.lookups;
   }
 
-  /** Renew a previously issued cut against newly parsed records, including unplaced late tools. */
+  /**
+   * Whether a previously issued cut still holds against newly parsed records. Tool output that
+   * landed after the cut doesn't undo it: its step shows without the output on the older page,
+   * which beats refusing every older page.
+   */
   permits(anchor: Readonly<TranscriptPageAnchor>): boolean {
     if (this.latest?.state !== "ready" || anchor.agent !== this.agent) return false;
-    if (anchor.agent === "claude" && this.unplacedMain >= anchor.end) return false;
+    const { branch } = this.latest;
     if (
-      this.latest.branch?.kind === "claude" &&
-      this.latest.branch.nodes.some(
-        (node) => node.id === anchor.nodeId && node.start !== anchor.start,
-      )
+      branch?.kind === "claude" &&
+      branch.nodes.some((node) => node.id === anchor.nodeId && node.start !== anchor.start)
     )
       return false;
-    if (this.records.some(({ record }) => record.start === anchor.start)) {
-      const current = this.anchor(anchor.entryId);
-      return (
-        current !== null &&
-        current.recordHash === anchor.recordHash &&
-        current.entryHash === anchor.entryHash
-      );
-    }
-    return anchor.end <= (this.records[0]?.record.start ?? this.base);
+    const record = this.records.find(({ record }) => record.start === anchor.start)?.record;
+    if (!record) return anchor.end <= (this.records[0]?.record.start ?? this.base);
+    return (
+      fingerprint(record) === anchor.recordHash &&
+      record.entries.some(
+        (entry) => entry.id === anchor.entryId && fingerprint(entry) === anchor.entryHash,
+      ) &&
+      (branch?.kind !== "claude" || branch.nodes.some((node) => node.id === anchor.nodeId))
+    );
   }
 
   snapshot(anchor?: Readonly<TranscriptPageAnchor>): Readonly<ConversationSnapshot> {

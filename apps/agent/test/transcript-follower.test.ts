@@ -156,18 +156,45 @@ describe("proven transcript file following", () => {
     expect(await follower.idle!()).toBe(false);
   });
 
-  it("requires parsing new appends before using an older-page capability", async () => {
+  it("reads an older page while lines written since are still unread", async () => {
     const f = await fixture(encode(message("root", null, "Root"), message("last", "root", "Last")));
     const follower = f.create()!;
     const live = await snapshot(follower);
     const anchor = follower.anchor!(live.snapshot.revision, live.snapshot.entries.at(-1)!.id)!;
     await appendFile(f.path, encode(message("current", "last", "Current")));
-    expect(await follower.older!(anchor)).toEqual({ status: "refresh" });
-    await snapshot(follower);
     expect(await older(follower, anchor)).toMatchObject({
       status: "page",
       entries: [{ entry: { text: "Root" } }],
     });
+    // The new line still arrives, in its place.
+    expect((await snapshot(follower)).snapshot.entries.at(-1)!.text).toBe("Current");
+  });
+
+  it("lets a fresh reader continue from an older reader's page, past its own window", async () => {
+    const records = [message("root", null, "Root")];
+    for (let i = 0; i < 400; i++)
+      records.push(message(`m${i}`, i ? `m${i - 1}` : "root", `${i} ${"x".repeat(2_000)}`));
+    const f = await fixture(encode(...records));
+    const first = f.create()!;
+    const live = await snapshot(first);
+    const newest = live.snapshot.entries.find((entry) => !entry.id.startsWith("history:"))!;
+    const page = await older(first, first.anchor!(live.snapshot.revision, newest.id)!);
+    if (page.status !== "page") throw new Error("Expected an older page");
+    const oldest = page.entries[0]!;
+    first.close();
+    await first.drained;
+    const fresh = f.create()!;
+    const again = await snapshot(fresh);
+    expect(fresh.anchor!(again.snapshot.revision, oldest.entry.id)).toBeNull();
+    expect((await older(fresh, oldest.anchor!)).status).toBe("unavailable");
+    expect(fresh.adopt!(oldest.anchor!)).toBe(true);
+    const next = await older(fresh, oldest.anchor!);
+    if (next.status !== "page") throw new Error("Expected the page before it");
+    expect(next.entries.length).toBeGreaterThan(0);
+    // An anchor for a record that isn't what the file holds never yields a page.
+    const forged = { ...oldest.anchor!, recordHash: "other" };
+    fresh.adopt!(forged);
+    expect((await older(fresh, forged)).status).toBe("unavailable");
   });
 
   it("proves the transcript once per older page, not once per read, and still before it", async () => {

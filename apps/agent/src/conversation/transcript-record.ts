@@ -134,6 +134,11 @@ export interface TranscriptNode {
   /** Valid main user/assistant envelope; eligible as a branch leaf after graph selection. */
   readonly mainMessage: boolean;
   readonly compact: boolean;
+  /**
+   * The last message kept through a compaction. One that ran mid-turn can name a parent Claude
+   * Code never wrote; this one it did, so older pages still continue past the summary.
+   */
+  readonly kept?: string;
   readonly sourceAssistant: string | null;
   readonly calls: readonly TranscriptToolLink[];
   readonly results: readonly TranscriptToolLink[];
@@ -1250,6 +1255,9 @@ function claude(
   const meta = value.isMeta === true || message?.channel === "analysis";
   const compactBoundary = value.type === "system" && value.subtype === "compact_boundary";
   const compact = value.isCompactSummary === true || compactBoundary;
+  const kept = compactBoundary
+    ? key(object(object(value.compactMetadata)?.preservedSegment)?.tailUuid)
+    : null;
   let resultsOnly = true;
   let messageValid = false;
   // A message taken into a running turn is the owner's turn in the chain, like a user message.
@@ -1287,6 +1295,7 @@ function claude(
           meta,
           mainMessage: messageValid && !meta && !side,
           compact,
+          ...(kept && { kept }),
           sourceAssistant: key(value.sourceToolAssistantUUID),
           calls: Object.freeze(calls),
           results: Object.freeze(results),
