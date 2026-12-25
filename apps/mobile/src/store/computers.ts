@@ -63,6 +63,8 @@ interface UiPersisted {
   fitWidth: boolean;
   /** Each computer's last chosen list, by fingerprint. */
   sessionViews: Record<string, SessionListView>;
+  /** Whether the session list shows beside a session on a wide screen; null follows the width. */
+  sidebar: boolean | null;
 }
 
 interface UiState extends UiPersisted {
@@ -75,6 +77,7 @@ interface UiState extends UiPersisted {
    *  gesture only ends once), and called unconditionally by the settings stepper. */
   commitFontSize: () => void;
   setFitWidth: (b: boolean) => void;
+  setSidebar: (shown: boolean) => void;
   setSessionView: (fp: string, view: SessionListView) => void;
 }
 
@@ -85,13 +88,14 @@ function persistUi(s: UiPersisted) {
       fontSize: s.fontSize,
       fitWidth: s.fitWidth,
       sessionViews: s.sessionViews,
+      sidebar: s.sidebar,
     }),
   );
 }
 
 export const MIN_FONT_SIZE = 5;
 export const MAX_FONT_SIZE = 24;
-const UI_DEFAULTS: UiPersisted = { fontSize: 12, fitWidth: false, sessionViews: {} };
+const UI_DEFAULTS: UiPersisted = { fontSize: 12, fitWidth: false, sessionViews: {}, sidebar: null };
 
 export const useUiStore = create<UiState>((set, get) => ({
   ...UI_DEFAULTS,
@@ -113,6 +117,7 @@ export const useUiStore = create<UiState>((set, get) => ({
               ),
             )
           : {},
+      sidebar: typeof init.sidebar === "boolean" ? init.sidebar : null,
       hydrated: true,
     });
   },
@@ -123,6 +128,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   commitFontSize: () => persistUi(get()),
   setFitWidth: (b) => {
     set({ fitWidth: b });
+    persistUi(get());
+  },
+  setSidebar: (sidebar) => {
+    set({ sidebar });
     persistUi(get());
   },
   setSessionView: (fp, view) => {

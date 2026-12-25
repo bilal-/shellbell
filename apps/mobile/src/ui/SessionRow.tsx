@@ -40,6 +40,8 @@ export function SessionRow({
   filterable,
   onFilter,
   onDetails,
+  compact = false,
+  selected = false,
 }: {
   session: SessionInfoLoose;
   /** The terminal's display name, for the row's spoken label. */
@@ -61,6 +63,10 @@ export function SessionRow({
   onFilter?: (type: SessionType) => void;
   /** Opens the session's details sheet from the (i) at the end of the row. */
   onDetails?: () => void;
+  /** In a narrow column: the state joins the pills under the title, which keeps its width. */
+  compact?: boolean;
+  /** Open beside the list. */
+  selected?: boolean;
 }) {
   const pill = status ?? statePill(session.state);
   const full = sessionSubtitle(session);
@@ -83,10 +89,13 @@ export function SessionRow({
         unread,
       })}
       accessibilityHint={hint}
+      accessibilityState={selected ? { selected } : undefined}
       onPress={onPress}
       style={{
         opacity: dim ? 0.55 : 1,
         paddingVertical: 10,
+        ...(compact && { paddingHorizontal: 8, marginHorizontal: -8 }),
+        ...(selected && { backgroundColor: tokens.surface2, borderRadius: tokens.radius.sm }),
         borderBottomColor: tokens.border,
         borderBottomWidth: 1,
         flexDirection: "row",
@@ -130,9 +139,10 @@ export function SessionRow({
             </Text>
           </View>
         ) : null}
-        {types ? (
-          <View style={{ flexDirection: "row", gap: 4, marginTop: 4 }}>
-            {[types.terminal, types.runs].map((type) => {
+        {types || (compact && pill) ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
+            {compact && pill ? <Pill tone={pill.tone} text={pill.label} /> : null}
+            {[types?.terminal, types?.runs].map((type) => {
               if (!type) return null;
               const pill = typePill(type);
               return onFilter && filterable?.(type) !== false ? (
@@ -152,8 +162,8 @@ export function SessionRow({
           </View>
         ) : null}
       </View>
-      {place ? <Pill tone="muted" text={place} /> : null}
-      {pill ? <Pill tone={pill.tone} text={pill.label} /> : null}
+      {place && !compact ? <Pill tone="muted" text={place} /> : null}
+      {pill && !compact ? <Pill tone={pill.tone} text={pill.label} /> : null}
       {unread ? (
         <View
           style={{

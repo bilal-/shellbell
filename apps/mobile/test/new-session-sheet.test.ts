@@ -30,6 +30,9 @@ vi.mock("expo-router", async () => {
     },
   };
 });
+vi.mock("expo-sqlite/kv-store", () => ({
+  default: { getItemSync: () => null, setItemSync() {} },
+}));
 vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator",
   Modal: "Modal",

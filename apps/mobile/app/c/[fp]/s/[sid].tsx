@@ -114,6 +114,7 @@ import { HeaderButton } from "../../../../src/ui/HeaderButton";
 import { SessionHeaderTitle } from "../../../../src/ui/SessionHeaderTitle";
 import { SessionMenuButton } from "../../../../src/ui/SessionMenuButton";
 import { StatusOverlay } from "../../../../src/ui/StatusOverlay";
+import { useSplitView } from "../../../../src/ui/split-view";
 import { TransportStatus } from "../../../../src/ui/TransportStatus";
 import { activeBackends, backendLabel, cursorIsInferred } from "../../../../src/util/backends";
 import { connectionNotice } from "../../../../src/util/connection-state";
@@ -128,8 +129,8 @@ import { transportPaused } from "../../../../src/util/transport-state";
  * and the computer re-reads its screen before and while typing either way.
  */
 const ANSWERING_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "agy"]);
-/** The waiting card's title, Esc row and padding, around its dialog. */
-const CARD_CHROME_HEIGHT = 130;
+/** The waiting card's title row, "More options" and padding, around its dialog. */
+const CARD_CHROME_HEIGHT = 94;
 /** Kept over the waiting card for the activity bar and a sliver of the chat. */
 const ABOVE_CARD_HEIGHT = 48;
 /** How long a dialog shows before its choices take a tap. */
@@ -177,6 +178,7 @@ export default function Session() {
 }
 
 function SessionScreen() {
+  const { available: splitAvailable, split, toggle: toggleSidebar } = useSplitView();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const hardwareKeyboard = useHardwareKeyboard();
   const screenReader = useScreenReader();
@@ -792,6 +794,12 @@ function SessionScreen() {
     dimmed: dimmedRows !== null || (chat?.state === "found" && !inputChat),
     agent: agentKind,
   });
+  // The card takes the answer, so a composer held shut under it would only take its room. A
+  // password prompt keeps the composer: that is where the password goes.
+  const composerHidden =
+    showConversation &&
+    waiting !== null &&
+    (cardTyping || (composerHold !== null && !facts.secret && !secretActive));
   /**
    * The agent's menu with its whole dialog, when Chat can answer it: Claude Code or Codex, the
    * chat named, nothing private on screen. The computer types an answer only while this very
@@ -1040,9 +1048,27 @@ function SessionScreen() {
                 }
               : {
                   title: name,
-                  headerBackVisible: true,
-                  gestureEnabled: true,
-                  headerLeft: undefined,
+                  // Beside the list there is nowhere to go back to.
+                  headerBackVisible: !splitAvailable,
+                  gestureEnabled: !split,
+                  headerLeft: splitAvailable
+                    ? () => (
+                        <View style={{ flexDirection: "row" }}>
+                          {split ? null : (
+                            <HeaderButton
+                              icon="left"
+                              label="Back to sessions"
+                              onPress={() => router.back()}
+                            />
+                          )}
+                          <HeaderButton
+                            icon="sidebar"
+                            label={split ? "Hide sessions" : "Show sessions"}
+                            onPress={toggleSidebar}
+                          />
+                        </View>
+                      )
+                    : undefined,
                   headerTitle: () => (
                     <SessionHeaderTitle
                       fp={fp ?? ""}
@@ -1281,7 +1307,7 @@ function SessionScreen() {
                       : availableHeight -
                           CARD_CHROME_HEIGHT -
                           ABOVE_CARD_HEIGHT -
-                          (cardTyping ? 0 : composerHeight),
+                          (composerHidden ? 0 : composerHeight),
                   )}
                 />
               ) : null}
@@ -1293,12 +1319,12 @@ function SessionScreen() {
           ) : null}
         </View>
         {ended ? null : (
-          // Hidden, not removed, while the card's field types, so a composer draft stays.
+          // Hidden, not removed, while the card takes the answer, so a composer draft stays.
           <View
             testID="composer"
-            style={cardTyping && waiting !== null ? { display: "none" } : undefined}
+            style={composerHidden ? { display: "none" } : undefined}
             onLayout={({ nativeEvent: { layout } }) => {
-              // Hidden for the card's field, it measures 0; its last height stays for after.
+              // Hidden for the card, it measures 0; its last height stays for after.
               if (Number.isFinite(layout.height) && layout.height > 0)
                 setComposerHeight(layout.height);
             }}

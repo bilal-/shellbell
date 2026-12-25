@@ -1,0 +1,87 @@
+import { act, createElement } from "react";
+import { createRoot } from "test-renderer";
+import { describe, expect, it, vi } from "vitest";
+import { openBesideList, sessionInPath } from "../src/sessions/open-session";
+import { SessionRow } from "../src/ui/SessionRow";
+import { splitView } from "../src/ui/split-view";
+import { sidToRoute } from "../src/util/routes";
+
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+vi.mock("expo-sqlite/kv-store", () => ({
+  default: { getItemSync: () => null, setItemSync() {} },
+}));
+vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 1194, height: 834 }),
+  View: "View",
+  Text: "Text",
+  Pressable: "Pressable",
+}));
+
+describe("the session list beside a session", () => {
+  it.each([
+    ["a phone", 390, 844, false, false],
+    ["a phone on its side", 932, 430, false, false],
+    ["an unfolded phone", 673, 829, true, false],
+    ["a tablet upright", 820, 1180, true, true],
+    ["a tablet on its side", 1194, 834, true, true],
+  ])("on %s", (_name, width, height, available, split) => {
+    expect(splitView({ width, height }, null)).toEqual({ available, split });
+  });
+
+  it("follows the owner's pick wherever both fit, and never where they don't", () => {
+    expect(splitView({ width: 1194, height: 834 }, false).split).toBe(false);
+    expect(splitView({ width: 673, height: 829 }, true).split).toBe(true);
+    expect(splitView({ width: 390, height: 844 }, true).split).toBe(false);
+  });
+});
+
+describe("opening a session beside the list", () => {
+  const path = (id: string) => `/c/mac/s/${sidToRoute(id)}`;
+  const open = (from: string, id = "tmux:b") => {
+    const router = { push: vi.fn(), dismissTo: vi.fn() };
+    openBesideList(router, from, "mac", id);
+    return router;
+  };
+
+  it("adds one session screen, then reuses it, so visited sessions never pile up", () => {
+    expect(open("/c/mac").push).toHaveBeenCalledExactlyOnceWith(path("tmux:b"));
+    for (const from of [path("tmux:a"), `/c/mac/file`, "/c/mac/settings"]) {
+      const router = open(from);
+      expect(router.dismissTo).toHaveBeenCalledExactlyOnceWith(path("tmux:b"));
+      expect(router.push).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does nothing for the session already open", () => {
+    const router = open(path("tmux:b"));
+    expect(router.push).not.toHaveBeenCalled();
+    expect(router.dismissTo).not.toHaveBeenCalled();
+  });
+
+  it("names the open session, only for its own computer", () => {
+    expect(sessionInPath(path("tmux:a"), "mac")).toBe("tmux:a");
+    expect(sessionInPath(path("tmux:a"), "other")).toBeNull();
+    expect(sessionInPath("/c/mac/settings", "mac")).toBeNull();
+    expect(sessionInPath("/c/mac", "mac")).toBeNull();
+  });
+
+  it("marks the open session's row, for the eye and a screen reader", async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(SessionRow, {
+          session: { id: "tmux:a", backend: "tmux", state: "idle", title: "a" } as never,
+          backend: "tmux",
+          accent: "#fff",
+          unread: false,
+          onPress: () => {},
+          compact: true,
+          selected: true,
+        }),
+      ),
+    );
+    const row = root.container.queryAll((n) => n.type === "Pressable")[0]!;
+    expect(row.props.accessibilityState).toEqual({ selected: true });
+    await act(async () => root.unmount());
+  });
+});

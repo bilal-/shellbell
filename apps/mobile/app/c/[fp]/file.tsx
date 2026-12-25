@@ -7,7 +7,6 @@ import {
   Pressable,
   ScrollView,
   Text,
-  useWindowDimensions,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -26,6 +25,7 @@ import { connectionManager } from "../../../src/net/manager";
 import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
 import { FONT, tokens } from "../../../src/theme/tokens";
+import { useSplitView } from "../../../src/ui/split-view";
 import { sidFromRoute } from "../../../src/util/routes";
 import { computerName } from "../../../src/web/links";
 
@@ -180,7 +180,7 @@ export default function FileScreen() {
 
 /** A picture fit to the screen's width; pinch zooms it where the platform's scroll view can. */
 function Picture({ uri, label, onError }: { uri: string; label: string; onError: () => void }) {
-  const { width } = useWindowDimensions();
+  const { width } = useSplitView().detail;
   const insets = useSafeAreaInsets();
   const [ratio, setRatio] = useState<number | null>(null);
   const shown = width - 24;

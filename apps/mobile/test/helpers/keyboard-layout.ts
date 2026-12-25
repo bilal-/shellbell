@@ -34,6 +34,8 @@ vi.mock("react-native", async () => {
   return {
     View,
     Text: "NativeText",
+    // A phone: too narrow for the session list to sit beside a session.
+    useWindowDimensions: () => ({ width: 400, height: 800 }),
     Pressable: "NativePressable",
     ScrollView: React.forwardRef<unknown, { children?: import("react").ReactNode }>(
       (props, ref) => {

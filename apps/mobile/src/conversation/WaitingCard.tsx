@@ -23,14 +23,14 @@ const ALLOW_COLOR = tokens.terminal16[2];
 const DENY_COLOR = tokens.terminal16[1];
 
 /** At most this tall, the dialog and its choices; the rest scrolls. */
-export const DIALOG_MAX_HEIGHT = 360;
+export const DIALOG_MAX_HEIGHT = 320;
 /** At least this tall, so one choice still shows, however little room the keyboard leaves. */
 export const DIALOG_MIN_HEIGHT = 48;
 
 /**
  * How tall the dialog may be in `room`, the height left for it once the card's own title and
  * buttons, the composer and the keyboard are taken out: never more than fits, down to one
- * choice, so Esc and Show terminal under it stay on screen.
+ * choice, so Esc and Terminal over it stay on screen.
  */
 export function dialogMaxHeight(room: number | null): number | undefined {
   if (room === null || !Number.isFinite(room)) return undefined;
@@ -48,6 +48,17 @@ export function moreBelow(offset: number, shown: number, content: number): boole
  */
 export function requestAbove(newest: { kind: string; truncated?: boolean } | undefined): boolean {
   return newest?.kind === "tool-call" && newest.truncated !== true;
+}
+
+/** A label this short shares its row with another; a longer one, or one explained, has its own. */
+const SHORT_LABEL = 22;
+/** Choices are 38 tall with 3 more each way for a finger, in rows 6 apart: 44 points to hit. */
+const CHOICE_HEIGHT = 38;
+const CHOICE_SLOP = { top: 3, bottom: 3 } as const;
+
+function cell(option: Pick<DialogOption, "label" | "description">) {
+  const short = !option.description && option.label.length <= SHORT_LABEL;
+  return { flexGrow: 1, flexBasis: short ? "40%" : "100%" } as const;
 }
 
 /** What the card shows of a dialog. */
@@ -214,6 +225,7 @@ export function WaitingCard({
     onPress: () => void,
     enabled = true,
     testID?: string,
+    small = false,
   ) => (
     <Pressable
       testID={testID}
@@ -222,9 +234,11 @@ export function WaitingCard({
       accessibilityState={{ disabled: !enabled }}
       disabled={!enabled}
       onPress={onPress}
+      // Beside the title a button is 30 tall, and 7 more each way to hit.
+      hitSlop={small ? { top: 7, bottom: 7, left: 3, right: 3 } : CHOICE_SLOP}
       style={({ pressed }) => ({
-        minHeight: 44,
-        paddingHorizontal: 14,
+        minHeight: small ? 30 : CHOICE_HEIGHT,
+        paddingHorizontal: small ? 10 : 14,
         borderRadius: tokens.radius.sm,
         borderWidth: 1,
         borderColor: tokens.border,
@@ -233,7 +247,9 @@ export function WaitingCard({
         opacity: !enabled ? 0.45 : pressed ? 0.6 : 1,
       })}
     >
-      <Text style={{ color: tokens.text, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+      <Text style={{ color: tokens.text, fontSize: small ? 13 : 14, fontWeight: "600" }}>
+        {label}
+      </Text>
     </Pressable>
   );
 
@@ -276,10 +292,12 @@ export function WaitingCard({
             setWriting({ id, digit: option.digit, kind: "instead" });
           } else send({ kind: "choose", digit: option.digit });
         }}
+        hitSlop={CHOICE_SLOP}
         style={({ pressed }) => ({
-          minHeight: 44,
+          ...cell(option),
+          minHeight: CHOICE_HEIGHT,
           paddingHorizontal: 12,
-          paddingVertical: 8,
+          paddingVertical: 6,
           borderRadius: tokens.radius.sm,
           borderWidth: 1,
           borderColor: color ?? (index === dialog?.highlighted ? WAITING_COLOR : tokens.border),
@@ -300,7 +318,7 @@ export function WaitingCard({
           {free ? `${option.label}…` : option.label}
         </Text>
         {option.description ? (
-          <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 2 }}>
+          <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 1 }}>
             {option.description}
           </Text>
         ) : null}
@@ -312,7 +330,10 @@ export function WaitingCard({
     // Words already in the terminal's row would join the owner's, so those stay there.
     if (option.role === "free-text" && option.checked)
       return (
-        <Text key={option.digit} style={{ color: tokens.textMuted, fontSize: 12 }}>
+        <Text
+          key={option.digit}
+          style={{ flexBasis: "100%", color: tokens.textMuted, fontSize: 12 }}
+        >
           {`${option.label}: answer in the terminal`}
         </Text>
       );
@@ -332,6 +353,7 @@ export function WaitingCard({
           multiline
           maxLength={2000}
           style={{
+            flexBasis: "100%",
             minHeight: 44,
             maxHeight: 120,
             color: tokens.text,
@@ -361,13 +383,15 @@ export function WaitingCard({
           else next.add(option.digit);
           setBoxes({ id, digits: next });
         }}
+        hitSlop={CHOICE_SLOP}
         style={({ pressed }) => ({
-          minHeight: 44,
+          ...cell(option),
+          minHeight: CHOICE_HEIGHT,
           flexDirection: "row",
           alignItems: "center",
-          gap: 10,
+          gap: 8,
           paddingHorizontal: 12,
-          paddingVertical: 8,
+          paddingVertical: 6,
           borderRadius: tokens.radius.sm,
           borderWidth: 1,
           borderColor: on ? WAITING_COLOR : tokens.border,
@@ -383,7 +407,7 @@ export function WaitingCard({
             {option.label}
           </Text>
           {option.description ? (
-            <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 2 }}>
+            <Text style={{ color: tokens.textMuted, fontSize: 12, marginTop: 1 }}>
               {option.description}
             </Text>
           ) : null}
@@ -401,7 +425,7 @@ export function WaitingCard({
       accessibilityLiveRegion="polite"
       style={{
         paddingHorizontal: 14,
-        paddingVertical: 10,
+        paddingVertical: 8,
         borderTopWidth: 1,
         borderTopColor: tokens.border,
         backgroundColor: tokens.surface,
@@ -412,14 +436,17 @@ export function WaitingCard({
         testID="waiting-column"
         style={{ gap: 8, width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <BreathingDot color={WAITING_COLOR} />
           <Text
             accessibilityRole="header"
-            style={{ color: WAITING_COLOR, fontSize: 14, fontWeight: "600" }}
+            numberOfLines={1}
+            style={{ flex: 1, color: WAITING_COLOR, fontSize: 14, fontWeight: "600" }}
           >
             {title}
           </Text>
+          {button("Esc", "Press Esc", onEscape, escapeReady, undefined, true)}
+          {button("Terminal", "Show terminal", onShowTerminal, true, undefined, true)}
         </View>
         {steps ? (
           <Text testID="waiting-steps" style={{ color: tokens.textMuted, fontSize: 12 }}>
@@ -434,7 +461,7 @@ export function WaitingCard({
           </Text>
         ) : null}
         {dialog ? (
-          // The dialog and its choices scroll together, so Esc and Show terminal stay in reach.
+          // The dialog and its choices scroll under the title, so Esc and Terminal stay in reach.
           <View>
             <ScrollView
               key={id}
@@ -541,7 +568,7 @@ export function WaitingCard({
                   </View>
                 </View>
               ) : (
-                <View style={{ gap: 6 }}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                   {multi ? dialog.options.map(checkbox) : dialog.options.map(choiceButton)}
                   {multi && dialog.submit
                     ? button(
@@ -563,7 +590,7 @@ export function WaitingCard({
                   {dialog.editing ? (
                     <Text
                       testID="waiting-editing"
-                      style={{ color: tokens.textMuted, fontSize: 12 }}
+                      style={{ flexBasis: "100%", color: tokens.textMuted, fontSize: 12 }}
                     >
                       {
                         "You're typing an answer in the terminal. Finish it there, or press Esc to cancel."
@@ -581,8 +608,10 @@ export function WaitingCard({
                         setDraft("");
                         setWriting({ id, digit: deny.digit, kind: "amend" });
                       }}
+                      hitSlop={CHOICE_SLOP}
                       style={({ pressed }) => ({
-                        minHeight: 44,
+                        flexGrow: 1,
+                        minHeight: CHOICE_HEIGHT,
                         paddingHorizontal: 12,
                         justifyContent: "center",
                         borderRadius: tokens.radius.sm,
@@ -652,10 +681,6 @@ export function WaitingCard({
             </Text>
           </Pressable>
         ) : null}
-        <View style={{ flexDirection: "row", gap: 8 }}>
-          {button("Esc", "Press Esc", onEscape, escapeReady)}
-          {button("Show terminal", "Show terminal", onShowTerminal)}
-        </View>
       </View>
     </View>
   );

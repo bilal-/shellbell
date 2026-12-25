@@ -945,7 +945,7 @@ describe("lean session header", () => {
     }
   });
 
-  it("steps the composer aside while the card's own field has the keyboard", async () => {
+  it("hides the composer, keeping its draft, for as long as the card takes the answer", async () => {
     vi.useFakeTimers();
     const rows = readFileSync(
       join(
@@ -981,15 +981,15 @@ describe("lean session header", () => {
       (byId("composer")!.props.style as { display?: string } | undefined)?.display === "none";
     try {
       await act(async () => vi.advanceTimersByTime(500));
-      expect(composerHidden()).toBe(false);
+      expect(composerHidden()).toBe(true);
       await act(async () => byId("answer-amend")!.props.onPress());
-      // Opening the field alone doesn't hide it; the keyboard coming up for it does.
-      expect(composerHidden()).toBe(false);
       await act(async () => byId("answer-field")!.props.onFocus());
       expect(composerHidden()).toBe(true);
       expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
-      await act(async () => byId("answer-field")!.props.onBlur());
+      // Answered, or read in the terminal: the composer is back with the same input.
+      await act(async () => m.button("Show terminal")!.props.onPress());
       expect(composerHidden()).toBe(false);
+      expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
     } finally {
       await m.close();
       vi.useRealTimers();

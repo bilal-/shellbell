@@ -465,283 +465,172 @@ export function InputBar({
   if (hardwareKeyboard && terminalControls) return null;
   return (
     <>
-      <Bar style={{ gap: 4 }} verticalPadding={layout.verticalPadding}>
-        {accessories ? keys() : null}
-        {offerSecret && !layout.compact ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Type password securely"
-            accessibilityHint="Opens a hidden field that is not saved to command history"
-            disabled={!connected}
-            accessibilityState={{ disabled: !connected }}
-            onPress={enterSecret}
-            style={{
-              minHeight: REPLY_CHIP_HEIGHT,
-              flexDirection: "row",
-              gap: 8,
-              borderRadius: tokens.radius.sm,
-              borderWidth: 1,
-              borderColor: tokens.border,
-              backgroundColor: tokens.surface,
-              alignItems: "center",
-              justifyContent: "center",
-              opacity: connected ? 1 : 0.4,
-            }}
-          >
-            <AppIcon name="lock" size={16} color={tokens.textMuted} />
-            <Text style={{ color: tokens.text, fontSize: 13, fontWeight: "600" }}>
-              Password prompt · type it securely
-            </Text>
-          </Pressable>
-        ) : replyChips && !layout.compact && accessories ? (
-          <ReplyChips
-            onText={sendText}
-            onKey={sendKey}
-            enterLabel={presentation.enterLabel}
-            disabled={!connected || submitting}
-          />
-        ) : null}
-        {mode === "secret" ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <View
+      <Bar verticalPadding={layout.verticalPadding}>
+        <View
+          testID="input-column"
+          // Under Chat the bar runs edge to edge and its contents keep to the chat's column.
+          style={{
+            gap: 4,
+            width: "100%",
+            maxWidth: chatInput ? tokens.readingWidth : undefined,
+            alignSelf: "center",
+          }}
+        >
+          {accessories ? keys() : null}
+          {offerSecret && !layout.compact ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Type password securely"
+              accessibilityHint="Opens a hidden field that is not saved to command history"
+              disabled={!connected}
+              accessibilityState={{ disabled: !connected }}
+              onPress={enterSecret}
               style={{
-                flex: 1,
+                minHeight: REPLY_CHIP_HEIGHT,
                 flexDirection: "row",
-                alignItems: "center",
-                backgroundColor: tokens.surface2,
-                borderRadius: 16,
+                gap: 8,
+                borderRadius: tokens.radius.sm,
                 borderWidth: 1,
                 borderColor: tokens.border,
-                paddingLeft: 12,
+                backgroundColor: tokens.surface,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: connected ? 1 : 0.4,
               }}
             >
               <AppIcon name="lock" size={16} color={tokens.textMuted} />
-              <TextInput
-                accessibilityLabel="Secret input"
-                accessibilityHint="Hidden, sent once with Enter, and never saved"
-                autoFocus={focusNext.current}
-                onFocus={() => {
-                  fieldFocused.current = true;
-                }}
-                onBlur={() => {
-                  fieldFocused.current = false;
-                }}
-                value={secret}
-                editable={!submitting}
-                onChangeText={setSecret}
-                onSubmitEditing={submitSecret}
-                blurOnSubmit={false}
-                submitBehavior="submit"
-                secureTextEntry
-                disableFullscreenUI
-                placeholder="Password, never saved"
-                placeholderTextColor={tokens.textFaint}
-                autoCorrect={SECRET_IME.autoCorrect}
-                autoCapitalize={SECRET_IME.autoCapitalize}
-                spellCheck={SECRET_IME.spellCheck}
-                autoComplete={SECRET_IME.autoComplete}
-                textContentType="none"
-                importantForAutofill="no"
-                keyboardType={SECRET_IME.keyboardType}
-                returnKeyType="send"
+              <Text style={{ color: tokens.text, fontSize: 13, fontWeight: "600" }}>
+                Password prompt · type it securely
+              </Text>
+            </Pressable>
+          ) : replyChips && !layout.compact && accessories ? (
+            <ReplyChips
+              onText={sendText}
+              onKey={sendKey}
+              enterLabel={presentation.enterLabel}
+              disabled={!connected || submitting}
+            />
+          ) : null}
+          {mode === "secret" ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View
                 style={{
                   flex: 1,
-                  color: tokens.text,
-                  paddingVertical: 10,
-                  paddingHorizontal: 8,
-                  fontSize: 15,
-                  height: Math.min(layout.inputHeight, INPUT_MIN_HEIGHT),
+                  flexDirection: "row",
+                  alignItems: "center",
+                  backgroundColor: tokens.surface2,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: tokens.border,
+                  paddingLeft: 12,
                 }}
-              />
+              >
+                <AppIcon name="lock" size={16} color={tokens.textMuted} />
+                <TextInput
+                  accessibilityLabel="Secret input"
+                  accessibilityHint="Hidden, sent once with Enter, and never saved"
+                  autoFocus={focusNext.current}
+                  onFocus={() => {
+                    fieldFocused.current = true;
+                  }}
+                  onBlur={() => {
+                    fieldFocused.current = false;
+                  }}
+                  value={secret}
+                  editable={!submitting}
+                  onChangeText={setSecret}
+                  onSubmitEditing={submitSecret}
+                  blurOnSubmit={false}
+                  submitBehavior="submit"
+                  secureTextEntry
+                  disableFullscreenUI
+                  placeholder="Password, never saved"
+                  placeholderTextColor={tokens.textFaint}
+                  autoCorrect={SECRET_IME.autoCorrect}
+                  autoCapitalize={SECRET_IME.autoCapitalize}
+                  spellCheck={SECRET_IME.spellCheck}
+                  autoComplete={SECRET_IME.autoComplete}
+                  textContentType="none"
+                  importantForAutofill="no"
+                  keyboardType={SECRET_IME.keyboardType}
+                  returnKeyType="send"
+                  style={{
+                    flex: 1,
+                    color: tokens.text,
+                    paddingVertical: 10,
+                    paddingHorizontal: 8,
+                    fontSize: 15,
+                    height: Math.min(layout.inputHeight, INPUT_MIN_HEIGHT),
+                  }}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel secret input"
+                  onPress={leaveSecret}
+                  style={{ padding: 12, minHeight: 44 }}
+                >
+                  <AppIcon name="close" size={16} color={tokens.textMuted} />
+                </Pressable>
+              </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Cancel secret input"
-                onPress={leaveSecret}
-                style={{ padding: 12, minHeight: 44 }}
+                accessibilityLabel="Send secret"
+                disabled={!secretSendable}
+                accessibilityState={{ disabled: !secretSendable }}
+                onPress={submitSecret}
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: tokens.radius.md,
+                  backgroundColor: connected && secret ? accent : tokens.surface2,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
               >
-                <AppIcon name="close" size={16} color={tokens.textMuted} />
+                <AppIcon name="return" color={connected && secret ? tokens.bg : tokens.textFaint} />
               </Pressable>
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Send secret"
-              disabled={!secretSendable}
-              accessibilityState={{ disabled: !secretSendable }}
-              onPress={submitSecret}
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: tokens.radius.md,
-                backgroundColor: connected && secret ? accent : tokens.surface2,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <AppIcon name="return" color={connected && secret ? tokens.bg : tokens.textFaint} />
-            </Pressable>
-          </View>
-        ) : mode === "live" ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <View
-              style={{
-                flex: 1,
-                flexDirection: "row",
-                alignItems: "center",
-                backgroundColor: tokens.surface2,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: tokens.accents.emerald,
-                paddingLeft: 14,
-              }}
-            >
+          ) : mode === "live" ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <View
-                accessible={false}
-                importantForAccessibility="no"
                 style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: 4,
-                  backgroundColor: tokens.accents.emerald,
+                  flex: 1,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  backgroundColor: tokens.surface2,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: tokens.accents.emerald,
+                  paddingLeft: 14,
                 }}
-              />
-              <LiveKeysField
-                onBytes={(data) => batcher.current?.push(data)}
-                autoFocus={focusNext.current}
-                editable={connected && !held}
-                height={Math.min(layout.inputHeight, INPUT_MIN_HEIGHT)}
-                onFocusChange={(focused) => {
-                  fieldFocused.current = focused;
-                }}
-              />
-              {liveOffered ? <View style={{ paddingRight: 4 }}>{liveToggle()}</View> : null}
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Send ${presentation.enterLabel}`}
-              disabled={!connected || held}
-              accessibilityState={{ disabled: !connected || held }}
-              onPress={() => sendKey("enter")}
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: tokens.radius.md,
-                backgroundColor: connected ? accent : tokens.surface2,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <AppIcon name="return" color={connected ? tokens.bg : tokens.textFaint} />
-            </Pressable>
-          </View>
-        ) : (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <View
-              style={{
-                flex: 1,
-                flexDirection: "row",
-                alignItems: "flex-end",
-                backgroundColor: tokens.surface2,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: tokens.border,
-                paddingLeft: 12,
-              }}
-            >
-              {agent ? (
+              >
                 <View
                   accessible={false}
                   importantForAccessibility="no"
-                  style={{ height: INPUT_MIN_HEIGHT, justifyContent: "center" }}
-                >
-                  <AppIcon name="agent" size={16} color={tokens.textMuted} />
-                </View>
-              ) : (
-                <Text
                   style={{
-                    color: tokens.textMuted,
-                    fontWeight: "700",
-                    lineHeight: INPUT_MIN_HEIGHT,
+                    width: 8,
+                    height: 8,
+                    borderRadius: 4,
+                    backgroundColor: tokens.accents.emerald,
                   }}
-                >
-                  $
-                </Text>
-              )}
-              <TextInput
-                accessibilityLabel="Command draft"
-                autoFocus={focusNext.current}
-                onFocus={() => {
-                  fieldFocused.current = true;
-                }}
-                onBlur={() => {
-                  fieldFocused.current = false;
-                }}
-                value={text}
-                editable={!submitting && !held}
-                onChangeText={(value) => {
-                  setText(value);
-                  setHistIdx(-1);
-                }}
-                // An agent takes a message: Return starts a new line and Send sends all of it.
-                // A shell takes a command, so Return sends it.
-                onSubmitEditing={agent ? undefined : submit}
-                blurOnSubmit={false}
-                // A held bar's reason stays on one line, ending in an ellipsis if it must.
-                multiline={!held}
-                numberOfLines={held ? 1 : undefined}
-                submitBehavior={agent ? "newline" : "submit"}
-                disableFullscreenUI
-                onContentSizeChange={(event) =>
-                  setInputHeight(clampInputHeight(event.nativeEvent.contentSize.height))
-                }
-                placeholder={
-                  held && holdReason
-                    ? holdReason
-                    : agent
-                      ? agentPlaceholder(agent.kind)
-                      : "Type a command"
-                }
-                placeholderTextColor={tokens.textFaint}
-                autoCorrect={ime.autoCorrect}
-                autoCapitalize={ime.autoCapitalize}
-                spellCheck={ime.spellCheck}
-                autoComplete={ime.autoComplete}
-                textContentType="none"
-                keyboardType={ime.keyboardType}
-                returnKeyType={agent ? "default" : "send"}
-                style={{
-                  flex: 1,
-                  color: tokens.text,
-                  paddingVertical: 10,
-                  paddingHorizontal: 8,
-                  fontSize: 15,
-                  height: layout.inputHeight,
-                  textAlignVertical: "center",
-                }}
-              />
+                />
+                <LiveKeysField
+                  onBytes={(data) => batcher.current?.push(data)}
+                  autoFocus={focusNext.current}
+                  editable={connected && !held}
+                  height={Math.min(layout.inputHeight, INPUT_MIN_HEIGHT)}
+                  onFocusChange={(focused) => {
+                    fieldFocused.current = focused;
+                  }}
+                />
+                {liveOffered ? <View style={{ paddingRight: 4 }}>{liveToggle()}</View> : null}
+              </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Previous command"
-                accessibilityHint="Fills the field from commands sent from this phone"
-                onPress={browseHistory}
-                style={{ padding: 12, minHeight: 44 }}
-              >
-                <AppIcon name="history" color={tokens.textMuted} />
-              </Pressable>
-              {liveOffered ? (
-                <View style={{ paddingRight: 4, marginLeft: -8 }}>{liveToggle()}</View>
-              ) : null}
-            </View>
-            {drafted ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Send"
-                accessibilityHint="Long press for previous commands"
-                accessibilityActions={HISTORY_ACTIONS}
-                onAccessibilityAction={onHistoryAction}
-                disabled={!sendable}
-                accessibilityState={{ disabled: !sendable }}
-                onPress={submit}
-                onLongPress={browseHistory}
+                accessibilityLabel={`Send ${presentation.enterLabel}`}
+                disabled={!connected || held}
+                accessibilityState={{ disabled: !connected || held }}
+                onPress={() => sendKey("enter")}
                 style={{
                   width: 44,
                   height: 44,
@@ -753,33 +642,155 @@ export function InputBar({
               >
                 <AppIcon name="return" color={connected ? tokens.bg : tokens.textFaint} />
               </Pressable>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Enter"
-                accessibilityHint="Sends Enter to the terminal. Long press for previous commands"
-                accessibilityActions={HISTORY_ACTIONS}
-                onAccessibilityAction={onHistoryAction}
-                disabled={!connected || held}
-                accessibilityState={{ disabled: !connected || held }}
-                onPress={() => sendKey("enter")}
-                onLongPress={browseHistory}
+            </View>
+          ) : (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View
                 style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: tokens.radius.md,
-                  borderWidth: 1.5,
-                  borderColor: connected ? accent : tokens.border,
-                  backgroundColor: "transparent",
-                  alignItems: "center",
-                  justifyContent: "center",
+                  flex: 1,
+                  flexDirection: "row",
+                  alignItems: "flex-end",
+                  backgroundColor: tokens.surface2,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: tokens.border,
+                  paddingLeft: 12,
                 }}
               >
-                <AppIcon name="return" color={connected ? accent : tokens.textFaint} />
-              </Pressable>
-            )}
-          </View>
-        )}
+                {agent ? (
+                  <View
+                    accessible={false}
+                    importantForAccessibility="no"
+                    style={{ height: INPUT_MIN_HEIGHT, justifyContent: "center" }}
+                  >
+                    <AppIcon name="agent" size={16} color={tokens.textMuted} />
+                  </View>
+                ) : (
+                  <Text
+                    style={{
+                      color: tokens.textMuted,
+                      fontWeight: "700",
+                      lineHeight: INPUT_MIN_HEIGHT,
+                    }}
+                  >
+                    $
+                  </Text>
+                )}
+                <TextInput
+                  accessibilityLabel="Command draft"
+                  autoFocus={focusNext.current}
+                  onFocus={() => {
+                    fieldFocused.current = true;
+                  }}
+                  onBlur={() => {
+                    fieldFocused.current = false;
+                  }}
+                  value={text}
+                  editable={!submitting && !held}
+                  onChangeText={(value) => {
+                    setText(value);
+                    setHistIdx(-1);
+                  }}
+                  // An agent takes a message: Return starts a new line and Send sends all of it.
+                  // A shell takes a command, so Return sends it.
+                  onSubmitEditing={agent ? undefined : submit}
+                  blurOnSubmit={false}
+                  // A held bar's reason stays on one line, ending in an ellipsis if it must.
+                  multiline={!held}
+                  numberOfLines={held ? 1 : undefined}
+                  submitBehavior={agent ? "newline" : "submit"}
+                  disableFullscreenUI
+                  onContentSizeChange={(event) =>
+                    setInputHeight(clampInputHeight(event.nativeEvent.contentSize.height))
+                  }
+                  placeholder={
+                    held && holdReason
+                      ? holdReason
+                      : agent
+                        ? agentPlaceholder(agent.kind)
+                        : "Type a command"
+                  }
+                  placeholderTextColor={tokens.textFaint}
+                  autoCorrect={ime.autoCorrect}
+                  autoCapitalize={ime.autoCapitalize}
+                  spellCheck={ime.spellCheck}
+                  autoComplete={ime.autoComplete}
+                  textContentType="none"
+                  keyboardType={ime.keyboardType}
+                  returnKeyType={agent ? "default" : "send"}
+                  style={{
+                    flex: 1,
+                    color: tokens.text,
+                    paddingVertical: 10,
+                    paddingHorizontal: 8,
+                    fontSize: 15,
+                    height: layout.inputHeight,
+                    textAlignVertical: "center",
+                  }}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Previous command"
+                  accessibilityHint="Fills the field from commands sent from this phone"
+                  onPress={browseHistory}
+                  style={{ padding: 12, minHeight: 44 }}
+                >
+                  <AppIcon name="history" color={tokens.textMuted} />
+                </Pressable>
+                {liveOffered ? (
+                  <View style={{ paddingRight: 4, marginLeft: -8 }}>{liveToggle()}</View>
+                ) : null}
+              </View>
+              {drafted ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send"
+                  accessibilityHint="Long press for previous commands"
+                  accessibilityActions={HISTORY_ACTIONS}
+                  onAccessibilityAction={onHistoryAction}
+                  disabled={!sendable}
+                  accessibilityState={{ disabled: !sendable }}
+                  onPress={submit}
+                  onLongPress={browseHistory}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: tokens.radius.md,
+                    backgroundColor: connected ? accent : tokens.surface2,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <AppIcon name="return" color={connected ? tokens.bg : tokens.textFaint} />
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Enter"
+                  accessibilityHint="Sends Enter to the terminal. Long press for previous commands"
+                  accessibilityActions={HISTORY_ACTIONS}
+                  onAccessibilityAction={onHistoryAction}
+                  disabled={!connected || held}
+                  accessibilityState={{ disabled: !connected || held }}
+                  onPress={() => sendKey("enter")}
+                  onLongPress={browseHistory}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: tokens.radius.md,
+                    borderWidth: 1.5,
+                    borderColor: connected ? accent : tokens.border,
+                    backgroundColor: "transparent",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <AppIcon name="return" color={connected ? accent : tokens.textFaint} />
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
       </Bar>
       <Modal
         visible={keysOpen && !hardwareKeyboard && !hidden}

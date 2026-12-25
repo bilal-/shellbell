@@ -30,6 +30,7 @@ const glyphs = {
   agent: "\u{F0674}",
   terminal: "\u{F018D}",
   chat: "\u{F0B79}",
+  sidebar: "\u{F10AA}",
   info: "\u{F02FD}",
 } as const;
 

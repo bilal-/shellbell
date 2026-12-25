@@ -27,7 +27,11 @@ vi.mock("expo-router", async () => {
     },
   };
 });
+vi.mock("expo-sqlite/kv-store", () => ({
+  default: { getItemSync: () => null, setItemSync() {} },
+}));
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
   View: "View",
   Text: "Text",
   Pressable: "Pressable",

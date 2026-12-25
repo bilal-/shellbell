@@ -5,6 +5,7 @@ import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { connectionManager } from "../net/manager";
 import { useCloseWhenHidden } from "../security/screen-hidden";
+import { openBesideList } from "../sessions/open-session";
 import { useConnectionsStore } from "../store/connections";
 import { newSessionSize } from "../terminal/new-session-size";
 import { tokens } from "../theme/tokens";
@@ -29,6 +30,7 @@ import { AppIcon } from "./AppIcon";
 import { useFocusScope } from "./focus-scope";
 import { HeaderButton } from "./HeaderButton";
 import { Sheet } from "./Sheet";
+import { useSplitView } from "./split-view";
 
 /** Phone view controls. Conversation choices also start/stop the consented computer subscription. */
 export interface SessionViewActions {
@@ -82,6 +84,7 @@ export function SessionMenuButton({
       [],
     ),
   );
+  const { split: besideList, detail } = useSplitView();
   const screenFocus = useFocusScope();
   const [pending, setPending] = useState(false);
   const requestPending = useRef(false);
@@ -118,7 +121,10 @@ export function SessionMenuButton({
           openedIn: ack.openedIn,
         });
         // The person moved on meanwhile; the session exists and appears in its list.
-        if (focused()) router.push(`/c/${fp}/s/${sidToRoute(ack.sessionId)}`);
+        if (!focused()) return;
+        if (besideList)
+          openBesideList(router, `/c/${fp}/s/${sidToRoute(sessionId)}`, fp, ack.sessionId);
+        else router.push(`/c/${fp}/s/${sidToRoute(ack.sessionId)}`);
       } else
         toast(
           creationErrorText(ack.error) ??
@@ -150,7 +156,7 @@ export function SessionMenuButton({
     const c = connectionManager.get(fp);
     if (!c?.online) throw new Error("offline");
     const focused = screenFocus.start();
-    const initialSize = newSessionSize(insets);
+    const initialSize = newSessionSize(insets, detail);
     await c
       .request({
         type: "session.create",

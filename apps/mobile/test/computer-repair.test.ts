@@ -11,6 +11,7 @@ const platform = vi.hoisted(() => ({
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.mock("../src/web/native-door", () => ({ nativeWebDoor: {} }));
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
   Platform: { OS: "android" },
   Alert: { alert: platform.alert },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },

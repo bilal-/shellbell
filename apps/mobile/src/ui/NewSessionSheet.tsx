@@ -9,7 +9,6 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
@@ -30,6 +29,7 @@ import {
 import { announceCreated } from "../util/creation-notice";
 import { AppIcon } from "./AppIcon";
 import { useFocusScope } from "./focus-scope";
+import { useSplitView } from "./split-view";
 
 export const CONNECTION_DROPPED_TEXT =
   "Connection dropped before the computer answered. Check your computer, then try again.";
@@ -61,7 +61,8 @@ export function NewSessionSheet({
   const hidden = useCloseWhenHidden(visible, onClose);
   const conn = useConnectionsStore((s) => s.byComputer[fp]);
   const insets = useSafeAreaInsets();
-  const window = useWindowDimensions();
+  // The size a session gets is the pane it opens in, not the whole window.
+  const { detail: window } = useSplitView();
   const [keyboardVisible, setKeyboardVisible] = useState(Keyboard.isVisible());
   const openContext = useMemo(() => ({ fp, visible }), [fp, visible]);
   const latestContext = useRef(openContext);

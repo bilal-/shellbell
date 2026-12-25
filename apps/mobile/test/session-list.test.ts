@@ -37,6 +37,7 @@ vi.mock("expo-router", async () => {
   };
 });
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
   Platform: { OS: "android" },
   View: "View",
   Text: "Text",
