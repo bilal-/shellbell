@@ -307,6 +307,14 @@ covers them. Older hosts and
 Reading view keep the command bar and keys without Live keys. No local echo is
 invented while the host is catching up.
 
+On Android a patch to `react-native-keyboard-controller` (`patches/`) keeps the
+screen above the keyboard after the app was away. The library stops following
+the keyboard while a native modal is open, and App Lock's cover is one that can
+open and close within a frame as the app returns. The patch listens for the
+close before anything can cause it, then asks the main window where the keyboard
+is. When upgrading the library, leave with the keyboard open and return, several
+times, before dropping it.
+
 ## Extension boundary
 
 Screenshots cannot reveal arbitrary terminal modes. General mouse gestures,

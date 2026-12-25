@@ -1,0 +1,62 @@
+diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
+index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..ff0d38f7044d77a4ba23e856489c6d15052dfa0f 100644
+--- a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
++++ b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
+@@ -388,6 +388,21 @@ class KeyboardAnimationCallback(
+     }
+   }
+ 
++  /** Ends a suspension and reports where the keyboard is now, whatever was missed meanwhile. */
++  fun resume() {
++    isSuspended = false
++    val keyboardHeight = getCurrentKeyboardHeight()
++    if (isKeyboardVisible() && keyboardHeight > 0) {
++      isKeyboardVisible = true
++      prevKeyboardHeight = keyboardHeight
++      isTransitioning = false
++      pendingStartEvent = null
++      onKeyboardResized(keyboardHeight)
++    } else {
++      syncKeyboardPosition(0.0, false)
++    }
++  }
++
+   fun destroy() {
+     pendingStartEvent = null
+     view.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener)
+diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt b/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
+index a00689bbf20c95fb690b5f7d061881fbd0fbc056..581b22ac78a089bd88e5a7d635c0eb369baaa3d6 100644
+--- a/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
++++ b/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
+@@ -64,6 +64,17 @@ class ModalAttachedWatcher(
+ 
+       rootView.addView(eventView)
+ 
++      // Registered before anything below: `syncKeyboardPosition` can make Fabric apply a pending
++      // commit that closes this very dialog, and a listener added after that is never called, so
++      // the main callback would stay suspended and the app would never follow the keyboard again.
++      dialog?.setOnDismissListener {
++        callback.destroy()
++        eventView.removeSelf()
++        // The closed dialog's own insets always say "hidden"; the keyboard may already be back
++        // under the main window, which got none of its events while it was suspended.
++        this.callback()?.resume()
++      }
++
+       if (areEventsComingFromOwnWindow) {
+         // on Android < 12 all events for `WindowInsetsAnimationCallback`
+         // go through main `rootView`, so we don't need to stop main
+@@ -85,13 +96,6 @@ class ModalAttachedWatcher(
+         callback.syncKeyboardPosition(0.0, false)
+       }
+ 
+-      dialog?.setOnDismissListener {
+-        callback.syncKeyboardPosition()
+-        callback.destroy()
+-        eventView.removeSelf()
+-        this.callback()?.suspend(false)
+-      }
+-
+       // imitating edge-to-edge mode behavior
+       window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+     }
