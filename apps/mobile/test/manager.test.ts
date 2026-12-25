@@ -193,8 +193,11 @@ describe("ConnectionManager", () => {
     const { networkSource, useNetworkStore } = await import("../src/store/network");
     const { networkSnapshot } = await import("../src/net/network-monitor");
     const { connectionManager, conn } = await readyManager(undefined, networkSource);
+    const { NETWORK_LOSS_MS } = await import("../src/net/manager");
     try {
+      vi.useFakeTimers();
       useNetworkStore.getState().update(networkSnapshot({ type: "NONE" }));
+      vi.advanceTimersByTime(NETWORK_LOSS_MS);
       expect(conn.networkChanged).toHaveBeenLastCalledWith(false);
       useNetworkStore
         .getState()
@@ -211,6 +214,45 @@ describe("ConnectionManager", () => {
         .getState()
         .update(networkSnapshot({ type: "CELLULAR", isInternetReachable: true }));
       expect(conn.networkChanged).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      connectionManager.stop();
+    }
+  });
+
+  it("keeps its routes through a signal that is gone for a moment", async () => {
+    const { networkSource, useNetworkStore } = await import("../src/store/network");
+    const { networkSnapshot } = await import("../src/net/network-monitor");
+    const { NETWORK_LOSS_MS } = await import("../src/net/manager");
+    const cellular = networkSnapshot({ type: "CELLULAR", isInternetReachable: true });
+    useNetworkStore.getState().update(cellular);
+    const { connectionManager, conn } = await readyManager(undefined, networkSource);
+    try {
+      vi.useFakeTimers();
+      useNetworkStore.getState().update(networkSnapshot({ type: "NONE" }));
+      vi.advanceTimersByTime(NETWORK_LOSS_MS - 1);
+      useNetworkStore.getState().update(cellular);
+      vi.advanceTimersByTime(NETWORK_LOSS_MS * 2);
+      expect(conn.networkChanged).not.toHaveBeenCalled();
+      expect(created).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      connectionManager.stop();
+    }
+  });
+
+  it("notices Wi-Fi giving way to cellular through a reading that names neither", async () => {
+    const { networkSource, useNetworkStore } = await import("../src/store/network");
+    const { networkSnapshot } = await import("../src/net/network-monitor");
+    useNetworkStore.getState().update(networkSnapshot({ type: "WIFI", isInternetReachable: true }));
+    const { connectionManager, conn } = await readyManager(undefined, networkSource);
+    try {
+      useNetworkStore.getState().update(networkSnapshot({ type: "UNKNOWN", isConnected: true }));
+      expect(conn.networkChanged).not.toHaveBeenCalled();
+      useNetworkStore
+        .getState()
+        .update(networkSnapshot({ type: "CELLULAR", isInternetReachable: true }));
+      expect(conn.networkChanged).toHaveBeenCalledExactlyOnceWith(true);
     } finally {
       connectionManager.stop();
     }
@@ -968,7 +1010,6 @@ describe("ConnectionManager", () => {
   });
 
   it("comes back from a quick look at another app with nothing resubscribed", async () => {
-    const { VIEW_GRACE_MS } = await import("../src/net/manager");
     const { connectionManager, conn } = await readyManager();
     try {
       vi.useFakeTimers();
@@ -977,7 +1018,7 @@ describe("ConnectionManager", () => {
       const lease = connectionManager.claimView("f1", "tmux:a");
       await setAppState("background");
       expect(conn.setAway).toHaveBeenLastCalledWith(true);
-      vi.advanceTimersByTime(VIEW_GRACE_MS - 1);
+      vi.advanceTimersByTime(4000);
       await setAppState("active");
       expect(conn.setAway).toHaveBeenLastCalledWith(false);
       const sent = conn.sendForHandshake.mock.calls.map(([, m]) => m.type);
@@ -990,8 +1031,8 @@ describe("ConnectionManager", () => {
     }
   });
 
-  it("keeps connections through a longer background, but lets the terminal go so it rings", async () => {
-    const { BACKGROUND_GRACE_MS, VIEW_GRACE_MS } = await import("../src/net/manager");
+  it("starts the open terminal again after the app was suspended, on the same connection", async () => {
+    const { STREAM_STALLED_MS } = await import("../src/net/manager");
     const { connectionManager, conn } = await readyManager();
     try {
       vi.useFakeTimers();
@@ -1000,18 +1041,12 @@ describe("ConnectionManager", () => {
       const lease = connectionManager.claimView("f1", "tmux:a");
       const count = (type: string) =>
         conn.sendForHandshake.mock.calls.filter(([, m]) => m.type === type).length;
-      expect(count("stream.subscribe")).toBe(1);
       await setAppState("background");
-      vi.advanceTimersByTime(VIEW_GRACE_MS);
-      expect(count("stream.cancel")).toBe(1);
-      // Nothing new starts while away.
-      conn.opts.onStatus("online");
-      vi.advanceTimersByTime(BACKGROUND_GRACE_MS - VIEW_GRACE_MS - 1);
-      expect(count("stream.subscribe")).toBe(1);
-      expect(conn.close).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      // Timers stand still while suspended; only the clock moves.
+      vi.setSystemTime(Date.now() + STREAM_STALLED_MS);
       await setAppState("active");
       expect(count("stream.subscribe")).toBe(2);
-      vi.advanceTimersByTime(BACKGROUND_GRACE_MS * 2);
       expect(conn.close).not.toHaveBeenCalled();
       expect(created).toHaveLength(1);
       lease.release();
@@ -1020,7 +1055,6 @@ describe("ConnectionManager", () => {
       vi.useRealTimers();
     }
   });
-
   it("starts over at once after a suspension the computer's route can't outlive", async () => {
     const { ROUTE_LOST_MS } = await import("../src/net/manager");
     const { connectionManager, conn } = await readyManager();
@@ -1058,8 +1092,7 @@ describe("ConnectionManager", () => {
     }
   });
 
-  it("resubscribes a view whose output arrived after the terminal was let go", async () => {
-    const { VIEW_GRACE_MS } = await import("../src/net/manager");
+  it("resubscribes a view whose stream failed while the app was away", async () => {
     const { connectionManager, conn } = await readyManager();
     try {
       vi.useFakeTimers();
@@ -1070,9 +1103,9 @@ describe("ConnectionManager", () => {
         ([, m]) => m.type === "stream.subscribe",
       )?.[1] as { subscriptionId: string };
       await setAppState("background");
-      vi.advanceTimersByTime(VIEW_GRACE_MS);
+      vi.advanceTimersByTime(2000);
       conn.opts.onInner(
-        { type: "stream.error", subscriptionId: first.subscriptionId, reason: "unavailable" },
+        { type: "stream.error", subscriptionId: first.subscriptionId, code: "stalled" },
         100,
       );
       await setAppState("active");
@@ -2370,8 +2403,8 @@ describe("ConnectionManager", () => {
         ).toEqual([0]);
         await setAppState("background");
         expect(view()!.snapshot.output?.state).toBe("live");
-        vi.advanceTimersByTime(2000);
-        expect(view()!.snapshot.output?.state).toBe("paused");
+        // Suspended: the clock moves and timers do not.
+        vi.setSystemTime(Date.now() + 10_000);
         await setAppState("active");
         expect(subscriptions()).toHaveLength(2);
         expect(

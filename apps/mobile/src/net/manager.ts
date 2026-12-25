@@ -30,6 +30,7 @@ import { conversationCache } from "./conversation-cache";
 import { type CarriedConversation, MobileConversation } from "./mobile-conversation";
 import { MobileScreenStream, type MobileStreamError } from "./mobile-screen-stream";
 import {
+  knownNetwork,
   type NetworkSnapshot,
   type NetworkSource,
   networkPathChanged,
@@ -43,12 +44,14 @@ export { LOST_INPUT_TOAST };
 /** How long connections and the open chat outlive the app leaving the screen (spec 11.3), so a
  *  look at another app comes back to the same place. Pushes resume at once meanwhile. */
 export const BACKGROUND_GRACE_MS = 60_000;
-/** How long the computer still counts the open terminal as looked at. After it the session rings
- *  as usual, so this stays short, and shorter than iOS lets an app run in the background. */
-export const VIEW_GRACE_MS = 2000;
+/** The computer ends a terminal stream whose output goes unacknowledged for five seconds, as when
+ *  the phone suspends the app: a view suspended this long starts again on return. */
+export const STREAM_STALLED_MS = 4000;
 /** The computer drops a route silent for thirty seconds, as when the phone suspends the app. */
 export const ROUTE_LOST_MS = 25_000;
 const AWAY_CHECK_MS = 1000;
+/** Signal lost for less than this, as in a lift or between cells, leaves the connections be. */
+export const NETWORK_LOSS_MS = 1500;
 
 /** A view started from a tap that no screen claims within this long is let go. */
 export const PREOPEN_MS = 3000;
@@ -182,12 +185,10 @@ class Manager {
   private generation = 0;
   /** Pending `closeAll("background")` while the app is briefly away; cleared on return. */
   private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
-  /** While away: when the app left, whether timers stopped since, and the open terminal's hold. */
+  /** While away: how long timers stood still, which is how long the app was suspended. */
   private away: {
-    since: number;
     checkedAt: number;
     suspendedMs: number;
-    viewing: boolean;
     checker: ReturnType<typeof setInterval>;
   } | null = null;
   /** Set (R57) when a computer was skipped/bailed this round and might need a retry once the
@@ -198,6 +199,9 @@ class Manager {
   private unsubscribeComputers: (() => void) | null = null;
   private unsubscribeNetwork: (() => void) | null = null;
   private network: NetworkSnapshot = UNKNOWN_NETWORK;
+  /** The last network a reading named, kept through readings that name none. */
+  private networkType: string | null = null;
+  private networkLoss: ReturnType<typeof setTimeout> | null = null;
   /** Last push token the relay is known to have per computer (M1): the protocol's `push-token`
    *  requires a non-empty `token` (packages/protocol/src/ctrl.ts), so an "off" toggle after a
    *  fresh fetch fails (permission revoked, transient Expo error) has nothing valid to send
@@ -423,11 +427,6 @@ class Manager {
     return this.away ? state === "active" : state === "active" || state === "inactive";
   }
 
-  /** The open terminal's stream still runs. */
-  private get viewing(): boolean {
-    return this.foreground || this.away?.viewing === true;
-  }
-
   /** The open chat still follows its agent. */
   private get following(): boolean {
     return this.foreground || this.away !== null;
@@ -441,7 +440,7 @@ class Manager {
     if (expectedRevision === undefined) return true;
     const owner = this.active;
     if (!owner && this.desired?.blocked && expectedRevision === this.desired.token)
-      return this.conns.get(this.desired.fp)?.online === true && this.viewing;
+      return this.conns.get(this.desired.fp)?.online === true && this.following;
     return (
       owner !== null &&
       expectedRevision !== null &&
@@ -669,7 +668,7 @@ class Manager {
       owner.connection.handshakeGeneration === owner.generation &&
       owner.connection.online &&
       this.transportReady.get(owner.connection) !== false &&
-      this.viewing
+      this.following
     );
   }
 
@@ -851,7 +850,7 @@ class Manager {
 
   private reconcileView(): void {
     const desired = this.desired;
-    if (!desired || desired.terminal.isEnded || desired.blocked || !this.viewing) return;
+    if (!desired || desired.terminal.isEnded || desired.blocked || !this.following) return;
     const connection = this.conns.get(desired.fp);
     if (!connection?.online) return;
     const generation = connection.handshakeGeneration;
@@ -947,6 +946,7 @@ class Manager {
   start(deps: ManagerDeps): void {
     this.deps = deps;
     this.network = deps.network?.current() ?? UNKNOWN_NETWORK;
+    this.networkType = knownNetwork(this.network.type) ? this.network.type : null;
     this.unsubscribeNetwork =
       deps.network?.subscribe((snapshot) => this.onNetwork(snapshot)) ?? null;
     this.sub = AppState.addEventListener("change", (s) => this.onAppState(s));
@@ -962,6 +962,8 @@ class Manager {
 
   stop(): void {
     this.cancelBackgroundClose();
+    if (this.networkLoss) clearTimeout(this.networkLoss);
+    this.networkLoss = null;
     this.sub?.remove();
     this.memorySub?.remove();
     this.memorySub = null;
@@ -1111,15 +1113,16 @@ class Manager {
     if (s === "active") {
       const away = this.away;
       const kept = this.cancelBackgroundClose();
-      if (kept && away) {
-        const suspended = Math.max(away.suspendedMs, Date.now() - away.checkedAt);
+      const suspended = away ? Math.max(away.suspendedMs, Date.now() - away.checkedAt) : 0;
+      if (kept) {
         // The computer has let go of a route this silent: start over now, not after a probe.
         if (suspended >= ROUTE_LOST_MS) this.closeAll("background");
         else for (const connection of this.conns.values()) connection.setAway(false);
       }
       void this.connectAll();
       if (!kept) return;
-      if (!away?.viewing || Date.now() - away.since > VIEW_GRACE_MS) this.resumeView();
+      if (suspended >= STREAM_STALLED_MS || this.active?.stream?.snapshot.status === "closed")
+        this.resumeView();
       else this.reconcileConversation();
       return;
     }
@@ -1133,10 +1136,8 @@ class Manager {
     }
     const now = Date.now();
     this.away = {
-      since: now,
       checkedAt: now,
       suspendedMs: 0,
-      viewing: true,
       checker: setInterval(() => this.whileAway(), AWAY_CHECK_MS),
     };
     for (const connection of this.conns.values()) connection.setAway(true);
@@ -1157,18 +1158,13 @@ class Manager {
     }, wait);
   }
 
-  /** Notices time the app spent suspended, and lets the open terminal go so its session rings. */
+  /** Notices time the app spent suspended. */
   private whileAway(): void {
     const away = this.away;
     if (!away) return;
     const now = Date.now();
     away.suspendedMs = Math.max(away.suspendedMs, now - away.checkedAt);
     away.checkedAt = now;
-    if (!away.viewing || now - away.since < VIEW_GRACE_MS) return;
-    this.pauseTerminal();
-    // While it still counts as viewing, so the computer is told.
-    this.retireActive(true);
-    away.viewing = false;
   }
 
   private cancelBackgroundClose(): boolean {
@@ -1200,8 +1196,23 @@ class Manager {
   }
 
   private onNetwork(snapshot: NetworkSnapshot): void {
-    const previous = this.network;
+    if (this.networkLoss) clearTimeout(this.networkLoss);
+    this.networkLoss = null;
+    // The signal can go for a moment and come back on the same path with every route still good.
+    if (snapshot.disconnected && !this.network.disconnected && this.conns.size > 0) {
+      // Nothing new starts meanwhile, a pairing still being read included.
+      this.generation += 1;
+      this.networkLoss = setTimeout(() => this.applyNetwork(snapshot), NETWORK_LOSS_MS);
+    } else this.applyNetwork(snapshot);
+  }
+
+  private applyNetwork(snapshot: NetworkSnapshot): void {
+    this.networkLoss = null;
+    const previous = { ...this.network, type: this.networkType };
     this.network = snapshot;
+    // Readings in between can name no network at all; Wi-Fi to nothing known to cellular still
+    // left the Wi-Fi path.
+    if (knownNetwork(snapshot.type)) this.networkType = snapshot.type;
     if (AppState.currentState !== "active") {
       // A path change while away leaves stale sockets; finish the grace period now.
       if (

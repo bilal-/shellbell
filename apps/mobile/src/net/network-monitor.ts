@@ -35,9 +35,13 @@ export function networkSnapshot(reading: NetworkReading): NetworkSnapshot {
   };
 }
 
+/** Whether a reading names the network in use, rather than none or one it can't tell. */
+export function knownNetwork(type: string | null): boolean {
+  return type !== null && type !== "NONE" && type !== "UNKNOWN";
+}
+
 export function networkPathChanged(before: NetworkSnapshot, after: NetworkSnapshot): boolean {
-  const known = (type: string | null) => type !== null && type !== "NONE" && type !== "UNKNOWN";
-  return known(before.type) && known(after.type) && before.type !== after.type;
+  return knownNetwork(before.type) && knownNetwork(after.type) && before.type !== after.type;
 }
 
 interface MonitorPorts {

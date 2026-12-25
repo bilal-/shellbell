@@ -455,6 +455,40 @@ function unansweredMenu(rows: readonly ConversationRow[]): number[] {
   return found;
 }
 
+/** Rows before the checklist's last step, with the entries they came from. */
+interface Built {
+  entries: readonly Entry[];
+  rows: readonly ConversationRow[];
+}
+const builds = new WeakMap<readonly ConversationRow[], Built>();
+
+/**
+ * How many of the first entries, up to one of the owner's messages, gave rows that still stand:
+ * the same entries as last time, with nothing after them that answers a call or reports on a job
+ * of theirs. A reply being written changes only the last turn, so the turns before it, thousands
+ * of rows in a long chat, need no second look.
+ */
+function settledEntries(before: readonly Entry[], entries: readonly Entry[]): number {
+  let same = 0;
+  while (same < before.length && same < entries.length && before[same] === entries[same]) same++;
+  let cut = same - 1;
+  while (cut > 0 && entries[cut]!.kind !== "user") cut--;
+  if (cut <= 0) return 0;
+  const later = new Set<string>();
+  for (const list of [before, entries])
+    for (let i = cut; i < list.length; i++) {
+      const { link, job } = list[i]!;
+      if (link) later.add(`link:${link}`);
+      if (job) later.add(`job:${job}`);
+    }
+  if (later.size)
+    for (let i = 0; i < cut; i++) {
+      const { link, job } = entries[i]!;
+      if ((link && later.has(`link:${link}`)) || (job && later.has(`job:${job}`))) return 0;
+    }
+  return cut;
+}
+
 /**
  * Oldest-first rows: messages stand alone, and each stretch of tool steps between them
  * becomes one work row. A work row is keyed by its first step, which doesn't change as live
@@ -465,6 +499,35 @@ export function conversationRows(
   entries: readonly Entry[],
   previous?: readonly ConversationRow[],
 ): ConversationRow[] {
+  const last = previous && builds.get(previous);
+  const cut = last ? settledEntries(last.entries, entries) : 0;
+  const at = cut
+    ? last!.rows.findLastIndex((row) => row.kind === "user" && row.entry === entries[cut])
+    : -1;
+  const kept = at > 0 ? last!.rows.slice(0, at) : [];
+  const used = new Set<string>();
+  for (const row of kept) if (row.kind === "work") used.add(row.key);
+  const rows = kept.concat(
+    kept.length
+      ? buildRows(entries.slice(cut), last!.rows.slice(at), used)
+      : buildRows(entries, last?.rows ?? previous, used),
+  );
+  // A newer plan replaces the earlier ones; one the agent cleared shows no card.
+  const plan = rows.findLastIndex((row) => row.kind === "checklist");
+  const cleared = plan >= 0 && "entry" in rows[plan]! && !rows[plan]!.entry.detail?.trim();
+  const shown = rows.filter(
+    (row, index) => row.kind !== "checklist" || (index === plan && !cleared),
+  );
+  builds.set(shown, { entries, rows });
+  return shown;
+}
+
+/** The rows of `entries`, each checklist among them; `used` holds the work keys already taken. */
+function buildRows(
+  entries: readonly Entry[],
+  previous: readonly ConversationRow[] | undefined,
+  used: Set<string>,
+): ConversationRow[] {
   // Each entry of an earlier work row, call or result, names that row: a result whose call an
   // older page brings in later still finds its card.
   const earlier = new Map<string, string>();
@@ -472,7 +535,6 @@ export function conversationRows(
     if (row.kind === "work")
       for (const step of row.steps)
         for (const part of [step.call, step.result]) if (part) earlier.set(part.id, row.key);
-  const used = new Set<string>();
   const jobs = jobStates(entries);
   /** Where each job was seen to start. */
   const starts = new Map<string, string>();
@@ -630,10 +692,7 @@ export function conversationRows(
       over = true;
     else if (row.kind === "work" && over) rows[i] = { ...row, settled: true };
   }
-  // A newer plan replaces the earlier ones; one the agent cleared shows no card.
-  const plan = rows.findLastIndex((row) => row.kind === "checklist");
-  const cleared = plan >= 0 && "entry" in rows[plan]! && !rows[plan]!.entry.detail?.trim();
-  return rows.filter((row, index) => row.kind !== "checklist" || (index === plan && !cleared));
+  return rows;
 }
 
 /** The key of the conversation's one checklist row, whichever update of the list it shows. */

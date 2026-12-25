@@ -28,6 +28,7 @@ import {
   ComputerConnection,
   type ConnectionOptions,
   DeliveryUnknownError,
+  SIGN_IN_MS,
   type StatusExtra,
 } from "../src/net/connection.js";
 import { MobileConversation } from "../src/net/mobile-conversation";
@@ -520,6 +521,29 @@ describe("ComputerConnection", () => {
       c.networkChanged(true);
       expect(sockets).toHaveLength(2);
       expect(c.status).toBe("connecting");
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up on a relay that never finishes signing in, and dials again", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class SilentSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: SilentSocket });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(SIGN_IN_MS - 1);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1 + 200);
+      expect(sockets[0]!.closed).toBe(true);
+      expect(sockets).toHaveLength(2);
     } finally {
       c.close();
       vi.useRealTimers();

@@ -1,5 +1,5 @@
 import type { BackendDescriptor, SessionInfoLoose } from "@shellbell/protocol";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { useCloseWhenHidden } from "../security/screen-hidden";
 import { tokens } from "../theme/tokens";
 import { sessionTitle } from "../util/session-label";
@@ -60,10 +60,13 @@ export function SessionFilterRow({
   options,
   filter,
   onChange,
+  oneLine = false,
 }: {
   options: readonly { kind: string; value: string; label: string }[];
   filter: { kind: string; value: string } | null;
   onChange: (next: { kind: string; value: string; label: string } | null) => void;
+  /** In a narrow column: the types scroll sideways rather than push the sessions down. */
+  oneLine?: boolean;
 }) {
   const chip = (key: string, label: string, selected: boolean, onPress: () => void) => (
     <Pressable
@@ -87,17 +90,8 @@ export function SessionFilterRow({
       </Text>
     </Pressable>
   );
-  return (
-    <View
-      testID="session-filter"
-      style={{
-        flexDirection: "row",
-        flexWrap: "wrap",
-        gap: 6,
-        paddingHorizontal: 12,
-        paddingTop: 8,
-      }}
-    >
+  const chips = (
+    <>
       {chip("all", "All", filter === null, () => onChange(null))}
       {options.map((option) =>
         chip(
@@ -107,6 +101,22 @@ export function SessionFilterRow({
           () => onChange(option),
         ),
       )}
+    </>
+  );
+  const row = { flexDirection: "row", gap: 6, paddingHorizontal: 12, paddingTop: 8 } as const;
+  return oneLine ? (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      testID="session-filter"
+      style={{ flexGrow: 0 }}
+      contentContainerStyle={row}
+    >
+      {chips}
+    </ScrollView>
+  ) : (
+    <View testID="session-filter" style={{ ...row, flexWrap: "wrap" }}>
+      {chips}
     </View>
   );
 }

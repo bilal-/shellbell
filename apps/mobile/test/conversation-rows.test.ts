@@ -932,3 +932,77 @@ describe("running, background and missing results", () => {
     expect(runningJobs(entries)).toBe(0);
   });
 });
+
+describe("rows rebuilt as a chat grows", () => {
+  /** A small seeded generator, so a failure repeats. */
+  const random = (seed: number) => () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const someEntry = (n: number, next: () => number): ConversationWireEntry => {
+    const pick = Math.floor(next() * 10);
+    const link = `l${Math.floor(next() * 12)}`;
+    const job = `j${Math.floor(next() * 5)}`;
+    const id = `e${n}`;
+    if (pick < 2) return { id, kind: "user", text: `Ask ${n}` };
+    if (pick < 4) return { id, kind: "assistant", text: `Reply ${n}` };
+    if (pick === 4)
+      return {
+        id,
+        kind: "tool-call",
+        text: "Plan",
+        style: "checklist",
+        detail: next() < 0.2 ? "" : `x ${n}`,
+      };
+    if (pick === 5) return { id, kind: "group", text: "Thought for 3s" };
+    if (pick < 8) return { id, kind: "tool-call", text: "Bash", ...(next() < 0.8 && { link }) };
+    const state = (["started", "completed", "failed", "stopped"] as const)[Math.floor(next() * 4)]!;
+    return {
+      id,
+      kind: "tool-result",
+      text: "ok",
+      ...(next() < 0.8 && { link }),
+      ...(next() < 0.4 && { job, jobState: state }),
+    } as ConversationWireEntry;
+  };
+
+  it("gives the same rows as building the whole chat afresh, however it changed", () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const next = random(seed);
+      let n = 0;
+      let entries: ConversationWireEntry[] = [];
+      let rows = conversationRows(entries);
+      for (let step = 0; step < 40; step++) {
+        const fresh = () =>
+          Array.from({ length: 1 + Math.floor(next() * 4) }, () => someEntry(n++, next));
+        const change = next();
+        if (change < 0.6) entries = [...entries, ...fresh()];
+        else if (change < 0.8 && entries.length)
+          entries = [...entries.slice(0, -1), { ...entries.at(-1)!, text: `Edited ${step}` }];
+        else if (change < 0.9) entries = [...fresh(), ...entries];
+        else entries = entries.slice(0, Math.floor(entries.length * next()));
+        // The same history without the shortcut: `previous` given as rows it knows nothing about.
+        const whole = conversationRows(entries, [...rows]);
+        rows = conversationRows(entries, rows);
+        expect(rows, `seed ${seed}, step ${step}`).toEqual(whole);
+        expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+      }
+    }
+  });
+
+  it("keeps the very rows of finished turns while a reply is written", () => {
+    const done = Array.from({ length: 40 }, (_, n): ConversationWireEntry[] => [
+      { id: `u${n}`, kind: "user", text: "Ask" },
+      { id: `c${n}`, kind: "tool-call", text: "Bash", link: `k${n}` },
+      { id: `r${n}`, kind: "tool-result", text: "ok", link: `k${n}` },
+    ]).flat();
+    const before = conversationRows([...done, { id: "a", kind: "assistant", text: "Wri" }]);
+    const after = conversationRows(
+      [...done, { id: "a", kind: "assistant", text: "Written" }],
+      before,
+    );
+    const last = after.findLastIndex((row) => row.kind === "user");
+    for (let i = 0; i < last; i++) expect(after[i]).toBe(before[i]);
+    expect(after.at(-1)).toMatchObject({ entry: { text: "Written" } });
+  });
+});

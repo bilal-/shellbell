@@ -25,7 +25,7 @@ import { fakeNativeDirectHub } from "../../agent/test/fakes/native-direct-hub.js
 import { waitFor } from "../../agent/test/fakes/wait.js";
 import { loadPairSecret } from "../src/identity/keys";
 import { ComputerConnection } from "../src/net/connection";
-import { connectionManager, VIEW_GRACE_MS } from "../src/net/manager";
+import { connectionManager } from "../src/net/manager";
 import { useComputersStore } from "../src/store/computers";
 import { useConnectionsStore } from "../src/store/connections";
 
@@ -1098,7 +1098,7 @@ describe("encrypted service and focused mobile usage cycles", () => {
     await waitFor(() => agent.connectedPhones[0]?.viewed === null);
   });
 
-  it("lets the terminal go in the background and resumes it on the same connection", async () => {
+  it("keeps the open terminal running through a look at another app", async () => {
     const native = (await import("react-native")) as unknown as {
       __setAppState: (state: string) => void;
     };
@@ -1108,12 +1108,10 @@ describe("encrypted service and focused mobile usage cycles", () => {
       const connection = connectionManager.get(computerFp);
       const generation = connection?.handshakeGeneration;
       native.__setAppState("background");
-      // The computer stops counting it as looked at, so it rings; the route stays up.
-      await waitFor(() => agent.connectedPhones[0]?.viewed === null, VIEW_GRACE_MS + 3000);
-      expect(connectionManager.get(computerFp)).toBe(connection);
-      expect(lease.revision()).toBeNull();
+      // A look at another app: the route and the terminal both stay as they were.
+      await new Promise((done) => setTimeout(done, 2500));
+      expect(agent.connectedPhones[0]?.viewed).toBe("iterm2:S1");
       native.__setAppState("active");
-      await waitFor(() => agent.connectedPhones[0]?.viewed === "iterm2:S1", 10_000);
       expect(connectionManager.get(computerFp)).toBe(connection);
       expect(connection?.handshakeGeneration).toBe(generation);
       await waitFor(

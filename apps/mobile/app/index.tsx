@@ -10,6 +10,7 @@ import { AppIcon } from "../src/ui/AppIcon";
 import { Card } from "../src/ui/Card";
 import { EmptyState } from "../src/ui/EmptyState";
 import { Pill } from "../src/ui/Pill";
+import { useSplitView } from "../src/ui/split-view";
 import { transportPresentation } from "../src/util/transport-state";
 
 const ERROR_TEXT: Record<string, string> = {
@@ -28,6 +29,8 @@ export default function Computers() {
   const conns = useConnectionsStore((s) => s.byComputer);
   const network = useNetworkStore((s) => s.snapshot);
   const router = useRouter();
+  const { available: wide } = useSplitView();
+  const columns = wide && computers.length > 1 ? 2 : 1;
   return (
     <View
       style={{
@@ -44,6 +47,8 @@ export default function Computers() {
         />
       ) : (
         <FlashList
+          key={columns}
+          numColumns={columns}
           data={computers}
           keyExtractor={(c) => c.fp}
           contentContainerStyle={{ padding: 12, paddingBottom: 112 }}
@@ -60,7 +65,7 @@ export default function Computers() {
                   ? "computer offline"
                   : transport.label;
             return (
-              <View>
+              <View style={{ paddingHorizontal: columns > 1 ? 4 : 0 }}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`${item.name}, ${label}, ${c?.sessions.length ?? 0} ${c?.sessions.length === 1 ? "session" : "sessions"}`}

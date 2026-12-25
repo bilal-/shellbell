@@ -285,7 +285,8 @@ export function SessionList({
         paddingRight: insets.right,
       }}
     >
-      <TransportStatus fp={fp} />
+      {/* Beside a session, its header shows the route; here only a pause needs saying. */}
+      <TransportStatus fp={fp} pausedOnly={beside} />
       <View testID="session-column" style={COLUMN}>
         {showSwitch ? (
           <ViewSwitch view={view} waiting={waiting} hasApps={hasApps} onChange={setView} />
@@ -296,6 +297,7 @@ export function SessionList({
             options={options}
             filter={filter}
             onChange={(next) => setFilter(next as SessionType | null)}
+            oneLine={beside}
           />
         ) : null}
         {content}

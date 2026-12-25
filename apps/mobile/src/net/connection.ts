@@ -118,6 +118,10 @@ const DIRECT_RECOVERY_MS = QUIET_MS + ALIVE_INTERVAL_MS;
 const QUIET_CHECK_MS = 1000;
 /** After the app comes back, a computer that sends `alive` is heard within this or the route died. */
 const RESUME_PROBE_MS = ALIVE_INTERVAL_MS + 1500;
+/** Dialling the relay and signing in take about a second; longer than this, the path is dead. */
+export const SIGN_IN_MS = 12_000;
+/** Signed in this long, a drop is a fault of the moment: the first retry comes soon after it. */
+export const STEADY_MS = 10_000;
 
 /** Mirrors apps/agent/src/relay-client.ts: these mean the config will never work. */
 const PERMANENT_AUTH_FAIL: Record<string, ErrorKind | undefined> = {
@@ -155,6 +159,8 @@ export class ComputerConnection {
   private retryNotBefore = 0;
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private signInTimer: ReturnType<typeof setTimeout> | null = null;
+  private signedInAt = 0;
   private keepalive: ReturnType<typeof setInterval> | null = null;
   private generation = 0;
   private minFrameMs = 125;
@@ -565,6 +571,7 @@ export class ComputerConnection {
     const sock = ws;
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.armSignIn(sock);
     if (this.activeRoute !== "direct") this.setStatus("connecting");
     ws.onopen = () => {
       if (this.ws !== sock) return;
@@ -656,6 +663,9 @@ export class ComputerConnection {
       }
       case "auth-ok": {
         this.relayAuthed = true;
+        if (this.signInTimer) clearTimeout(this.signInTimer);
+        this.signInTimer = null;
+        this.signedInAt = Date.now();
         this.ice = new IceServerCache();
         if (m.iceServers) this.ice.update(m.iceServers, m.iceExpiresInMs ?? 0, Date.now());
         this.retryNotBefore = 0;
@@ -911,7 +921,9 @@ export class ComputerConnection {
     if (this.relayTestPaused) return;
     const min = this.o.backoffMinMs ?? 1000;
     const max = this.o.backoffMaxMs ?? 30_000;
-    const base = Math.min(max, min * 2 ** this.attempt);
+    // A connection that had been working is most likely to work again at once.
+    const steady = this.attempt === 0 && Date.now() - this.signedInAt >= STEADY_MS;
+    const base = steady ? min / 4 : Math.min(max, min * 2 ** this.attempt);
     // 4413/4429 mean we were too loud: advance the attempt counter but never reset it elsewhere.
     if (!KEEP_BACKOFF_CLOSE.has(code) || this.attempt === 0) {
       this.attempt = Math.min(this.attempt + 1, 10);
@@ -939,9 +951,22 @@ export class ComputerConnection {
     }
   }
 
+  /** Bounds dialling and signing in: a socket on a dead path can otherwise hang for a minute. */
+  private armSignIn(sock: WsLike): void {
+    if (this.signInTimer) clearTimeout(this.signInTimer);
+    this.signInTimer = setTimeout(() => {
+      if (this.ws !== sock) return;
+      this.ws = null;
+      sock.close(4000, "sign-in timeout");
+      this.onDown(1006);
+    }, SIGN_IN_MS);
+  }
+
   private clearTimers(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.keepalive) clearInterval(this.keepalive);
+    if (this.signInTimer) clearTimeout(this.signInTimer);
+    this.signInTimer = null;
     this.reconnectTimer = null;
     this.keepalive = null;
   }

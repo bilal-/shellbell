@@ -142,7 +142,7 @@ export function SessionRow({
         {types || (compact && pill) ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
             {compact && pill ? <Pill tone={pill.tone} text={pill.label} /> : null}
-            {[types?.terminal, types?.runs].map((type) => {
+            {[compact && types?.runs ? null : types?.terminal, types?.runs].map((type) => {
               if (!type) return null;
               const pill = typePill(type);
               return onFilter && filterable?.(type) !== false ? (

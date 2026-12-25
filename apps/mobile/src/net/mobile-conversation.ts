@@ -1,4 +1,5 @@
 import {
+  bytesEqual,
   CONVERSATION_LIMITS,
   type ConversationBatch,
   type ConversationMessage,
@@ -8,8 +9,6 @@ import {
   encodeCbor,
   SidSchema,
   StreamIdSchema,
-  sha256,
-  toBase64Url,
 } from "@shellbell/protocol";
 
 export interface MobileConversationOptions {
@@ -124,7 +123,7 @@ export class MobileConversation {
   private generation: string | null = null;
   private retiredGeneration: string | null = null;
   private revision = 0;
-  private lastBatch: { id: string; hash: string } | null = null;
+  private lastBatch: ConversationBatch | null = null;
   private lastClear: string | null = null;
   private pendingClear: { id: string } | null = null;
   private barrier = false;
@@ -531,15 +530,13 @@ export class MobileConversation {
 
   private apply(batch: ConversationBatch): boolean {
     if (this.state === "disabled" || this.state === "ended") return false;
-    const encoded = encodeCbor(batch);
-    const hash = toBase64Url(sha256(encoded));
-    encoded.fill(0);
     if (
       this.generation === batch.generation &&
       this.revision === batch.revision &&
-      this.lastBatch?.id === batch.batchId
+      this.lastBatch?.batchId === batch.batchId
     ) {
-      if (this.lastBatch.hash !== hash) {
+      // A batch sent again must be the same one; only then is comparing them worth the time.
+      if (!bytesEqual(encodeCbor(this.lastBatch), encodeCbor(batch))) {
         this.recover();
         return false;
       }
@@ -563,7 +560,7 @@ export class MobileConversation {
       const index =
         batch.anchor === null
           ? -1
-          : this.retained.findIndex(({ entry }) => entry.id === batch.anchor);
+          : this.retained.findLastIndex(({ entry }) => entry.id === batch.anchor);
       if (
         (batch.anchor === null && this.retained.length !== 0 && batch.after === undefined) ||
         (batch.anchor !== null && index < 0)
@@ -573,7 +570,7 @@ export class MobileConversation {
       }
       retained = this.retained.slice(0, index + 1);
       if (batch.after !== undefined && batch.after !== null) {
-        const after = this.retained.findIndex(({ entry }) => entry.id === batch.after);
+        const after = this.retained.findLastIndex(({ entry }) => entry.id === batch.after);
         if (after <= index) {
           this.recover();
           return false;
@@ -595,7 +592,7 @@ export class MobileConversation {
         // The live tail evicted this page's anchor while the request was in flight.
         // Account for the applied batch without joining across the missing boundary.
         this.revision = batch.revision;
-        this.lastBatch = { id: batch.batchId, hash };
+        this.lastBatch = batch;
         this.pendingHistory = null;
         this.historyStatus = "limit";
         this.acknowledge(batch);
@@ -603,8 +600,10 @@ export class MobileConversation {
       }
       retained = [...this.retained];
     }
-    const ids = new Set([...retained, ...suffix].map(({ entry }) => entry.id));
-    if (batch.entries.some((entry) => ids.has(entry.id))) {
+    // Looked up by the batch's few ids, not by an index of a long chat rebuilt for every batch.
+    const ids = new Set(batch.entries.map((entry) => entry.id));
+    const taken = ({ entry }: Retained) => ids.has(entry.id);
+    if (ids.size && (retained.some(taken) || suffix.some(taken))) {
       this.recover();
       return false;
     }
@@ -661,7 +660,7 @@ export class MobileConversation {
     if (first > 0) this.older = null;
     this.generation = batch.generation;
     this.revision = batch.revision;
-    this.lastBatch = { id: batch.batchId, hash };
+    this.lastBatch = batch;
     this.state = "ready";
     this.reason = null;
     this.recovering = false;

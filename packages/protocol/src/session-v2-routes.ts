@@ -304,9 +304,15 @@ export class V2RouteCoordinator {
   private installRelay(transport: V2RouteTransport): void {
     const route = this.validate(transport, "relay");
     const id = toHex(route.reference.sessionId);
-    if (this.wireIds.has(id) || this.wireIds.size >= V2_ROUTE_LIMITS.wireSessions) {
+    if (this.wireIds.has(id)) {
       route.session.close();
-      throw new Error("wire session reused or capacity reached");
+      throw new Error("wire session reused");
+    }
+    // The newest ids only: a computer that stays up for weeks outlasts any fixed count of
+    // reconnects. Every handshake also carries fresh nonces, so a forgotten id can't be replayed.
+    for (const oldest of this.wireIds) {
+      if (this.wireIds.size < V2_ROUTE_LIMITS.wireSessions) break;
+      this.wireIds.delete(oldest);
     }
     this.wireIds.add(id);
     this.attemptIds.clear();
