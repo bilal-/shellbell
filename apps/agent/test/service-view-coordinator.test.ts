@@ -793,7 +793,7 @@ it("expires a refused bounded transfer while native capture stays quiet", async 
     subscriptionId: SUB_A,
     code: "stalled",
   });
-  expect(vi.getTimerCount()).toBe(1);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("does not let an old stop tail shut down a restart from a watched callback", async () => {
@@ -822,7 +822,7 @@ it("clears the coordinator wakeup immediately when the last bounded view closes"
   lease.receive({ type: "stream.subscribe", subscriptionId: SUB_A, sessionId: SID }, 100);
   expect(vi.getTimerCount()).toBe(2);
   lease.receive({ type: "stream.cancel", subscriptionId: SUB_A }, 100);
-  expect(vi.getTimerCount()).toBe(1);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("contains malformed current controls whose schema access throws", () => {

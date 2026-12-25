@@ -1,5 +1,6 @@
 import {
   existsSync,
+  type FSWatcher,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AGY_HOOK_FORMAT } from "../src/agy-hook.js";
 import {
   AGY_BUSY_MS,
@@ -1893,5 +1894,60 @@ describe("with the dialog watch and the event engine", () => {
     expect(h.engine.stateOf(PANE)).toBe("finished");
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
     h.stop();
+  });
+});
+
+describe("AgyHookStates: slow watched polling and exact timers", () => {
+  it("picks up a missed watcher event on the slow poll, keeps exact grace timers, and polls at 1 s on watcher error", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const changed: string[] = [];
+    const states = new AgyHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "agy", kind: "id", value: MAIN, owner: "o" }),
+      changed: (id) => changed.push(id),
+      deliver: () => {},
+      alive: () => true,
+    });
+    onTestFinished(() => states.stop());
+    states.start();
+
+    const folder = (
+      states as unknown as { folder: { watching: boolean; watcher: FSWatcher | null } }
+    ).folder;
+    expect(folder.watching).toBe(true);
+    folder.watcher!.removeAllListeners("change");
+
+    report(MAIN, "PreInvocation", Date.now());
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(states.busy(PANE)).toBeNull();
+
+    // Picked up at the 15 s slow poll.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states.busy(PANE)).toBe(true);
+
+    // Terminal stop grace (3 s) settles on its own exact timer before the next 15 s poll.
+    await vi.advanceTimersByTimeAsync(500);
+    states.onBackendState({ type: "agent-state", sessionId: PANE, state: "idle", at: Date.now() });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(states.busy(PANE)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(states.busy(PANE)).toBeNull();
+
+    // Watcher failure drops back to the 1 s poll until the folder can be watched again.
+    const oldWatcher = folder.watcher!;
+    rmSync(dir, { recursive: true, force: true });
+    oldWatcher.emit("error", new Error("watcher failed"));
+    expect(folder.watching).toBe(false);
+    mkdirSync(dir);
+    report(MAIN, "Stop", Date.now(), { idle: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states.busy(PANE)).toBe(false);
+    expect(folder.watching).toBe(true);
+    expect(changed.length).toBeGreaterThan(0);
   });
 });

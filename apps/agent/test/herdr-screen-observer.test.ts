@@ -144,4 +144,66 @@ describe("Herdr content observation", () => {
     await vi.advanceTimersByTimeAsync(125);
     expect(changed).toHaveBeenCalledExactlyOnceWith("pane");
   });
+
+  it("fires no timers when idle with no panes and sleeps until the earliest due pane", async () => {
+    let panes: ObservedScreenTarget[] = [];
+    const targets = vi.fn(() => panes);
+    observer = new HerdrScreenObserver({ targets, changed: vi.fn(), failed: vi.fn() });
+    const passes = vi.spyOn(observer as unknown as { pass: () => Promise<void> }, "pass");
+
+    observer.start();
+    expect(vi.getTimerCount()).toBe(0);
+    const initialTargetChecks = targets.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(passes).not.toHaveBeenCalled();
+    expect(targets).toHaveBeenCalledTimes(initialTargetChecks);
+
+    // One unwatched pane: baseline read at 125 ms, then sleeps the full 1000 ms with no 125 ms ticks.
+    const readA = vi.fn(async () => screen("a"));
+    const readB = vi.fn(async () => screen("b"));
+    panes = [{ id: "a", identity: "native-a", current: () => true, read: readA }];
+    observer.start();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(125);
+    expect(passes).toHaveBeenCalledTimes(1);
+    expect(readA).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(passes).toHaveBeenCalledTimes(1);
+    expect(readA).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(passes).toHaveBeenCalledTimes(2);
+    expect(readA).toHaveBeenCalledTimes(2);
+
+    // Staggered panes wake at the earliest due time: watch B at +400 ms, then unwatch it so
+    // A is due 475 ms before B.
+    panes = [
+      { id: "a", identity: "native-a", current: () => true, read: readA },
+      { id: "b", identity: "native-b", current: () => true, read: readB },
+    ];
+    await vi.advanceTimersByTimeAsync(400);
+    observer.setWatched(["b"]);
+    await vi.advanceTimersByTimeAsync(125);
+    expect(readB).toHaveBeenCalledTimes(1);
+    observer.setWatched([]);
+    // Now A is due in 475 ms (1000 - 525), while B was watched at its read so B is due in 125 ms;
+    // after B's unwatched read (+125 ms -> B due +1000 ms), A is earliest in 350 ms.
+    const passesBefore = passes.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(125);
+    expect(readB).toHaveBeenCalledTimes(2);
+    expect(passes).toHaveBeenCalledTimes(passesBefore + 1);
+    await vi.advanceTimersByTimeAsync(349);
+    expect(passes).toHaveBeenCalledTimes(passesBefore + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(passes).toHaveBeenCalledTimes(passesBefore + 2);
+    expect(readA).toHaveBeenCalledTimes(3);
+
+    // Once panes close, the next pass sees no targets and disarms completely.
+    panes = [];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(vi.getTimerCount()).toBe(0);
+    const settledPasses = passes.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(passes).toHaveBeenCalledTimes(settledPasses);
+  });
 });

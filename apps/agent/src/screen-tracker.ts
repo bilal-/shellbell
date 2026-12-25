@@ -157,6 +157,7 @@ export class ScreenTracker {
       throw new TypeError("scheduled screen offer failed");
     } finally {
       v.offering = false;
+      this.syncTimer();
     }
   }
   private readonly sessions = new Map<string, SessionState>();
@@ -184,14 +185,14 @@ export class ScreenTracker {
   }
 
   start(): void {
-    if (this.timer) return;
+    if (!this.stopped) return;
     this.stopped = false;
     // Accepted input wakes capture without claiming output activity for notifications.
     this.unsubscribe ??= this.opts.backend.on((e) => {
       if (e.type === "screen-changed" || e.type === "input-accepted") this.markDirty(e.sessionId);
       else if (e.type === "session-removed") this.sessionRemoved(e.sessionId);
     });
-    this.timer = setInterval(() => void this.tick(), this.intervalMs);
+    this.syncTimer();
   }
 
   stop(): void {
@@ -222,6 +223,7 @@ export class ScreenTracker {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = setInterval(() => void this.tick(), this.intervalMs);
+      this.timer.unref?.();
     }
   }
 
@@ -265,6 +267,7 @@ export class ScreenTracker {
       this.viewerSession.set(connId, sessionId);
     }
     this.pushWatched();
+    this.syncTimer();
   }
 
   dropViewer(connId: string): void {
@@ -277,7 +280,10 @@ export class ScreenTracker {
 
   markDirty(sessionId: string): void {
     const s = this.sessions.get(sessionId);
-    if (s && s.viewers.size > 0) s.dirty = true;
+    if (s && s.viewers.size > 0) {
+      s.dirty = true;
+      this.syncTimer();
+    }
   }
 
   forceSnapshot(connId: string, sessionId: string): void {
@@ -285,6 +291,7 @@ export class ScreenTracker {
     if (!v) return;
     v.forceSnapshot = true;
     (this.sessions.get(sessionId) as SessionState).dirty = true;
+    this.syncTimer();
   }
 
   sessionRemoved(sessionId: string): void {
@@ -299,11 +306,40 @@ export class ScreenTracker {
     for (const conn of removedConnections) this.viewerSession.delete(conn);
     this.sessions.delete(sessionId);
     this.pushWatched();
+    this.syncTimer();
     try {
       observeRejection(this.opts.onSessionGone?.(sessionId, removedConnections));
     } catch {
       // Removal is complete; an observer cannot undo it or block other sessions.
     }
+  }
+
+  /** Arm the interval only while a viewed session needs capture or frame delivery. */
+  private syncTimer(): void {
+    if (!this.stopped && this.hasWork()) {
+      if (!this.timer) {
+        this.timer = setInterval(() => void this.tick(), this.intervalMs);
+        this.timer.unref?.();
+      }
+      return;
+    }
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private hasWork(): boolean {
+    for (const s of this.sessions.values()) {
+      if (s.viewers.size === 0) continue;
+      if (s.dirty || s.inflight || !s.prepared) return true;
+      const frame = s.prepared;
+      for (const v of s.viewers.values()) {
+        if (v.forceSnapshot || v.lastSentGen !== frame.gen) return true;
+        if (v.needsHistory && !frame.historyViewers.has(v)) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -416,6 +452,7 @@ export class ScreenTracker {
           }
           s.inflightViewers = null;
           s.inflight = false;
+          if (s.viewers.size === 0) this.retireUnused(sessionId, s);
           continue;
         }
         // A `stop()` or remove/recreate may have landed while `getScreen` was in flight: never
@@ -426,6 +463,7 @@ export class ScreenTracker {
           s.inflightViewers !== historyViewers
         ) {
           s.inflight = false;
+          if (s.viewers.size === 0) this.retireUnused(sessionId, s);
           continue;
         }
         this.opts.onCaptureResult?.(sessionId);
@@ -444,6 +482,7 @@ export class ScreenTracker {
         } finally {
           s.inflightViewers = null;
           s.inflight = false;
+          if (s.viewers.size === 0) this.retireUnused(sessionId, s);
         }
       }
       let tokenSpent = false;
@@ -462,11 +501,15 @@ export class ScreenTracker {
       }
       if (tokenSpent) this.sessionOffset = (entries.indexOf(entry) + 1) % entries.length;
     }
+    this.syncTimer();
   }
 
   private tickScheduled(): void {
     const entries = [...this.sessions.entries()];
-    if (entries.length === 0) return;
+    if (entries.length === 0) {
+      this.syncTimer();
+      return;
+    }
     const offset = this.sessionOffset % entries.length;
     const cycle = ++this.scheduledCycle;
     const nextOffset = (offset + 1) % entries.length;
@@ -481,6 +524,7 @@ export class ScreenTracker {
         this.notifyScheduled(sessionId, s, cycle, nextOffset);
       }
     }
+    this.syncTimer();
   }
 
   private async captureScheduled(
@@ -535,8 +579,11 @@ export class ScreenTracker {
     } finally {
       s.inflightViewers = null;
       s.inflight = false;
+      if (s.viewers.size === 0) this.retireUnused(sessionId, s);
+      this.syncTimer();
     }
     this.notifyScheduled(sessionId, s, cycle, nextOffset);
+    this.syncTimer();
   }
 
   private notifyScheduled(

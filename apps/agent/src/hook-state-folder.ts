@@ -86,11 +86,16 @@ export class HookStateFolder<T> {
     }
   }
 
+  /** Whether a healthy folder watcher is active. */
+  get watching(): boolean {
+    return this.watcher !== null;
+  }
+
   /** Calls `changed` once for each burst of changes in the folder, while it exists. */
-  watch(changed: () => void): void {
+  watch(changed: () => void, lost?: () => void): void {
     if (this.watcher) return;
     try {
-      this.watcher = watch(this.dir, { persistent: false }, () => {
+      const watcher = watch(this.dir, { persistent: false }, () => {
         if (this.pending) return;
         this.pending = setTimeout(() => {
           this.pending = null;
@@ -98,7 +103,12 @@ export class HookStateFolder<T> {
         }, 25);
         this.pending.unref?.();
       });
-      this.watcher.on("error", () => this.close());
+      this.watcher = watcher;
+      watcher.on("error", () => {
+        if (this.watcher !== watcher) return;
+        this.close();
+        lost?.();
+      });
     } catch {
       // No folder yet: the hook isn't set up. The next poll looks again.
       this.watcher = null;

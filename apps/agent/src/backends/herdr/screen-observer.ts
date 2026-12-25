@@ -56,21 +56,47 @@ export class HerdrScreenObserver {
 
   setWatched(ids: string[]): void {
     const next = new Set(ids);
+    let sooner = false;
     for (const id of next) {
       if (!this.watched.has(id)) {
         const observation = this.observations.get(id);
         if (observation) observation.due = 0;
+        sooner = true;
       }
     }
     this.watched = next;
+    if (sooner) {
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = undefined;
+      this.schedule();
+    }
   }
 
   private schedule(): void {
-    if (!this.run || this.timer) return;
+    if (!this.run || this.busy || this.timer) return;
+    let targets: ObservedScreenTarget[];
+    try {
+      targets = this.options.targets();
+    } catch {
+      this.reportFailure();
+      return;
+    }
+    const present = new Set(targets.map((target) => target.id));
+    for (const id of this.observations.keys()) {
+      if (!present.has(id)) this.observations.delete(id);
+    }
+    if (targets.length === 0) return;
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const target of targets) {
+      const observation = this.observations.get(target.id);
+      const due = observation && observation.identity === target.identity ? observation.due : 0;
+      if (due < earliest) earliest = due;
+    }
+    const delay = Math.max(this.watchedMs, earliest - Date.now());
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.pass().catch(() => this.reportFailure());
-    }, this.watchedMs);
+    }, delay);
     this.timer.unref?.();
   }
 
