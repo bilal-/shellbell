@@ -121,6 +121,21 @@ describe("conversation rows", () => {
     expect(new Set(split.map((row) => row.key)).size).toBe(split.length);
   });
 
+  it("leaves the newer card its key when an older page takes one of its steps", () => {
+    const pair = (text: string, link: string) => [
+      { ...call(text), link },
+      { ...result(), link },
+    ];
+    const [c1, r1] = pair("Read · a.ts", "one");
+    const [c2, r2] = pair("Bash · pnpm test", "two");
+    const said = entry("assistant", "Between");
+    const before = conversationRows([said, r1!, c2!, r2!]);
+    const card = before.find((row) => row.kind === "work")!;
+    const after = conversationRows([c1!, said, r1!, c2!, r2!], before);
+    expect(after.map((row) => row.kind)).toEqual(["work", "assistant", "work"]);
+    expect(after[2]!.key).toBe(card.key);
+  });
+
   it("never gives two rows one key, after a prepend and then a message between steps", () => {
     const a = [call("Read · a.ts"), result()];
     const b = [call("Bash · pnpm test"), result()];

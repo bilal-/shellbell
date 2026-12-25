@@ -572,6 +572,8 @@ function buildRows(
       if (!linked.has(entry.link)) linked.set(entry.link, entry);
   const claimed = new Set<string>();
   const rows: ConversationRow[] = [];
+  /** The keys each work row may take, in order of preference. */
+  const keys: { at: number; candidates: (string | null | undefined)[]; first: string }[] = [];
   let steps: ConversationStep[] = [];
   /** Calls still waiting for a result, as indexes into `steps`. */
   let open: number[] = [];
@@ -597,17 +599,10 @@ function buildRows(
       ),
       ...steps.map((step) => `work:${step.key}`),
     ];
-    // Every key goes to one row at most, carried or not; a stretch with none left to take gets
-    // its first step's key with the first free number after it.
-    let key = candidates.find((value): value is string => !!value && !used.has(value));
-    for (let n = 1; key === undefined; n++) {
-      const next = `work:${steps[0]!.key}:${n}`;
-      if (!used.has(next)) key = next;
-    }
-    used.add(key);
+    keys.push({ at: rows.length, candidates, first: steps[0]!.key });
     rows.push({
       kind: "work",
-      key,
+      key: "",
       steps,
       title: workTitle(steps),
       failed: steps.filter((step) => step.failed).length,
@@ -682,6 +677,18 @@ function buildRows(
     );
   }
   flush();
+  // Newest first, so a row already on screen keeps its key when an older page takes one of its
+  // steps to a row further up. Every key goes to one row at most, carried or not; a stretch with
+  // none left to take gets its first step's key with the first free number after it.
+  for (const { at, candidates, first } of keys.reverse()) {
+    let key = candidates.find((value): value is string => !!value && !used.has(value));
+    for (let n = 1; key === undefined; n++) {
+      const next = `work:${first}:${n}`;
+      if (!used.has(next)) key = next;
+    }
+    used.add(key);
+    rows[at] = { ...(rows[at] as Extract<ConversationRow, { kind: "work" }>), key };
+  }
   // Once the turn is over, a call without a result won't get one: a later message of the
   // owner's or the line that ends a turn says so. The agent's own words don't: Claude Code can
   // write text between parallel calls, which still run after it.
