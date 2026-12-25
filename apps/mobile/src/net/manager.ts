@@ -50,6 +50,10 @@ export const STREAM_STALLED_MS = 4000;
 /** The computer drops a route silent for thirty seconds, as when the phone suspends the app. */
 export const ROUTE_LOST_MS = 25_000;
 const AWAY_CHECK_MS = 1000;
+/** Waits between tries at a saved key the phone won't give up yet. */
+export const KEY_RETRY_MS: readonly number[] = [300, 700, 1500, 3000, 5000, 10_000];
+/** Tries that pass as still connecting, before the computer is said to be unreadable. */
+const KEY_QUIET_MISSES = 3;
 /** Signal lost for less than this, as in a lift or between cells, leaves the connections be. */
 export const NETWORK_LOSS_MS = 1500;
 
@@ -185,6 +189,9 @@ class Manager {
   private generation = 0;
   /** Pending `closeAll("background")` while the app is briefly away; cleared on return. */
   private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Computers whose saved keys couldn't be read since the app came to the front, and how often. */
+  private readonly keyMisses = new Map<string, number>();
+  private keyTimer: ReturnType<typeof setTimeout> | null = null;
   /** While away: how long timers stood still, which is how long the app was suspended. */
   private away: {
     checkedAt: number;
@@ -1112,6 +1119,7 @@ class Manager {
 
   private onAppState(s: AppStateStatus): void {
     if (s === "active") {
+      this.forgetKeyMisses();
       const away = this.away;
       const kept = this.cancelBackgroundClose();
       const suspended = away ? Math.max(away.suspendedMs, Date.now() - away.checkedAt) : 0;
@@ -1277,13 +1285,8 @@ class Manager {
         } catch {
           // Corrupt or temporarily unavailable secure storage is local to this
           // computer. Never interpret it as a legacy pair or strand other pairs.
-          if (this.generation === gen && AppState.currentState === "active") {
-            useConnectionsStore.getState().patch(c.fp, () => ({
-              status: "error",
-              agentOnline: false,
-              error: "storage",
-            }));
-          }
+          if (this.generation === gen && AppState.currentState === "active")
+            this.keyUnreadable(c.fp);
           continue;
         }
         // Never create a socket for a stale generation -- but the app may be active again by the
@@ -1293,6 +1296,7 @@ class Manager {
           this.rerun = true;
           continue;
         }
+        this.keyMisses.delete(c.fp);
         if (!secret) continue;
         const current = useComputersStore.getState().computers.find((item) => item.fp === c.fp);
         if (current?.relayUrl !== c.relayUrl) {
@@ -1375,8 +1379,34 @@ class Manager {
     }
   }
 
+  /** A phone still unlocking refuses its saved keys for a moment, so try again before and after saying so. */
+  private keyUnreadable(fp: string): void {
+    const misses = this.keyMisses.get(fp) ?? 0;
+    this.keyMisses.set(fp, misses + 1);
+    useConnectionsStore
+      .getState()
+      .patch(fp, () =>
+        misses < KEY_QUIET_MISSES
+          ? { status: "connecting", agentOnline: false, error: undefined }
+          : { status: "error", agentOnline: false, error: "storage" },
+      );
+    const wait = KEY_RETRY_MS[misses];
+    if (wait === undefined || this.keyTimer) return;
+    this.keyTimer = setTimeout(() => {
+      this.keyTimer = null;
+      void this.connectAll();
+    }, wait);
+  }
+
+  private forgetKeyMisses(): void {
+    if (this.keyTimer) clearTimeout(this.keyTimer);
+    this.keyTimer = null;
+    this.keyMisses.clear();
+  }
+
   private closeAll(reason: "background" | "user"): void {
     this.cancelBackgroundClose();
+    this.forgetKeyMisses();
     this.generation++;
     this.retireConversation();
     this.retireActive(reason === "background");

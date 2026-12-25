@@ -49,7 +49,7 @@ const ERROR_COPY: Record<string, { text: string; action?: string }> = {
   relay: { text: "The relay refused the connection.", action: "Retry" },
   "upgrade-required": { text: "This pairing requires a newer Shellbell connection protocol." },
   storage: {
-    text: "Shellbell could not read this computer's saved pairing. Unlock your phone and restart the app.",
+    text: "Shellbell could not read this computer's saved pairing. Unlock your phone, then leave Shellbell and come back.",
   },
 };
 

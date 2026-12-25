@@ -1714,13 +1714,79 @@ describe("ConnectionManager", () => {
         pushToken: async () => null,
       });
       await vi.waitFor(() => expect(created).toHaveLength(1));
-      expect(useConnectionsStore.getState().read("f1")).toMatchObject({
-        status: "error",
-        error: "storage",
-      });
+      await vi.waitFor(
+        () =>
+          expect(useConnectionsStore.getState().read("f1")).toMatchObject({
+            status: "error",
+            error: "storage",
+          }),
+        { timeout: 5000 },
+      );
       expect(created[0]?.opts.computerFp).toBe("f2");
     } finally {
       connectionManager.stop();
+    }
+  });
+
+  it("connects by itself once a phone that is still unlocking gives up its keys", async () => {
+    vi.useFakeTimers();
+    const { loadPairSecret } = await import("../src/identity/keys");
+    const secret = {
+      kPair: new Uint8Array(32),
+      computerEd25519Pub: new Uint8Array(32),
+      computerX25519Pub: new Uint8Array(32),
+    };
+    const load = vi.mocked(loadPairSecret);
+    load.mockReset();
+    load.mockRejectedValue(new Error("User interaction is not allowed"));
+    const { useConnectionsStore } = await import("../src/store/connections");
+    const { connectionManager } = await import("../src/net/manager");
+    connectionManager.start({
+      identity: {} as never,
+      phoneFp: "p1",
+      phoneName: "iPhone",
+      appVersion: "t",
+      pushToken: async () => null,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      const [fp] = load.mock.calls[0]!;
+      const state = () => useConnectionsStore.getState().read(fp);
+      expect(state()).toMatchObject({ status: "connecting", error: undefined });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(state()).toMatchObject({ status: "error", error: "storage" });
+      expect(created).toHaveLength(0);
+      load.mockResolvedValue(secret);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(created).toHaveLength(1);
+    } finally {
+      connectionManager.stop();
+      load.mockResolvedValue(secret);
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops asking for a key that never comes, until the app is opened again", async () => {
+    vi.useFakeTimers();
+    const { loadPairSecret } = await import("../src/identity/keys");
+    const load = vi.mocked(loadPairSecret);
+    load.mockReset();
+    load.mockRejectedValue(new Error("invalid stored minimum protocol version"));
+    const { connectionManager, KEY_RETRY_MS } = await import("../src/net/manager");
+    connectionManager.start({
+      identity: {} as never,
+      phoneFp: "p1",
+      phoneName: "iPhone",
+      appVersion: "t",
+      pushToken: async () => null,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(load).toHaveBeenCalledTimes(KEY_RETRY_MS.length + 1);
+    } finally {
+      connectionManager.stop();
+      load.mockReset();
+      vi.useRealTimers();
     }
   });
 
