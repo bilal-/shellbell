@@ -1790,6 +1790,54 @@ describe("ConnectionManager", () => {
     }
   });
 
+  it("tries each computer's key on its own time, whatever another one's does", async () => {
+    vi.useFakeTimers();
+    const { loadPairSecret } = await import("../src/identity/keys");
+    const load = vi.mocked(loadPairSecret);
+    const secret = {
+      kPair: new Uint8Array(32),
+      computerEd25519Pub: new Uint8Array(32),
+      computerX25519Pub: new Uint8Array(32),
+    };
+    load.mockReset();
+    load.mockRejectedValue(new Error("User interaction is not allowed"));
+    const { useComputersStore } = await import("../src/store/computers");
+    useComputersStore.setState({ computers: [computer] });
+    const { useConnectionsStore } = await import("../src/store/connections");
+    const { connectionManager } = await import("../src/net/manager");
+    const status = (fp: string) => useConnectionsStore.getState().read(fp).status;
+    connectionManager.start({
+      identity: {} as never,
+      phoneFp: "p1",
+      phoneName: "iPhone",
+      appVersion: "t",
+      pushToken: async () => null,
+    });
+    try {
+      // The first computer is into its long waits when a second one's key can't be read either.
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(status("f1")).toBe("error");
+      useComputersStore.setState({ computers: [computer, { ...computer, fp: "f2" }] });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(status("f2")).toBe("connecting");
+      load.mockImplementation(async (fp) => {
+        if (fp === "f1") throw new Error("User interaction is not allowed");
+        return secret;
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(created.map((c) => c.opts.computerFp)).toEqual(["f2"]);
+      // Nor did the second one's tries use up the first one's.
+      await vi.advanceTimersByTimeAsync(6000);
+      load.mockResolvedValue(secret);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(created.map((c) => c.opts.computerFp)).toEqual(["f2", "f1"]);
+    } finally {
+      connectionManager.stop();
+      load.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it("connects when the app is foreground throughout", async () => {
     const { loadPairSecret } = await import("../src/identity/keys");
     (loadPairSecret as ReturnType<typeof vi.fn>).mockResolvedValue({

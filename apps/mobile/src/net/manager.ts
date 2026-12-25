@@ -190,8 +190,10 @@ class Manager {
   /** Pending `closeAll("background")` while the app is briefly away; cleared on return. */
   private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
   /** Computers whose saved keys couldn't be read since the app came to the front, and how often. */
-  private readonly keyMisses = new Map<string, number>();
-  private keyTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly keyMisses = new Map<
+    string,
+    { count: number; timer: ReturnType<typeof setTimeout> | null }
+  >();
   /** While away: how long timers stood still, which is how long the app was suspended. */
   private away: {
     checkedAt: number;
@@ -1296,7 +1298,7 @@ class Manager {
           this.rerun = true;
           continue;
         }
-        this.keyMisses.delete(c.fp);
+        this.forgetKeyMiss(c.fp);
         if (!secret) continue;
         const current = useComputersStore.getState().computers.find((item) => item.fp === c.fp);
         if (current?.relayUrl !== c.relayUrl) {
@@ -1381,27 +1383,32 @@ class Manager {
 
   /** A phone still unlocking refuses its saved keys for a moment, so try again before and after saying so. */
   private keyUnreadable(fp: string): void {
-    const misses = this.keyMisses.get(fp) ?? 0;
-    this.keyMisses.set(fp, misses + 1);
-    useConnectionsStore
-      .getState()
-      .patch(fp, () =>
-        misses < KEY_QUIET_MISSES
-          ? { status: "connecting", agentOnline: false, error: undefined }
-          : { status: "error", agentOnline: false, error: "storage" },
-      );
-    const wait = KEY_RETRY_MS[misses];
-    if (wait === undefined || this.keyTimer) return;
-    this.keyTimer = setTimeout(() => {
-      this.keyTimer = null;
+    const miss = this.keyMisses.get(fp) ?? { count: 0, timer: null };
+    // Another computer's try reads every key: only this one's own tries count.
+    if (miss.timer) return;
+    this.keyMisses.set(fp, miss);
+    const quiet = miss.count < KEY_QUIET_MISSES;
+    useConnectionsStore.getState().patch(fp, () => ({
+      status: quiet ? "connecting" : "error",
+      agentOnline: false,
+      error: quiet ? undefined : "storage",
+    }));
+    const wait = KEY_RETRY_MS[miss.count++];
+    if (wait === undefined) return;
+    miss.timer = setTimeout(() => {
+      miss.timer = null;
       void this.connectAll();
     }, wait);
   }
 
+  private forgetKeyMiss(fp: string): void {
+    const timer = this.keyMisses.get(fp)?.timer;
+    if (timer) clearTimeout(timer);
+    this.keyMisses.delete(fp);
+  }
+
   private forgetKeyMisses(): void {
-    if (this.keyTimer) clearTimeout(this.keyTimer);
-    this.keyTimer = null;
-    this.keyMisses.clear();
+    for (const fp of [...this.keyMisses.keys()]) this.forgetKeyMiss(fp);
   }
 
   private closeAll(reason: "background" | "user"): void {
