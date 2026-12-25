@@ -11,6 +11,8 @@ export interface TerminalModel {
   hostPaste?: boolean;
   hardwareKeyboard?: boolean;
   screenReader?: boolean;
+  /** Chat covers the terminal, which then says what is on its screen less often. */
+  covered?: boolean;
   /** Raw mode: the screen comes from `TerminalVtMessage`s, not rows. */
   vt?: boolean;
   cursor: { key: string; x: number; accent: string; blinking: boolean; inferred?: boolean } | null;
@@ -94,6 +96,7 @@ export class TerminalBridge {
       hostPaste: next.hostPaste,
       hardwareKeyboard: next.hardwareKeyboard,
       screenReader: next.screenReader,
+      covered: next.covered,
       vt: next.vt,
       cursor: next.cursor,
       initialAnchor: this.initialAnchor,

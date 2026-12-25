@@ -2,6 +2,7 @@ import {
   CONVERSATION_LIMITS,
   type ConversationBatch,
   type ConversationMessage,
+  type ConversationWireEntry,
   encodeCbor,
 } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
@@ -16,7 +17,7 @@ const row = (value: number, text = `Message ${value}`) => ({
   text,
 });
 const initial = (
-  entries = [row(1)],
+  entries: ConversationWireEntry[] = [row(1)],
   overrides: Partial<ConversationBatch> = {},
 ): ConversationBatch => ({
   type: "conversation.batch",

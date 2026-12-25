@@ -44,6 +44,7 @@ export function ScreenView({
   inputReady = false,
   hardwareKeyboard = false,
   screenReader = false,
+  covered = false,
   onInput,
   onPaste,
   searchOpen = false,
@@ -78,6 +79,8 @@ export function ScreenView({
   inputReady?: boolean;
   hardwareKeyboard?: boolean;
   screenReader?: boolean;
+  /** Chat is showing over the terminal. */
+  covered?: boolean;
   onInput?: (data: string) => boolean;
   onPaste?: (text: string, submit: boolean) => boolean;
   /** Terminal search, opened from the session menu. */
@@ -469,6 +472,7 @@ export function ScreenView({
             inputReady={inputReady}
             hardwareKeyboard={hardwareKeyboard}
             screenReader={screenReader}
+            covered={covered}
             onInput={onInput}
             onPaste={onPaste}
             mouseMode={mouseMode && !vt}

@@ -156,6 +156,14 @@ const vtRenderer = new VtRenderer(
   () => createHiddenTerminal(),
 );
 let vtStatusScheduled = false;
+/** A report fell in the middle of a write: it goes as soon as one ends. */
+let vtStatusOwed = false;
+let vtStatusAt = 0;
+/**
+ * How far apart screen reports are while Chat covers the terminal. A change after a quiet
+ * moment still goes at once, so a question an agent asks shows without delay.
+ */
+const COVERED_STATUS_MS = 250;
 let lastVtStatus = "";
 /** Raw writes xterm has not parsed yet; their replies stay blocked after leaving raw mode. */
 let vtWritesPending = 0;
@@ -187,31 +195,45 @@ function vtOccupiedRows() {
  */
 function postVtStatus() {
   if (vtStatusScheduled) return;
+  if (vtStatusOwed) {
+    reportVtStatus();
+    return;
+  }
   vtStatusScheduled = true;
-  requestAnimationFrame(() => {
+  const report = () => {
     vtStatusScheduled = false;
-    if (!vtMode || !vtRenderer.statusReady) return;
-    const active = term.buffer.active;
-    const rows = Array.from({ length: Math.min(term.rows, 200) }, (_, y) =>
-      (active.getLine(active.baseY + y)?.translateToString(true) ?? "").slice(0, 512),
-    );
-    const status = {
-      type: "vt-status",
-      epoch: vtRenderer.renderEpoch,
-      historyDropped: vtRenderer.historyDropped,
-      historyLimited: vtRenderer.historyLimited,
-      historyRows: term.buffer.normal.baseY,
-      nativeHistoryValid: vtRenderer.nativeHistoryValid,
-      alternate: active.type === "alternate",
-      cursorLine: rows[active.cursorY] ?? "",
-      cursorY: active.cursorY,
-      rows,
-    };
-    const key = JSON.stringify(status);
-    if (key === lastVtStatus) return;
-    lastVtStatus = key;
-    post(status);
-  });
+    reportVtStatus();
+  };
+  const wait = frame?.covered ? vtStatusAt + COVERED_STATUS_MS - performance.now() : 0;
+  if (wait > 0) setTimeout(report, wait);
+  else requestAnimationFrame(report);
+}
+function reportVtStatus() {
+  // Steady output leaves a write under way at almost every frame, so a report that waited for
+  // the next quiet one would not come until the output stopped.
+  vtStatusOwed = vtMode && !vtRenderer.statusReady;
+  if (!vtMode || vtStatusOwed) return;
+  const active = term.buffer.active;
+  const rows = Array.from({ length: Math.min(term.rows, 200) }, (_, y) =>
+    (active.getLine(active.baseY + y)?.translateToString(true) ?? "").slice(0, 512),
+  );
+  const status = {
+    type: "vt-status",
+    epoch: vtRenderer.renderEpoch,
+    historyDropped: vtRenderer.historyDropped,
+    historyLimited: vtRenderer.historyLimited,
+    historyRows: term.buffer.normal.baseY,
+    nativeHistoryValid: vtRenderer.nativeHistoryValid,
+    alternate: active.type === "alternate",
+    cursorLine: rows[active.cursorY] ?? "",
+    cursorY: active.cursorY,
+    rows,
+  };
+  const key = JSON.stringify(status);
+  if (key === lastVtStatus) return;
+  lastVtStatus = key;
+  vtStatusAt = performance.now();
+  post(status);
 }
 const terminalBusy = () => painting || (vtMode && vtRenderer.rebuilding);
 let selection = new TerminalSelection(term, surface, terminalBusy);
@@ -721,9 +743,11 @@ window.shellbellReceive = async (next) => {
       term.options.scrollback = TERMINAL_BUFFER_LIMIT;
     }
   }
+  const uncovered = frame?.covered === true && !next.covered;
   frame = next;
   revision = next.revision;
   if (vtMode) {
+    if (uncovered) reportVtStatus();
     try {
       term.options.disableStdin = !next.inputReady;
       if (!keyboardInput() && document.activeElement === helper) helper?.blur();

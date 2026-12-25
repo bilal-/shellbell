@@ -60,6 +60,8 @@ interface Props {
   inputReady?: boolean;
   hardwareKeyboard?: boolean;
   screenReader?: boolean;
+  /** Chat is showing over the terminal. */
+  covered?: boolean;
   hideToolbar?: boolean;
   /** Recovery UI overlays terminal rows while search and selection controls stay accessible. */
   statusOverlay?: ReactNode;
@@ -110,6 +112,7 @@ export function XtermView({
   inputReady = false,
   hardwareKeyboard = false,
   screenReader = false,
+  covered = false,
   hideToolbar = false,
   statusOverlay,
   onInput,
@@ -266,6 +269,7 @@ export function XtermView({
       hostPaste,
       hardwareKeyboard,
       screenReader,
+      covered,
       vt: raw,
       rows: (raw ? [] : rows).map((row) =>
         row.kind === "gap"
@@ -298,6 +302,7 @@ export function XtermView({
       inputReady,
       hardwareKeyboard,
       screenReader,
+      covered,
       hostPaste,
       raw,
     ],

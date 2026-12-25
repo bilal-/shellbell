@@ -1168,6 +1168,7 @@ function SessionScreen() {
                 inputReady={inputReady && terminalSupported && !readingMode && !showConversation}
                 hardwareKeyboard={hardwareKeyboard}
                 screenReader={screenReader}
+                covered={showConversation}
                 onInput={(data) => sendTerminalInput(data)}
                 onPaste={
                   pasteSupported

@@ -1376,6 +1376,52 @@ for (const renderer of ["normal", "dom"] as const) {
       )
       .toEqual(["日本"]);
   });
+  test(`${renderer}: reports its screen less often under Chat, but a lone change at once`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, cursor: null, covered: true });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const result = await page.evaluate(async (document) => {
+      const statuses = () => window.__terminalEvents.filter((e) => e.type === "vt-status");
+      const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      let sequence = 0;
+      const send = async (text: string, reset?: { cols: number; rows: number }) => {
+        const n = ++sequence;
+        window.shellbellVt({
+          document,
+          sequence: n,
+          data: btoa(text),
+          ...(reset ? { reset } : {}),
+        });
+        while (!window.__terminalEvents.some((e) => e.type === "vt-ack" && e.sequence === n))
+          await pause(2);
+      };
+      await send("\x1b[2J\x1b[Hready ", { cols: 60, rows: 10 });
+      await pause(600);
+      const before = statuses().length;
+      const started = performance.now();
+      await send("question");
+      while (statuses().length === before) await pause(2);
+      const alone = performance.now() - started;
+      await pause(400);
+      const from = statuses().length;
+      const streaming = performance.now();
+      while (performance.now() - streaming < 1000) await send(".");
+      const during = statuses().length - from;
+      await send("end");
+      await pause(500);
+      return { alone, during, last: statuses().at(-1)?.cursorLine };
+    }, document);
+    expect(result.alone).toBeLessThan(200);
+    expect(result.during).toBeGreaterThanOrEqual(2);
+    expect(result.during).toBeLessThanOrEqual(6);
+    // The last state always arrives, however the output stopped.
+    expect(result.last).toContain("end");
+  });
+
   test(`${renderer}: a reply queued in raw mode is not typed after switching to snapshots`, async ({
     page,
   }) => {
