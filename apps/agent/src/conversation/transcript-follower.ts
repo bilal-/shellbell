@@ -630,7 +630,8 @@ class Follower implements TranscriptFollower {
    */
   private widen(): boolean {
     if (
-      this.file!.identity.agent !== "claude" ||
+      // Gemini rewrites its messages in place, so no window of it can start an older page.
+      this.file!.identity.agent === "gemini" ||
       this.windowStart === 0 ||
       this.reach >= TRANSCRIPT_REACH_BYTES
     )

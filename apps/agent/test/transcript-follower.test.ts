@@ -690,6 +690,27 @@ describe("bounded newest windows and following work", () => {
     expect(result.discontinuity).toBe(0);
   });
 
+  it("reads further back when an oversized Codex record fills the newest window", async () => {
+    const said = (message: string) => ({
+      type: "event_msg",
+      payload: { type: "user_message", message },
+    });
+    const huge = {
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        call_id: "shot",
+        output: [
+          { type: "input_image", image_url: `data:image/png;base64,${"x".repeat(600_000)}` },
+        ],
+      },
+    };
+    const f = await fixture(encode(header, said("Earlier"), said("Question"), huge), "codex");
+    const follower = f.create()!;
+    const live = await snapshot(follower);
+    expect(live.snapshot.entries.map((entry) => entry.text)).toContain("Question");
+  });
+
   it("pages back through screenshots that fill whole windows", async () => {
     // Each turn: thinking, text, a screenshot read whose result is one huge line, then a reply
     // split over more records. A 256 KiB window ends up holding only the end of a reply.
