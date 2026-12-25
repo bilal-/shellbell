@@ -1244,7 +1244,8 @@ class Manager {
       this.retireConversation();
       for (const connection of this.conns.values())
         connection.networkChanged(!snapshot.disconnected);
-    }
+    } else if (snapshot.internet === "online" && previous.internet !== "online")
+      for (const connection of this.conns.values()) connection.internetBack();
     if (!snapshot.disconnected) void this.connectAll();
   }
 

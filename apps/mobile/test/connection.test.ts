@@ -527,6 +527,43 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it("dials at once when the internet is back, unless the relay asked it to wait", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class RecordingSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({
+      WebSocketImpl: RecordingSocket,
+      backoffMinMs: 1000,
+      backoffMaxMs: 30_000,
+    });
+    try {
+      c.connect();
+      // A tunnel: every attempt fails and the waits grow.
+      for (let tries = 0; tries < 6; tries++) {
+        sockets.at(-1)!.onclose?.({ code: 1006, reason: "no route" });
+        await vi.advanceTimersByTimeAsync(36_000);
+      }
+      sockets.at(-1)!.onclose?.({ code: 1006, reason: "no route" });
+      const before = sockets.length;
+      c.internetBack();
+      expect(sockets).toHaveLength(before + 1);
+      // The one under way is left alone.
+      c.internetBack();
+      expect(sockets).toHaveLength(before + 1);
+      sockets.at(-1)!.onclose?.({ code: 4429, reason: "slow down" });
+      c.internetBack();
+      expect(sockets).toHaveLength(before + 1);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up on a relay that never finishes signing in, and dials again", async () => {
     vi.useFakeTimers();
     const sockets: FakeSocket[] = [];

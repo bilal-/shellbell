@@ -306,6 +306,16 @@ export class ComputerConnection {
     }
   }
 
+  /** The internet is back on the same network: the waits its absence built up no longer apply. */
+  internetBack(): void {
+    if (this.stopped || Date.now() < this.retryNotBefore) return;
+    this.attempt = 0;
+    if (!this.reconnectTimer || this.ws) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.open();
+  }
+
   /**
    * The app left the screen or came back, with the connection kept. Away, the phone gives up its
    * relay lease at once so pushes reach it; back, it checks that the kept route still answers.

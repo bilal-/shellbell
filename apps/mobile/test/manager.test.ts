@@ -74,6 +74,7 @@ interface ConnOpts {
 
 interface RecordedConnection {
   networkChanged: ReturnType<typeof vi.fn>;
+  internetBack: ReturnType<typeof vi.fn>;
   setAway: ReturnType<typeof vi.fn>;
   relayUrl: string;
   opts: ConnOpts;
@@ -95,6 +96,7 @@ vi.mock("../src/net/connection", () => ({
   ComputerConnection: vi.fn().mockImplementation(function (this: unknown, opts: ConnOpts) {
     const inst: RecordedConnection = {
       networkChanged: vi.fn(),
+      internetBack: vi.fn(),
       setAway: vi.fn(),
       relayUrl: opts.relayUrl as string,
       opts,
@@ -184,6 +186,27 @@ describe("ConnectionManager", () => {
         .getState()
         .update(networkSnapshot({ type: "WIFI", isInternetReachable: true }));
       expect(conn.networkChanged).toHaveBeenCalledTimes(2);
+    } finally {
+      connectionManager.stop();
+    }
+  });
+
+  it("tells its connections when the internet is back on the same Wi-Fi", async () => {
+    const { networkSource, useNetworkStore } = await import("../src/store/network");
+    const { networkSnapshot } = await import("../src/net/network-monitor");
+    const wifi = (isInternetReachable: boolean) =>
+      useNetworkStore.getState().update(networkSnapshot({ type: "WIFI", isInternetReachable }));
+    wifi(true);
+    const { connectionManager, conn } = await readyManager(undefined, networkSource);
+    try {
+      wifi(false);
+      expect(conn.internetBack).not.toHaveBeenCalled();
+      wifi(true);
+      expect(conn.internetBack).toHaveBeenCalledOnce();
+      wifi(true);
+      expect(conn.internetBack).toHaveBeenCalledOnce();
+      // A route that lived through it is kept.
+      expect(conn.networkChanged).not.toHaveBeenCalled();
     } finally {
       connectionManager.stop();
     }
