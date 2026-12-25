@@ -797,6 +797,86 @@ describe("recovery keeps loaded rows", () => {
     });
   });
 
+  it("knows tool steps again whose pairing keys are new after a reconnect", () => {
+    const step = (n: number, kind: "tool-call" | "tool-result", key: string, at = n) => ({
+      ...row(at, `Step ${n}`),
+      kind,
+      link: key.repeat(16),
+      ...(kind === "tool-result" && { job: key.repeat(16), jobState: "started" as const }),
+    });
+    const f = fixture();
+    f.receive(initial([step(4, "tool-call", "a"), step(5, "tool-result", "a"), row(6)]));
+    f.receive(ready());
+    const older = (generation: string, anchor: string, entries: ConversationWireEntry[]) => {
+      const request = f.frames.at(-1)!;
+      if (request.type !== "conversation.history.get") throw new Error("missing request");
+      f.receive({
+        type: "conversation.batch",
+        subscriptionId: SUB,
+        generation,
+        batchId: id(generation === GEN ? "older" : "older2"),
+        baseRevision: 1,
+        revision: 2,
+        operation: "prepend",
+        requestId: request.requestId,
+        anchor,
+        entries,
+        olderCursor: id("cursor2"),
+        history: "unloaded",
+      });
+    };
+    f.view.requestOlder();
+    older(GEN, id(4), [row(1), step(2, "tool-call", "b"), step(3, "tool-result", "b")]);
+    const shown = f.view.snapshot.entries.map((entry) => entry.id);
+    expect(shown).toHaveLength(6);
+    f.receive(patch(5, id(6), [row(7)]));
+    f.clear("recovery");
+    f.receive(
+      initial(
+        [
+          step(4, "tool-call", "c", 104),
+          step(5, "tool-result", "c", 105),
+          row(106, "Message 6"),
+          row(107, "Message 7"),
+        ],
+        { generation: NEXT, batchId: id("reset2"), olderCursor: id("cursor3") },
+      ),
+    );
+    f.receive(ready());
+    expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([...shown, id(107)]);
+    older(NEXT, id(104), [step(2, "tool-call", "d", 102), step(3, "tool-result", "d", 103)]);
+    const after = f.view.snapshot.entries;
+    expect(after.map((entry) => entry.id)).toEqual([...shown, id(107)]);
+    // The rows carry the new keys, which the results still to come will name.
+    expect(after.slice(1, 5).map((entry) => entry.link?.[0])).toEqual(["d", "d", "c", "c"]);
+  });
+
+  it("doesn't take a short exchange said twice for the place it left off", () => {
+    const f = fixture();
+    const said = ["Interrupted", "continue"];
+    f.receive(
+      initial([
+        ...said.map((text, i) => row(i + 1, text)),
+        ...Array.from({ length: 20 }, (_, i) => row(i + 3)),
+      ]),
+    );
+    f.receive(ready());
+    f.receive(patch(5, id(22), [row(23)]));
+    f.clear("recovery");
+    f.receive(
+      initial(
+        [
+          ...said.map((text, i) => row(i + 201, text)),
+          ...Array.from({ length: 30 }, (_, i) => row(i + 203)),
+        ],
+        { generation: NEXT, batchId: id("reset2"), olderCursor: id("cursor3") },
+      ),
+    );
+    f.receive(ready());
+    expect(texts(f)).toContain("Message 22");
+    expect(texts(f)).toContain("Messages in between are still loading");
+  });
+
   it("drops kept rows when the new generation shows another chat", () => {
     const f = loaded();
     f.view.refresh();

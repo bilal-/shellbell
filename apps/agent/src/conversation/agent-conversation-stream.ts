@@ -82,6 +82,11 @@ type Pending = {
   ancestors?: readonly Readonly<{ id: string; start: number }>[];
 };
 export interface AgentConversationOptions {
+  /**
+   * Keys the pairing of calls, results and jobs. The same one for each subscription lets a phone
+   * that reconnects recognise the rows it kept.
+   */
+  pairingKey?: Uint8Array;
   subscriptionId: string;
   sessionId: string;
   now(): number;
@@ -163,13 +168,13 @@ export class AgentConversationStream {
   private shown: AgentTranscriptReference | null = null;
   private unlinkedHistory = false;
   private readonly historicalBranch = new Map<string, number>();
-  /** Keys the pairing of calls, results and jobs for this subscription alone. */
-  private readonly pairingKey = randomBytes(32);
+  private readonly pairingKey: Uint8Array;
 
   constructor(options: AgentConversationOptions) {
     if (!StreamIdSchema.safeParse(options.subscriptionId).success)
       throw new TypeError("Invalid conversation subscription");
     this.options = { ...options };
+    this.pairingKey = options.pairingKey ?? randomBytes(32);
     this.lastSourceAt = options.now();
     this.status("checking");
   }

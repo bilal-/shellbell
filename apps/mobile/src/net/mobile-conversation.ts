@@ -63,12 +63,16 @@ export interface MobileConversationSnapshot {
 }
 type Retained = { entry: Readonly<ConversationWireEntry>; bytes: number };
 type Entry = Readonly<ConversationWireEntry>;
-/** Two rows the computer sent, perhaps in different generations, show the same thing. */
+/**
+ * Two rows the computer sent, perhaps in different generations, show the same thing. The keys that
+ * pair a call with its result or a job may be new in each subscription, so only having one counts.
+ */
 function sameRow(a: Entry, b: Entry): boolean {
   // Settles nearly every pair at once: lining up a long chat compares thousands.
   if (a.kind !== b.kind || a.text !== b.text) return false;
-  const { id: _a, ...left } = a;
-  const { id: _b, ...right } = b;
+  if (!a.link !== !b.link || !a.job !== !b.job) return false;
+  const { id: _a, link: _aLink, job: _aJob, ...left } = a;
+  const { id: _b, link: _bLink, job: _bJob, ...right } = b;
   const keys = Object.keys(left).sort();
   return (
     keys.length === Object.keys(right).length &&
@@ -100,6 +104,18 @@ function lineUp(
   page: readonly Entry[],
 ): { above: number; rowOf: (index: number) => Entry | undefined } | null {
   const same = (a: Entry, b: Entry) => sameRow(a, b) || shortenedRow(a, b);
+  // The page reaches the newest message, so what follows a match is in it too, but for the odd row
+  // that changed. A short exchange said twice, such as "continue", is no match by itself.
+  const inPage = new Set(page.map((entry) => `${entry.kind}\n${entry.text}`));
+  const carriesOn = (rest: number) => {
+    const left = held.length - rest;
+    if (left <= 4) return true;
+    if (left > page.length) return false;
+    let found = 0;
+    for (let i = rest; i < held.length; i++)
+      if (inPage.has(`${held[i]!.kind}\n${held[i]!.text}`)) found++;
+    return found * 2 >= left;
+  };
   let best: { run: number; first: number; at: number } | null = null;
   for (let first = 0; first < Math.min(4, page.length); first++)
     for (let at = first; at < held.length; at++) {
@@ -111,7 +127,7 @@ function lineUp(
       )
         run++;
       // The overlap runs to the end of the held rows, or at least two rows in.
-      if (!run || (at + run < held.length && run < 2)) continue;
+      if (!run || (at + run < held.length && (run < 2 || !carriesOn(at + run)))) continue;
       if (!best || run > best.run || (run === best.run && at - first > best.at - best.first))
         best = { run, first, at };
     }
@@ -841,7 +857,8 @@ export class MobileConversation {
     if (!before) return entry;
     let named = this.renamed.get(entry);
     if (!named) {
-      named = sameRow(before, entry) ? before : Object.freeze({ ...entry, id: before.id });
+      const same = before.link === entry.link && before.job === entry.job && sameRow(before, entry);
+      named = same ? before : Object.freeze({ ...entry, id: before.id });
       this.renamed.set(entry, named);
     }
     return named;
