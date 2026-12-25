@@ -15,7 +15,7 @@ export type ChatShows =
   | "conversation"
   | "opening"
   | "unavailable-banner"
-  /** A new agent with no conversation yet: an empty chat whose first message starts one. */
+  /** Chat chosen, or just cleared, with no conversation yet: its first message starts one. */
   | "start"
   | "terminal";
 
@@ -35,6 +35,8 @@ export interface ChatModeInput {
    * without an agent, or before the computer's first list naming it.
    */
   readonly chat?: SessionChat;
+  /** This run of the agent has had a chat on this screen, as before the owner cleared it. */
+  readonly chatted?: boolean;
 }
 
 export interface ChatModeResult {
@@ -50,12 +52,16 @@ export function preferredMode(
   chosen: ChatMode | null,
   agentKind: string | undefined,
   chat?: SessionChat,
+  chatted = false,
 ): ChatMode {
   // Chat is for talking to a running agent. Once it exits there is no one to send to, so the
   // session is a terminal until an agent runs again; a stored pick of Chat waits until then.
   if (!agentRunning(agentKind, chat)) return "terminal";
   if (chosen) return chosen;
   if (chat?.state === "none" && chat.reason === "not-supported") return "terminal";
+  // Nothing to show yet: the agent's own screen, until its first message starts a chat. One the
+  // owner just cleared stays in Chat, where they were.
+  if (chat?.state === "none" && chat.reason === "not-started" && !chatted) return "terminal";
   return prefersConversation(chat?.agent ?? agentKind) ? "chat" : "terminal";
 }
 
@@ -75,7 +81,7 @@ export function chatMode(input: ChatModeInput): ChatModeResult {
   // A computer without chat, or one whose owner turned it off, has only the terminal to show.
   if (!input.chatOffered || input.conversationState === "disabled")
     return { mode: "terminal", shows: "terminal" };
-  const mode = preferredMode(input.chosen, input.agentKind, input.chat);
+  const mode = preferredMode(input.chosen, input.agentKind, input.chat, input.chatted);
   // The terminal layer carries the ended notice; temporary views are terminal-only.
   if (mode === "terminal" || input.ended || input.temporaryView !== null)
     return { mode, shows: "terminal" };

@@ -1215,6 +1215,7 @@ describe("lean session header", () => {
             .flatMap((n) => n.children.filter((c) => typeof c === "string"))
             .join(" ") ?? null;
         try {
+          await act(async () => m.button("Show chat")!.props.onPress());
           // An empty chat that invites the first message: no banner, no terminal nag.
           expect(texts(m.root)).toContain("Start a conversation with Codex");
           expect(unavailableBanner(m.root)).toHaveLength(0);
@@ -1256,6 +1257,35 @@ describe("lean session header", () => {
         }
       });
 
+    it("opens a new agent in Terminal, moves to Chat with its first messages, and stays when cleared", async () => {
+      const empty = {
+        ...conversationReady,
+        snapshot: { ...conversationReady.snapshot, state: "unavailable", entries: [] },
+      };
+      const start = (id: string) => ({
+        state: "none",
+        id,
+        agent: "codex",
+        reason: "not-started",
+      });
+      const { m, update } = await mountWith(start("s1"), empty);
+      try {
+        expect(m.button("Show chat")).toBeDefined();
+        expect(texts(m.root)).not.toContain("Start a conversation with Codex");
+        expect(input(m.root).props.holdReason).toBeNull();
+        await update({
+          sessions: [sessionWith({ state: "found", id: "c1", agent: "codex" })],
+          conversationView: streamOf("c1"),
+        });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        await update({ sessions: [sessionWith(start("s2"))], conversationView: empty });
+        expect(texts(m.root)).toContain("Start a conversation with Codex");
+        expect(m.button("Show terminal")).toBeDefined();
+      } finally {
+        await m.close();
+      }
+    });
+
     it("keeps the header's status short and plain for every chat status", async () => {
       const unavailable = {
         ...conversationReady,
@@ -1267,6 +1297,7 @@ describe("lean session header", () => {
       );
       const subtitle = () => headerWords(m.root)[1];
       try {
+        await act(async () => m.button("Show chat")!.props.onPress());
         // A new agent's chat reads like any other: its name and state.
         expect(subtitle()).toBe("Chat · Codex · working");
         await update({
@@ -1453,7 +1484,7 @@ describe("lean session header", () => {
           ],
         });
         expect(store.getState().read("f1").toast).toBeFalsy();
-        // An agent starts again: back to Chat by itself.
+        // An agent starts again: its own screen, with Chat a tap away until it has something.
         await update({
           sessions: [
             sessionWith(
@@ -1462,8 +1493,8 @@ describe("lean session header", () => {
             ),
           ],
         });
-        expect(texts(m.root)).toContain("Start a conversation with Claude");
-        expect(m.button("Show terminal")).toBeDefined();
+        expect(layer().props.pointerEvents).toBe("auto");
+        expect(m.button("Show chat")).toBeDefined();
       } finally {
         await m.close();
       }

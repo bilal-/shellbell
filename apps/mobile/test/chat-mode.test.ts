@@ -226,9 +226,9 @@ describe("the computer's chat status", () => {
     });
     expect(rule({ agentKind: "claude", chat: exited }).mode).toBe("terminal");
     expect(rule({ chosen: "chat", agentKind: undefined }).mode).toBe("terminal");
-    // An agent starts again: Chat, automatic or chosen, unless the owner chose Terminal.
+    // An agent starts again: its own screen until there is a chat, unless the owner chose Chat.
     const starting = { state: "none" as const, agent: "codex", reason: "not-started" as const };
-    expect(rule({ agentKind: "codex", chat: starting })).toEqual({ mode: "chat", shows: "start" });
+    expect(rule({ agentKind: "codex", chat: starting }).mode).toBe("terminal");
     expect(rule({ chosen: "chat", agentKind: "codex", chat: starting }).mode).toBe("chat");
     expect(rule({ chosen: "terminal", agentKind: "codex", chat: starting }).mode).toBe("terminal");
     expect(rule({ agentKind: "codex", chat: { state: "finding", agent: "codex" } }).mode).toBe(
@@ -261,13 +261,17 @@ describe("the computer's chat status", () => {
 });
 
 describe("a new agent with no conversation yet", () => {
-  it("opens in Chat, ready for its first message", () => {
+  it("opens in Terminal, and in an empty Chat only when chosen or just cleared", () => {
     const notStarted = { state: "none" as const, agent: "claude", reason: "not-started" as const };
-    expect(rule({ chat: notStarted, conversationState: "unavailable" })).toEqual({
-      mode: "chat",
-      shows: "start",
-    });
+    const empty = { chat: notStarted, conversationState: "unavailable" as const };
+    expect(rule(empty)).toEqual({ mode: "terminal", shows: "terminal" });
+    expect(rule({ ...empty, chosen: "chat" })).toEqual({ mode: "chat", shows: "start" });
+    expect(rule({ ...empty, chatted: true })).toEqual({ mode: "chat", shows: "start" });
+    // Its first message starts a chat: now there is something to show.
+    expect(rule({ chat: { state: "found", agent: "claude" } }).mode).toBe("chat");
     expect(rule({ agentKind: undefined, chat: notStarted }).mode).toBe("terminal");
-    expect(rule({ chat: notStarted, temporaryView: "reading" }).shows).toBe("terminal");
+    expect(rule({ chat: notStarted, chosen: "chat", temporaryView: "reading" }).shows).toBe(
+      "terminal",
+    );
   });
 });

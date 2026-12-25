@@ -246,8 +246,13 @@ function SessionScreen() {
       ? (lastAgent ?? undefined)
       : undefined;
   const running = agentRunning(runningAgent, chat);
+  // Whether this run of the agent has had a chat here: clearing it then doesn't leave Chat.
+  const chattedIn = useRef<string | null>(null);
+  if (!running) chattedIn.current = null;
+  else if (chat?.state === "found") chattedIn.current = sessionId;
+  const chatted = chattedIn.current === sessionId;
   /** Whether to hold the conversation subscription; kept while chat is briefly off or hidden. */
-  const conversationWanted = preferredMode(chosen, runningAgent, chat) === "chat";
+  const conversationWanted = preferredMode(chosen, runningAgent, chat, chatted) === "chat";
   const conversationWantedRef = useRef(conversationWanted);
   conversationWantedRef.current = conversationWanted;
   const mouseSupported =
@@ -366,13 +371,14 @@ function SessionScreen() {
     temporaryView,
     conversationState,
     ended,
+    chatted,
     ...(chat ? { chat } : {}),
   });
   const showConversation = shows !== "terminal";
   // The agent exited while Chat showed it: the session is a terminal again, and says why once.
   // Compared between committed renders, so a render React throws away can't lose the notice.
   const inChatWithAgent =
-    running && preferredMode(chosen, runningAgent, chat) === "chat" && chatOffered;
+    running && preferredMode(chosen, runningAgent, chat, chatted) === "chat" && chatOffered;
   const exitWatch = useRef(false);
   const exitedAgent = agentKind;
   useEffect(() => {
