@@ -605,6 +605,32 @@ describe("a physical keyboard in Chat", () => {
     }
   });
 
+  it("puts the caret on each line it starts, however fast they come", async () => {
+    const { root, render } = setup();
+    try {
+      await render({ ...chat, hardwareKeyboard: true, returnAddsLine: () => true });
+      const draft = () => field(root, "Command draft")!;
+      const select = (at: number) =>
+        act(async () =>
+          draft().props.onSelectionChange({ nativeEvent: { selection: { start: at, end: at } } }),
+        );
+      await act(async () => draft().props.onChangeText("onetwo"));
+      await select(3);
+      const held = draft().props.onSubmitEditing;
+      // Two before the field has shown the first.
+      await act(async () => {
+        held();
+        held();
+      });
+      expect(draft().props.value).toBe("one\n\ntwo");
+      expect(draft().props.selection).toEqual({ start: 5, end: 5 });
+      await select(5);
+      expect(draft().props.selection).toBeUndefined();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("keeps the phone keyboard's Return for new lines", async () => {
     const { root, render } = setup();
     try {

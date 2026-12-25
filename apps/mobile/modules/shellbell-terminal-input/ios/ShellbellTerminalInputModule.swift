@@ -5,12 +5,26 @@ import GameController
 public class ShellbellTerminalInputModule: Module {
     private var observers: [NSObjectProtocol] = []
     /// Read when Return goes down: Shift is often up again before the app hears of the Return.
-    private var returnHadShift = false
+    private var shiftedReturn = false
+    private var returnIsDown = false
+    private var returnUpAt = -Double.infinity
+
+    /// Only for a Return still held, or just let go: the Send key on the screen has no Shift.
+    private var returnHadShift: Bool {
+        shiftedReturn && (returnIsDown || ProcessInfo.processInfo.systemUptime - returnUpAt < 1)
+    }
 
     private func watchReturn() {
+        shiftedReturn = false
+        returnIsDown = false
         GCKeyboard.coalesced?.keyboardInput?.keyChangedHandler = { [weak self] input, _, key, pressed in
-            guard pressed, key == .returnOrEnter || key == .keypadEnter else { return }
-            self?.returnHadShift = [GCKeyCode.leftShift, .rightShift].contains {
+            guard let self, key == .returnOrEnter || key == .keypadEnter else { return }
+            self.returnIsDown = pressed
+            guard pressed else {
+                self.returnUpAt = ProcessInfo.processInfo.systemUptime
+                return
+            }
+            self.shiftedReturn = [GCKeyCode.leftShift, .rightShift].contains {
                 input.button(forKeyCode: $0)?.isPressed == true
             }
         }

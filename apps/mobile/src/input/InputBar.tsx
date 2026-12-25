@@ -1,7 +1,7 @@
 import type { NamedKey } from "@shellbell/protocol";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Keyboard, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { refusalText } from "../conversation/receipt";
@@ -364,12 +364,24 @@ export function InputBar({
     focusNext.current = fieldFocused.current;
     setMode(beforeSecret.current);
   };
+  /** The draft and its selection as last known, ahead of the render that will show them. */
+  const latest = useRef(text);
+  useLayoutEffect(() => {
+    latest.current = text;
+  }, [text]);
   const selection = useRef<{ start: number; end: number } | null>(null);
+  /** Where the caret goes with a line added here; the field has it back once it has moved. */
+  const [caret, setCaret] = useState<{ start: number; end: number } | undefined>();
   /** Return in the field: sends, unless it is Shift+Return in a message to an agent. */
   const submitTyped = () => {
     if (!agent || !returnAddsLine?.()) return submit();
-    const { start, end } = selection.current ?? { start: text.length, end: text.length };
-    setText(`${text.slice(0, start)}\n${text.slice(end)}`);
+    const draft = latest.current;
+    const start = Math.min(selection.current?.start ?? draft.length, draft.length);
+    const end = Math.min(selection.current?.end ?? draft.length, draft.length);
+    latest.current = `${draft.slice(0, start)}\n${draft.slice(end)}`;
+    selection.current = { start: start + 1, end: start + 1 };
+    setText(latest.current);
+    setCaret(selection.current);
     setHistIdx(-1);
   };
   const submit = async () => {
@@ -703,14 +715,17 @@ export function InputBar({
                   editable={!submitting && !held}
                   onChangeText={(value) => {
                     setText(value);
+                    setCaret(undefined);
                     setHistIdx(-1);
                   }}
                   // An agent takes a message: Return on the phone's keyboard starts a new line and
                   // Send sends all of it. A shell takes a command, so Return sends it, as it does
                   // on a physical keyboard, where Shift+Return starts the line.
                   onSubmitEditing={returnSends ? submitTyped : undefined}
+                  selection={caret}
                   onSelectionChange={(event) => {
                     selection.current = event.nativeEvent.selection;
+                    setCaret(undefined);
                   }}
                   blurOnSubmit={false}
                   // A held bar's reason stays on one line, ending in an ellipsis if it must.
