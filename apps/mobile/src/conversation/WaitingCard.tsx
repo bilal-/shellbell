@@ -424,7 +424,7 @@ export function WaitingCard({
       testID="waiting-card"
       accessibilityLiveRegion="polite"
       style={{
-        paddingHorizontal: 14,
+        paddingHorizontal: 12,
         paddingVertical: 8,
         borderTopWidth: 1,
         borderTopColor: tokens.border,
@@ -434,7 +434,7 @@ export function WaitingCard({
       {/* Edge to edge, its contents in the chat's column: on a tablet, buttons don't stretch. */}
       <View
         testID="waiting-column"
-        style={{ gap: 8, width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" }}
+        style={{ gap: 8, width: "100%", maxWidth: tokens.messageWidth, alignSelf: "center" }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <BreathingDot color={WAITING_COLOR} />

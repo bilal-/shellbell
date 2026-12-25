@@ -3,6 +3,7 @@ import { Link, useRouter } from "expo-router";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useShallow } from "zustand/react/shallow";
+import { ActiveAgents } from "../src/sessions/ActiveAgents";
 import { type Computer, useComputersStore } from "../src/store/computers";
 import { useConnectionsStore } from "../src/store/connections";
 import { useNetworkStore } from "../src/store/network";
@@ -12,6 +13,7 @@ import { Card } from "../src/ui/Card";
 import { EmptyState } from "../src/ui/EmptyState";
 import { Pill } from "../src/ui/Pill";
 import { useSplitView } from "../src/ui/split-view";
+import { sidToRoute } from "../src/util/routes";
 import { transportPresentation } from "../src/util/transport-state";
 
 const ERROR_TEXT: Record<string, string> = {
@@ -29,10 +31,13 @@ function ComputerRow({
   item,
   columns,
   onOpen,
+  onOpenSession,
 }: {
   item: Computer;
   columns: number;
   onOpen: () => void;
+  /** On a wide screen, which has the room: the card lists its busy agents, each one tap away. */
+  onOpenSession?: (sessionId: string) => void;
 }) {
   const network = useNetworkStore((s) => s.snapshot);
   const { label, direct, sessions } = useConnectionsStore(
@@ -57,29 +62,27 @@ function ComputerRow({
   const accent = tokens.accents[accentKey] ?? tokens.accents.emerald;
   return (
     <View style={{ paddingHorizontal: columns > 1 ? 4 : 0 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${item.name}, ${label}, ${sessions} ${sessions === 1 ? "session" : "sessions"}`}
-        accessibilityHint="Open terminal sessions"
-        onPress={onOpen}
-      >
-        <Card accent={accent}>
+      <Card accent={accent}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${item.name}, ${label}, ${sessions} ${sessions === 1 ? "session" : "sessions"}`}
+          accessibilityHint="Open terminal sessions"
+          onPress={onOpen}
+          // The card's own padding opens the computer too.
+          style={{ margin: -12, padding: 12 }}
+        >
           <Text style={{ color: tokens.text, fontSize: 17, fontWeight: "600" }}>{item.name}</Text>
-          <View
-            style={{
-              flexDirection: "row",
-              gap: 8,
-              marginTop: 6,
-              alignItems: "center",
-            }}
-          >
+          <View style={{ flexDirection: "row", gap: 8, marginTop: 6, alignItems: "center" }}>
             <Pill color={direct ? tokens.accents.emerald : tokens.textFaint} text={label} />
             <Text style={{ color: tokens.textMuted }}>
               {sessions} {sessions === 1 ? "session" : "sessions"}
             </Text>
           </View>
-        </Card>
-      </Pressable>
+        </Pressable>
+        {onOpenSession ? (
+          <ActiveAgents fp={item.fp} accent={accent} onOpen={onOpenSession} />
+        ) : null}
+      </Card>
     </View>
   );
 }
@@ -108,6 +111,8 @@ export default function Computers() {
         <FlashList
           key={columns}
           numColumns={columns}
+          // Cards differ in height; each goes under the shorter column.
+          masonry={columns > 1}
           data={computers}
           keyExtractor={(c) => c.fp}
           contentContainerStyle={{ padding: 12, paddingBottom: 112 }}
@@ -116,6 +121,11 @@ export default function Computers() {
               item={item}
               columns={columns}
               onOpen={() => router.push(`/c/${item.fp}`)}
+              onOpenSession={
+                wide
+                  ? (sessionId) => router.push(`/c/${item.fp}/s/${sidToRoute(sessionId)}`)
+                  : undefined
+              }
             />
           )}
         />

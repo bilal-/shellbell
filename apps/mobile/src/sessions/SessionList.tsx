@@ -2,11 +2,11 @@ import { noUsableMacTerminal, visibleTerminalsText } from "@shellbell/protocol";
 import { FlashList } from "@shopify/flash-list";
 import { useFocusEffect, useRouter } from "expo-router";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useShallow } from "zustand/react/shallow";
-import { opensFoundChat, opensInChat, type PreopenSession } from "../conversation/preopen";
+import { opensInChat, type PreopenSession } from "../conversation/preopen";
 import { connectionManager } from "../net/manager";
 import { unpairComputer } from "../net/unpair-computer";
 import { useChosenModes } from "../store/chosen-modes";
@@ -16,6 +16,7 @@ import { useNetworkStore } from "../store/network";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
 import { EmptyState } from "../ui/EmptyState";
+import { useMinuteClock } from "../ui/minute-clock";
 import { NewSessionSheet } from "../ui/NewSessionSheet";
 import { SessionDetailsSheet, SessionFilterRow } from "../ui/SessionDetailsSheet";
 import { SessionRow } from "../ui/SessionRow";
@@ -37,6 +38,8 @@ import { transportPaused } from "../util/transport-state";
 import { AppsList } from "../web/AppsList";
 import { PAGES_ENABLED } from "../web/enabled";
 import { registeredApps } from "../web/page-catalog";
+
+import { preopenChat } from "./preopen-chat";
 
 const ERROR_COPY: Record<string, { text: string; action?: string }> = {
   unpaired: { text: "This phone was unpaired on the computer.", action: "Re-pair" },
@@ -67,18 +70,6 @@ const COLUMN = {
  * hold the list still under a finger.
  */
 const NO_POSITION_HOLD = { disabled: true } as const;
-
-/** The current time, advancing each minute while `running`. */
-function useMinuteClock(running: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!running) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, [running]);
-  return now;
-}
 
 /**
  * The Agents order, held still while the list is on screen so a tap lands on the row it was
@@ -227,10 +218,8 @@ export function SessionList({
   );
   const accentKey = (computer?.accent ?? "emerald") as keyof typeof tokens.accents;
   const accent = tokens.accents[accentKey] ?? tokens.accents.emerald;
-  /** A found chat starts loading on the tap, while the session screen animates in. */
   const openSession = (session: PreopenSession) => {
-    if (fp && opensFoundChat(fp, session, conn?.hello))
-      connectionManager.preopenView(fp, session.id);
+    preopenChat(fp, session, conn?.hello);
     onOpen(session.id);
   };
   const catalogHello = conn?.hello?.backendCatalog;

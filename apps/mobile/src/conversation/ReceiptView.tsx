@@ -25,7 +25,7 @@ export function ReceiptView({
         alignSelf: "center",
         alignItems: "flex-end",
         width: "100%",
-        maxWidth: tokens.readingWidth,
+        maxWidth: tokens.messageWidth,
       }}
     >
       <Pressable
@@ -38,7 +38,7 @@ export function ReceiptView({
         style={{
           minHeight: 32,
           maxWidth: "100%",
-          paddingHorizontal: 14,
+          paddingHorizontal: 12,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "flex-end",

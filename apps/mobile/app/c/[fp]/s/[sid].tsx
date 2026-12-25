@@ -119,7 +119,7 @@ import { useSplitView } from "../../../../src/ui/split-view";
 import { TransportStatus } from "../../../../src/ui/TransportStatus";
 import { activeBackends, backendLabel, cursorIsInferred } from "../../../../src/util/backends";
 import { connectionNotice } from "../../../../src/util/connection-state";
-import { sidFromRoute, sidToRoute } from "../../../../src/util/routes";
+import { sidFromRoute } from "../../../../src/util/routes";
 import { sessionStatusLine, sessionTitle } from "../../../../src/util/session-label";
 import { cursorBlinks, sessionEnded, wantsReply } from "../../../../src/util/session-state";
 import { transportPaused } from "../../../../src/util/transport-state";

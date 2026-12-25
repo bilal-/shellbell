@@ -114,7 +114,7 @@ export function ActivityBar({
       accessibilityLabel={words}
       // Its tint edge to edge; what it says in the chat's column, so on a tablet it lines up.
       style={{
-        paddingHorizontal: 14,
+        paddingHorizontal: 12,
         paddingVertical: 8,
         borderTopWidth: 1,
         borderTopColor: tokens.border,
@@ -128,7 +128,7 @@ export function ActivityBar({
           alignItems: "center",
           gap: 10,
           width: "100%",
-          maxWidth: tokens.readingWidth,
+          maxWidth: tokens.messageWidth,
           alignSelf: "center",
         }}
       >

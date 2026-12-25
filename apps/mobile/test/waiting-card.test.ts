@@ -413,7 +413,7 @@ describe("the waiting card on phones and tablets", () => {
       expect(card.byId("waiting-card")!.props.style).not.toHaveProperty("maxWidth");
       expect(card.byId("waiting-column")!.props.style).toMatchObject({
         width: "100%",
-        maxWidth: tokens.readingWidth,
+        maxWidth: tokens.messageWidth,
         alignSelf: "center",
       });
       const widths = card.root.container

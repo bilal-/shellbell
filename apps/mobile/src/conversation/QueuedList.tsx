@@ -35,7 +35,7 @@ export function QueuedList({
         accessible
         accessibilityLabel={`${title}: ${queued.map(queuedLine).join(". ")}`}
         style={{
-          paddingHorizontal: 14,
+          paddingHorizontal: 12,
           paddingVertical: 6,
           borderTopWidth: 1,
           borderTopColor: tokens.border,
@@ -45,7 +45,7 @@ export function QueuedList({
         {/* Edge to edge itself; its lines in the chat's column, as on a tablet. */}
         <View
           testID="queued-column"
-          style={{ gap: 2, width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" }}
+          style={{ gap: 2, width: "100%", maxWidth: tokens.messageWidth, alignSelf: "center" }}
         >
           <Text style={{ color: tokens.textMuted, fontSize: 12, fontWeight: "600" }}>{title}</Text>
           {shown.map((item, index) => (

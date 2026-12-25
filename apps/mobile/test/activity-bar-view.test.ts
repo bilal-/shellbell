@@ -58,7 +58,7 @@ describe("the activity bar's clock", () => {
 });
 
 describe("the strips above the composer on a tablet", () => {
-  const column = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" };
+  const column = { width: "100%", maxWidth: tokens.messageWidth, alignSelf: "center" };
 
   it("keeps the activity bar's words in the chat's column, its tint edge to edge", async () => {
     const root = createRoot();

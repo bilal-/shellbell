@@ -472,7 +472,7 @@ export function InputBar({
           style={{
             gap: 4,
             width: "100%",
-            maxWidth: chatInput ? tokens.readingWidth : undefined,
+            maxWidth: chatInput ? tokens.messageWidth : undefined,
             alignSelf: "center",
           }}
         >
