@@ -1,6 +1,7 @@
 import type { DirectRouteStats } from "@shellbell/protocol";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { useShallow } from "zustand/react/shallow";
 import { connectionManager } from "../net/manager";
 import { useConnectionsStore } from "../store/connections";
 import { useNetworkStore } from "../store/network";
@@ -14,20 +15,32 @@ import { AppIcon } from "./AppIcon";
  * connection dot covers that state.
  */
 export function TransportStatus({ fp, pausedOnly = false }: { fp: string; pausedOnly?: boolean }) {
-  const connection = useConnectionsStore((s) => s.byComputer[fp]);
   const network = useNetworkStore((s) => s.snapshot);
+  const { paused, online, label, detail, tone, busy } = useConnectionsStore(
+    useShallow((s) => {
+      const c = s.byComputer[fp];
+      const presentation = transportPresentation(c, network);
+      return {
+        paused: transportPaused(c),
+        online: c?.status === "online",
+        label: presentation.label,
+        detail: presentation.detail,
+        tone: presentation.tone,
+        busy: presentation.busy,
+      };
+    }),
+  );
   const [expanded, setExpanded] = useState(false);
-  const state = transportPresentation(connection, network);
   const color =
-    state.tone === "direct"
+    tone === "direct"
       ? tokens.accents.emerald
-      : state.tone === "offline"
+      : tone === "offline"
         ? tokens.textMuted
         : tokens.accents.blue;
-  const details = pausedOnly || expanded || connection?.status !== "online";
-  const canExpand = !pausedOnly && connection?.status === "online" && state.tone === "direct";
+  const details = pausedOnly || expanded || !online;
+  const canExpand = !pausedOnly && online && tone === "direct";
   const route = useRouteStats(fp, canExpand && expanded);
-  if (pausedOnly && !transportPaused(connection)) return null;
+  if (pausedOnly && !paused) return null;
   return (
     <View
       style={{
@@ -41,7 +54,7 @@ export function TransportStatus({ fp, pausedOnly = false }: { fp: string; paused
     >
       <Pressable
         accessibilityRole={canExpand ? "button" : "text"}
-        accessibilityLabel={`Connection: ${state.label}`}
+        accessibilityLabel={`Connection: ${label}`}
         accessibilityHint={canExpand ? "Show or hide connection details" : undefined}
         accessibilityState={canExpand ? { expanded: details } : undefined}
         disabled={!canExpand}
@@ -53,7 +66,7 @@ export function TransportStatus({ fp, pausedOnly = false }: { fp: string; paused
           minHeight: canExpand ? 44 : 24,
         }}
       >
-        {state.busy ? (
+        {busy ? (
           <ActivityIndicator size="small" color={color} />
         ) : (
           <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />
@@ -62,7 +75,7 @@ export function TransportStatus({ fp, pausedOnly = false }: { fp: string; paused
           accessibilityLiveRegion="polite"
           style={{ color, fontSize: 13, fontWeight: "600", flex: 1 }}
         >
-          {state.label}
+          {label}
         </Text>
         {canExpand ? (
           <AppIcon
@@ -72,9 +85,7 @@ export function TransportStatus({ fp, pausedOnly = false }: { fp: string; paused
           />
         ) : null}
       </Pressable>
-      {details ? (
-        <Text style={{ color: tokens.textMuted, fontSize: 12 }}>{state.detail}</Text>
-      ) : null}
+      {details ? <Text style={{ color: tokens.textMuted, fontSize: 12 }}>{detail}</Text> : null}
       {details && route ? (
         <Text style={{ color: tokens.textMuted, fontSize: 12 }}>{route}</Text>
       ) : null}

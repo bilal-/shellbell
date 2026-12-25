@@ -31,16 +31,9 @@ import {
   stepState,
   titleCut,
 } from "./conversation-rows";
-import {
-  FileLink,
-  FileLinkContext,
-  Linked,
-  useFileTarget,
-  useHasLinks,
-  WebLink,
-} from "./LinkedText";
+import { FileLink, FileLinkContext, Linked, useFileTarget, useLinks, WebLink } from "./LinkedText";
 import { webLink } from "./links";
-import { type MarkdownInline, markdownBlocks } from "./markdown";
+import { type MarkdownBlock, type MarkdownInline, markdownBlocks } from "./markdown";
 import { BreathingDot, Expand, Resizes } from "./motion";
 import { tableLines } from "./table";
 
@@ -164,14 +157,30 @@ export const TurnContext = createContext<{ working: boolean; idle: boolean }>({
   idle: false,
 });
 
+/** One clock for every running step on screen, so they tick, and render, together. */
+const clockReaders = new Set<(now: number) => void>();
+let clock: ReturnType<typeof setInterval> | undefined;
+function onSecond(read: (now: number) => void): () => void {
+  clockReaders.add(read);
+  clock ??= setInterval(() => {
+    const now = Date.now();
+    for (const reader of clockReaders) reader(now);
+  }, 1000);
+  return () => {
+    clockReaders.delete(read);
+    if (clockReaders.size) return;
+    clearInterval(clock);
+    clock = undefined;
+  };
+}
+
 /** The phone's time, ticking each second while `active`, for a running step's elapsed time. */
 function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    return onSecond(setNow);
   }, [active]);
   return now;
 }
@@ -462,9 +471,12 @@ const HEADING_STEP = [0, 4, 2, 1] as const;
 const TASK_MARKER = { done: "✓", open: "☐" } as const;
 
 /** Rendered Markdown for agent replies; plain text is a paragraph like any other. */
-export function Markdown({ text: source }: { text: string }) {
+export function Markdown({
+  text: source,
+  blocks: parsed,
+}: { text: string; blocks?: undefined } | { blocks: readonly MarkdownBlock[]; text?: undefined }) {
   const { prose, proseMuted, paragraph } = useType();
-  const blocks = useMemo(() => markdownBlocks(source), [source]);
+  const blocks = useMemo(() => parsed ?? markdownBlocks(source ?? ""), [parsed, source]);
   const indent = Math.round(prose.fontSize * 1.2);
   return (
     <View style={{ gap: paragraph }}>
@@ -560,12 +572,15 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   // What the owner typed when refusing a step: their words, with what they were for.
   const instead = entry.declined ? `Told ${agent} instead` : null;
   // One stop for a screen reader, unless it holds links, which must stay reachable on their own.
-  const links = useHasLinks(entry.text);
+  const links = useLinks(entry.text);
+  const hasLinks = links.length > 0;
   return (
     <View
-      accessible={!links}
+      accessible={!hasLinks}
       accessibilityLabel={
-        links ? undefined : `You${entry.declined ? `, told ${agent} instead` : ""}: ${entry.text}`
+        hasLinks
+          ? undefined
+          : `You${entry.declined ? `, told ${agent} instead` : ""}: ${entry.text}`
       }
       style={{ alignItems: "flex-end", paddingHorizontal: 12, marginVertical: lineHeight / 2 }}
     >
@@ -582,7 +597,7 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
         }}
       >
         <Text selectable style={prose}>
-          <Linked text={entry.text} />
+          <Linked text={entry.text} links={links} />
         </Text>
         <Shortened entry={entry} />
       </View>
@@ -602,7 +617,9 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const [copied, copy] = useCopy(entry.text);
   const colors = useContext(ChatColorsContext);
   // A reply that opens with a list has its own marker on the first line; a second would double it.
-  const leadsWithList = useMemo(() => markdownBlocks(entry.text)[0]?.kind === "list", [entry.text]);
+  // Parse once and pass the blocks through to Markdown.
+  const blocks = useMemo(() => markdownBlocks(entry.text), [entry.text]);
+  const leadsWithList = blocks[0]?.kind === "list";
   return (
     <Pressable
       // Not a focus stop on either platform, so screen readers reach the links and code buttons
@@ -628,7 +645,7 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
           marker={copied ? "✓" : leadsWithList ? "" : style.reply}
           color={copied ? green : style.replyColor}
         >
-          <Markdown text={entry.text} />
+          <Markdown blocks={blocks} />
           <Shortened entry={entry} />
         </Line>
       </View>
