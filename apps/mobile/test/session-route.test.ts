@@ -87,6 +87,17 @@ vi.mock("../src/conversation/motion", () => {
   return {
     BreathingDot: (props: object) => createElement("BreathingDot", props),
     Fade: pass("Fade"),
+    FadingLayer: ({ shown, ...props }: { shown: boolean; children?: import("react").ReactNode }) =>
+      createElement(
+        "FadingLayer",
+        {
+          ...props,
+          pointerEvents: shown ? "auto" : "none",
+          accessibilityElementsHidden: !shown,
+          importantForAccessibility: shown ? "auto" : "no-hide-descendants",
+        },
+        props.children,
+      ),
     RiseIn: pass("RiseIn"),
     Expand: pass("Expand"),
     Resizes: pass("View"),
@@ -259,8 +270,13 @@ describe("lean session header", () => {
 
   const chatOpening = (root: Root) =>
     root.container.queryAll((n) => n.props.testID === "chat-opening");
+  const chatLayer = (root: Root) =>
+    root.container.queryAll((n) => n.props.testID === "chat-layer")[0];
+  /** The conversation on screen: under Terminal the list is kept, but hidden. */
   const conversationViews = (root: Root) =>
-    root.container.queryAll((n) => n.props.testID === "conversation-view");
+    chatLayer(root)?.props.accessibilityElementsHidden
+      ? []
+      : root.container.queryAll((n) => n.props.testID === "conversation-view");
   const unavailableBanner = (root: Root) =>
     root.container.queryAll((n) => n.props.testID === "chat-unavailable");
   const texts = (root: Root) =>
@@ -309,7 +325,10 @@ describe("lean session header", () => {
         await patch({ state: "checking" });
         expect(conversationViews(m.root)).toHaveLength(1);
         // A new generation clears the rows: the old ones stay, dimmed, while it opens.
-        const dimmed = () => m.root.container.queryAll((n) => n.props.testID === "chat-dimmed");
+        const dimmed = () =>
+          chatLayer(m.root)?.props.accessibilityElementsHidden
+            ? []
+            : m.root.container.queryAll((n) => n.props.testID === "chat-dimmed");
         await patch({ state: "checking", entries: [] });
         await wait(60_000);
         expect(dimmed()).toHaveLength(1);
@@ -2143,9 +2162,7 @@ describe("lean session header", () => {
       expect(
         m.root.container.queryAll((n) => n.type === "InputBar")[0]?.props.terminalControls,
       ).toBeUndefined();
-      expect(m.root.container.queryAll((n) => n.props.testID === "conversation-view")).toHaveLength(
-        1,
-      );
+      expect(conversationViews(m.root)).toHaveLength(1);
       const flat = m.root.container.queryAll((n) => n.type === "FlatList")[0]!;
       act(() => (flat.props.onEndReached as () => void)());
       expect(lease.requestOlderConversation).toHaveBeenCalledOnce();
@@ -2165,11 +2182,52 @@ describe("lean session header", () => {
       act(() => m.button("Session actions")?.props.onPress?.());
       act(() => m.button("Terminal")?.props.onPress?.());
       expect(lease.setConversation).toHaveBeenLastCalledWith(false);
-      expect(m.root.container.queryAll((n) => n.props.testID === "conversation-view")).toHaveLength(
-        0,
-      );
+      expect(conversationViews(m.root)).toHaveLength(0);
       expect(m.screen()).toBeDefined();
       expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("keeps Chat's list under Terminal, untouched and out of reach, until its chat is over", async () => {
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+    });
+    const m = await mountSession();
+    const list = () => m.root.container.queryAll((n) => n.type === "FlatList")[0];
+    const choose = async (label: string) => {
+      await act(async () => m.button("Session actions")?.props.onPress?.());
+      await act(async () => m.button(label)?.props.onPress?.());
+    };
+    try {
+      const before = list();
+      expect(before).toBeDefined();
+      await choose("Terminal");
+      // The very same list: its scroll place and opened cards live in it.
+      expect(list()).toBe(before);
+      expect(chatLayer(m.root)?.props).toMatchObject({
+        pointerEvents: "none",
+        accessibilityElementsHidden: true,
+        importantForAccessibility: "no-hide-descendants",
+      });
+      const drawn = conversationRenders.count;
+      await act(async () =>
+        store.getState().patch("f1", (c) => ({ boundedView: { ...c.boundedView! } })),
+      );
+      expect(conversationRenders.count).toBe(drawn);
+      await choose("Chat");
+      expect(list()).toBe(before);
+      expect(conversationViews(m.root)).toHaveLength(1);
+      // Turning Chat off on the computer takes the hidden rows away too.
+      await choose("Terminal");
+      await act(async () =>
+        store.getState().patch("f1", () => ({
+          hello: { ...conversationHello, conversationEnabled: false } as never,
+        })),
+      );
+      expect(list()).toBeUndefined();
     } finally {
       await m.close();
     }
@@ -2189,9 +2247,7 @@ describe("lean session header", () => {
           hello: { ...conversationHello, conversationEnabled: false } as never,
         }));
       });
-      expect(m.root.container.queryAll((n) => n.props.testID === "conversation-view")).toHaveLength(
-        0,
-      );
+      expect(conversationViews(m.root)).toHaveLength(0);
       expect(
         m.root.container.queryAll((n) => n.props.testID === "terminal-layer")[0]?.props
           .pointerEvents,

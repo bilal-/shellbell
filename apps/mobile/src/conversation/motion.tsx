@@ -80,6 +80,39 @@ export function Fade({
 }
 
 /**
+ * A layer that fades in and out but stays mounted, so what is in it keeps its place. While hidden
+ * neither touches nor screen readers reach it.
+ */
+export function FadingLayer({
+  shown,
+  children,
+  style,
+  testID,
+}: {
+  shown: boolean;
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}) {
+  const opacity = useSharedValue(0);
+  useEffect(() => {
+    opacity.value = withTiming(shown ? 1 : 0, { duration: 120, reduceMotion: ReduceMotion.System });
+  }, [shown, opacity]);
+  const fading = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  return (
+    <Animated.View
+      testID={testID}
+      pointerEvents={shown ? "auto" : "none"}
+      accessibilityElementsHidden={!shown}
+      importantForAccessibility={shown ? "auto" : "no-hide-descendants"}
+      style={[style, fading]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/**
  * A row that just arrived live fades in and rises into place over 150 ms. Whether it rises is
  * decided when it mounts, so the same wrapper stays around the row afterwards and the row is
  * never mounted again (which would lose its state, such as an opened card).

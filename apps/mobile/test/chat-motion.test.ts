@@ -32,7 +32,9 @@ vi.mock("react-native-reanimated", async () => {
   };
 });
 
-const { BreathingDot, CheckIn, Fade, Resizes, RiseIn } = await import("../src/conversation/motion");
+const { BreathingDot, CheckIn, Fade, FadingLayer, Resizes, RiseIn } = await import(
+  "../src/conversation/motion"
+);
 
 it("breathes on the UI thread, and stands still with Reduce Motion on", async () => {
   const root = createRoot();
@@ -52,6 +54,28 @@ it("fades receipts in and out under the system's Reduce Motion setting", async (
   await act(async () => root.render(createElement(Fade, null)));
   const view = root.container.queryAll((n) => n.type === "AnimatedView")[0]!;
   expect(view.props).toMatchObject({ entering: "fade-in", exiting: "fade-out" });
+  await act(async () => root.unmount());
+});
+
+it("hides a layer without unmounting it, and puts it out of everyone's reach", async () => {
+  const root = createRoot();
+  const child = createElement("Child" as never);
+  const show = (shown: boolean) =>
+    act(async () => root.render(createElement(FadingLayer, { shown, children: child } as never)));
+  const layer = () => root.container.queryAll((n) => n.type === "AnimatedView")[0]!;
+  await show(true);
+  const inside = layer().children[0];
+  expect(layer().props).toMatchObject({
+    pointerEvents: "auto",
+    accessibilityElementsHidden: false,
+  });
+  await show(false);
+  expect(layer().children[0]).toBe(inside);
+  expect(layer().props).toMatchObject({
+    pointerEvents: "none",
+    accessibilityElementsHidden: true,
+    importantForAccessibility: "no-hide-descendants",
+  });
   await act(async () => root.unmount());
 });
 

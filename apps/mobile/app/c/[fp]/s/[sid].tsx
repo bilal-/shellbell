@@ -10,7 +10,7 @@ import * as Haptics from "expo-haptics";
 import { useKeepAwake } from "expo-keep-awake";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BackHandler, Pressable, Text, View } from "react-native";
 import {
   KeyboardAvoidingView,
@@ -58,7 +58,7 @@ import {
   SECRET_SETTLE_MS,
   type TailMemory,
 } from "../../../../src/conversation/liveTail";
-import { Fade } from "../../../../src/conversation/motion";
+import { FadingLayer } from "../../../../src/conversation/motion";
 import { offersChat } from "../../../../src/conversation/preopen";
 import { QueuedList } from "../../../../src/conversation/QueuedList";
 import { ReceiptView } from "../../../../src/conversation/ReceiptView";
@@ -571,6 +571,11 @@ function SessionScreen() {
       count: listChat.current.count + (listChat.current.chat === undefined ? 0 : 1),
     };
   const listKey = `${sessionId}:${listChat.current.count}`;
+  const keptList = useRef<{
+    sessionId: string;
+    chat: string | undefined;
+    element: ReactElement;
+  } | null>(null);
   // A different chat replaces the old rows; the notice says why the screen changed.
   const seenChat = useRef<{ id: string; agent?: string } | null>(null);
   const [switchNotice, setSwitchNotice] = useState<string | null>(null);
@@ -862,6 +867,55 @@ function SessionScreen() {
   );
   const overlay = connectionNotice(conn, network, computer?.name);
 
+  // One list for live, dimmed and read-only rows alike, so a reconnect never moves the owner from
+  // what they were reading.
+  const shownList =
+    showConversation && shows !== "start" && chatRows ? (
+      <View
+        testID={chatRows.from === "dimmed" ? "chat-dimmed" : undefined}
+        style={{ flex: 1, opacity: chatRows.from === "dimmed" ? 0.5 : 1 }}
+      >
+        <ConversationView
+          key={listKey}
+          snapshot={chatRows.snapshot}
+          onLoadOlder={loadOlderConversation}
+          accent={accent}
+          files={fileLinks}
+          agent={chatRows.agent}
+          {...(chatRows.from === "live"
+            ? {
+                working: session?.state === "running",
+                idle: session?.state === "finished" || session?.state === "editing",
+                screenBackground:
+                  screenRows && !privateScreen ? readBackgroundCount(agentKind, screenRows) : null,
+                screenRunning,
+                liveTail,
+                onPickAnswer: composerHold === null ? pickAnswer : undefined,
+                waitingQuestion: waiting
+                  ? [waiting.question, ...(dialog?.body ?? [])].filter(Boolean).join("\n")
+                  : null,
+                receipt: receiptUnder !== null ? receiptView : null,
+                receiptUnder,
+              }
+            : {})}
+        />
+      </View>
+    ) : null;
+  // Under Terminal the list stays as it was, hidden: the same element, so it costs no renders,
+  // and coming back finds the same place with the same cards open.
+  if (showConversation)
+    keptList.current = shownList && { sessionId, chat: chatRows?.chat, element: shownList };
+  else if (
+    ended ||
+    !running ||
+    !chatOffered ||
+    conversationState === "disabled" ||
+    keptList.current?.sessionId !== sessionId ||
+    (chatId !== undefined && keptList.current.chat !== chatId)
+  )
+    keptList.current = null;
+  const chatList = shownList ?? (showConversation ? null : keptList.current?.element);
+
   return (
     <KeyboardAvoidingView
       style={{ flex: 1 }}
@@ -1102,15 +1156,15 @@ function SessionScreen() {
               />
             )}
           </View>
-          {showConversation ? (
+          {showConversation || chatList ? (
             // Chat and Terminal cross-fade: Chat fades in over the terminal and out to reveal it.
-            <Fade
-              inMs={120}
-              outMs={120}
+            <FadingLayer
+              testID="chat-layer"
+              shown={showConversation}
               style={{ position: "absolute", inset: 0, backgroundColor: tokens.bg }}
             >
               <View style={{ flex: 1 }}>
-                {notice ? <ChatNotice text={notice} /> : null}
+                {showConversation && notice ? <ChatNotice text={notice} /> : null}
                 {shows === "unavailable-banner" ? (
                   <ChatUnavailableBanner
                     text={
@@ -1123,55 +1177,19 @@ function SessionScreen() {
                     onShowTerminal={() => choose("terminal")}
                   />
                 ) : null}
-                {shows === "start" ? (
+                {showConversation && chatRows?.from === "dimmed" ? <ChatChecking /> : null}
+                {chatList ? (
+                  chatList
+                ) : shows === "start" ? (
                   <ChatStart agent={agentKind} />
-                ) : chatRows ? (
-                  // One list for live, dimmed and read-only rows alike, so a reconnect never
-                  // moves the owner from what they were reading.
-                  <>
-                    {chatRows.from === "dimmed" ? <ChatChecking /> : null}
-                    <View
-                      testID={chatRows.from === "dimmed" ? "chat-dimmed" : undefined}
-                      style={{ flex: 1, opacity: chatRows.from === "dimmed" ? 0.5 : 1 }}
-                    >
-                      <ConversationView
-                        key={listKey}
-                        snapshot={chatRows.snapshot}
-                        onLoadOlder={loadOlderConversation}
-                        accent={accent}
-                        files={fileLinks}
-                        agent={chatRows.agent}
-                        {...(chatRows.from === "live"
-                          ? {
-                              working: session?.state === "running",
-                              idle: session?.state === "finished" || session?.state === "editing",
-                              screenBackground:
-                                screenRows && !privateScreen
-                                  ? readBackgroundCount(agentKind, screenRows)
-                                  : null,
-                              screenRunning,
-                              liveTail,
-                              onPickAnswer: composerHold === null ? pickAnswer : undefined,
-                              waitingQuestion: waiting
-                                ? [waiting.question, ...(dialog?.body ?? [])]
-                                    .filter(Boolean)
-                                    .join("\n")
-                                : null,
-                              receipt: receiptUnder !== null ? receiptView : null,
-                              receiptUnder,
-                            }
-                          : {})}
-                      />
-                    </View>
-                  </>
                 ) : shows === "unavailable-banner" ? null : awaitingFirstPage ? (
                   <ChatStart agent={agentKind} quiet={!notStarted} />
                 ) : (
                   <ChatOpening agent={agentKind} />
                 )}
               </View>
-              {receiptUnder === null ? receiptView : null}
-              {agentKind ? (
+              {showConversation && receiptUnder === null ? receiptView : null}
+              {showConversation && agentKind ? (
                 <ActivityBar
                   agentKind={agentKind}
                   sessionState={session?.state}
@@ -1185,7 +1203,7 @@ function SessionScreen() {
               {shows === "conversation" ? (
                 <QueuedList queued={conversation?.snapshot.queued} agent={agentKind} />
               ) : null}
-              {waiting ? (
+              {showConversation && waiting ? (
                 <WaitingCard
                   agent={agentKind}
                   question={waiting.question}
@@ -1209,7 +1227,7 @@ function SessionScreen() {
                   )}
                 />
               ) : null}
-            </Fade>
+            </FadingLayer>
           ) : null}
           {/* Spec 12: dim the last screen; never unmount it. */}
           {dimmed && (stream || showConversation) && !ended ? (
