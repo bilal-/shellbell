@@ -1,5 +1,5 @@
 import type { SessionChat } from "@shellbell/protocol";
-import { type RefObject, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import { conversationCache } from "../net/conversation-cache";
 import { type MobileConversationSnapshot, withoutGap } from "../net/mobile-conversation";
 import type { ChatConversationState, ChatShows } from "./chat-mode";
@@ -78,13 +78,15 @@ export function useChatRows({
   const notStarted = chat?.state === "none" && chat.reason === "not-started";
   const noRows = !chatOffered || conversationState === "disabled" || covered.current || notStarted;
   if (noRows) lastRows.current = null;
+  useEffect(() => {
+    if (notStarted) conversationCache.forgetSession(fp ?? "", sessionId);
+  }, [notStarted, fp, sessionId]);
   // Coming back within two minutes: the rows kept in memory show at once, dimmed, until the
   // computer's first page replaces them.
   if (!lastRows.current && !noRows) {
     const kept = conversationCache.peek(fp ?? "", sessionId);
     if (kept) lastRows.current = { ...kept };
   }
-  const liveEntries = conversation?.snapshot.entries.length ?? 0;
   /** The chat the rows on screen belong to, as their own stream named it. */
   const streamChat = conversation?.snapshot.chat ?? undefined;
   /**
@@ -92,8 +94,14 @@ export function useChatRows({
    * moved on, and its clear and first page for the new chat haven't arrived yet.
    */
   const rowsChat = streamChat ?? heldChat;
+  // The chat a fresh one replaced: its stream can outlast the "not started" status for a moment.
+  const cleared = useRef<string | undefined>(undefined);
+  if (notStarted && rowsChat !== undefined) cleared.current = rowsChat;
+  const replaced = rowsChat !== undefined && rowsChat === cleared.current && rowsChat !== chatId;
+  const liveEntries = replaced ? 0 : (conversation?.snapshot.entries.length ?? 0);
   const staleRows =
-    liveEntries > 0 && chatId !== undefined && rowsChat !== undefined && rowsChat !== chatId;
+    replaced ||
+    (liveEntries > 0 && chatId !== undefined && rowsChat !== undefined && rowsChat !== chatId);
   if (conversation && liveEntries > 0 && !covered.current && !notStarted)
     lastRows.current = {
       // The chat their own stream named, the same rule the cache keeps them by.

@@ -1278,6 +1278,50 @@ describe("lean session header", () => {
       }
     });
 
+    it.each(["live stream", "memory"])(
+      "never brings a cleared chat's rows back from its %s",
+      async (from) => {
+        const { conversationCache } = await import("../src/net/conversation-cache");
+        const old = streamOf("c1");
+        const { m, update } = await mountWith({ state: "found", id: "c1", agent: "codex" }, old);
+        try {
+          expect(conversationViews(m.root)).toHaveLength(1);
+          if (from === "memory")
+            conversationCache.keep("f1", "tmux:a", {
+              snapshot: old.snapshot as never,
+              chat: "c1",
+              agent: "codex",
+            });
+          await update({
+            sessions: [
+              sessionWith({ state: "none", id: "s2", agent: "codex", reason: "not-started" }),
+            ],
+          });
+          expect(conversationViews(m.root)).toHaveLength(0);
+          // The first message goes out: the new chat is looked for before the old stream ends.
+          await update({
+            sessions: [
+              sessionWith(
+                from === "memory"
+                  ? { state: "none", agent: "codex", reason: "lookup-limit" }
+                  : { state: "finding", agent: "codex" },
+              ),
+            ],
+            ...(from === "memory" && {
+              conversationView: {
+                ...old,
+                snapshot: { ...old.snapshot, chat: undefined, state: "unavailable", entries: [] },
+              },
+            }),
+          });
+          expect(conversationViews(m.root)).toHaveLength(0);
+        } finally {
+          conversationCache.clear();
+          await m.close();
+        }
+      },
+    );
+
     it("opens a new agent in Terminal, moves to Chat with its first messages, and stays when cleared", async () => {
       const empty = {
         ...conversationReady,
