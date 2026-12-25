@@ -1,5 +1,5 @@
 diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
-index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..4ccbebac1b5cbbe98e5d24ea48bc3a63c0f23bb6 100644
+index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..dcb0bcfd34498b6647e85104492983875cc48711 100644
 --- a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
 +++ b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
 @@ -172,6 +172,16 @@ class KeyboardAnimationCallback(
@@ -8,9 +8,9 @@ index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..4ccbebac1b5cbbe98e5d24ea48bc3a63
  
 +    // A keyboard that belonged to a closed dialog goes without an animation for this window.
 +    // An animated change has called `onStart` by the next frame.
-+    if (!isSuspended && !isMoving && !isResizeHandledInCallbackMethods && isKeyboardVisible != isKeyboardVisible()) {
++    if (!isSuspended && !isMoving && !isResizeHandledInCallbackMethods && isKeyboardVisible != isKeyboardTakingRoom()) {
 +      view.postOnAnimation {
-+        if (!isSuspended && !isTransitioning && isKeyboardVisible != isKeyboardVisible()) {
++        if (!isSuspended && !isTransitioning && isKeyboardVisible != isKeyboardTakingRoom()) {
 +          report()
 +        }
 +      }
@@ -19,7 +19,7 @@ index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..4ccbebac1b5cbbe98e5d24ea48bc3a63
      return insets
    }
  
-@@ -388,6 +398,25 @@ class KeyboardAnimationCallback(
+@@ -388,7 +398,31 @@ class KeyboardAnimationCallback(
      }
    }
  
@@ -29,9 +29,12 @@ index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..4ccbebac1b5cbbe98e5d24ea48bc3a63
 +    report()
 +  }
 +
++  /** A floating keyboard is visible but covers nothing at the bottom. */
++  private fun isKeyboardTakingRoom(): Boolean = isKeyboardVisible() && getCurrentKeyboardHeight() > 0
++
 +  private fun report() {
 +    val keyboardHeight = getCurrentKeyboardHeight()
-+    if (isKeyboardVisible() && keyboardHeight > 0) {
++    if (isKeyboardTakingRoom()) {
 +      isKeyboardVisible = true
 +      prevKeyboardHeight = keyboardHeight
 +      isTransitioning = false
@@ -43,21 +46,25 @@ index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..4ccbebac1b5cbbe98e5d24ea48bc3a63
 +  }
 +
    fun destroy() {
++    // A report waiting for the next frame would speak for a window that is gone.
++    isSuspended = true
      pendingStartEvent = null
      view.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener)
+     layoutObserver?.destroy()
 diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt b/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
-index a00689bbf20c95fb690b5f7d061881fbd0fbc056..0a61ab6495984ff9d1afd343e98d6831c65fe564 100644
+index a00689bbf20c95fb690b5f7d061881fbd0fbc056..1447aae371c72e8ef14949f9c6c438ef3f3f6d06 100644
 --- a/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
 +++ b/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
-@@ -27,6 +27,7 @@ class ModalAttachedWatcher(
+@@ -27,6 +27,8 @@ class ModalAttachedWatcher(
  ) : EventDispatcherListener {
    private val uiManager = reactContext.uiManager
    private val eventDispatcher = reactContext.eventDispatcher
-+  private var openModals = 0
++  /** Open dialogs, oldest first. Only the one on top hears the keyboard. */
++  private val openModals = mutableListOf<KeyboardAnimationCallback>()
  
    override fun onEventDispatch(event: Event<*>) {
      if (event.eventName != MODAL_SHOW_EVENT) {
-@@ -46,6 +47,10 @@ class ModalAttachedWatcher(
+@@ -46,6 +48,10 @@ class ModalAttachedWatcher(
      }
  
      val dialog = modal.dialog
@@ -68,7 +75,7 @@ index a00689bbf20c95fb690b5f7d061881fbd0fbc056..0a61ab6495984ff9d1afd343e98d6831
      val window = dialog?.window
      val rootView = window?.decorView?.rootView as ViewGroup?
  
-@@ -64,10 +69,27 @@ class ModalAttachedWatcher(
+@@ -64,11 +70,32 @@ class ModalAttachedWatcher(
  
        rootView.addView(eventView)
  
@@ -82,9 +89,13 @@ index a00689bbf20c95fb690b5f7d061881fbd0fbc056..0a61ab6495984ff9d1afd343e98d6831
 +        callback.destroy()
 +        eventView.removeSelf()
 +        // The closed dialog's own insets always say "hidden"; the keyboard may already be back
-+        // under the main window, which got none of its events while it was suspended.
-+        if (areEventsComingFromOwnWindow && --openModals == 0) {
-+          this.callback()?.resume()
++        // under the window below, which got none of its events while it was suspended.
++        if (areEventsComingFromOwnWindow) {
++          val wasOnTop = openModals.lastOrNull() === callback
++          openModals.remove(callback)
++          if (wasOnTop) {
++            (openModals.lastOrNull() ?: this.callback())?.resume()
++          }
 +        }
 +      }
 +
@@ -92,11 +103,13 @@ index a00689bbf20c95fb690b5f7d061881fbd0fbc056..0a61ab6495984ff9d1afd343e98d6831
          // on Android < 12 all events for `WindowInsetsAnimationCallback`
          // go through main `rootView`, so we don't need to stop main
          // callback - otherwise keyboard transitions will not be animated
-+        openModals++
-         this.callback()?.suspend(true)
+-        this.callback()?.suspend(true)
++        (openModals.lastOrNull() ?: this.callback())?.suspend(true)
++        openModals.add(callback)
          // attaching callback to Modal on Android < 12 can cause ghost animations, see: https://github.com/kirillzyusko/react-native-keyboard-controller/pull/718
          // and overall attaching additional callbacks (if animation events go through the main window) is not necessary
-@@ -85,13 +107,6 @@ class ModalAttachedWatcher(
+         ViewCompat.setWindowInsetsAnimationCallback(rootView, callback)
+@@ -85,13 +112,6 @@ class ModalAttachedWatcher(
          callback.syncKeyboardPosition(0.0, false)
        }
  
