@@ -1005,6 +1005,7 @@ describe("ComputerConnection", () => {
       await waitFor(() => inner.some((m) => m.type === "hello"));
       await waitFor(() => lease() === 60_000);
       const generation = c.handshakeGeneration;
+      expect(c.silentWhileAway).toBe(Number.POSITIVE_INFINITY);
       c.setAway(true);
       await waitFor(() => lease() === 0);
       // The keepalive must not take the lease back while the app is away.
@@ -1021,6 +1022,12 @@ describe("ComputerConnection", () => {
       await hear();
 
       // Back, and the computer answers: the same route stays.
+      // Heard from at 15 s, then not for 15 s.
+      expect(c.silentWhileAway).toBe(15_000);
+      vi.setSystemTime(Date.now() + 40_000);
+      await hear();
+      // One long silence counts, however recently something was heard after it.
+      expect(c.silentWhileAway).toBeGreaterThanOrEqual(40_000);
       c.setAway(false);
       await waitFor(() => lease() === 60_000);
       await hear();

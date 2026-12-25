@@ -1137,10 +1137,11 @@ class Manager {
       this.forgetKeyMisses();
       const away = this.away;
       const kept = this.cancelBackgroundClose();
+      const silent = Math.min(...[...this.conns.values()].map((c) => c.silentWhileAway));
       const suspended = away ? Math.max(away.suspendedMs, Date.now() - away.checkedAt) : 0;
       if (kept) {
         // The computer has let go of a route this silent: start over now, not after a probe.
-        if (suspended >= ROUTE_LOST_MS) this.closeAll("background");
+        if (suspended >= ROUTE_LOST_MS && silent >= ROUTE_LOST_MS) this.closeAll("background");
         else for (const connection of this.conns.values()) connection.setAway(false);
       }
       void this.connectAll();

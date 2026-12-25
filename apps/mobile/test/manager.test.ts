@@ -77,6 +77,7 @@ interface RecordedConnection {
   networkChanged: ReturnType<typeof vi.fn>;
   internetBack: ReturnType<typeof vi.fn>;
   setAway: ReturnType<typeof vi.fn>;
+  silentWhileAway: number;
   relayUrl: string;
   opts: ConnOpts;
   handshakeGeneration: number;
@@ -99,6 +100,7 @@ vi.mock("../src/net/connection", () => ({
       networkChanged: vi.fn(),
       internetBack: vi.fn(),
       setAway: vi.fn(),
+      silentWhileAway: Number.POSITIVE_INFINITY,
       relayUrl: opts.relayUrl as string,
       opts,
       handshakeGeneration: 0,
@@ -1134,6 +1136,24 @@ describe("ConnectionManager", () => {
       expect(conn.close).toHaveBeenCalledExactlyOnceWith("background");
       vi.useRealTimers();
       await vi.waitFor(() => expect(created).toHaveLength(2));
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a connection the computer was heard on although Android stopped the timers", async () => {
+    const { ROUTE_LOST_MS } = await import("../src/net/manager");
+    const { connectionManager, conn } = await readyManager();
+    try {
+      vi.useFakeTimers();
+      await setAppState("background");
+      vi.setSystemTime(Date.now() + 4 * ROUTE_LOST_MS);
+      conn.silentWhileAway = 5000;
+      await setAppState("active");
+      expect(conn.close).not.toHaveBeenCalled();
+      expect(conn.setAway).toHaveBeenLastCalledWith(false);
+      expect(created).toHaveLength(1);
     } finally {
       connectionManager.stop();
       vi.useRealTimers();

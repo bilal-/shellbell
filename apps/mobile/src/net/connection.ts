@@ -198,6 +198,8 @@ export class ComputerConnection {
   /** Whether this session's computer said it sends `alive`; older ones never do. */
   private sendsAlive = false;
   private heardAt = 0;
+  /** While away: when the computer was last heard from, and the longest silence before that. */
+  private awayHeard = { at: 0, silentMs: 0 };
   private quietCheckedAt = 0;
   private quietWatch: ReturnType<typeof setInterval> | null = null;
   private quiet = false;
@@ -336,8 +338,19 @@ export class ComputerConnection {
   setAway(away: boolean): void {
     if (this.away === away) return;
     this.away = away;
+    if (away) this.awayHeard = { at: Date.now(), silentMs: 0 };
     if (this.relayAuthed) this.sendLease();
     this.probeBy = away || this.status !== "online" ? null : Date.now() + RESUME_PROBE_MS;
+  }
+
+  /**
+   * The longest the computer went unheard since the app left the screen. Android stops timers for
+   * an app in the background but still delivers messages, so this, not the timers, shows whether
+   * the route lived.
+   */
+  get silentWhileAway(): number {
+    if (!this.away || this.status !== "online") return Number.POSITIVE_INFINITY;
+    return Math.max(this.awayHeard.silentMs, Date.now() - this.awayHeard.at);
   }
 
   close(reason: "background" | "user" = "user"): void {
@@ -563,6 +576,8 @@ export class ComputerConnection {
 
   private heard(): void {
     this.heardAt = Date.now();
+    const { at, silentMs } = this.awayHeard;
+    this.awayHeard = { at: this.heardAt, silentMs: Math.max(silentMs, this.heardAt - at) };
     this.probeBy = null;
     this.setQuiet(false);
   }
