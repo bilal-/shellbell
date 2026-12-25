@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { announce } from "../ui/announce";
 import type { ConversationRow } from "./conversation-rows";
 
+type Answer = { readonly key: string | null; readonly text: string };
+
 /** The reply that closes the newest turn; null while work or the owner's message is newer. */
 function closingReply(newestFirst: readonly ConversationRow[]) {
   const row = newestFirst.find((each) => each.kind !== "notice" && each.kind !== "checklist");
@@ -21,16 +23,25 @@ export function useReplyAnnouncement(
   const reply = closingReply(newestFirst);
   const key = reply?.key ?? null;
   const text = reply?.entry.text ?? "";
+  /** The answer last there while the agent was at rest; null when it was at work from the start. */
+  const atRest = useRef<Answer | null>(null);
   /** The turn under way or not yet announced, with the answer that was there before it. */
-  const turn = useRef<{ before: string | null } | null>(null);
+  const turn = useRef<{ before: Answer } | null>(null);
   useEffect(() => {
     if (working) {
-      turn.current ??= { before: key };
+      // Opened in the middle of a turn, only an answer that still changes is known to be its own.
+      turn.current ??= { before: atRest.current ?? { key, text } };
       return;
     }
-    if (!idle || !turn.current || key === null || key === turn.current.before) return;
-    turn.current = null;
-    // Markdown's marks are noise when read aloud.
-    announce(`${name} replied: ${text.replace(/[*_`#]+/g, "")}`);
+    if (!idle) return;
+    if (turn.current) {
+      const { before } = turn.current;
+      if (key === null || (key === before.key && text === before.text)) return;
+      turn.current = null;
+      // Markdown's marks are noise when read aloud.
+      const words = text.replace(/[*_`#]+/g, "").trim();
+      if (words) announce(`${name} replied: ${words}`);
+    }
+    atRest.current = { key, text };
   }, [working, idle, key, text, name]);
 }

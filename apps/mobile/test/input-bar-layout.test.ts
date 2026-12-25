@@ -655,6 +655,24 @@ describe("mounted compact input", () => {
       }
     });
 
+    it("keeps a corrected draft in front of a later one that comes back", async () => {
+      const settle: ((value: unknown) => void)[] = [];
+      const bar = await mount(() => new Promise((resolve) => settle.push(resolve)));
+      try {
+        await bar.type("gti ");
+        await bar.tab();
+        await bar.type("checkout ");
+        await bar.tab();
+        await bar.type("main");
+        await act(async () => settle[0]!("delivery-unknown"));
+        await bar.type("git main");
+        await act(async () => settle[1]!("delivery-unknown"));
+        expect(bar.field.props.value).toBe("git checkout main");
+      } finally {
+        await bar.done();
+      }
+    });
+
     it("clears a sent line even when a draft comes back while it is being sent", async () => {
       let failTab!: (value: unknown) => void;
       let sent!: (value: true) => void;

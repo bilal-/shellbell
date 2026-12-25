@@ -468,6 +468,33 @@ describe("Secret input", () => {
     }
   });
 
+  it("doesn't look busy with a line still being sent when it opens", async () => {
+    const { root, render } = setup();
+    let sent!: (value: true) => void;
+    const onSubmitLine = vi.fn(
+      () =>
+        new Promise<true>((resolve) => {
+          sent = resolve;
+        }),
+    );
+    try {
+      await render({ onSubmitLine, secretPrompt: true });
+      await act(async () => field(root, "Command draft")!.props.onChangeText("ls"));
+      await act(async () => {
+        void pressable(root, "Send")[0]!.props.onPress();
+      });
+      expect(pressable(root, "Send")[0]!.props.accessibilityState.busy).toBe(true);
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
+      expect(pressable(root, "Send secret")[0]!.props.accessibilityState).toEqual({
+        disabled: true,
+        busy: false,
+      });
+      await act(async () => sent(true));
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("never takes a password for a retry of the same words sent as a line", async () => {
     const { root, render } = setup();
     const onSubmitLine = vi.fn(

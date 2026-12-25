@@ -81,6 +81,24 @@ describe("announcements", () => {
     await act(async () => root.unmount());
   });
 
+  it("says a reply that had already begun when Chat was opened", async () => {
+    const root = createRoot();
+    const show = (working: boolean, text: string) =>
+      act(async () =>
+        root.render(
+          createElement(Replies, {
+            working,
+            rows: [row("assistant", "a2", text), row("user", "u2", "Fix it")],
+          }),
+        ),
+      );
+    await show(true, "Fix");
+    await show(true, "Fixed the");
+    await show(false, "Fixed the test");
+    expect(native.said).toEqual(["Claude replied: Fixed the test"]);
+    await act(async () => root.unmount());
+  });
+
   it("does not repeat an old answer while the whole new turn is still to be recorded", async () => {
     const root = createRoot();
     const rows = [row("assistant", "a1", "Old answer")];

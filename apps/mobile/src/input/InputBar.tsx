@@ -144,7 +144,9 @@ export function InputBar({
   const connected = useConnectionsStore((s) => !transportPaused(s.byComputer[fp]));
   const hostPlatform = useConnectionsStore((s) => s.byComputer[fp]?.hello?.hostPlatform);
   const presentation = keyPresentation(hostPlatform);
-  const [submitting, setSubmitting] = useState(false);
+  /** What is being sent now; the other mode's Send must not look busy with it. */
+  const [sendingAs, setSendingAs] = useState<"line" | "secret" | null>(null);
+  const submitting = sendingAs !== null;
   const submission = useRef(false);
   const mounted = useRef(true);
   const retry = useRef<{ line: string; reqId: string; secret: boolean } | null>(null);
@@ -286,7 +288,7 @@ export function InputBar({
       retry.current = { line, reqId: c.newReqId(), secret };
     const { reqId } = retry.current;
     submission.current = true;
-    setSubmitting(true);
+    setSendingAs(secret ? "secret" : "line");
     try {
       const outcome = onSubmitLine
         ? await (secret ? onSubmitLine(line, reqId, { secret: true }) : onSubmitLine(line, reqId))
@@ -322,7 +324,7 @@ export function InputBar({
       return false;
     } finally {
       submission.current = false;
-      setSubmitting(false);
+      setSendingAs(null);
     }
   };
   const paste = async () => {
@@ -422,11 +424,17 @@ export function InputBar({
   /** While a line is being sent, drafts wait here: the sent line must clear without them. */
   const afterSend = useRef<(() => void)[] | null>(null);
   const edit = (value: string) => {
+    const back = cameBack.current;
+    const front = back.map((each) => each.draft).join("");
+    const typed = latest.current.slice(front.length);
     latest.current = value;
     tabRetry.current = null;
-    // Typing after them leaves them in place; changing them makes them part of the new words.
-    if (!value.startsWith(cameBack.current.map((back) => back.draft).join("")))
-      cameBack.current = [];
+    // Typing after them leaves them in place. Corrected, they stay in front as one draft, so a
+    // later one still comes back behind them.
+    if (!value.startsWith(front)) {
+      const draft = value.endsWith(typed) ? value.slice(0, value.length - typed.length) : "";
+      cameBack.current = draft ? [{ order: back.at(-1)!.order, draft }] : [];
+    }
     setText(value);
   };
   const restore = (draft: string, order: number) => {
@@ -685,7 +693,7 @@ export function InputBar({
                 label="Send secret"
                 accent={accent}
                 ready={secretSendable}
-                sending={submitting}
+                sending={sendingAs === "secret"}
                 onPress={submitSecret}
               />
             </View>
@@ -852,7 +860,7 @@ export function InputBar({
                   label="Send"
                   accent={accent}
                   ready={sendable}
-                  sending={submitting}
+                  sending={sendingAs === "line"}
                   accessibilityHint="Long press for previous commands"
                   accessibilityActions={HISTORY_ACTIONS}
                   onAccessibilityAction={onHistoryAction}
