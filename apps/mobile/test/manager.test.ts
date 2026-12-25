@@ -52,6 +52,7 @@ vi.mock("../src/identity/keys", () => ({
 }));
 
 interface ConnOpts {
+  onQuiet?: (quiet: boolean) => void;
   relayUrl: string;
   kPair: Uint8Array;
   computerFp: string;
@@ -2721,6 +2722,31 @@ describe("ConnectionManager", () => {
         lease.release();
         vi.advanceTimersByTime(120_000);
         expect(subscriptions()).toHaveLength(afterManual + 1);
+      } finally {
+        connectionManager.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows output again as soon as a silent computer answers, not after the built-up wait", async () => {
+      const { STREAM_LIMITS } = await import("@shellbell/protocol");
+      const { connectionManager, conn, lease, subscriptions } = await boundedView();
+      try {
+        // Several failed tries: the next one is 10 s away.
+        for (const delay of [250, 1000, 2000, 5000]) {
+          vi.advanceTimersByTime(STREAM_LIMITS.progressMs);
+          vi.advanceTimersByTime(delay);
+        }
+        vi.advanceTimersByTime(STREAM_LIMITS.progressMs);
+        const before = subscriptions().length;
+        conn.opts.onQuiet?.(true);
+        expect(subscriptions()).toHaveLength(before);
+        conn.opts.onQuiet?.(false);
+        expect(subscriptions()).toHaveLength(before + 1);
+        // The wait that was running is gone, so it does not subscribe a second time.
+        vi.advanceTimersByTime(STREAM_LIMITS.progressMs - 1);
+        expect(subscriptions()).toHaveLength(before + 1);
+        lease.release();
       } finally {
         connectionManager.stop();
         vi.useRealTimers();

@@ -754,6 +754,16 @@ class Manager {
     );
   }
 
+  /** The computer went silent and is heard again: a wait built up by that silence ends now. */
+  private answeringAgain(conn: ComputerConnection): void {
+    const owner = this.active;
+    const retry = this.viewRetry;
+    if (!retry?.timer || !conn.online || owner?.connection !== conn || !this.current(owner)) return;
+    this.clearRetryTimer();
+    retry.attempts = 0;
+    if (this.retryRemaining(owner)) this.retryNow(owner);
+  }
+
   private retireActive(retain = false): void {
     const old = this.active;
     this.active = null;
@@ -1336,6 +1346,7 @@ class Manager {
           onQuiet: (quiet) => {
             if (this.conns.get(c.fp) !== conn) return;
             useConnectionsStore.getState().patch(c.fp, () => ({ quiet }));
+            if (!quiet) this.answeringAgain(conn);
           },
           pagesEnabled: this.deps?.pagesEnabled === true,
           onPageIcons: (icons) => {
