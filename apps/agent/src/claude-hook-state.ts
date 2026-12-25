@@ -199,8 +199,6 @@ export interface ClaudeHookStatesOptions {
    * 0 turns the timer off.
    */
   pollMs?: number;
-  /** How often the folder is read again while its watcher is healthy. */
-  watchedPollMs?: number;
   /** Whether to watch the folder for changes between polls. */
   watch?: boolean;
 }
@@ -240,7 +238,6 @@ const GRACE_MS = 3000;
 const WORKING_MS = 10 * 60_000;
 const BLOCKED_MS = 30 * 60_000;
 const POLL_MS = 1000;
-const WATCHED_POLL_MS = 15_000;
 /** How long a done or idle hook must be silent before a terminal calling Claude working wins. */
 const QUIET_HOOK_MS = 5 * 60_000;
 /** Screen reads for an open question: after a change, while it stays up, after a failed read. */
@@ -348,7 +345,6 @@ export class ClaudeHookStates {
   private readonly asked = new Map<string, string[]>();
   /** The finished turns each pane's session had counted when last seen. */
   private readonly completions = new Map<string, { session: string; done: number }>();
-  private poll: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private readonly aborts = new Set<AbortController>();
 
@@ -369,8 +365,6 @@ export class ClaudeHookStates {
 
   stop(): void {
     this.stopped = true;
-    if (this.poll) clearTimeout(this.poll);
-    this.poll = null;
     this.folder.close();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
@@ -432,27 +426,15 @@ export class ClaudeHookStates {
   refresh(): void {
     if (this.stopped) return;
     this.records = this.load();
-    if (this.o.watch !== false)
-      this.folder.watch(
-        () => this.refresh(),
-        () => this.schedulePoll(),
-      );
-    this.schedulePoll();
+    this.folder.follow({
+      changed: () => this.refresh(),
+      watch: this.o.watch !== false,
+      pollMs: this.o.pollMs ?? POLL_MS,
+      ...(this.records.length && {
+        exited: () => this.records.some((record) => !this.alive(record.pid)),
+      }),
+    });
     this.settleLoaded();
-  }
-
-  private schedulePoll(): void {
-    if (this.poll) clearTimeout(this.poll);
-    this.poll = null;
-    const fastMs = this.o.pollMs ?? POLL_MS;
-    if (this.stopped || fastMs <= 0) return;
-    const slowMs = this.o.watchedPollMs ?? Math.max(fastMs, WATCHED_POLL_MS);
-    const delay = this.folder.watching ? slowMs : fastMs;
-    this.poll = setTimeout(() => {
-      this.poll = null;
-      this.refresh();
-    }, delay);
-    this.poll.unref?.();
   }
 
   private settleLoaded(): void {

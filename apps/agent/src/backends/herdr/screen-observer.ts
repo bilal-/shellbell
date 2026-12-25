@@ -72,32 +72,24 @@ export class HerdrScreenObserver {
     }
   }
 
-  private schedule(): void {
+  private schedule(delay = this.watchedMs): void {
     if (!this.run || this.busy || this.timer) return;
-    let targets: ObservedScreenTarget[];
-    try {
-      targets = this.options.targets();
-    } catch {
-      this.reportFailure();
-      return;
-    }
-    const present = new Set(targets.map((target) => target.id));
-    for (const id of this.observations.keys()) {
-      if (!present.has(id)) this.observations.delete(id);
-    }
-    if (targets.length === 0) return;
-    let earliest = Number.POSITIVE_INFINITY;
-    for (const target of targets) {
-      const observation = this.observations.get(target.id);
-      const due = observation && observation.identity === target.identity ? observation.due : 0;
-      if (due < earliest) earliest = due;
-    }
-    const delay = Math.max(this.watchedMs, earliest - Date.now());
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.pass().catch(() => this.reportFailure());
     }, delay);
     this.timer.unref?.();
+  }
+
+  /**
+   * How long until a pane is due. Never longer than an unwatched pane waits, so panes that open
+   * later, or that couldn't be listed this time, are still found: nothing else announces them.
+   */
+  private untilDue(): number {
+    const now = Date.now();
+    let wait = this.backgroundMs;
+    for (const { due } of this.observations.values()) wait = Math.min(wait, due - now);
+    return Math.max(this.watchedMs, wait);
   }
 
   private async pass(): Promise<void> {
@@ -161,7 +153,7 @@ export class HerdrScreenObserver {
       await Promise.all(Array.from({ length: Math.min(4, due.length) }, worker));
     } finally {
       this.busy = false;
-      this.schedule();
+      this.schedule(this.untilDue());
     }
   }
 

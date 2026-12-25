@@ -1916,10 +1916,8 @@ describe("AgyHookStates: slow watched polling and exact timers", () => {
     onTestFinished(() => states.stop());
     states.start();
 
-    const folder = (
-      states as unknown as { folder: { watching: boolean; watcher: FSWatcher | null } }
-    ).folder;
-    expect(folder.watching).toBe(true);
+    const folder = (states as unknown as { folder: { watcher: FSWatcher | null } }).folder;
+    expect(folder.watcher).not.toBeNull();
     folder.watcher!.removeAllListeners("change");
 
     report(MAIN, "PreInvocation", Date.now());
@@ -1942,12 +1940,12 @@ describe("AgyHookStates: slow watched polling and exact timers", () => {
     const oldWatcher = folder.watcher!;
     rmSync(dir, { recursive: true, force: true });
     oldWatcher.emit("error", new Error("watcher failed"));
-    expect(folder.watching).toBe(false);
+    expect(folder.watcher).toBeNull();
     mkdirSync(dir);
     report(MAIN, "Stop", Date.now(), { idle: true });
     await vi.advanceTimersByTimeAsync(1000);
     expect(states.busy(PANE)).toBe(false);
-    expect(folder.watching).toBe(true);
+    expect(folder.watcher).not.toBeNull();
     expect(changed.length).toBeGreaterThan(0);
   });
 });

@@ -1548,6 +1548,34 @@ describe("ClaudeHookStates: idle polling and async process start", () => {
     expect(states.hookState(PANE)).toBeNull();
   });
 
+  it("notices within a second that a watched Claude process was killed", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    let alive = true;
+    const states = new ClaudeHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+      deliver: () => {},
+      alive: () => alive,
+      startedAt: () => Date.now() - 10_000,
+    });
+    onTestFinished(() => states.stop());
+    report(MAIN, "working", Date.now(), { event: "UserPromptSubmit" });
+    states.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(states.hookState(PANE)).toBe("working");
+    const reads = vi.spyOn(states as unknown as { load: () => unknown }, "load");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads).not.toHaveBeenCalled();
+    alive = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toHaveBeenCalled();
+  });
+
   it("picks up a missed watcher event on the slow poll, keeps exact grace timers, and falls back to 1 s on watcher error", async () => {
     vi.useFakeTimers();
     onTestFinished(() => {
@@ -1567,10 +1595,8 @@ describe("ClaudeHookStates: idle polling and async process start", () => {
     onTestFinished(() => states.stop());
     states.start();
 
-    const folder = (
-      states as unknown as { folder: { watching: boolean; watcher: FSWatcher | null } }
-    ).folder;
-    expect(folder.watching).toBe(true);
+    const folder = (states as unknown as { folder: { watcher: FSWatcher | null } }).folder;
+    expect(folder.watcher).not.toBeNull();
     // Drop OS change notifications while keeping the watcher open and healthy.
     folder.watcher!.removeAllListeners("change");
 
@@ -1599,12 +1625,12 @@ describe("ClaudeHookStates: idle polling and async process start", () => {
     const oldWatcher = folder.watcher!;
     rmSync(dir, { recursive: true, force: true });
     oldWatcher.emit("error", new Error("watcher failed"));
-    expect(folder.watching).toBe(false);
+    expect(folder.watcher).toBeNull();
     mkdirSync(dir);
     // Suppress re-watching briefly by checking the very first 1 s recovery poll reads the new folder.
     report(MAIN, "done", Date.now(), { event: "Stop" });
     await vi.advanceTimersByTimeAsync(1000);
     expect(states.hookState(PANE)).toBe("done");
-    expect(folder.watching).toBe(true);
+    expect(folder.watcher).not.toBeNull();
   });
 });

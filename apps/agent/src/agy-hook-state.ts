@@ -240,8 +240,6 @@ export interface AgyHookStatesOptions {
   proofMs?: number;
   /** How often the folder is read again while no watcher is active. 0 turns the timer off. */
   pollMs?: number;
-  /** How often the folder is read again while its watcher is healthy. */
-  watchedPollMs?: number;
   /** Whether to watch the folder for changes between polls. */
   watch?: boolean;
 }
@@ -265,7 +263,6 @@ const UNPROVEN_MS = 15_000;
 const PROVE_GAP_MS = 2000;
 const PROVE_MS = 5000;
 const POLL_MS = 1000;
-const WATCHED_POLL_MS = 15_000;
 
 /**
  * Antigravity's state from its own hooks, as a hint to the dialog watch.
@@ -339,7 +336,6 @@ export class AgyHookStates {
     { timer: ReturnType<typeof setTimeout>; due: number }
   >();
   private readonly aborts = new Set<AbortController>();
-  private poll: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
 
   constructor(private readonly o: AgyHookStatesOptions) {
@@ -359,8 +355,6 @@ export class AgyHookStates {
 
   stop(): void {
     this.stopped = true;
-    if (this.poll) clearTimeout(this.poll);
-    this.poll = null;
     this.folder.close();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
@@ -449,12 +443,14 @@ export class AgyHookStates {
   refresh(): void {
     if (this.stopped) return;
     this.records = this.load();
-    if (this.o.watch !== false)
-      this.folder.watch(
-        () => this.refresh(),
-        () => this.schedulePoll(),
-      );
-    this.schedulePoll();
+    this.folder.follow({
+      changed: () => this.refresh(),
+      watch: this.o.watch !== false,
+      pollMs: this.o.pollMs ?? POLL_MS,
+      ...(this.records.length && {
+        exited: () => this.records.some((record) => !this.alive(record.pid)),
+      }),
+    });
     const ids = new Set<string>();
     for (const [id, verdict] of this.shown) if (verdict !== null) ids.add(id);
     if (this.records.length)
@@ -463,20 +459,6 @@ export class AgyHookStates {
         if (markers && this.records.some((record) => onPane(record, markers))) ids.add(id);
       }
     for (const id of ids) this.resolve(id);
-  }
-
-  private schedulePoll(): void {
-    if (this.poll) clearTimeout(this.poll);
-    this.poll = null;
-    const fastMs = this.o.pollMs ?? POLL_MS;
-    if (this.stopped || fastMs <= 0) return;
-    const slowMs = this.o.watchedPollMs ?? Math.max(fastMs, WATCHED_POLL_MS);
-    const delay = this.folder.watching ? slowMs : fastMs;
-    this.poll = setTimeout(() => {
-      this.poll = null;
-      this.refresh();
-    }, delay);
-    this.poll.unref?.();
   }
 
   private load(): readonly AgyHookRecord[] {
