@@ -73,7 +73,14 @@ export type TranscriptConfirmation =
   | Busy
   | { readonly status: "changed" }
   | { readonly status: "confirmed"; readonly caughtUp: boolean };
-export type TranscriptOlder = TranscriptHistoryResult | Stopped | { readonly status: "refresh" };
+export type TranscriptOlder = (
+  | TranscriptHistoryResult
+  | Stopped
+  | { readonly status: "refresh" }
+) & {
+  /** With a page: the file already holds newer lines than the last poll read. */
+  readonly behind?: boolean;
+};
 export interface TranscriptFollower {
   /** One read window or bounded portion of an already read window; never an unbounded tail loop. */
   poll(): Promise<TranscriptPoll>;
@@ -369,6 +376,9 @@ class Follower implements TranscriptFollower {
           return proof;
         }
         for (const item of result.entries) if (item.anchor) this.anchors.add(item.anchor);
+        history.reader.close();
+        this.history = null;
+        return { ...result, behind: proof.size !== this.decoder?.offset };
       }
       if (result.status !== "reading" && result.status !== "busy") {
         history.reader.close();

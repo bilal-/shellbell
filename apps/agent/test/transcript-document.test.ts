@@ -156,6 +156,56 @@ describe("private physical history anchors", () => {
     expect(g.document.snapshot().entries.map((entry) => entry.text)).toContain("Note");
   });
 
+  it("follows a compaction back, not on to the part it wrote again after itself", () => {
+    const f = source();
+    f.append(
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "not-in-reach",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "tail" } },
+      },
+      message("summary", "boundary", "Summary"),
+      message("tail", "summary", "Kept", "assistant"),
+      message("next", "tail", "Next"),
+    );
+    const { state, entries } = f.document.snapshot();
+    expect(state).toBe("ready");
+    expect(entries.map((entry) => entry.text).slice(-4)).toEqual([
+      "Conversation compacted",
+      "Summary",
+      "Kept",
+      "Next",
+    ]);
+  });
+
+  it("still pages back past what a compaction left behind", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      message("answer", "root", "Answer", "assistant"),
+      message("ask", "answer", "Again"),
+      message("reply", "ask", "Reply", "assistant"),
+      message("note", "reply", "Left behind"),
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "never-written",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "reply" } },
+      },
+      message("next", "boundary", "Next", "assistant"),
+    );
+    const { entries } = f.document.snapshot();
+    const again = entries.find((entry) => entry.text === "Again")!;
+    expect(f.document.anchor(again.id)).not.toBeNull();
+  });
+
   it.each([true, false])(
     "keeps paging from an issued cut when tool output lands after it (observed: %s)",
     (observed) => {

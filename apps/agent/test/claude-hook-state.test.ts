@@ -1519,7 +1519,7 @@ describe("ClaudeHookStates: idle polling and async process start", () => {
     expect(delivered.map((e) => e.state)).toEqual(["idle", "working"]);
 
     for (let step = 0; step < 10; step++) {
-      now += 30_000;
+      now += 25_000;
       states.refresh();
       for (let i = 0; i < 5; i++) await Promise.resolve();
     }
@@ -1633,4 +1633,83 @@ describe("ClaudeHookStates: idle polling and async process start", () => {
     expect(states.hookState(PANE)).toBe("done");
     expect(folder.watcher).not.toBeNull();
   });
+});
+
+it("speaks for a pane as soon as it is listed, when its hook wrote first", async () => {
+  let now = 1_000_000;
+  let listed: string[] = [];
+  const delivered: AgentStateEvent[] = [];
+  const states = new ClaudeHookStates({
+    dir,
+    sessions: () => listed,
+    markers: (id) => ({ herdr: MARKERS[id]! }),
+    reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+    deliver: (e) => delivered.push(e),
+    now: () => now,
+    alive: () => true,
+    startedAt: async () => 1,
+    pollMs: 0,
+    watch: false,
+  });
+  onTestFinished(() => states.stop());
+  report(MAIN, "working", now, { event: "UserPromptSubmit" });
+  states.refresh();
+  expect(delivered).toEqual([]);
+  now += 100;
+  listed = [PANE];
+  states.settle();
+  await vi.waitFor(() => expect(delivered.map((e) => e.state)).toEqual(["working"]));
+  states.settle();
+  expect(delivered).toHaveLength(1);
+});
+
+it("looks again now and then at a process whose ID another may have taken", async () => {
+  let now = 1_000_000;
+  let started = 1;
+  const startedAt = vi.fn(async () => started);
+  const states = new ClaudeHookStates({
+    dir,
+    sessions: () => [PANE],
+    markers: () => ({ herdr: "w1:p1" }),
+    reference: async () => ({ agent: "claude", kind: "id", value: MAIN, owner: "o" }),
+    deliver: () => {},
+    now: () => now,
+    alive: () => true,
+    startedAt,
+    pollMs: 0,
+    watch: false,
+  });
+  onTestFinished(() => states.stop());
+  report(MAIN, "working", now, { event: "UserPromptSubmit" });
+  states.refresh();
+  await vi.waitFor(() => expect(states.hookState(PANE)).toBe("working"));
+  started = now + 60_000;
+  now += 4 * 60_000;
+  states.refresh();
+  expect(startedAt).toHaveBeenCalledOnce();
+  now += 60_000;
+  states.refresh();
+  // The last answer stands while it looks.
+  expect(states.hookState(PANE)).toBe("working");
+  await vi.waitFor(() => expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false));
+  expect(states.hookState(PANE)).toBeNull();
+  expect(startedAt).toHaveBeenCalledTimes(2);
+});
+
+it("clears a report left by a pane that is gone, though its process ID is in use", async () => {
+  const states = new ClaudeHookStates({
+    dir,
+    sessions: () => [],
+    markers: () => undefined,
+    reference: async () => null,
+    deliver: () => {},
+    alive: () => true,
+    startedAt: async () => Date.now(),
+    pollMs: 0,
+    watch: false,
+  });
+  onTestFinished(() => states.stop());
+  report(MAIN, "blocked", Date.now() - 60_000, { event: "PermissionRequest" });
+  states.refresh();
+  await vi.waitFor(() => expect(existsSync(join(dir, `${MAIN}.state`))).toBe(false));
 });

@@ -1651,6 +1651,9 @@ export class Agent {
       this.stateSeen = seen;
       this.chat.update(this.sessions);
       this.broadcastSessions();
+      // A hook can report on a pane before it is in the list; nothing else would tell them.
+      this.claudeHooks?.settle();
+      this.agyHooks?.settle();
     } catch (err) {
       // Retain only fixed error categories: messages and custom names may contain
       // session titles, command lines or credentials.

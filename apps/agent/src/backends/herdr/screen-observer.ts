@@ -145,15 +145,17 @@ export class HerdrScreenObserver {
           } catch {
             if (this.run === run && target.current()) this.reportFailure();
           } finally {
-            observation.due =
-              Date.now() + (this.watched.has(target.id) ? this.watchedMs : this.backgroundMs);
+            // A run that started meanwhile wants every screen read again at once.
+            if (this.run === run)
+              observation.due =
+                Date.now() + (this.watched.has(target.id) ? this.watchedMs : this.backgroundMs);
           }
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, due.length) }, worker));
     } finally {
       this.busy = false;
-      this.schedule(this.untilDue());
+      this.schedule(this.run === run ? this.untilDue() : this.watchedMs);
     }
   }
 

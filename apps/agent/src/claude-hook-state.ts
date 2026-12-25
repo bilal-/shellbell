@@ -231,7 +231,7 @@ interface Shown {
 }
 type ProcessStart =
   | { state: "pending" }
-  | { state: "known"; started: number }
+  | { state: "known"; started: number; at: number; pending: boolean }
   | { state: "unknown"; at: number; pending: boolean };
 
 const GRACE_MS = 3000;
@@ -262,6 +262,8 @@ const PROVE_MS = 5000;
 const KEPT_MS = 60_000;
 /** How long a failed process-start read stands before `ps` is tried again. */
 const STARTED_MS = 20_000;
+/** How long a start time that was read stands before it is read again. */
+const STARTED_AGAIN_MS = 5 * 60_000;
 /** How many questions each pane remembers having shown. */
 const ASKED = 16;
 
@@ -426,6 +428,17 @@ export class ClaudeHookStates {
   refresh(): void {
     if (this.stopped) return;
     this.records = this.load();
+    this.follow();
+    this.settleLoaded();
+  }
+
+  /** Settles the panes again from what was last read: for when the list of sessions changed. */
+  settle(): void {
+    if (!this.stopped) this.settleLoaded();
+  }
+
+  /** Watches the folder, and the processes behind the records while there are any. */
+  private follow(): void {
     this.folder.follow({
       changed: () => this.refresh(),
       watch: this.o.watch !== false,
@@ -434,7 +447,6 @@ export class ClaudeHookStates {
         exited: () => this.records.some((record) => !this.alive(record.pid)),
       }),
     });
-    this.settleLoaded();
   }
 
   private settleLoaded(): void {
@@ -475,6 +487,8 @@ export class ClaudeHookStates {
       }
       kept.push(record);
       livePids.add(record.pid);
+      // Also for a pane that is gone, which nothing else asks about: its process may be too.
+      if (!known) this.lookupStart(record.pid);
     }
     // Forget PIDs with no live record so a recycled PID later is always checked afresh.
     for (const pid of this.starts.keys()) {
@@ -505,8 +519,9 @@ export class ClaudeHookStates {
   }
 
   /**
-   * A live process's start time never changes, so once `ps` reads a timestamp for a live PID we
-   * keep it until that PID exits or leaves `records`. Only a failed read (`null`) is retried.
+   * A live process's start time never changes, so what `ps` reads for a PID is kept until that
+   * PID exits or leaves `records`. It is read again now and then all the same, as another process
+   * can take the PID unseen, such as while the computer sleeps. A failed read is retried sooner.
    */
   private processStart(pid: number): number | null | "pending" {
     const known = this.starts.get(pid);
@@ -515,7 +530,13 @@ export class ClaudeHookStates {
       return "pending";
     }
     if (known.state === "pending") return "pending";
-    if (known.state === "known") return known.started;
+    if (known.state === "known") {
+      if (!known.pending && this.now() - known.at >= STARTED_AGAIN_MS) {
+        known.pending = true;
+        this.lookupStart(pid, known);
+      }
+      return known.started;
+    }
     if (!known.pending && this.now() - known.at >= STARTED_MS) {
       known.pending = true;
       this.lookupStart(pid, known);
@@ -523,7 +544,7 @@ export class ClaudeHookStates {
     return null;
   }
 
-  private lookupStart(pid: number, retry?: Extract<ProcessStart, { state: "unknown" }>): void {
+  private lookupStart(pid: number, retry?: Exclude<ProcessStart, { state: "pending" }>): void {
     const entry: ProcessStart = retry ?? { state: "pending" };
     if (!retry) {
       this.starts.set(pid, entry);
@@ -541,7 +562,7 @@ export class ClaudeHookStates {
       }
       const started = typeof value === "number" && Number.isFinite(value) ? value : null;
       if (started !== null) {
-        this.starts.set(pid, { state: "known", started });
+        this.starts.set(pid, { state: "known", started, at: this.now(), pending: false });
         let dropped = false;
         for (const record of this.records) {
           if (record.pid === pid && started > record.time + 1000) {
@@ -554,7 +575,11 @@ export class ClaudeHookStates {
             (record) => !(record.pid === pid && started > record.time + 1000),
           );
           if (!this.records.some((record) => record.pid === pid)) this.starts.delete(pid);
+          if (!this.records.length) this.follow();
         }
+      } else if (entry.state === "known") {
+        entry.at = this.now();
+        entry.pending = false;
       } else {
         this.starts.set(pid, { state: "unknown", at: this.now(), pending: false });
       }

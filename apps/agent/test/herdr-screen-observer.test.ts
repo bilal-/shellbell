@@ -44,6 +44,30 @@ describe("Herdr content observation", () => {
     expect(changed).toHaveBeenCalledOnce();
   });
 
+  it("reads at once after a handover that came in the middle of a read", async () => {
+    let finish: (() => void) | undefined;
+    const read = vi.fn(async () => {
+      if (read.mock.calls.length === 2)
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      return screen(read.mock.calls.length > 2 ? "after" : "before");
+    });
+    const changed = vi.fn();
+    observer = new HerdrScreenObserver({
+      targets: () => [{ id: "pane", identity: "same-native-pane", current: () => true, read }],
+      changed,
+      failed: vi.fn(),
+    });
+    observer.start();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(read).toHaveBeenCalledTimes(2);
+    observer.start();
+    finish!();
+    await vi.advanceTimersByTimeAsync(130);
+    expect(changed).toHaveBeenCalledExactlyOnceWith("pane");
+  });
+
   it("detects output and style changes while revisions are unavailable, with unchanged screens silent", async () => {
     let text = "first";
     const read = vi.fn(async () => screen(text));

@@ -96,6 +96,7 @@ function harness(
     proven?: Record<string, string | null>;
     alive?: (pid: number) => boolean;
     terminal?: boolean;
+    sessions?: () => string[];
   } = {},
 ) {
   let now = 1_000_000;
@@ -109,7 +110,7 @@ function harness(
   const held: (() => void)[] = [];
   const states = new AgyHookStates({
     dir,
-    sessions: () => [PANE, OTHER_PANE],
+    sessions: () => o.sessions?.() ?? [PANE, OTHER_PANE],
     markers: (id) => (MARKERS[id] ? { herdr: MARKERS[id] } : undefined),
     reference: async (id): Promise<ConversationReference | null> => {
       proofs++;
@@ -1948,4 +1949,33 @@ describe("AgyHookStates: slow watched polling and exact timers", () => {
     expect(folder.watcher).not.toBeNull();
     expect(changed.length).toBeGreaterThan(0);
   });
+});
+
+it("speaks for a pane as soon as it is listed, when its hook wrote first", async () => {
+  let listed: string[] = [];
+  const h = harness({ sessions: () => listed });
+  report(MAIN, "PreInvocation", h.now());
+  await h.settle();
+  expect(h.states.speaks(PANE)).toBe(false);
+  listed = [PANE];
+  h.states.settle();
+  await vi.waitFor(() => expect(h.states.busy(PANE)).toBe(true));
+});
+
+it("lets go in time of a proof whose renewal never ends", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const h = harness();
+  report(MAIN, "Stop", h.now(), { idle: true });
+  await h.settle();
+  expect(h.states.speaks(PANE)).toBe(true);
+  h.hang();
+  // The clock the states read and the timers they set, together.
+  for (let waited = 0; waited < 40_000; waited += 1000) {
+    h.advance(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(h.delivered.at(-1)).toMatchObject({ sessionId: PANE, state: "unknown" });
 });

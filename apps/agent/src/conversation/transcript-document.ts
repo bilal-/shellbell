@@ -589,8 +589,37 @@ export class TranscriptDocument {
     const parent = node.parent && through(node.parent);
     if (!parent || !node.kept) return parent;
     const { main } = this.index();
+    if (main.has(parent)) return parent;
+    // The part a compaction kept can be written again after it: only one before it is its past.
     const kept = through(node.kept);
-    return !main.has(parent) && kept && main.has(kept) ? kept : parent;
+    const self = main.get(node.id);
+    const target = kept ? main.get(kept) : undefined;
+    return self && target && target.start < self.start ? kept : parent;
+  }
+  /**
+   * Adds to `dropped` what followed the message a compaction continues from, when the one it
+   * names was never written. The chat went on without those records, so they are no reason to
+   * keep older pages from starting before them.
+   */
+  private leftByCompaction(
+    chain: readonly NodeRecord[],
+    selected: ReadonlySet<string>,
+    main: ReadonlyMap<string, NodeRecord>,
+    dropped: Set<NodeRecord>,
+  ): void {
+    for (let i = 1; i < chain.length; i++) {
+      const boundary = chain[i]!;
+      const from = chain[i - 1]!;
+      if (!boundary.node.kept || boundary.node.parent === from.node.id) continue;
+      const left = new Set([from.node.id]);
+      for (const record of main.values()) {
+        if (record.start <= from.start || record.start >= boundary.start) continue;
+        const parent = this.parentOf(record.node);
+        if (!parent || !left.has(parent) || selected.has(record.node.id)) continue;
+        left.add(record.node.id);
+        dropped.add(record);
+      }
+    }
   }
   private parentRecord(
     node: Readonly<TranscriptNode>,
@@ -796,6 +825,7 @@ export class TranscriptDocument {
       cursor = parent;
     }
     chain.reverse();
+    this.leftByCompaction(chain, selected, main, dropped);
     const { entries, after } = this.mainEntries(main, chain, selected);
     const emitted = new Set(entries.map((entry) => entry.id));
     for (const record of main.values())

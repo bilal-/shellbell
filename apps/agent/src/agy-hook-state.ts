@@ -451,6 +451,12 @@ export class AgyHookStates {
         exited: () => this.records.some((record) => !this.alive(record.pid)),
       }),
     });
+    this.settle();
+  }
+
+  /** Settles the panes from what was last read; also for when the list of sessions changed. */
+  settle(): void {
+    if (this.stopped) return;
     const ids = new Set<string>();
     for (const [id, verdict] of this.shown) if (verdict !== null) ids.add(id);
     if (this.records.length)
@@ -500,7 +506,7 @@ export class AgyHookStates {
       (record) => onPane(record, markers) && this.alive(record.pid),
     );
     if (!candidates.length) return null;
-    const proof = this.proofs.get(sessionId);
+    let proof = this.proofs.get(sessionId);
     const now = this.now();
     const newest = candidates[0]!;
     // A report since the proof, or one just before a proof that found none, made as Antigravity
@@ -517,9 +523,10 @@ export class AgyHookStates {
         (proof.changed ||
           now - proof.at >= (proof.root ? this.proofMs : UNPROVEN_MS) ||
           (other && now - proof.at >= PROVE_GAP_MS)))
-    )
+    ) {
       this.prove(sessionId);
-    else if (!proof.pending)
+      proof = this.proofs.get(sessionId);
+    } else if (!proof.pending)
       // Proved again when it expires, or once the gap is over for another conversation's report.
       this.recheck(
         sessionId,
