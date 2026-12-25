@@ -6,12 +6,12 @@ import {
   TRANSCRIPT_DOCUMENT_RECORDS,
   TranscriptDocument,
 } from "../src/conversation/transcript-document.js";
-import type { TranscriptAgent } from "../src/conversation/transcript-file.js";
 import {
-  decodeTranscriptRecord,
   TRANSCRIPT_DETAIL_BYTES,
   type TranscriptRecord,
-} from "../src/conversation/transcript-record.js";
+} from "../src/conversation/transcript-entries.js";
+import type { TranscriptAgent } from "../src/conversation/transcript-file.js";
+import { decodeTranscriptRecord } from "../src/conversation/transcript-record.js";
 
 const session = "11111111-1111-4111-8111-111111111111";
 vi.mock("node:crypto", { spy: true });

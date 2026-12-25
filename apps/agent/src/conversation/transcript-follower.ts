@@ -7,6 +7,7 @@ import {
   TranscriptDocument,
   type TranscriptPageAnchor,
 } from "./transcript-document.js";
+import { type TranscriptRecord, transcriptSessionId } from "./transcript-entries.js";
 import {
   TRANSCRIPT_READ_BYTES,
   type TranscriptAgent,
@@ -23,9 +24,7 @@ import { TRANSCRIPT_LINE_BYTES, TranscriptJsonl } from "./transcript-jsonl.js";
 import {
   decodeTranscriptRecord,
   TranscriptHeader,
-  type TranscriptRecord,
   transcriptOutline,
-  transcriptSessionId,
 } from "./transcript-record.js";
 
 export const TRANSCRIPT_WINDOW_BYTES = 256 * 1024;

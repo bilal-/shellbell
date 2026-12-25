@@ -1,6 +1,7 @@
 import { titlePath } from "./path-title.js";
-import type { ConversationEntry } from "./transcript-record.js";
-import { editLines, lineDiff, transcriptTail, transcriptText } from "./transcript-record.js";
+import { editLines, lineDiff } from "./transcript-claude.js";
+import type { ConversationEntry } from "./transcript-entries.js";
+import { transcriptTail, transcriptText } from "./transcript-entries.js";
 
 /**
  * Antigravity CLI (`agy`) keeps each conversation in its own SQLite database, one protobuf row

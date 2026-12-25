@@ -58,12 +58,14 @@ export const FIXTURE_KEYS: ReadonlySet<string> = outlineKeys(
  */
 export const FIXTURE_VALUES: ReadonlySet<string> = new Set([
   ...TRANSCRIPT_VOCABULARY,
-  ...[
-    ...readFileSync(
-      join(import.meta.dirname, "../src/conversation/transcript-record.ts"),
-      "utf8",
-    ).matchAll(/"([a-z][a-z0-9_-]{1,40})"/g),
-  ].map((match) => match[1]!),
+  ...["record", "entries", "claude", "codex", "gemini"].flatMap((part) =>
+    [
+      ...readFileSync(
+        join(import.meta.dirname, `../src/conversation/transcript-${part}.ts`),
+        "utf8",
+      ).matchAll(/"([a-z][a-z0-9_-]{1,40})"/g),
+    ].map((match) => match[1]!),
+  ),
 ]);
 /** Fields whose value names a kind of record, block or state, never content. */
 const ENUM_FIELDS = new Set([

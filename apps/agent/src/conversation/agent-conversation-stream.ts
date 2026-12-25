@@ -16,8 +16,8 @@ import type {
   ConversationSnapshot,
   TranscriptPageAnchor,
 } from "./transcript-document.js";
+import { type ConversationEntry, transcriptText } from "./transcript-entries.js";
 import type { TranscriptFollower, TranscriptPoll } from "./transcript-follower.js";
-import { type ConversationEntry, transcriptText } from "./transcript-record.js";
 
 type Row = { local: string; id: string; hash: string };
 

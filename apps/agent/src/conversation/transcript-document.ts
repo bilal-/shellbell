@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
 import { CONVERSATION_LIMITS } from "@shellbell/protocol";
-import type { TranscriptAgent } from "./transcript-file.js";
-import { TRANSCRIPT_BATCH_LINES } from "./transcript-jsonl.js";
 import {
   type ConversationEntry,
   TRANSCRIPT_DETAIL_BYTES,
   TRANSCRIPT_PARTIAL_PREFIX,
-  TranscriptHeader,
   type TranscriptNode,
   type TranscriptQueueOperation,
   type TranscriptRecord,
   transcriptSessionId,
   transcriptText,
-} from "./transcript-record.js";
+} from "./transcript-entries.js";
+import type { TranscriptAgent } from "./transcript-file.js";
+import { TRANSCRIPT_BATCH_LINES } from "./transcript-jsonl.js";
+import { TranscriptHeader } from "./transcript-record.js";
 
 export const TRANSCRIPT_DOCUMENT_BYTES = 256 * 1024;
 export const TRANSCRIPT_DOCUMENT_RECORDS = 2048;

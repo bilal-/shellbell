@@ -5,14 +5,10 @@ import {
   TranscriptDocument,
   type TranscriptPageAnchor,
 } from "./transcript-document.js";
+import type { ConversationEntry, TranscriptRecord } from "./transcript-entries.js";
 import { TRANSCRIPT_READ_BYTES, type TranscriptRead } from "./transcript-file.js";
 import { TRANSCRIPT_BATCH_LINES, TranscriptJsonl } from "./transcript-jsonl.js";
-import {
-  type ConversationEntry,
-  decodeTranscriptRecord,
-  type TranscriptRecord,
-  transcriptOutline,
-} from "./transcript-record.js";
+import { decodeTranscriptRecord, transcriptOutline } from "./transcript-record.js";
 
 const HISTORY_WINDOW_BYTES = 256 * 1024;
 /**

@@ -11,6 +11,7 @@ import {
 } from "../scripts/fixture-scrub.js";
 import { protobufFields } from "../src/conversation/antigravity.js";
 import { TranscriptDocument } from "../src/conversation/transcript-document.js";
+import type { TranscriptRecord } from "../src/conversation/transcript-entries.js";
 import {
   newerTranscriptVersions,
   reportTranscriptVersion,
@@ -20,7 +21,6 @@ import {
 import { TranscriptJsonl } from "../src/conversation/transcript-jsonl.js";
 import {
   decodeTranscriptRecord,
-  type TranscriptRecord,
   transcriptOutline,
 } from "../src/conversation/transcript-record.js";
 import { antigravityToolPayload } from "./fakes/antigravity-db.js";

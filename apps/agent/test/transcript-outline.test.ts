@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TranscriptDocument } from "../src/conversation/transcript-document.js";
+import type { TranscriptRecord } from "../src/conversation/transcript-entries.js";
 import { TRANSCRIPT_READ_BYTES } from "../src/conversation/transcript-file.js";
 import {
   TRANSCRIPT_LINE_BYTES,
@@ -13,7 +14,6 @@ import {
 } from "../src/conversation/transcript-outline.js";
 import {
   decodeTranscriptRecord,
-  type TranscriptRecord,
   transcriptOutline,
 } from "../src/conversation/transcript-record.js";
 
