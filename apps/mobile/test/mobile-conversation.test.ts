@@ -851,6 +851,52 @@ describe("recovery keeps loaded rows", () => {
     expect(after.slice(1, 5).map((entry) => entry.link?.[0])).toEqual(["d", "d", "c", "c"]);
   });
 
+  it("still pairs a kept call with its result once the computer's keys are new", () => {
+    const f = fixture();
+    const keyed = (n: number, kind: "tool-call" | "tool-result", key: string, at = n) => ({
+      ...row(at, `Step ${n}`),
+      kind,
+      link: key.repeat(16),
+    });
+    f.receive(
+      initial([row(1), keyed(2, "tool-call", "a"), keyed(3, "tool-result", "a"), row(4), row(5)]),
+    );
+    f.receive(ready());
+    f.receive(patch(5, id(5), [row(6)]));
+    f.clear("recovery");
+    f.receive(
+      initial([keyed(3, "tool-result", "b", 103), row(104, "Message 4"), row(105, "Message 5")], {
+        generation: NEXT,
+        batchId: id("reset2"),
+        olderCursor: id("cursor3"),
+      }),
+    );
+    f.receive(ready());
+    const [, call, result] = f.view.snapshot.entries;
+    expect(call).toMatchObject({ id: id(2), kind: "tool-call" });
+    expect(result).toMatchObject({ id: id(3), kind: "tool-result" });
+    expect(call!.link).toBe(result!.link);
+  });
+
+  it("lines up a long overlap although the rows after it changed while away", () => {
+    const f = fixture();
+    f.receive(initial(Array.from({ length: 30 }, (_, i) => row(i + 1))));
+    f.receive(ready());
+    f.receive(patch(5, id(30), [row(31)]));
+    f.clear("recovery");
+    f.receive(
+      initial(
+        Array.from({ length: 28 }, (_, i) =>
+          row(i + 103, i + 3 > 24 ? `Changed ${i + 3}` : `Message ${i + 3}`),
+        ),
+        { generation: NEXT, batchId: id("reset2"), olderCursor: id("cursor3") },
+      ),
+    );
+    f.receive(ready());
+    expect(texts(f)).not.toContain("Messages in between are still loading");
+    expect(new Set(texts(f)).size).toBe(texts(f).length);
+  });
+
   it("doesn't take a short exchange said twice for the place it left off", () => {
     const f = fixture();
     const said = ["Interrupted", "continue"];

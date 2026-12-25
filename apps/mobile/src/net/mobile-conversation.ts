@@ -69,7 +69,7 @@ type Entry = Readonly<ConversationWireEntry>;
  */
 function sameRow(a: Entry, b: Entry): boolean {
   // Settles nearly every pair at once: lining up a long chat compares thousands.
-  if (a.kind !== b.kind || a.text !== b.text) return false;
+  if (a.kind !== b.kind || a.text !== b.text || a.detail !== b.detail) return false;
   if (!a.link !== !b.link || !a.job !== !b.job) return false;
   const { id: _a, link: _aLink, job: _aJob, ...left } = a;
   const { id: _b, link: _bLink, job: _bJob, ...right } = b;
@@ -104,21 +104,29 @@ function lineUp(
   page: readonly Entry[],
 ): { above: number; rowOf: (index: number) => Entry | undefined } | null {
   const same = (a: Entry, b: Entry) => sameRow(a, b) || shortenedRow(a, b);
-  // The page reaches the newest message, so what follows a match is in it too, but for the odd row
-  // that changed. A short exchange said twice, such as "continue", is no match by itself.
+  // The page reaches the newest message, so what follows a match is in it too, but for rows that
+  // changed or went. A short exchange said twice, such as "continue", is no match by itself.
   const inPage = new Set(page.map((entry) => `${entry.kind}\n${entry.text}`));
-  const carriesOn = (rest: number) => {
+  const cut = page.filter((entry) => entry.truncated);
+  /** How many held rows from each one on are in the page. */
+  const found = new Uint32Array(held.length + 1);
+  for (let i = held.length - 1; i >= Math.max(0, held.length - page.length); i--) {
+    const entry = held[i]!;
+    const there =
+      inPage.has(`${entry.kind}\n${entry.text}`) || cut.some((shown) => shortenedRow(entry, shown));
+    found[i] = found[i + 1]! + (there ? 1 : 0);
+  }
+  const carriesOn = (rest: number, run: number) => {
     const left = held.length - rest;
-    if (left <= 4) return true;
-    if (left > page.length) return false;
-    let found = 0;
-    for (let i = rest; i < held.length; i++)
-      if (inPage.has(`${held[i]!.kind}\n${held[i]!.text}`)) found++;
-    return found * 2 >= left;
+    return left <= Math.max(4, run) || (left <= page.length && found[rest]! * 2 >= left);
   };
   let best: { run: number; first: number; at: number } | null = null;
   for (let first = 0; first < Math.min(4, page.length); first++)
     for (let at = first; at < held.length; at++) {
+      // Neither longer than the best so far nor as long and further down.
+      const most = Math.min(held.length - at, page.length - first);
+      if (best && (most < best.run || (most === best.run && at - first <= best.at - best.first)))
+        continue;
       let run = 0;
       while (
         at + run < held.length &&
@@ -127,7 +135,7 @@ function lineUp(
       )
         run++;
       // The overlap runs to the end of the held rows, or at least two rows in.
-      if (!run || (at + run < held.length && (run < 2 || !carriesOn(at + run)))) continue;
+      if (!run || (at + run < held.length && (run < 2 || !carriesOn(at + run, run)))) continue;
       if (!best || run > best.run || (run === best.run && at - first > best.at - best.first))
         best = { run, first, at };
     }
@@ -154,6 +162,30 @@ function lineUp(
     above,
     rowOf: (index) => held[index < first ? above + index : at + index - first],
   };
+}
+/**
+ * Kept rows with the pairing keys the computer uses now, learned from rows it sent again: a call
+ * among them still finds its result, and a job its end, further down.
+ */
+function rekeyed(
+  rows: readonly Entry[],
+  again: readonly (readonly [Entry | undefined, Entry])[],
+): readonly Entry[] {
+  const keys = new Map<string, string>();
+  for (const [before, now] of again)
+    for (const part of ["link", "job"] as const) {
+      const old = before?.[part];
+      const key = now[part];
+      if (old && key && old !== key) keys.set(`${part}:${old}`, key);
+    }
+  if (!keys.size) return rows;
+  return rows.map((entry) => {
+    const link = entry.link && keys.get(`link:${entry.link}`);
+    const job = entry.job && keys.get(`job:${entry.job}`);
+    return link || job
+      ? Object.freeze({ ...entry, ...(link && { link }), ...(job && { job }) })
+      : entry;
+  });
 }
 /** How many older pages are loaded to join kept rows to a new first page further down. */
 const GAP_PAGES = 16;
@@ -732,7 +764,15 @@ export class MobileConversation {
         });
       this.older =
         same && overlap < kept.length
-          ? { ...this.older, entries: kept.slice(0, kept.length - overlap) }
+          ? {
+              ...this.older,
+              entries: rekeyed(
+                kept.slice(0, kept.length - overlap),
+                page
+                  .slice(page.length - overlap)
+                  .map((entry, index) => [kept[kept.length - overlap + index], entry] as const),
+              ),
+            }
           : null;
     }
     if (first > 0) this.older = null;
@@ -786,9 +826,12 @@ export class MobileConversation {
       const before = line.rowOf(index);
       if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
     });
-    return line.above
-      ? { entries: kept.entries.slice(0, line.above), chat: kept.chat, confirmed }
-      : null;
+    if (!line.above) return null;
+    const above = rekeyed(
+      kept.entries.slice(0, line.above),
+      this.entries.map((entry, index) => [line.rowOf(index), entry] as const),
+    );
+    return { entries: above, chat: kept.chat, confirmed };
   }
 
   /** Kept rows with a gap below them, of a chat this generation has not yet named as its own. */

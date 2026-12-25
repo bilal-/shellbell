@@ -97,6 +97,8 @@ export function useChatRows({
   // The chat a fresh one replaced: its stream can outlast the "not started" status for a moment.
   const cleared = useRef<string | undefined>(undefined);
   if (notStarted && rowsChat !== undefined) cleared.current = rowsChat;
+  // Resumed: the same chat is the session's own again.
+  else if (chatId !== undefined && chatId === cleared.current) cleared.current = undefined;
   const replaced = rowsChat !== undefined && rowsChat === cleared.current && rowsChat !== chatId;
   const liveEntries = replaced ? 0 : (conversation?.snapshot.entries.length ?? 0);
   const staleRows =

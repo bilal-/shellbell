@@ -1278,6 +1278,26 @@ describe("lean session header", () => {
       }
     });
 
+    it("shows a cleared chat again once it is resumed, through a moment of not knowing", async () => {
+      const found = { state: "found", id: "c1", agent: "codex" };
+      const { m, update } = await mountWith(found, streamOf("c1"));
+      try {
+        await update({
+          sessions: [
+            sessionWith({ state: "none", id: "s2", agent: "codex", reason: "not-started" }),
+          ],
+        });
+        expect(conversationViews(m.root)).toHaveLength(0);
+        await update({ sessions: [sessionWith(found)] });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        await update({ sessions: [sessionWith({ state: "finding", agent: "codex" })] });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        expect(m.root.container.queryAll((n) => n.props.testID === "chat-dimmed")).toHaveLength(0);
+      } finally {
+        await m.close();
+      }
+    });
+
     it.each(["live stream", "memory"])(
       "never brings a cleared chat's rows back from its %s",
       async (from) => {
