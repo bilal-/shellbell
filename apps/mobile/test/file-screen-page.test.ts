@@ -1,0 +1,110 @@
+import { act, createElement, type ReactNode } from "react";
+import { createRoot } from "test-renderer";
+import { expect, it, vi } from "vitest";
+import { sidToRoute } from "../src/util/routes";
+
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+const state = vi.hoisted(() => ({
+  readFile: vi.fn(),
+  path: "/w/README.md",
+  line: undefined as string | undefined,
+}));
+
+vi.mock("expo-router", () => ({
+  Stack: {
+    Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) =>
+      createElement("Header", null, options.headerRight?.()),
+  },
+  useRouter: () => ({ push: () => {} }),
+  useLocalSearchParams: () => ({
+    fp: "computer",
+    sid: sidToRoute("iterm2:s"),
+    path: sidToRoute(state.path),
+    line: state.line,
+  }),
+}));
+vi.mock("react-native", () => ({
+  ActivityIndicator: "ActivityIndicator",
+  FlatList: "FlatList",
+  Image: "Image",
+  Pressable: "Pressable",
+  ScrollView: "ScrollView",
+  Text: "Text",
+  View: "View",
+  useWindowDimensions: () => ({ width: 400, height: 800 }),
+}));
+vi.mock("../src/files/PageFile", () => ({ HtmlPage: "HtmlPage", MarkdownPage: "MarkdownPage" }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("../src/net/manager", () => ({
+  connectionManager: { get: () => ({ online: true, readFile: state.readFile }) },
+}));
+vi.mock("../src/store/computers", () => ({ useUiStore: () => 14 }));
+vi.mock("../src/web/links", () => ({ computerName: () => "Mac" }));
+vi.mock("../src/security/app-lock", async () => {
+  const { create } = await import("zustand");
+  const store = create<{ locked: boolean }>(() => ({ locked: false }));
+  return { useAppLock: store };
+});
+
+const { default: FileScreen } = await import("../app/c/[fp]/file");
+
+async function show(path: string, options: { line?: string } = {}) {
+  state.path = path;
+  state.line = options.line;
+  const bytes = new TextEncoder().encode("# Hello");
+  state.readFile.mockResolvedValue({
+    type: "file.data",
+    reqId: "r",
+    path,
+    kind: "text",
+    size: bytes.length,
+    version: "1",
+    offset: 0,
+    bytes,
+  });
+  const root = createRoot();
+  await act(async () => root.render(createElement(FileScreen)));
+  const all = (type: string) => root.container.queryAll((node) => node.type === type);
+  return {
+    all,
+    press: (label: string) =>
+      act(async () =>
+        root.container
+          .queryAll((node) => node.props.accessibilityLabel === label)[0]!
+          .props.onPress(),
+      ),
+    close: () => act(async () => root.unmount()),
+  };
+}
+
+it.each([
+  ["/w/README.md", "MarkdownPage"],
+  ["/w/report.html", "HtmlPage"],
+])("shows %s as a page, its source a tap away", async (path, page) => {
+  const screen = await show(path);
+  expect(screen.all(page)).toHaveLength(1);
+  expect(screen.all("FlatList")).toHaveLength(0);
+  await screen.press("Show source");
+  expect(screen.all(page)).toHaveLength(0);
+  expect(screen.all("FlatList")).toHaveLength(1);
+  await screen.press("Show page");
+  expect(screen.all(page)).toHaveLength(1);
+  await screen.close();
+});
+
+it("opens a link to a line at that line of the source", async () => {
+  const screen = await show("/w/README.md", { line: "1" });
+  expect(screen.all("MarkdownPage")).toHaveLength(0);
+  expect(screen.all("FlatList")).toHaveLength(1);
+  await screen.close();
+});
+
+it("shows other text as before", async () => {
+  const screen = await show("/w/a.ts");
+  expect(screen.all("MarkdownPage")).toHaveLength(0);
+  expect(screen.all("FlatList")).toHaveLength(1);
+  await screen.close();
+});

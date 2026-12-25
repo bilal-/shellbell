@@ -424,7 +424,65 @@ const lease = (): FocusedViewLease => ({
 // This entry never starts the real manager. Input has no connection to send to; the Direct
 // row's measurements come from this stand-in connection.
 connectionManager.start = () => {};
+const demoFiles: Record<string, string> = {
+  "/projects/orbit/README.md": `---
+title: Orbit
+---
+<p align="center"><img src="https://example.com/badge.png" alt="Build passing"></p>
+
+# Orbit
+
+Orbit keeps your projects in sync. It runs on
+your own machine, and needs **no account**.
+
+## Getting started
+
+1. Install it with \`npm install -g orbit\`
+2. Read [the setup guide](docs/setup.md)
+3. Open the [status report](report.html)
+
+- [x] Rate limits
+- [ ] Per-key limits
+
+> Limits live in config, so ops can
+> change them without a release.
+
+| Limit | Default | Where |
+|---|---|---|
+| Requests | 100/s | config/limits.ts |
+| Burst | 200 | config/limits.ts |
+
+\`\`\`ts
+export const limits = { perSecond: 100, burst: 200 };
+\`\`\`
+`,
+  "/projects/orbit/report.html": `<!doctype html><html><head><title>Report</title>
+<link rel="stylesheet" href="css/report.css"></head><body><h1>Load test</h1>
+<p>Requests per second, before and after the limiter.</p><div id="bars"></div>
+<p><a href="README.md">Back to the README</a></p><script src="report.js"></script></body></html>`,
+  "/projects/orbit/css/report.css":
+    "body{font:17px system-ui;margin:24px;color:#0f172a}h1{color:#047857}.bar{background:#10b981;color:#fff;padding:10px;margin:8px 0;border-radius:8px}",
+  "/projects/orbit/report.js":
+    "for (const [n, w] of [['Before', 90], ['After', 40]]) { const b = document.createElement('div'); b.className = 'bar'; b.style.width = w + '%'; b.textContent = n; document.getElementById('bars').append(b); }",
+};
+const readFile = async ({ path }: { path: string }) => {
+  const text = demoFiles[path];
+  if (text === undefined) return { type: "file.error", reqId: "demo", error: "missing" };
+  const bytes = new TextEncoder().encode(text);
+  return {
+    type: "file.data",
+    reqId: "demo",
+    path,
+    kind: "text",
+    size: bytes.length,
+    version: "1",
+    offset: 0,
+    bytes,
+  };
+};
 connectionManager.get = (() => ({
+  online: true,
+  readFile,
   routeStats: async () => ({ path: "local", rttMs: 18 }),
   transportDiagnostics: { directSetupMs: 1200 },
 })) as unknown as typeof connectionManager.get;

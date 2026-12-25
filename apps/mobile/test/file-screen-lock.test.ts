@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
+  useRouter: () => ({ push: () => {} }),
   useLocalSearchParams: () => ({
     fp: "computer",
     sid: sidToRoute("iterm2:s"),
@@ -27,6 +28,7 @@ vi.mock("react-native", () => ({
   View: "View",
   useWindowDimensions: () => ({ width: 400, height: 800 }),
 }));
+vi.mock("../src/files/PageFile", () => ({ HtmlPage: "HtmlPage", MarkdownPage: "MarkdownPage" }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));

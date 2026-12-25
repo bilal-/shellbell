@@ -81,6 +81,7 @@ import {
   WaitingCard,
 } from "../../../../src/conversation/WaitingCard";
 import { agentWaiting } from "../../../../src/conversation/waiting";
+import { openFile } from "../../../../src/files/open-file";
 import { agentName, blockedPrompt } from "../../../../src/input/agentPrompt";
 import {
   type ComposedInputResult,
@@ -949,17 +950,7 @@ function SessionScreen() {
   const fileLinks = useMemo<FileOpener>(
     () => ({
       relative: !!session?.cwd,
-      open: (target) =>
-        routerRef.current.push({
-          pathname: "/c/[fp]/file",
-          params: {
-            fp: fp ?? "",
-            // Encoded: the router decodes `%` in params, and tmux ids such as `%12` hold one.
-            sid: sidToRoute(sessionId),
-            path: sidToRoute(target.path),
-            ...(target.line !== undefined && { line: String(target.line) }),
-          },
-        }),
+      open: (target) => openFile(routerRef.current, fp ?? "", sessionId, target),
     }),
     [session?.cwd, fp, sessionId],
   );

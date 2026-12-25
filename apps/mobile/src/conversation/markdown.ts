@@ -123,7 +123,26 @@ export function markdownInline(text: string): MarkdownInline[] {
   return parts;
 }
 
-export function markdownBlocks(source: string): MarkdownBlock[] {
+/**
+ * One paragraph's lines as text. An agent's reply breaks where it says; a document is wrapped by
+ * its editor, so only a line ending in two spaces or a backslash breaks there.
+ */
+function joinLines(lines: readonly string[], wrapped: boolean): string {
+  if (!wrapped) return lines.join("\n");
+  let text = "";
+  lines.forEach((line, index) => {
+    const slash = line.endsWith("\\");
+    text += (slash ? line.slice(0, -1) : line).trim();
+    if (index < lines.length - 1) text += slash || line.endsWith("  ") ? "\n" : " ";
+  });
+  return text;
+}
+
+/** `wrapped`: the source is a document whose lines its editor wrapped (see `joinLines`). */
+export function markdownBlocks(
+  source: string,
+  { wrapped = false }: { wrapped?: boolean } = {},
+): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   let paragraph: string[] = [];
@@ -131,7 +150,7 @@ export function markdownBlocks(source: string): MarkdownBlock[] {
   let afterList = false;
   const endParagraph = () => {
     if (paragraph.length)
-      blocks.push({ kind: "paragraph", inline: markdownInline(paragraph.join("\n")) });
+      blocks.push({ kind: "paragraph", inline: markdownInline(joinLines(paragraph, wrapped)) });
     paragraph = [];
   };
   for (let i = 0; i < lines.length; i++) {
@@ -255,7 +274,7 @@ export function markdownBlocks(source: string): MarkdownBlock[] {
         body.push(next[1]!);
       }
       i--;
-      blocks.push({ kind: "quote", inline: markdownInline(body.join("\n")) });
+      blocks.push({ kind: "quote", inline: markdownInline(joinLines(body, wrapped)) });
       continue;
     }
     paragraph.push(line);

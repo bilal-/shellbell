@@ -1,4 +1,4 @@
-import { Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { FileTarget } from "../../../src/conversation/links";
 import {
   canRetry,
   type DisplayRow,
@@ -21,6 +22,9 @@ import {
   loadFile,
   wrapsByDefault,
 } from "../../../src/files/file-load";
+import { pageKind } from "../../../src/files/file-page";
+import { openFile } from "../../../src/files/open-file";
+import { HtmlPage, MarkdownPage } from "../../../src/files/PageFile";
 import { connectionManager } from "../../../src/net/manager";
 import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
@@ -46,8 +50,9 @@ function decodeParam(value: string | undefined): string {
 const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) || path;
 
 /**
- * A file the agent named, read-only: text in the terminal's font with line numbers, jumping to
- * the line the link gave, or a picture fit to the screen. Loaded piece by piece from the
+ * A file the agent named, read-only: Markdown and HTML as pages, with their source a tap away;
+ * other text in the terminal's font with line numbers, jumping to the line the link gave; or a
+ * picture fit to the screen. Loaded piece by piece from the
  * computer over the session's own route; nothing is kept once the screen closes.
  */
 export default function FileScreen() {
@@ -94,6 +99,27 @@ export default function FileScreen() {
   const shownPath = load?.ok ? load.file.path : path;
   const [wrap, setWrap] = useState(() => wrapsByDefault(path));
   const text = load?.ok && load.file.kind === "text" ? load.file : null;
+  const page = text ? pageKind(text.path) : null;
+  // A link to a line means the source; so does a page cut short, which may not draw at all.
+  const [picked, setPicked] = useState<"page" | "source" | null>(null);
+  const cutPage = page === "html" && !!text?.truncated;
+  const shows = page ? (picked ?? (line || cutPage ? "source" : "page")) : "source";
+  const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const open = useCallback(
+    (target: FileTarget) => openFile(routerRef.current, fp, sid, target),
+    [fp, sid],
+  );
+  const loadBeside = useCallback(
+    async (beside: string): Promise<FileLoad> => {
+      const connection = connectionManager.get(fp);
+      if (!connection?.online) return { ok: false, error: "offline" };
+      return loadFile((request) => connection.readFile(request), sid, beside);
+    },
+    [fp, sid],
+  );
+  const Page = page === "html" ? HtmlPage : MarkdownPage;
 
   return (
     <View style={{ flex: 1, backgroundColor: tokens.bg }}>
@@ -102,18 +128,24 @@ export default function FileScreen() {
           title: baseName(shownPath),
           headerRight: text
             ? () => (
-                <Pressable
-                  accessibilityRole="switch"
-                  accessibilityLabel="Wrap long lines"
-                  accessibilityState={{ checked: wrap }}
-                  onPress={() => setWrap((value) => !value)}
-                  hitSlop={8}
-                  style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }}
-                >
-                  <Text style={{ color: wrap ? tokens.text : tokens.textMuted, fontSize: 15 }}>
-                    {wrap ? "Wrap: on" : "Wrap: off"}
-                  </Text>
-                </Pressable>
+                <View style={{ flexDirection: "row" }}>
+                  {shows === "source" ? (
+                    <HeaderText
+                      role="switch"
+                      label="Wrap long lines"
+                      on={wrap}
+                      text={wrap ? "Wrap: on" : "Wrap: off"}
+                      onPress={() => setWrap((value) => !value)}
+                    />
+                  ) : null}
+                  {page ? (
+                    <HeaderText
+                      label={shows === "page" ? "Show source" : "Show page"}
+                      text={shows === "page" ? "Source" : "Page"}
+                      onPress={() => setPicked(shows === "page" ? "source" : "page")}
+                    />
+                  ) : null}
+                </View>
               )
             : undefined,
         }}
@@ -171,10 +203,41 @@ export default function FileScreen() {
           label={baseName(load.file.path)}
           onError={() => setLoad({ ok: false, error: "binary" })}
         />
+      ) : shows === "page" ? (
+        <Page file={load.file} load={loadBeside} onOpen={open} />
       ) : (
         <TextFile text={load.file.text} wrap={wrap} line={line} />
       )}
     </View>
+  );
+}
+
+function HeaderText({
+  text,
+  label,
+  onPress,
+  role = "button",
+  on,
+}: {
+  text: string;
+  label: string;
+  onPress: () => void;
+  role?: "button" | "switch";
+  on?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole={role}
+      accessibilityLabel={label}
+      accessibilityState={on === undefined ? undefined : { checked: on }}
+      onPress={onPress}
+      hitSlop={8}
+      style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }}
+    >
+      <Text style={{ color: on === false ? tokens.textMuted : tokens.text, fontSize: 15 }}>
+        {text}
+      </Text>
+    </Pressable>
   );
 }
 

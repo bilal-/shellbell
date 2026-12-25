@@ -156,6 +156,18 @@ read still waiting after 15 seconds, under the phone's 20, is answered failed
 and gives its slot back; until the disk answers, that path is refused, and all
 reads are while stuck ones hold three paths.
 
+Markdown and HTML files open as pages, with their source one tap away. Links to a
+line, and HTML past the 1 MB limit, open as source. A Markdown page uses Chat's own
+renderer: its links and pictures are found from the file's folder, and pictures on
+the web are named rather than fetched, so opening one contacts nobody. An HTML page
+is untrusted: it runs in a WebView with no bridge to the app, no kept storage and
+no file access, though its scripts can use the network as in a browser. Before it
+loads, the phone writes in the style sheets, scripts and pictures it names, but
+only files of those kinds, by their real paths, in the page's own folder or below;
+a page can't obtain a key or a `.env` by calling it a script. Its address is under
+the reserved `file.shellbell.invalid`, so its links come back to the app: a file
+opens in the viewer, and a web address is shown and confirmed first.
+
 ## Threat boundary
 
 | Threat | Intended defense or limit |
