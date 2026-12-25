@@ -31,6 +31,7 @@ import { inputTextExceedsLimit, lineExceedsLimit } from "./limits";
 import { TerminalBatcher } from "./liveKeys";
 import { QuickKeys } from "./QuickKeys";
 import { ReplyChips } from "./ReplyChips";
+import { SendButton } from "./SendButton";
 
 function KeyGuideSafeArea({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets();
@@ -658,23 +659,13 @@ export function InputBar({
                   <AppIcon name="close" size={16} color={tokens.textMuted} />
                 </Pressable>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Send secret"
-                disabled={!secretSendable}
-                accessibilityState={{ disabled: !secretSendable }}
+              <SendButton
+                label="Send secret"
+                accent={accent}
+                ready={secretSendable}
+                sending={submitting}
                 onPress={submitSecret}
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: tokens.radius.md,
-                  backgroundColor: connected && secret ? accent : tokens.surface2,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <AppIcon name="return" color={connected && secret ? tokens.bg : tokens.textFaint} />
-              </Pressable>
+              />
             </View>
           ) : mode === "live" ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -835,27 +826,17 @@ export function InputBar({
                 ) : null}
               </View>
               {drafted ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Send"
+                <SendButton
+                  label="Send"
+                  accent={accent}
+                  ready={sendable}
+                  sending={submitting}
                   accessibilityHint="Long press for previous commands"
                   accessibilityActions={HISTORY_ACTIONS}
                   onAccessibilityAction={onHistoryAction}
-                  disabled={!sendable}
-                  accessibilityState={{ disabled: !sendable }}
                   onPress={submit}
                   onLongPress={browseHistory}
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: tokens.radius.md,
-                    backgroundColor: connected ? accent : tokens.surface2,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <AppIcon name="return" color={connected ? tokens.bg : tokens.textFaint} />
-                </Pressable>
+                />
               ) : (
                 <Pressable
                   accessibilityRole="button"

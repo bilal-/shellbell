@@ -19,6 +19,7 @@ vi.mock("react-native", async () => {
     View: host("View"),
     Text: host("Text"),
     Pressable: host("Pressable"),
+    ActivityIndicator: host("ActivityIndicator"),
     TextInput: host("TextInput"),
     ScrollView: host("ScrollView"),
     Modal: (props: { visible: boolean }) => (props.visible ? createElement("Modal", props) : null),

@@ -129,6 +129,8 @@ export interface ConnectionOptions {
 
 const LEASE_MS = 60_000;
 const KEEPALIVE_MS = 30_000;
+/** The relay answers a ping at once; without an answer in this long, its socket is dead. */
+export const RELAY_ANSWER_MS = 12_000;
 /** Three missed `alive` messages: the computer stopped answering, say because it slept. */
 const QUIET_MS = 3 * ALIVE_INTERVAL_MS;
 const DIRECT_RECOVERY_MS = QUIET_MS + ALIVE_INTERVAL_MS;
@@ -179,6 +181,7 @@ export class ComputerConnection {
   private signInTimer: ReturnType<typeof setTimeout> | null = null;
   private signedInAt = 0;
   private keepalive: ReturnType<typeof setInterval> | null = null;
+  private answerTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private minFrameMs = 125;
   private readonly pending = new Map<string, PendingRequest>();
@@ -600,6 +603,7 @@ export class ComputerConnection {
     };
     ws.onmessage = (ev) => {
       if (this.ws !== sock) return;
+      this.relayAnswered();
       const data = ev.data;
       if (typeof data === "string") return;
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer);
@@ -701,8 +705,10 @@ export class ComputerConnection {
           const socket = this.ws;
           if (socket?.readyState !== 1) return;
           try {
+            this.awaitAnswer(socket);
             socket.send("ping");
           } catch {
+            this.relayAnswered();
             // Best effort, like the lease below; close/error owns reconnect state.
           }
           this.sendLease();
@@ -985,7 +991,28 @@ export class ComputerConnection {
     }, SIGN_IN_MS);
   }
 
+  /** Closes a relay socket that takes our pings but answers nothing: its path is gone. */
+  private awaitAnswer(sock: WsLike): void {
+    if (this.answerTimer) return;
+    const due = Date.now() + RELAY_ANSWER_MS;
+    this.answerTimer = setTimeout(() => {
+      this.answerTimer = null;
+      if (this.ws !== sock) return;
+      // Fired late, the phone was asleep: an answer may be waiting, so the next ping decides.
+      if (Date.now() - due > 3 * QUIET_CHECK_MS) return;
+      this.ws = null;
+      sock.close(4000, "relay not answering");
+      this.onDown(1006);
+    }, RELAY_ANSWER_MS);
+  }
+
+  private relayAnswered(): void {
+    if (this.answerTimer) clearTimeout(this.answerTimer);
+    this.answerTimer = null;
+  }
+
   private clearTimers(): void {
+    this.relayAnswered();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.keepalive) clearInterval(this.keepalive);
     if (this.signInTimer) clearTimeout(this.signInTimer);

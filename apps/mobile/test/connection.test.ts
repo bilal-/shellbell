@@ -29,6 +29,7 @@ import {
   type ConnectionOptions,
   DeliveryUnknownError,
   NotSentError,
+  RELAY_ANSWER_MS,
   SIGN_IN_MS,
   type StatusExtra,
 } from "../src/net/connection.js";
@@ -581,6 +582,44 @@ describe("ComputerConnection", () => {
       expect(sockets).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1 + 200);
       expect(sockets[0]!.closed).toBe(true);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up a relay socket that stops answering, and keeps one that answers", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    let answers = true;
+    class PingedSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+      override send(data: ArrayBuffer | Uint8Array | string): void {
+        if (data === "ping" && answers) this.onmessage?.({ data: "pong" });
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: PingedSocket });
+    try {
+      c.connect();
+      sockets[0]!.triggerOpen();
+      sockets[0]!.triggerCtrl({
+        type: "auth-ok",
+        role: "phone",
+        agentOnline: false,
+        computerName: null,
+        serverTime: Date.now(),
+        minFrameMs: 125,
+      });
+      await vi.advanceTimersByTimeAsync(60_000 + RELAY_ANSWER_MS);
+      expect(sockets).toHaveLength(1);
+      answers = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sockets[0]!.closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(sockets).toHaveLength(2);
     } finally {
       c.close();

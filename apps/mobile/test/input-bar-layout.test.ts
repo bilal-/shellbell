@@ -27,6 +27,7 @@ vi.mock("react-native", async () => {
     View: host("View"),
     Text: host("Text"),
     Pressable: host("Pressable"),
+    ActivityIndicator: host("ActivityIndicator"),
     TextInput: host("TextInput"),
     ScrollView: host("ScrollView"),
     Modal: (props: { visible: boolean }) => (props.visible ? createElement("Modal", props) : null),
@@ -69,6 +70,7 @@ vi.mock("../src/net/manager", () => ({
 }));
 
 import { InputBar } from "../src/input/InputBar";
+import { SENDING_SHOWN_MS } from "../src/input/SendButton";
 import { setScreenHidden } from "../src/security/screen-hidden";
 import { useConnectionsStore } from "../src/store/connections";
 import { TerminalControls } from "../src/terminal/controls";
@@ -1162,7 +1164,16 @@ describe("input size admission", () => {
         void button("Send").props.onPress();
       });
       expect(submitLine).toHaveBeenCalledTimes(1);
+      expect(button("Send").props.accessibilityState.busy).toBe(true);
+      // Only a slow send shows that it is under way; a quick one must not flicker.
+      const turning = () => root.container.queryAll((node) => node.type === "ActivityIndicator");
+      expect(turning()).toHaveLength(0);
+      await act(async () => new Promise((resolve) => setTimeout(resolve, SENDING_SHOWN_MS + 20)));
+      expect(turning()).toHaveLength(1);
+      expect(button("Send").props.style.backgroundColor).not.toBe("#0f0");
       await act(async () => finish(false));
+      expect(turning()).toHaveLength(0);
+      expect(button("Send").props.style.backgroundColor).toBe("#0f0");
       expect(field.props.value).toBe("retain me");
       expect(useConnectionsStore.getState().read("f").history).toEqual([]);
       await act(async () => {
