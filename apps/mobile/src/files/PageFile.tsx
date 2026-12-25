@@ -143,7 +143,7 @@ function DocumentPicture({
 }
 
 /** How soon after a touch a page may leave for somewhere else: a tap did it, not a script. */
-const TAP_MS = 1500;
+const TAP_MS = 1000;
 
 /**
  * An HTML file as a browser shows it, kept to itself: offline until its web content is allowed, no
@@ -185,12 +185,7 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
     return false;
   };
   return (
-    <View
-      style={{ flex: 1 }}
-      onTouchStart={() => {
-        touchedAt.current = Date.now();
-      }}
-    >
+    <View style={{ flex: 1 }}>
       {page.usesWeb && !web ? (
         <View
           style={{
@@ -207,31 +202,39 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
           <TextButton label="Load web content" text="Load" onPress={() => setWeb(true)} />
         </View>
       ) : null}
-      <WebView
-        key={web ? "web" : "offline"}
-        testID="html-page"
-        source={{ html: page.html, baseUrl: pageAddress(path) }}
-        originWhitelist={["*"]}
-        incognito
-        sharedCookiesEnabled={false}
-        thirdPartyCookiesEnabled={false}
-        allowFileAccess={false}
-        setSupportMultipleWindows={false}
-        // A page with no background of its own expects a browser's white, not the app's black.
-        style={{ flex: 1, backgroundColor: "#ffffff" }}
-        onLoadEnd={() => {
-          drawn.current = true;
+      <View
+        style={{ flex: 1 }}
+        // Only the page's own touches: one on the bar above is no leave for a script to go.
+        onTouchStart={() => {
+          touchedAt.current = Date.now();
         }}
-        onOpenWindow={(event) => {
-          follow(event.nativeEvent.targetUrl);
-        }}
-        // A frame inside the page, such as an embedded map, loads in place.
-        onShouldStartLoadWithRequest={(request) =>
-          request.isTopFrame === false
-            ? /^(?:https?|about|data|blob):/i.test(request.url)
-            : follow(request.url)
-        }
-      />
+      >
+        <WebView
+          key={web ? "web" : "offline"}
+          testID="html-page"
+          source={{ html: page.html, baseUrl: pageAddress(path) }}
+          originWhitelist={["*"]}
+          incognito
+          sharedCookiesEnabled={false}
+          thirdPartyCookiesEnabled={false}
+          allowFileAccess={false}
+          setSupportMultipleWindows={false}
+          // A page with no background of its own expects a browser's white, not the app's black.
+          style={{ flex: 1, backgroundColor: "#ffffff" }}
+          onLoadEnd={() => {
+            drawn.current = true;
+          }}
+          onOpenWindow={(event) => {
+            follow(event.nativeEvent.targetUrl);
+          }}
+          // A frame inside the page, such as an embedded map, loads in place.
+          onShouldStartLoadWithRequest={(request) =>
+            request.isTopFrame === false
+              ? /^(?:https?|about|data|blob):/i.test(request.url)
+              : follow(request.url)
+          }
+        />
+      </View>
     </View>
   );
 }

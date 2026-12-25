@@ -72,6 +72,9 @@ it("loads web content only once asked to", async () => {
   await plain.close();
   const page = await show('<script src="https://cdn.example/x.js"></script>');
   expect(page.web().props.source.html).toContain("Content-Security-Policy");
+  // Pressing it is no tap on the page, which a waiting script could use to go somewhere.
+  for (let node = page.button()!.parent; node; node = node.parent)
+    expect(node.props.onTouchStart).toBeUndefined();
   await act(async () => page.button()!.props.onPress());
   expect(page.web().props.source.html).not.toContain("Content-Security-Policy");
   expect(page.button()).toBeUndefined();
