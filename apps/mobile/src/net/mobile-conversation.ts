@@ -130,6 +130,20 @@ function lineUp(
     rowOf: (index) => held[index < first ? above + index : at + index - first],
   };
 }
+/** How many older pages are loaded to join kept rows to a new first page further down. */
+const GAP_PAGES = 16;
+const GAP_ID = "loading-between";
+/** Stands where messages are not loaded yet between kept rows and the new first page. */
+const GAP_ROW: Entry = Object.freeze({
+  id: GAP_ID,
+  kind: "status",
+  text: "Messages in between are still loading",
+});
+/** Rows to keep for later: the marker says nothing once its loading has stopped. */
+export const withoutGap = (entries: readonly Entry[]): readonly Entry[] =>
+  entries.some((entry) => entry.id === GAP_ID)
+    ? entries.filter((entry) => entry.id !== GAP_ID)
+    : entries;
 type HistoryRequest = {
   id: string;
   cursor: string;
@@ -179,8 +193,15 @@ export class MobileConversation {
   /**
    * Rows of `held` above the new generation's first page. Shown above it once the generation's
    * ready status names the same chat, while older pages load them again, one page at a time.
+   * `gap` is set while that page starts below them all, as after a long time away: how many more
+   * pages may be loaded to reach them.
    */
-  private older: { entries: readonly Entry[]; chat: string; confirmed: boolean } | null = null;
+  private older: {
+    entries: readonly Entry[];
+    chat: string;
+    confirmed: boolean;
+    gap?: number;
+  } | null = null;
   /**
    * The row already on screen for a row of this generation, by its id here. A new generation
    * names the same rows afresh; keeping the shown ids keeps the list where the owner left it.
@@ -216,7 +237,7 @@ export class MobileConversation {
   carry(): CarriedConversation | null {
     if (this.closed || this.state === "disabled" || this.state === "ended") return null;
     const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
-    const entries = this.view();
+    const entries = withoutGap(this.view());
     return entries.length && chat ? { entries, chat } : null;
   }
 
@@ -226,7 +247,7 @@ export class MobileConversation {
       // Rows kept through a reconnect or recovery stay readable rather than giving way to a notice.
       state: holding ? "ready" : this.state,
       entries: this.view(),
-      heldChat: holding ? this.held!.chat : null,
+      heldChat: holding ? this.held!.chat : this.unconfirmedGap() ? this.older!.chat : null,
       history: this.history,
       historyStatus: this.historyStatus,
       caughtUp: this.caughtUp,
@@ -237,6 +258,7 @@ export class MobileConversation {
       canRequestOlder:
         !this.closed &&
         this.state === "ready" &&
+        !this.unconfirmedGap() &&
         !!this.cursor &&
         this.retained.length > 0 &&
         (!this.pendingHistory || this.pendingHistory.timedOut) &&
@@ -659,16 +681,9 @@ export class MobileConversation {
       // it, once the generation names the same chat.
       const held = this.held;
       this.held = null;
-      const line = held && lineUp(held.entries, this.entries);
-      this.older =
-        held && line?.above
-          ? { entries: held.entries.slice(0, line.above), chat: held.chat, confirmed: false }
-          : null;
-      if (line)
-        this.entries.forEach((entry, index) => {
-          const before = line.rowOf(index);
-          if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
-        });
+      this.older = held && this.join(held, false, GAP_PAGES);
+    } else if (batch.operation === "prepend" && this.older?.gap !== undefined) {
+      this.older = this.join(this.older, true, this.older.gap - 1);
     } else if (batch.operation === "prepend" && this.older) {
       // The page loaded again: those rows are the generation's own now, if they are the same.
       const kept = this.older.entries;
@@ -721,9 +736,38 @@ export class MobileConversation {
     return true;
   }
 
+  /**
+   * The kept rows above this generation's own, which take the ids of kept rows they show again.
+   * Null when none are, or when they don't meet within `pages` more pages.
+   */
+  private join(
+    kept: { entries: readonly Entry[]; chat: string },
+    confirmed: boolean,
+    pages: number,
+  ): MobileConversation["older"] {
+    const line = lineUp(kept.entries, this.entries);
+    if (!line) {
+      // All of a short chat can lie within the new rows, further down.
+      if (pages <= 0 || lineUp(this.entries, kept.entries)) return null;
+      return { entries: kept.entries, chat: kept.chat, confirmed, gap: pages };
+    }
+    this.entries.forEach((entry, index) => {
+      const before = line.rowOf(index);
+      if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
+    });
+    return line.above
+      ? { entries: kept.entries.slice(0, line.above), chat: kept.chat, confirmed }
+      : null;
+  }
+
+  /** Kept rows with a gap below them, of a chat this generation has not yet named as its own. */
+  private unconfirmedGap(): boolean {
+    return this.older?.gap !== undefined && !this.older.confirmed;
+  }
+
   /** Keeps the rows on screen to reconcile the next generation with. */
   private hold(): void {
-    const entries = this.view();
+    const entries = withoutGap(this.view());
     const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
     if (entries.length && chat) this.held = { entries, chat };
   }
@@ -763,11 +807,14 @@ export class MobileConversation {
   private view(): readonly Entry[] {
     if (this.holding()) return this.held!.entries;
     const older = this.older?.entries ?? null;
+    if (older && this.unconfirmedGap()) return older;
+    const gap = this.older?.gap !== undefined;
     if (!older?.length && this.aliases.size === 0) return this.entries;
     const shown = this.shown;
     if (shown?.entries === this.entries && shown.older === older) return shown.view;
     const view = Object.freeze([
       ...(older ?? []),
+      ...(gap ? [GAP_ROW] : []),
       ...this.entries.map((entry) => this.alias(entry)),
     ]);
     this.shown = { entries: this.entries, older, view };

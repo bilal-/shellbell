@@ -27,7 +27,7 @@ import { sessionTitle } from "../util/session-label";
 import type { ConnectionOptions, StatusExtra } from "./connection";
 import { ComputerConnection, type PushTokenInfo } from "./connection";
 import { conversationCache } from "./conversation-cache";
-import { type CarriedConversation, MobileConversation } from "./mobile-conversation";
+import { type CarriedConversation, MobileConversation, withoutGap } from "./mobile-conversation";
 import { MobileScreenStream, type MobileStreamError } from "./mobile-screen-stream";
 import {
   knownNetwork,
@@ -423,7 +423,7 @@ class Manager {
       .read(fp)
       .sessions.find((entry) => entry.id === sessionId);
     conversationCache.keep(fp, sessionId, {
-      snapshot,
+      snapshot: { ...snapshot, entries: withoutGap(snapshot.entries) },
       // The chat these rows' own stream named, never a newer one the list already shows.
       // Rows kept from before a reconnect name theirs apart, until the stream does.
       chat: snapshot.chat ?? snapshot.heldChat ?? undefined,

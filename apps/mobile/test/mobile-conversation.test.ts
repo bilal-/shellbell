@@ -807,13 +807,102 @@ describe("recovery keeps loaded rows", () => {
     expect(f.frames.at(-1)?.type).not.toBe("conversation.history.get");
   });
 
-  it("drops kept rows when the new first page doesn't follow them", () => {
+  it("drops kept rows when the new first page is the whole chat and doesn't follow them", () => {
     const f = loaded();
     f.view.refresh();
     f.clear("recovery");
-    f.receive(initial([row(200, "Elsewhere")], { generation: NEXT, batchId: id("reset2") }));
+    f.receive(
+      initial([row(200, "Elsewhere")], {
+        generation: NEXT,
+        batchId: id("reset2"),
+        olderCursor: null,
+        history: "complete",
+      }),
+    );
     f.receive(ready());
     expect(texts(f)).toEqual(["Elsewhere"]);
+  });
+
+  describe("after a long time away, when the new first page starts below every kept row", () => {
+    const BETWEEN = "Messages in between are still loading";
+    const numbered = (...ns: (number | string)[]) =>
+      ns.map((n) => (typeof n === "number" ? `Message ${n}` : n));
+    function back(first = [again(11), again(12)]) {
+      const f = loaded();
+      f.view.refresh();
+      f.clear("recovery");
+      f.receive(initial(first, { generation: NEXT, batchId: id("reset2") }));
+      return f;
+    }
+    let pages = 0;
+    const older = (f: ReturnType<typeof fixture>, entries: ConversationBatch["entries"]) => {
+      const request = f.frames.at(-1)!;
+      if (request.type !== "conversation.history.get") throw new Error("missing request");
+      const page = ++pages;
+      const revision = applied(f.frames).at(-1)!.revision;
+      expect(
+        f.receive({
+          type: "conversation.batch",
+          subscriptionId: SUB,
+          generation: NEXT,
+          batchId: id(`gap${page}`),
+          baseRevision: revision,
+          revision: revision + 1,
+          operation: "prepend",
+          requestId: request.requestId,
+          anchor: applied(f.frames).at(-1)!.oldestId,
+          entries,
+          olderCursor: id(`gapcursor${page}`),
+          history: "unloaded",
+        }),
+      ).toBe(true);
+    };
+
+    it("keeps them, says what is missing, and joins them once the pages meet", () => {
+      const f = back();
+      // Whose chat it is, is not known yet: only the rows already on screen, to read.
+      expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6));
+      expect(f.view.snapshot).toMatchObject({ heldChat: CHAT, canRequestOlder: false });
+      f.receive(ready());
+      expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, BETWEEN, 11, 12));
+      // The marker is ours: it is never carried to the next connection.
+      expect(f.view.carry()!.entries.map((entry) => entry.text)).toEqual(
+        numbered(1, 2, 3, 4, 5, 6, 11, 12),
+      );
+      older(f, [again(8), again(9), again(10)]);
+      expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, BETWEEN, 8, 9, 10, 11, 12));
+      older(f, [again(5), again(6), again(7)]);
+      expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
+      // Rows on screen keep their ids, so the reader's place holds.
+      expect(f.view.snapshot.entries.slice(0, 6).map((entry) => entry.id)).toEqual(
+        [1, 2, 3, 4, 5, 6].map((n) => id(n)),
+      );
+      expect(new Set(f.view.snapshot.entries.map((entry) => entry.id)).size).toBe(12);
+    });
+
+    it("never puts them above another chat", () => {
+      const f = back();
+      f.receive(ready(id("other-chat")));
+      expect(texts(f)).toEqual(numbered(11, 12));
+    });
+
+    it("lets them go when the pages don't meet them within a bound", () => {
+      const f = back([again(1000)]);
+      f.receive(ready());
+      for (let page = 1; page <= 16; page++) {
+        expect(texts(f)[0]).toBe("Message 1");
+        older(f, [again(1000 - page)]);
+      }
+      expect(texts(f)[0]).toBe("Message 984");
+      expect(texts(f)).not.toContain(BETWEEN);
+    });
+
+    it("shows no row twice when the new page already holds all of them", () => {
+      const rows = Array.from({ length: 12 }, (_, n) => again(n - 4));
+      const f = back(rows);
+      f.receive(ready());
+      expect(texts(f)).toEqual(rows.map((entry) => entry.text));
+    });
   });
 
   it("drops kept rows when the source becomes unavailable", () => {
