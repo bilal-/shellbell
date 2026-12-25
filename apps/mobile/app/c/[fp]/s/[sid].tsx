@@ -63,17 +63,11 @@ import { offersChat } from "../../../../src/conversation/preopen";
 import { QueuedList } from "../../../../src/conversation/QueuedList";
 import { ReceiptView } from "../../../../src/conversation/ReceiptView";
 import {
-  localRefusal,
   RECEIPT_LAND_GRACE_MS,
   RECEIPT_SENT_FADE_MS,
   RECEIPT_WAIT_MAX_MS,
   receiptFromOutcome,
   receiptPlace,
-  refusalText,
-  type SendReceipt,
-  sendingReceipt,
-  sentMessage,
-  settleReceipt,
 } from "../../../../src/conversation/receipt";
 import {
   dialogMaxHeight,
@@ -83,21 +77,13 @@ import {
 import { agentWaiting } from "../../../../src/conversation/waiting";
 import { openFile } from "../../../../src/files/open-file";
 import { agentName, blockedPrompt } from "../../../../src/input/agentPrompt";
-import {
-  type ComposedInputResult,
-  fireInput,
-  INPUT_DELIVERY_UNKNOWN,
-  INPUT_NOT_SENT,
-  NOT_SENT_OFFLINE,
-  NOT_SENT_PAUSED,
-  withDeliveryTimeout,
-} from "../../../../src/input/fireInput";
+import { fireInput, INPUT_DELIVERY_UNKNOWN } from "../../../../src/input/fireInput";
 import { InputBar } from "../../../../src/input/InputBar";
-import { inputTextExceedsLimit, lineExceedsLimit } from "../../../../src/input/limits";
 import { lineText, textScreen } from "../../../../src/input/secretPrompt";
 import { terminalInputFacts } from "../../../../src/input/terminalFacts";
 import { returnHadShift, useHardwareKeyboard } from "../../../../src/input/useHardwareKeyboard";
 import { useScreenReader } from "../../../../src/input/useScreenReader";
+import { useTerminalSend } from "../../../../src/input/useTerminalSend";
 import { conversationCache } from "../../../../src/net/conversation-cache";
 import { connectionManager, type FocusedViewLease } from "../../../../src/net/manager";
 import type { MobileConversationSnapshot } from "../../../../src/net/mobile-conversation";
@@ -284,123 +270,6 @@ function SessionScreen() {
    */
   const secretHold = useRef<{ step: string | null; at: number } | null>(null);
   const runningStepNow = useRef<string | null>(null);
-  /** The latest send from Chat; a new send replaces it and a tap dismisses it. */
-  const [receipt, setReceipt] = useState<SendReceipt | null>(null);
-  const updateReceipt = (next: (current: SendReceipt | null) => SendReceipt | null) =>
-    setReceipt(next);
-  /**
-   * Sends terminal input, or says in plain words why the phone can't (an empty string when there
-   * is simply nothing to send).
-   */
-  const fireTerminalInput = (
-    data: string,
-    paste = false,
-    submit = false,
-    requestId?: string,
-    /** The chat on screen, for input sent from Chat; the computer refuses it if it changed. */
-    expectChat?: string,
-  ): Promise<unknown> | string => {
-    const c = connectionManager.get(fp ?? "");
-    if (!data) return "";
-    // A terminal that takes only whole lines gets the line, by the same rules.
-    if (!terminalSupported && !submit)
-      return "This terminal doesn’t take typed input from the phone.";
-    if (!inputReady) return NOT_SENT_PAUSED;
-    if (!c?.online) return NOT_SENT_OFFLINE;
-    const reqId = requestId ?? c.newReqId();
-    const expect = expectChat ? { expect: { chat: expectChat } } : {};
-    const message = !terminalSupported
-      ? { type: "input.line" as const, reqId, sessionId, text: data, ...expect }
-      : paste
-        ? { type: "input.paste" as const, reqId, sessionId, text: data, submit, ...expect }
-        : {
-            type: "input.terminal" as const,
-            reqId,
-            sessionId,
-            data: data + (submit ? "\r" : ""),
-            ...expect,
-          };
-    if (message.type === "input.line" ? lineExceedsLimit(data) : inputTextExceedsLimit(message))
-      return "Too long to send in one go. Send a shorter part.";
-    return fireInput(c, message, pendingInputHooks(fp ?? "", sessionId));
-  };
-  const sayRefusal = (outcome: unknown) => {
-    const result = receiptFromOutcome("", outcome, agentKind);
-    if (result.state === "refused") toast(result.text);
-    return result;
-  };
-  const sendTerminalInput = (data: string, paste = false, submit = false) => {
-    const sent = fireTerminalInput(data, paste, submit);
-    if (typeof sent === "string") {
-      if (sent) toast(sent);
-      return false;
-    }
-    void sent.then(sayRefusal);
-    return true;
-  };
-  /** Types a draft into the terminal's own line, and says whether it got there. */
-  const typeDraft = async (data: string, reqId: string): Promise<ComposedInputResult> => {
-    const sent = fireTerminalInput(data, false, false, reqId);
-    if (typeof sent === "string") {
-      if (sent) toast(sent);
-      return INPUT_NOT_SENT;
-    }
-    const outcome = await sent;
-    if (outcome === INPUT_NOT_SENT) return outcome;
-    const { state } = sayRefusal(outcome);
-    return state === "unknown" ? INPUT_DELIVERY_UNKNOWN : state === "sent";
-  };
-  /**
-   * The composer's send. In Chat its outcome is the receipt under the conversation; in Terminal a
-   * refusal is a toast. After 10 s without an ack the outcome is unknown, the draft stays, and a
-   * late ack still updates the receipt.
-   */
-  const submitTerminalLine = async (
-    text: string,
-    reqId: string,
-    options?: { secret: true },
-  ): Promise<ComposedInputResult> => {
-    const inChat = showConversation;
-    const agent = agentKind;
-    const report = (next: SendReceipt) => {
-      if (inChat) updateReceipt((current) => settleReceipt(current, next));
-      else if (next.state === "refused") toast(next.text);
-    };
-    const expectChat = inChat ? inputChat : undefined;
-    // What was sent, so "Sent" can wait to show under it rather than under an older message.
-    // Nothing of a secret's: its receipt says only how the send went.
-    const message = sentMessage(text, {
-      secret: options?.secret,
-      after: conversation?.snapshot.entries.at(-1)?.id ?? null,
-      busy: session?.state === "running",
-      queued: conversation?.snapshot.queued,
-    });
-    if (inChat) updateReceipt(() => sendingReceipt(reqId, message));
-    // Chat sends only into the conversation it shows; without a found chat there is none to name.
-    if (inChat && !expectChat) {
-      report(localRefusal(reqId, "Not sent: the chat is still opening. Your draft is still here."));
-      return false;
-    }
-    const sent = fireTerminalInput(
-      terminalSupported ? text.replace(/\r?\n/g, "\r") : text,
-      pasteSupported,
-      true,
-      reqId,
-      expectChat,
-    );
-    if (typeof sent === "string") {
-      report(localRefusal(reqId, sent || refusalText(undefined, agent)));
-      return INPUT_NOT_SENT;
-    }
-    const outcome = await withDeliveryTimeout(sent, (late) =>
-      report(receiptFromOutcome(reqId, late, agent)),
-    );
-    const result = receiptFromOutcome(reqId, outcome, agent);
-    report(result);
-    if (result.state === "unknown") return INPUT_DELIVERY_UNKNOWN;
-    if (outcome === INPUT_NOT_SENT) return INPUT_NOT_SENT;
-    return result.state === "sent";
-  };
   const mouseMode = mouseSupported && inputReady && !readingMode && mouseOn;
   useEffect(() => {
     if (!inputReady || !mouseSupported) setMouseOn(false);
@@ -554,6 +423,22 @@ function SessionScreen() {
     : chat?.state === "found" && !staleRows
       ? streamChat
       : undefined;
+  const { receipt, setReceipt, sendInput, typeDraft, submitLine } = useTerminalSend({
+    fp: fp ?? "",
+    sessionId,
+    ready: inputReady,
+    terminalSupported,
+    pasteSupported,
+    agent: agentKind,
+    chat: showConversation
+      ? {
+          id: inputChat,
+          snapshot: conversation?.snapshot,
+          busy: session?.state === "running",
+        }
+      : null,
+    toast,
+  });
   if (conversation && liveEntries > 0 && !covered.current)
     lastRows.current = {
       // The chat their own stream named, the same rule the cache keeps them by.
@@ -625,7 +510,7 @@ function SessionScreen() {
       receipt && !receiptWaits ? (
         <ReceiptView key={receipt.id} receipt={receipt} onDismiss={() => setReceipt(null)} />
       ) : null,
-    [receipt, receiptWaits],
+    [receipt, receiptWaits, setReceipt],
   );
   // A first message's receipt fades once the first page shows it, or after the longest wait.
   const sentId =
@@ -642,7 +527,7 @@ function SessionScreen() {
       RECEIPT_SENT_FADE_MS,
     );
     return () => clearTimeout(timer);
-  }, [sentId]);
+  }, [sentId, setReceipt]);
   /**
    * Under a banner, only the same agent's last rows stay, and never under a chat the session
    * list names as another one.
@@ -885,7 +770,7 @@ function SessionScreen() {
   pickRef.current = async (choice: string) => {
     const c = connectionManager.get(fp ?? "");
     if (!c) return false;
-    const result = await submitTerminalLine(choice, c.newReqId());
+    const result = await submitLine(choice, c.newReqId());
     // Not sure it arrived: never offered again, as a second tap could answer twice.
     return result === true || result === INPUT_DELIVERY_UNKNOWN;
   };
@@ -1181,11 +1066,9 @@ function SessionScreen() {
                 hardwareKeyboard={hardwareKeyboard}
                 screenReader={screenReader}
                 covered={showConversation}
-                onInput={(data) => sendTerminalInput(data)}
+                onInput={(data) => sendInput(data)}
                 onPaste={
-                  pasteSupported
-                    ? (text, submit) => sendTerminalInput(text, true, submit)
-                    : undefined
+                  pasteSupported ? (text, submit) => sendInput(text, true, submit) : undefined
                 }
                 readingMode={readingMode}
                 mouseMode={mouseMode}
@@ -1343,8 +1226,8 @@ function SessionScreen() {
             }}
           >
             <InputBar
-              onSubmitLine={submitTerminalLine}
-              onTerminalInput={terminalSupported ? (data) => sendTerminalInput(data) : undefined}
+              onSubmitLine={submitLine}
+              onTerminalInput={terminalSupported ? (data) => sendInput(data) : undefined}
               onTypeDraft={terminalSupported ? typeDraft : undefined}
               // A raw stream's xterm knows best, but only for terminals whose computer tracks it;
               // Herdr's stream is redrawn without the alternate screen, so it stays unknown.
