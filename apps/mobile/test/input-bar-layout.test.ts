@@ -551,18 +551,17 @@ describe("mounted compact input", () => {
         ),
       );
       const field = root.container.queryAll((n) => n.type === "TextInput")[0]!;
-      const tab = () =>
-        act(async () =>
-          root.container
-            .queryAll((n) => n.type === "Pressable" && n.props.accessibilityLabel === "Tab")[0]!
-            .props.onPress(),
-        );
+      const tabKey = () =>
+        root.container.queryAll(
+          (n) => n.type === "Pressable" && n.props.accessibilityLabel === "Tab",
+        )[0]!;
+      const tab = () => act(async () => tabKey().props.onPress());
       const type = (value: string) => act(async () => field.props.onChangeText(value));
       const done = async () => {
         await act(async () => root.unmount());
         native.newReqId.mockReset().mockReturnValue("r1");
       };
-      return { field, tab, type, done };
+      return { field, tab, tabKey, type, done };
     };
 
     it.each(["not-sent", "delivery-unknown", false])(
@@ -589,6 +588,58 @@ describe("mounted compact input", () => {
         }
       },
     );
+
+    it("types a draft once for two quick Tabs, before the field has cleared", async () => {
+      const onTypeDraft = vi.fn(async () => true);
+      const bar = await mount(onTypeDraft);
+      try {
+        await bar.type("git ");
+        const press = bar.tabKey().props.onPress;
+        await act(async () => {
+          press();
+          press();
+        });
+        expect(onTypeDraft).toHaveBeenCalledExactlyOnceWith("git \t", "id1");
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("brings two drafts back in the order they were typed", async () => {
+      const settle: ((value: unknown) => void)[] = [];
+      const bar = await mount(() => new Promise((resolve) => settle.push(resolve)));
+      try {
+        await bar.type("cd ");
+        await bar.tab();
+        await bar.type("src");
+        await bar.tab();
+        await bar.type("/app");
+        await act(async () => {
+          for (const done of settle) done("delivery-unknown");
+        });
+        expect(bar.field.props.value).toBe("cd src/app");
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("gives the same words a new request once the draft was changed", async () => {
+      const onTypeDraft = vi
+        .fn<(data: string, reqId: string) => Promise<unknown>>()
+        .mockResolvedValueOnce("delivery-unknown")
+        .mockResolvedValue(true);
+      const bar = await mount(onTypeDraft);
+      try {
+        await bar.type("git ");
+        await bar.tab();
+        await bar.type("");
+        await bar.type("git ");
+        await bar.tab();
+        expect(onTypeDraft.mock.calls.map(([, reqId]) => reqId)).toEqual(["id1", "id2"]);
+      } finally {
+        await bar.done();
+      }
+    });
 
     it("repeats an unconfirmed Tab as the same request, and a delivered one as a new request", async () => {
       const onTypeDraft = vi

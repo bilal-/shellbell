@@ -4,7 +4,7 @@ import * as Haptics from "expo-haptics";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Keyboard, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
-import { refusalText } from "../conversation/receipt";
+import { receiptFromOutcome, refusalText } from "../conversation/receipt";
 import { connectionManager } from "../net/manager";
 import { useCloseWhenHidden } from "../security/screen-hidden";
 import { pendingInputHooks, useConnectionsStore } from "../store/connections";
@@ -146,7 +146,7 @@ export function InputBar({
   const [submitting, setSubmitting] = useState(false);
   const submission = useRef(false);
   const mounted = useRef(true);
-  const retry = useRef<{ line: string; reqId: string } | null>(null);
+  const retry = useRef<{ line: string; reqId: string; secret: boolean } | null>(null);
   const [text, setText] = useState("");
   const [histIdx, setHistIdx] = useState(-1);
   const [inputHeight, setInputHeight] = useState(INPUT_MIN_HEIGHT);
@@ -281,7 +281,7 @@ export function InputBar({
       return false;
     }
     // Explicit retries keep their identity while delivery is unconfirmed.
-    if (retry.current?.line !== line) retry.current = { line, reqId: c.newReqId() };
+    if (retry.current?.line !== line) retry.current = { line, reqId: c.newReqId(), secret };
     const { reqId } = retry.current;
     submission.current = true;
     setSubmitting(true);
@@ -333,7 +333,7 @@ export function InputBar({
       }
       flushLive();
       if (terminalControls) terminalControls.command({ type: "paste", text: value });
-      else setText(value); // Older hosts: review, then explicitly send.
+      else edit(value); // Older hosts: review, then explicitly send.
     } catch {
       toast("Could not read the clipboard. Try again.");
     }
@@ -347,7 +347,7 @@ export function InputBar({
     if (!history.length) return;
     const index = histIdx === -1 ? history.length - 1 : Math.max(0, histIdx - 1);
     setHistIdx(index);
-    setText(history[index] ?? "");
+    edit(history[index] ?? "");
   };
   const enterSecret = () => {
     if (mode === "secret") return;
@@ -355,9 +355,13 @@ export function InputBar({
     focusNext.current = true;
     setMode("secret");
   };
+  /** A password kept for a retry goes as soon as it is changed or given up. */
+  const forgetSecret = () => {
+    if (retry.current?.secret) retry.current = null;
+  };
   const leaveSecret = () => {
     setSecret("");
-    if (retry.current?.line === secret) retry.current = null;
+    forgetSecret();
     focusNext.current = true;
     setMode(beforeSecret.current);
   };
@@ -396,11 +400,26 @@ export function InputBar({
   const submit = async () => {
     const line = text;
     if (!line.trim() || !(await sendLine(line))) return;
-    setText((current) => (current === line ? "" : current));
+    if (latest.current === line) edit("");
     setHistIdx(-1);
     setInputHeight(INPUT_MIN_HEIGHT);
   };
+  /** A draft whose Tab may not have arrived, back in the field untouched. */
   const tabRetry = useRef<{ draft: string; reqId: string } | null>(null);
+  /** How much of the field is drafts that came back, so a later one goes behind them. */
+  const cameBack = useRef(0);
+  const edit = (value: string) => {
+    latest.current = value;
+    tabRetry.current = null;
+    cameBack.current = 0;
+    setText(value);
+  };
+  const restore = (draft: string) => {
+    const at = cameBack.current;
+    latest.current = latest.current.slice(0, at) + draft + latest.current.slice(at);
+    cameBack.current = at + draft.length;
+    setText(latest.current);
+  };
   /** Types the draft and Tab; whether it was handed over. A failed delivery restores the draft. */
   const typeDraft = (draft: string): boolean => {
     const c = conn();
@@ -408,7 +427,6 @@ export function InputBar({
     if (!connected || !c?.online) return false;
     // Tab again on a draft that came back is the same request, so it is never typed twice.
     const reqId = tabRetry.current?.draft === draft ? tabRetry.current.reqId : c.newReqId();
-    tabRetry.current = null;
     flushLive();
     const sent = onTypeDraft
       ? onTypeDraft(`${draft}\t`, reqId)
@@ -417,10 +435,12 @@ export function InputBar({
     if (onTypeDraft) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     void sent.then((outcome) => {
       if (delivered(outcome) || !mounted.current) return;
-      if (outcome === INPUT_DELIVERY_UNKNOWN || outcome === INPUT_NOT_SENT)
-        tabRetry.current = { draft, reqId };
-      setText((current) => draft + current);
-      if (outcome === INPUT_DELIVERY_UNKNOWN)
+      restore(draft);
+      const unknown =
+        outcome === INPUT_DELIVERY_UNKNOWN ||
+        receiptFromOutcome(reqId, outcome, agent?.kind).state === "unknown";
+      if (unknown || outcome === INPUT_NOT_SENT) tabRetry.current = { draft, reqId };
+      if (unknown)
         toast("Not sure Tab reached your computer. Check the terminal before sending this again.");
     });
     return true;
@@ -433,16 +453,18 @@ export function InputBar({
    * being sent with Return, Tab is just Tab too, so the line is not typed a second time.
    */
   const pressKey = (key: NamedKey) => {
+    // As last typed, not as last drawn: a second Tab can come before the field has cleared.
+    const draft = latest.current;
     if (
       !chatInput &&
       mode === "command" &&
       key === "tab" &&
-      !submitting &&
-      text.trim() &&
-      !/[\r\n]/.test(text)
+      !submission.current &&
+      draft.trim() &&
+      !/[\r\n]/.test(draft)
     ) {
-      if (!typeDraft(text)) return false;
-      setText("");
+      if (!typeDraft(draft)) return false;
+      edit("");
       setHistIdx(-1);
       setInputHeight(INPUT_MIN_HEIGHT);
       return true;
@@ -599,7 +621,10 @@ export function InputBar({
                   }}
                   value={secret}
                   editable={!submitting}
-                  onChangeText={setSecret}
+                  onChangeText={(value) => {
+                    if (value !== secret) forgetSecret();
+                    setSecret(value);
+                  }}
                   onSubmitEditing={submitSecret}
                   blurOnSubmit={false}
                   submitBehavior="submit"
@@ -749,7 +774,7 @@ export function InputBar({
                   value={text}
                   editable={!submitting && !held}
                   onChangeText={(value) => {
-                    setText(value);
+                    edit(value);
                     setCaret(undefined);
                     setHistIdx(-1);
                   }}

@@ -166,7 +166,7 @@ export function useTerminalSend({
         report(
           localRefusal(reqId, "Not sent: the chat is still opening. Your draft is still here."),
         );
-        return false;
+        return INPUT_NOT_SENT;
       }
     }
     const sent = fire(terminalSupported ? text.replace(/\r?\n/g, "\r") : text, {

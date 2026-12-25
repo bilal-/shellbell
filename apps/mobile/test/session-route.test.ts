@@ -1158,7 +1158,7 @@ describe("lean session header", () => {
         await act(async () => {
           sent = await input(m.root).props.onSubmitLine("hello", "r1");
         });
-        expect(sent).toBe(false);
+        expect(sent).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
         // The stream's clear and first page for c2 arrive: its rows and its id, together.
         await update({
@@ -1280,7 +1280,7 @@ describe("lean session header", () => {
         await act(async () => {
           sent = await input(m.root).props.onSubmitLine("hello", "r1");
         });
-        expect(sent).toBe(false);
+        expect(sent).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
       } finally {
         await m.close();
@@ -1302,7 +1302,7 @@ describe("lean session header", () => {
         await act(async () => {
           sent = await input(m.root).props.onSubmitLine("hello", "r1");
         });
-        expect(sent).toBe(false);
+        expect(sent).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
       } finally {
         await m.close();

@@ -439,6 +439,33 @@ describe("Secret input", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it("keeps no trace of a password that was not sent once it is changed", async () => {
+    const { root, render } = setup();
+    const onSubmitLine = vi.fn(
+      async (_line: string, _reqId: string, _options?: { secret: true }) => "not-sent" as const,
+    );
+    let id = 0;
+    native.newReqId.mockImplementation(() => `s${++id}`);
+    try {
+      await render({ onSubmitLine, secretPrompt: true });
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
+      const type = (value: string) =>
+        act(async () => field(root, "Secret input")!.props.onChangeText(value));
+      const send = () => act(async () => pressable(root, "Send secret")[0]!.props.onPress());
+      await type("hunter2");
+      await send();
+      await send();
+      await type("");
+      await type("hunter2");
+      await send();
+      // The same request while untouched; after a change nothing of the first try is left.
+      expect(onSubmitLine.mock.calls.map(([, reqId]) => reqId)).toEqual(["s1", "s1", "s2"]);
+    } finally {
+      native.newReqId.mockImplementation(() => "r1");
+      await act(async () => root.unmount());
+    }
+  });
 });
 
 describe("send outcomes", () => {
