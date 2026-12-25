@@ -16,6 +16,7 @@ vi.mock("react-native", async () => {
   const host = (name: string) => (props: object) => createElement(name, props);
   return {
     Platform: { OS: "ios" },
+    AccessibilityInfo: { announceForAccessibilityWithOptions: vi.fn() },
     Keyboard: { dismiss: vi.fn() },
     View: host("View"),
     Text: host("Text"),

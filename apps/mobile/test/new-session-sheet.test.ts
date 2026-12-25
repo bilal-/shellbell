@@ -34,6 +34,7 @@ vi.mock("expo-sqlite/kv-store", () => ({
   default: { getItemSync: () => null, setItemSync() {} },
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
   ActivityIndicator: "ActivityIndicator",
   Modal: "Modal",
   Keyboard: {

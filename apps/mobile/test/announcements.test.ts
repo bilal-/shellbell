@@ -19,6 +19,7 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0 }) }));
 
 const { Toast } = await import("../src/ui/Toast");
+const { LiveText } = await import("../src/ui/LiveText");
 const { useReplyAnnouncement } = await import("../src/conversation/useReplyAnnouncement");
 
 const row = (kind: string, key: string, text = "") =>
@@ -42,6 +43,17 @@ describe("announcements", () => {
       await act(async () => root.unmount());
     }
     expect(native.said).toEqual(["Not sent"]);
+  });
+
+  it("says a status when it appears and when it changes, not when it is drawn again", async () => {
+    const root = createRoot();
+    for (const status of ["Copied", "Copied", "Could not copy"])
+      await act(async () => root.render(createElement(LiveText, null, status)));
+    expect(native.said).toEqual(["Copied", "Could not copy"]);
+    // Android reads the live region itself.
+    const text = root.container.queryAll((node) => node.type === "Text")[0]!;
+    expect(text.props.accessibilityLiveRegion).toBe("polite");
+    await act(async () => root.unmount());
   });
 
   it("says the reply once, when the turn is over and its record is here", async () => {

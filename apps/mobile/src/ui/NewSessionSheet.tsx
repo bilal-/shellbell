@@ -30,6 +30,7 @@ import {
 import { announceCreated } from "../util/creation-notice";
 import { AppIcon } from "./AppIcon";
 import { useFocusScope } from "./focus-scope";
+import { LiveText } from "./LiveText";
 import { useSplitView } from "./split-view";
 
 export const CONNECTION_DROPPED_TEXT =
@@ -398,9 +399,9 @@ export function NewSessionSheet({
                     );
                   })}
                   {!launch && (
-                    <Text accessibilityLiveRegion="polite" style={styles.detail}>
+                    <LiveText style={styles.detail}>
                       This launch option is no longer available. Choose another app or go back.
-                    </Text>
+                    </LiveText>
                   )}
                   <Text style={styles.detail}>
                     {explicit
@@ -483,10 +484,9 @@ export function NewSessionSheet({
                       <Text style={styles.detail}>The terminal app may adjust this size.</Text>
                     </View>
                   ) : sizeMode === "custom" ? (
-                    <Text accessibilityLiveRegion="polite" style={styles.error}>
-                      Use {limits.minCols}–{limits.maxCols} columns and {limits.minRows}–
-                      {limits.maxRows} rows.
-                    </Text>
+                    <LiveText style={styles.error}>
+                      {`Use ${limits.minCols}–${limits.maxCols} columns and ${limits.minRows}–${limits.maxRows} rows.`}
+                    </LiveText>
                   ) : sizeMode === "phone" ? (
                     <Text style={styles.detail}>
                       Phone size is unavailable. Choose Custom or Computer default.
@@ -503,11 +503,7 @@ export function NewSessionSheet({
                   </Text>
                 </>
               )}
-              {error && (
-                <Text accessibilityLiveRegion="polite" style={styles.error}>
-                  {error}
-                </Text>
-              )}
+              {error && <LiveText style={styles.error}>{error}</LiveText>}
               {compact && actions}
             </ScrollView>
             {!compact && actions}

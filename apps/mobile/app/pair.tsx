@@ -38,6 +38,7 @@ import { commitNewPairing, PairingConflictError } from "../src/notifications/cle
 import { useComputersStore } from "../src/store/computers";
 import { acceptRelay } from "../src/store/consent";
 import { FONT, tokens } from "../src/theme/tokens";
+import { useLiveRegion } from "../src/ui/announce";
 import { PairingSteps } from "../src/ui/PairingSteps";
 import { isCustomRelay, relayTrustMessage } from "../src/util/relay-trust";
 
@@ -64,6 +65,28 @@ type Step =
       readonly fp?: string;
     }
   | { readonly kind: "paired" };
+
+const PROGRESS = {
+  connecting: "Connecting to your computer…",
+  "awaiting-approval": "Waiting for your computer to approve",
+  saving: "Saving this computer…",
+} as const;
+
+/** What a screen reader hears at each step; the screen changes without a tap. */
+function spoken(step: Step): string | null {
+  switch (step.kind) {
+    case "scanning":
+      return step.notice ?? null;
+    case "read":
+      return step.error ?? "Code read";
+    case "working":
+      return PROGRESS[step.progress];
+    case "failed":
+      return [step.failure.title, step.failure.body].filter(Boolean).join(". ");
+    case "paired":
+      return "Computer paired";
+  }
+}
 
 /** How long the camera can read nothing before Android suggests checking Play services. */
 const SLOW_SCAN_MS = 20_000;
@@ -278,6 +301,7 @@ export default function PairScreen() {
     await save(capture, r);
   };
 
+  useLiveRegion(spoken(step));
   const act = (failed: Extract<Step, { kind: "failed" }>) => {
     switch (failed.failure.action) {
       case "retry":
@@ -453,13 +477,7 @@ export default function PairScreen() {
       ) : (
         <View accessibilityLiveRegion="polite" style={{ gap: 12, alignItems: "center" }}>
           <ActivityIndicator size="large" color={tokens.accents.emerald} />
-          <Text style={title}>
-            {step.progress === "connecting"
-              ? "Connecting to your computer…"
-              : step.progress === "awaiting-approval"
-                ? "Waiting for your computer to approve"
-                : "Saving this computer…"}
-          </Text>
+          <Text style={title}>{PROGRESS[step.progress]}</Text>
           {step.progress === "awaiting-approval" ? (
             <>
               <Text style={muted}>

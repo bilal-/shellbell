@@ -51,6 +51,7 @@ vi.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Success: "success" },
 }));
 vi.mock("expo-router", () => ({ useRouter: () => ({ replace: flow.replace }) }));
+const spoken = vi.hoisted(() => ({ os: "android", said: [] as string[] }));
 vi.mock("react-native", () => ({
   View: "View",
   Text: "Text",
@@ -59,7 +60,14 @@ vi.mock("react-native", () => ({
   ScrollView: "ScrollView",
   ActivityIndicator: "ActivityIndicator",
   Alert: { alert: flow.alert },
-  Platform: { OS: "android" },
+  Platform: {
+    get OS() {
+      return spoken.os;
+    },
+  },
+  AccessibilityInfo: {
+    announceForAccessibilityWithOptions: (text: string) => spoken.said.push(text),
+  },
   Linking: {},
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
 }));
@@ -206,6 +214,30 @@ it("turns the camera off once a code is read, and counts Pair computer as relay 
     expect(text(root)).toContain("Pair computer");
     expect(flow.run).toHaveBeenCalledTimes(1);
   } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("tells VoiceOver each step, since the screen moves on without a tap", async () => {
+  spoken.os = "ios";
+  spoken.said = [];
+  const root = await render();
+  try {
+    await scan(root, "not a code");
+    await scan(root, qr().data);
+    await press(root, "Pair computer");
+    await act(async () => flow.run.mock.calls[0]![0].onProgress("awaiting-approval"));
+    await press(root, "Stop");
+    expect(spoken.said.slice(0, 4)).toEqual([
+      "That isn't a Shellbell pairing code.",
+      "Code read",
+      "Connecting to your computer…",
+      "Waiting for your computer to approve",
+    ]);
+    expect(spoken.said).toHaveLength(5);
+    expect(spoken.said[4]).toMatch(/^Stopped waiting on this phone/);
+  } finally {
+    spoken.os = "android";
     await act(async () => root.unmount());
   }
 });

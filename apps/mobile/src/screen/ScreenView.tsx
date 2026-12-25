@@ -12,6 +12,7 @@ import type { VtRenderError } from "../terminal/vt-wire";
 import { type VtStatus, XtermView } from "../terminal/XtermView";
 import { tokens } from "../theme/tokens";
 import { JumpToLiveButton } from "../ui/JumpToLiveButton";
+import { LiveText } from "../ui/LiveText";
 import { ReadingRow } from "./ReadingRow";
 import { projectReadingRows, type ReadingDisplayRow } from "./reading-presentation";
 import { SelectionSheet } from "./SelectionSheet";
@@ -358,9 +359,7 @@ export function ScreenView({
         paddingHorizontal: 8,
       }}
     >
-      <Text accessibilityLiveRegion="polite" style={{ color: tokens.text, fontSize: 15 }}>
-        {outputStatus}
-      </Text>
+      <LiveText style={{ color: tokens.text, fontSize: 15 }}>{outputStatus}</LiveText>
       {outputStopped &&
       stream?.error !== "session-gone" &&
       stream?.output?.reason !== "renderer" &&

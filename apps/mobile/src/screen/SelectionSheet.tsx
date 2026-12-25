@@ -4,6 +4,7 @@ import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCloseWhenHidden } from "../security/screen-hidden";
 import { FONT, tokens } from "../theme/tokens";
+import { LiveText } from "../ui/LiveText";
 import type { SelectionSnapshot } from "./selection-snapshot";
 
 export function SelectionSheet(props: { snapshot: SelectionSnapshot; onClose: () => void }) {
@@ -76,12 +77,7 @@ function SelectionContent({
           : ""}
       </Text>
       {status ? (
-        <Text
-          accessibilityLiveRegion="polite"
-          style={{ color: tokens.text, paddingHorizontal: 16 }}
-        >
-          {status}
-        </Text>
+        <LiveText style={{ color: tokens.text, paddingHorizontal: 16 }}>{status}</LiveText>
       ) : null}
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
         <Text selectable style={{ color: tokens.text, fontFamily: FONT.regular, fontSize: 15 }}>

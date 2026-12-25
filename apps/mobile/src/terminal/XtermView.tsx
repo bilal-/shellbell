@@ -15,6 +15,7 @@ import type { StreamDisplayRow } from "../screen/stream-presentation";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
 import { JumpToLiveButton } from "../ui/JumpToLiveButton";
+import { LiveText } from "../ui/LiveText";
 import { Toast } from "../ui/Toast";
 import { LocalLinkContext } from "../web/link-context";
 import type { TerminalRow } from "./adapter";
@@ -803,9 +804,7 @@ export function XtermView({
               <Text style={{ color: tokens.text }}>Done</Text>
             </Pressable>
           </View>
-          <Text accessibilityLiveRegion="polite" style={{ color: tokens.textMuted, fontSize: 12 }}>
-            {searchStatus}
-          </Text>
+          <LiveText style={{ color: tokens.textMuted, fontSize: 12 }}>{searchStatus}</LiveText>
         </View>
       ) : null}
       <View style={{ flex: 1, minHeight: 0 }}>

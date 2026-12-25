@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { tokens } from "../theme/tokens";
 import { AppIcon, type AppIconName } from "../ui/AppIcon";
+import { useLiveRegion } from "../ui/announce";
 import { keyPresentation, type PresentedKey } from "./keyPresentation";
 import { KEY_ROW_HEIGHT } from "./layout";
 import {
@@ -165,6 +166,7 @@ export function QuickKeys({
   const presented = waiting ? [...usual].sort((a, b) => leading(a) - leading(b)) : usual;
   const scroll = useRef<ScrollView>(null);
   const isWaiting = Boolean(waiting);
+  useLiveRegion(waiting?.label ?? null);
   useEffect(() => {
     if (isWaiting) scroll.current?.scrollTo?.({ x: 0, animated: true });
   }, [isWaiting]);

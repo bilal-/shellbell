@@ -137,6 +137,7 @@ describe("older history without a Load older bar", () => {
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
   ActivityIndicator: "ActivityIndicator",
   Modal: "Modal",
   Pressable: "Pressable",

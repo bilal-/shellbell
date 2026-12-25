@@ -7,6 +7,7 @@ import type { MobileConversationSnapshot } from "../net/mobile-conversation";
 import { useUiStore } from "../store/computers";
 import { readableOnBlack } from "../theme/contrast";
 import { tokens } from "../theme/tokens";
+import { LiveText } from "../ui/LiveText";
 import type { TrayItem } from "./agentStatus";
 import {
   AgentNameContext,
@@ -292,12 +293,9 @@ function Conversation({
                           style={{ flex: 1, backgroundColor: tokens.bg }}
                         >
                           {snapshot.notice === "skipped" ? (
-                            <Text
-                              accessibilityLiveRegion="polite"
-                              style={{ ...chrome, padding: 12 }}
-                            >
+                            <LiveText style={{ ...chrome, padding: 12 }}>
                               Some messages were skipped while catching up. Showing recent ones.
-                            </Text>
+                            </LiveText>
                           ) : null}
                           {snapshot.caughtUp === false ? (
                             <Text

@@ -10,6 +10,7 @@ import { useAppLock } from "../../../src/security/app-lock";
 import { useConnectionsStore } from "../../../src/store/connections";
 import { tokens } from "../../../src/theme/tokens";
 import { HeaderButton } from "../../../src/ui/HeaderButton";
+import { LiveText } from "../../../src/ui/LiveText";
 import { Toast } from "../../../src/ui/Toast";
 import { WebDoor } from "../../../src/web/door";
 import { computerName, frameStays, openLocalLink } from "../../../src/web/links";
@@ -273,8 +274,7 @@ export default function PageScreen() {
         </Text>
       )}
       {banner && (
-        <Text
-          accessibilityLiveRegion="polite"
+        <LiveText
           style={{
             color: tokens.text,
             backgroundColor: tokens.surface2,
@@ -283,7 +283,7 @@ export default function PageScreen() {
           }}
         >
           {banner}
-        </Text>
+        </LiveText>
       )}
       {pageID && loading && !failure && !banner ? (
         <Text accessibilityLiveRegion="polite" style={{ color: tokens.textMuted, padding: 12 }}>

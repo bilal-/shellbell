@@ -44,6 +44,7 @@ export function ChatUnavailableBanner({
   text?: string;
   onShowTerminal: () => void;
 }) {
+  useLiveRegion(text);
   return (
     <View
       testID="chat-unavailable"
