@@ -45,8 +45,11 @@ const ERROR_COPY: Record<string, { text: string; action?: string }> = {
   unpaired: { text: "This phone was unpaired on the computer.", action: "Re-pair" },
   "re-pair": { text: "This computer's keys are out of sync.", action: "Re-pair" },
   superseded: { text: "This computer is open in another Shellbell session.", action: "Retry" },
-  rejected: { text: "The relay rejected this phone's identity.", action: "Re-pair" },
-  relay: { text: "The relay refused the connection.", action: "Retry" },
+  rejected: {
+    text: "This phone is no longer accepted. Pair it with your computer again.",
+    action: "Re-pair",
+  },
+  relay: { text: "The connection service refused to connect.", action: "Retry" },
   "upgrade-required": {
     text: "This phone was paired by an older version of Shellbell. Pair it again to reconnect.",
     action: "Re-pair",

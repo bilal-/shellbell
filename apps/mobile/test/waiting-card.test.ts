@@ -96,6 +96,18 @@ async function mount(
 }
 
 describe("the waiting card's controls for each kind of question", () => {
+  it("speaks what a tick box means, not only its name", async () => {
+    const card = await mount("claude-2.1.353-ask-multi.txt", (d) => ({
+      ...d,
+      options: d.options.map((o) => (o.digit === "1" ? { ...o, description: "Sweet and red" } : o)),
+    }));
+    try {
+      expect(card.byId("answer-1")!.props.accessibilityLabel).toMatch(/\. Sweet and red$/);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
   it("ticks a multi-select's boxes on the phone and sends them only on Next", async () => {
     const card = await mount("claude-2.1.353-ask-multi.txt");
     try {
@@ -176,6 +188,8 @@ describe("the waiting card's controls for each kind of question", () => {
       await card.press("answer-amend");
       const field = card.byId("answer-field")!;
       expect(field.props.placeholder).toBe("What should Claude do instead?");
+      // The placeholder goes once words are typed; a screen reader still needs a name.
+      expect(field.props.accessibilityLabel).toBe("What should Claude do instead?");
       await act(async () => field.props.onChangeText("Use touch -c"));
       dismissKeyboard.mockClear();
       await card.press("answer-send");

@@ -64,7 +64,7 @@ export default function ComputerSettings() {
 
       {backends.length > 0 ? (
         <View style={{ gap: 8 }}>
-          <Text style={{ color: tokens.textMuted, fontSize: 12, letterSpacing: 1 }}>BACKENDS</Text>
+          <Text style={{ color: tokens.textMuted, fontSize: 12, letterSpacing: 1 }}>TERMINALS</Text>
           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
             {backends.map((b) => (
               <View

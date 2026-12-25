@@ -2403,7 +2403,7 @@ describe("lean session header", () => {
           .map((n) => n.children),
       );
       expect(words).toContain("Connecting directly");
-      expect(words).toContain("Establishing WebRTC. Terminal paused.");
+      expect(words).toContain("Finding a direct path to your computer. Terminal paused.");
       expect(words).not.toContain("relay temporarily");
       await act(async () => m.button("Close connection details")!.props.onPress());
       expect(sheet()).toBeUndefined();

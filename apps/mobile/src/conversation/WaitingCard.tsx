@@ -104,6 +104,10 @@ function ticked(dialog: CardDialog): Set<string> {
   return new Set(dialog.options.filter((o) => o.checked).map((o) => o.digit));
 }
 
+/** A choice and what it means, as a screen reader says it. */
+const spokenOption = ({ label, description }: DialogOption) =>
+  description ? `${label}. ${description}` : label;
+
 /**
  * Pinned at the bottom of Chat while the agent waits for an answer. When Chat can read the whole
  * dialog, it shows the controls that kind of question takes: Yes and No for a permission, with
@@ -221,6 +225,12 @@ export function WaitingCard({
   typingCallback.current = onTyping;
   useEffect(() => () => typingCallback.current?.(false), []);
 
+  const fieldPrompt =
+    field?.kind === "amend" || field?.kind === "instead"
+      ? `What should ${name ?? "the agent"} do instead?`
+      : dialog?.kind === "plan"
+        ? `What should ${name ?? "the agent"} change?`
+        : "Your answer";
   const button = (
     label: string,
     accessibilityLabel: string,
@@ -274,7 +284,7 @@ export function WaitingCard({
         key={option.digit}
         testID={`answer-${option.digit}`}
         accessibilityRole="button"
-        accessibilityLabel={`${option.label}${option.description ? `. ${option.description}` : ""}`}
+        accessibilityLabel={spokenOption(option)}
         accessibilityHint={
           free
             ? "Opens a field for your answer"
@@ -376,7 +386,7 @@ export function WaitingCard({
         key={option.digit}
         testID={`answer-${option.digit}`}
         accessibilityRole="checkbox"
-        accessibilityLabel={option.label}
+        accessibilityLabel={spokenOption(option)}
         accessibilityState={{ checked: on, disabled: !answerable }}
         disabled={!answerable}
         onPress={() => {
@@ -527,13 +537,9 @@ export function WaitingCard({
                     onChangeText={setDraft}
                     onFocus={() => setFocused("field")}
                     onBlur={() => setFocused((now) => (now === "field" ? null : now))}
-                    placeholder={
-                      field.kind === "amend" || field.kind === "instead"
-                        ? `What should ${name ?? "the agent"} do instead?`
-                        : dialog.kind === "plan"
-                          ? `What should ${name ?? "the agent"} change?`
-                          : "Your answer"
-                    }
+                    // Its placeholder goes once words are typed; its name must not.
+                    accessibilityLabel={fieldPrompt}
+                    placeholder={fieldPrompt}
                     placeholderTextColor={tokens.textFaint}
                     multiline
                     maxLength={2000}

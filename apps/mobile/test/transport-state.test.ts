@@ -48,7 +48,7 @@ describe("visible terminal transport", () => {
     };
     expect(transportPresentation(pending, UNKNOWN_NETWORK)).toEqual({
       label: "Connecting directly",
-      detail: "Establishing WebRTC. Terminal paused.",
+      detail: "Finding a direct path to your computer. Terminal paused.",
       tone: "pending",
       busy: true,
     });
@@ -136,5 +136,26 @@ describe("session header connection dot", () => {
       tone: "error",
       word: "Needs attention",
     });
+  });
+
+  it("explains every connection state without networking terms", () => {
+    const failures = ["native-create", "native-closed", "certificate", "timeout"].concat(
+      "local-description",
+      "native-description",
+      "local-candidate",
+    );
+    const connection = useConnectionsStore.getState().read("fixture");
+    const said = [
+      ...["auth", "handshake", "offline", "online", "waiting-direct"].map((status) => ({
+        ...connection,
+        status,
+      })),
+      ...failures.map((lastFailure) => ({
+        ...connection,
+        status: "waiting-direct",
+        transport: { ...connection.transport, retryPending: true, lastFailure },
+      })),
+    ].map((state) => transportPresentation(state as never, UNKNOWN_NETWORK).detail);
+    for (const text of said) expect(text).not.toMatch(/WebRTC|negotiat|relay|transport/i);
   });
 });

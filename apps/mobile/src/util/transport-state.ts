@@ -37,13 +37,13 @@ export function transportPaused(connection: ComputerConn | undefined): boolean {
 
 function directRetryDetail(failure: string | null): string {
   const reasons: Record<string, string> = {
-    "native-create": "WebRTC could not start on this device.",
+    "native-create": "This device could not start a direct connection.",
     "native-closed": "The direct connection closed.",
     certificate: "The direct connection could not be verified.",
     timeout: "The devices could not reach each other directly.",
-    "local-description": "The devices could not negotiate a direct connection.",
-    "native-description": "The devices could not negotiate a direct connection.",
-    "local-candidate": "WebRTC could not prepare a network address.",
+    "local-description": "The devices could not agree on a direct connection.",
+    "native-description": "The devices could not agree on a direct connection.",
+    "local-candidate": "This device could not find a network address.",
   };
   const reason = failure !== null && Object.hasOwn(reasons, failure) ? reasons[failure] : undefined;
   return `Terminal paused. ${reason ? `${reason} ` : ""}Retrying automatically.`;
@@ -102,7 +102,7 @@ export function transportPresentation(
       busy: false,
     };
   if (connection?.status === "online")
-    return { ...base, label: "Connected", detail: "Checking the terminal transport." };
+    return { ...base, label: "Connected", detail: "Checking the connection." };
   if (connection?.status === "waiting-direct") {
     const available = base;
     if (transport?.retryPending)
@@ -126,14 +126,14 @@ export function transportPresentation(
     return {
       ...available,
       label: "Connecting directly",
-      detail: "Establishing WebRTC. Terminal paused.",
+      detail: "Finding a direct path to your computer. Terminal paused.",
     };
   }
   if (connection?.status === "auth")
     return {
       ...base,
       label: "Authenticating",
-      detail: "Connecting securely to the relay for negotiation.",
+      detail: "Proving to the connection service that this is your phone.",
     };
   if (connection?.status === "handshake")
     return {
@@ -144,7 +144,7 @@ export function transportPresentation(
   return {
     ...base,
     label: connection?.sessions.length ? "Reconnecting" : "Connecting",
-    detail: "Contacting the relay to negotiate a direct connection.",
+    detail: "Looking for your computer.",
   };
 }
 
