@@ -27,7 +27,7 @@ import { sessionTitle } from "../util/session-label";
 import type { ConnectionOptions, StatusExtra } from "./connection";
 import { ComputerConnection, type PushTokenInfo } from "./connection";
 import { conversationCache } from "./conversation-cache";
-import { MobileConversation } from "./mobile-conversation";
+import { type CarriedConversation, MobileConversation } from "./mobile-conversation";
 import { MobileScreenStream, type MobileStreamError } from "./mobile-screen-stream";
 import {
   type NetworkSnapshot,
@@ -40,14 +40,19 @@ import { LOST_INPUT_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
 
 export { LOST_INPUT_TOAST };
 
-/** Foreground resubscription backoff; subsequent attempts stay capped at thirty seconds. */
-/** How long the app may sit outside "active" before every connection closes (spec 11.3). Android
- *  reports background whenever another activity briefly covers ours (a share sheet, a permission
- *  prompt, a quick app switch); closing at once made each of those a full reconnect. */
-export const BACKGROUND_GRACE_MS = 5000;
+/** How long connections and the open chat outlive the app leaving the screen (spec 11.3), so a
+ *  look at another app comes back to the same place. Pushes resume at once meanwhile. */
+export const BACKGROUND_GRACE_MS = 60_000;
+/** How long the computer still counts the open terminal as looked at. After it the session rings
+ *  as usual, so this stays short, and shorter than iOS lets an app run in the background. */
+export const VIEW_GRACE_MS = 2000;
+/** The computer drops a route silent for thirty seconds, as when the phone suspends the app. */
+export const ROUTE_LOST_MS = 25_000;
+const AWAY_CHECK_MS = 1000;
 
 /** A view started from a tap that no screen claims within this long is let go. */
 export const PREOPEN_MS = 3000;
+/** Foreground resubscription backoff; subsequent attempts stay capped at thirty seconds. */
 export const VIEW_RETRY_DELAYS_MS: readonly number[] = [
   250, 1000, 2000, 5000, 10_000, 20_000, 30_000,
 ];
@@ -115,6 +120,8 @@ interface DesiredView {
   instance?: string;
   /** The computer could not stream this session's bytes; snapshots until the view changes. */
   rawUnsupported?: boolean;
+  /** Rows Chat showed when its subscription ended, for the next one to carry on from. */
+  carried?: CarriedConversation;
 }
 interface ActiveView {
   desired: DesiredView;
@@ -175,6 +182,14 @@ class Manager {
   private generation = 0;
   /** Pending `closeAll("background")` while the app is briefly away; cleared on return. */
   private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  /** While away: when the app left, whether timers stopped since, and the open terminal's hold. */
+  private away: {
+    since: number;
+    checkedAt: number;
+    suspendedMs: number;
+    viewing: boolean;
+    checker: ReturnType<typeof setInterval>;
+  } | null = null;
   /** Set (R57) when a computer was skipped/bailed this round and might need a retry once the
    *  app is confirmed active again; consumed only where a `starting` lock actually releases (see
    *  `connectAll`), never eagerly, so a still-in-flight lock is never busy-polled. */
@@ -402,6 +417,22 @@ class Manager {
     });
   }
 
+  /** Nothing covers the app, or only for a moment, such as Control Center or a system sheet. */
+  private get foreground(): boolean {
+    const state = AppState.currentState;
+    return this.away ? state === "active" : state === "active" || state === "inactive";
+  }
+
+  /** The open terminal's stream still runs. */
+  private get viewing(): boolean {
+    return this.foreground || this.away?.viewing === true;
+  }
+
+  /** The open chat still follows its agent. */
+  private get following(): boolean {
+    return this.foreground || this.away !== null;
+  }
+
   private wantsRaw(desired: DesiredView): boolean {
     return desired.raw && !desired.rawUnsupported;
   }
@@ -410,7 +441,7 @@ class Manager {
     if (expectedRevision === undefined) return true;
     const owner = this.active;
     if (!owner && this.desired?.blocked && expectedRevision === this.desired.token)
-      return this.conns.get(this.desired.fp)?.online === true && AppState.currentState === "active";
+      return this.conns.get(this.desired.fp)?.online === true && this.viewing;
     return (
       owner !== null &&
       expectedRevision !== null &&
@@ -460,7 +491,7 @@ class Manager {
       this.helloGenerations.get(owner.connection) === owner.generation &&
       owner.connection.online &&
       this.transportReady.get(owner.connection) !== false &&
-      AppState.currentState === "active"
+      this.following
     );
   }
 
@@ -485,6 +516,8 @@ class Manager {
     this.conversation = null;
     if (!old) return;
     if (old.timer) clearTimeout(old.timer);
+    const carried = old.view.carry();
+    if (carried) old.desired.carried = carried;
     old.view.close();
     useConnectionsStore
       .getState()
@@ -526,7 +559,7 @@ class Manager {
       !connection?.online ||
       this.helloGenerations.get(connection) !== connection.handshakeGeneration ||
       this.transportReady.get(connection) === false ||
-      AppState.currentState !== "active" ||
+      !this.following ||
       !hello?.features?.includes(CONVERSATION_FEATURE)
     ) {
       this.retireConversation();
@@ -541,6 +574,7 @@ class Manager {
       if (hello.conversationEnabled !== true) {
         existing.ownerEnabled = false;
         existing.retryAt = undefined;
+        desired.carried = undefined;
         existing.view.disable();
       } else if (!existing.view.subscribed && existing.retryAt === undefined)
         this.startConversation(existing);
@@ -558,7 +592,7 @@ class Manager {
       !connection.online ||
       this.helloGenerations.get(connection) !== connection.handshakeGeneration ||
       this.transportReady.get(connection) === false ||
-      AppState.currentState !== "active" ||
+      !this.following ||
       !freshHello?.features?.includes(CONVERSATION_FEATURE) ||
       freshHello.conversationEnabled !== true
     )
@@ -566,7 +600,13 @@ class Manager {
     const generation = connection.handshakeGeneration;
     const subscriptionId = toBase64Url(randomBytes(16));
     let owner: ConversationOwner;
+    const kept = conversationCache.peek(desired.fp, desired.sessionId);
+    const carried =
+      desired.carried ??
+      (kept?.chat ? { entries: kept.snapshot.entries, chat: kept.chat } : undefined);
+    desired.carried = undefined;
     const view = new MobileConversation({
+      carried,
       subscriptionId,
       sessionId: desired.sessionId,
       now: () => Date.now(),
@@ -629,7 +669,7 @@ class Manager {
       owner.connection.handshakeGeneration === owner.generation &&
       owner.connection.online &&
       this.transportReady.get(owner.connection) !== false &&
-      AppState.currentState === "active"
+      this.viewing
     );
   }
 
@@ -811,13 +851,7 @@ class Manager {
 
   private reconcileView(): void {
     const desired = this.desired;
-    if (
-      !desired ||
-      desired.terminal.isEnded ||
-      desired.blocked ||
-      AppState.currentState !== "active"
-    )
-      return;
+    if (!desired || desired.terminal.isEnded || desired.blocked || !this.viewing) return;
     const connection = this.conns.get(desired.fp);
     if (!connection?.online) return;
     const generation = connection.handshakeGeneration;
@@ -1027,11 +1061,13 @@ class Manager {
     });
   }
 
-  /** Spec 11.3 with a grace period: leaving "active" closes every connection only after
-   *  BACKGROUND_GRACE_MS. Meanwhile `current()` and `connectAll` already refuse new work because
-   *  AppState is not active; returning in time resumes the existing connections and view. */
+  /** The route under the focused view paused or went: Chat's rows are kept for the next one. */
   private pauseView(): void {
     this.retireConversation();
+    this.pauseTerminal();
+  }
+
+  private pauseTerminal(): void {
     const owner = this.active;
     if (!owner?.stream || this.desired !== owner.desired) return;
     this.clearRetryTimer();
@@ -1053,6 +1089,7 @@ class Manager {
     else conversationCache.forgetSession(desired.fp, desired.sessionId);
     desired.ended = reason;
     this.retireConversation();
+    desired.carried = undefined;
     this.active?.stream?.end();
     desired.terminal.end();
     this.retireActive();
@@ -1072,29 +1109,75 @@ class Manager {
 
   private onAppState(s: AppStateStatus): void {
     if (s === "active") {
-      const resumed = this.cancelBackgroundClose();
+      const away = this.away;
+      const kept = this.cancelBackgroundClose();
+      if (kept && away) {
+        const suspended = Math.max(away.suspendedMs, Date.now() - away.checkedAt);
+        // The computer has let go of a route this silent: start over now, not after a probe.
+        if (suspended >= ROUTE_LOST_MS) this.closeAll("background");
+        else for (const connection of this.conns.values()) connection.setAway(false);
+      }
       void this.connectAll();
-      if (resumed) this.resumeView();
+      if (!kept) return;
+      if (!away?.viewing || Date.now() - away.since > VIEW_GRACE_MS) this.resumeView();
+      else this.reconcileConversation();
       return;
     }
-    this.pauseView();
-    if (this.backgroundTimer) return;
+    // iOS reports inactive for Control Center, a banner or the app switcher: still in front.
+    if (s === "inactive" || this.away) return;
     if (this.conns.size === 0) {
       // Nothing to keep; still fence any in-flight `connectAll` at once.
+      this.pauseView();
       this.closeAll("background");
       return;
     }
+    const now = Date.now();
+    this.away = {
+      since: now,
+      checkedAt: now,
+      suspendedMs: 0,
+      viewing: true,
+      checker: setInterval(() => this.whileAway(), AWAY_CHECK_MS),
+    };
+    for (const connection of this.conns.values()) connection.setAway(true);
+    this.scheduleBackgroundClose(BACKGROUND_GRACE_MS);
+  }
+
+  private scheduleBackgroundClose(wait: number): void {
+    const due = Date.now() + wait;
     this.backgroundTimer = setTimeout(() => {
       this.backgroundTimer = null;
-      if (AppState.currentState !== "active") this.closeAll("background");
-    }, BACKGROUND_GRACE_MS);
+      if (!this.away) return;
+      // A suspended app runs this late, just before it hears that it is active again.
+      if (Date.now() - due > AWAY_CHECK_MS) this.scheduleBackgroundClose(AWAY_CHECK_MS);
+      else {
+        this.pauseView();
+        this.closeAll("background");
+      }
+    }, wait);
+  }
+
+  /** Notices time the app spent suspended, and lets the open terminal go so its session rings. */
+  private whileAway(): void {
+    const away = this.away;
+    if (!away) return;
+    const now = Date.now();
+    away.suspendedMs = Math.max(away.suspendedMs, now - away.checkedAt);
+    away.checkedAt = now;
+    if (!away.viewing || now - away.since < VIEW_GRACE_MS) return;
+    this.pauseTerminal();
+    // While it still counts as viewing, so the computer is told.
+    this.retireActive(true);
+    away.viewing = false;
   }
 
   private cancelBackgroundClose(): boolean {
-    if (!this.backgroundTimer) return false;
-    clearTimeout(this.backgroundTimer);
+    if (this.away) clearInterval(this.away.checker);
+    const away = this.away !== null;
+    this.away = null;
+    if (this.backgroundTimer) clearTimeout(this.backgroundTimer);
     this.backgroundTimer = null;
-    return true;
+    return away;
   }
 
   /** Output and deadline ticks skipped while away leave the focused stream behind or closed. */
@@ -1122,7 +1205,7 @@ class Manager {
     if (AppState.currentState !== "active") {
       // A path change while away leaves stale sockets; finish the grace period now.
       if (
-        this.backgroundTimer &&
+        this.away &&
         (snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot))
       ) {
         this.cancelBackgroundClose();
@@ -1428,7 +1511,10 @@ class Manager {
         const versionChanged = priorVersion !== undefined && priorVersion !== m.agentVersion;
         this.helloGenerations.set(conn, conn.handshakeGeneration);
         store.patch(fp, () => ({ hello: m }));
-        if (m.conversationEnabled !== true) conversationCache.forgetComputer(fp);
+        if (m.conversationEnabled !== true) {
+          conversationCache.forgetComputer(fp);
+          if (this.desired?.fp === fp) this.desired.carried = undefined;
+        }
         this.reconcileConversation();
         useComputersStore.getState().update(fp, {
           name: m.computerName,
@@ -1505,9 +1591,7 @@ class Manager {
           : "Session";
         // Spec §6: if you are looking at it, it is not waiting for you.
         const onScreen =
-          this.desired?.fp === fp &&
-          this.desired.sessionId === m.sessionId &&
-          AppState.currentState === "active";
+          this.desired?.fp === fp && this.desired.sessionId === m.sessionId && this.foreground;
         store.patch(fp, (c) => ({
           events: {
             ...c.events,
@@ -1517,7 +1601,8 @@ class Manager {
             ? {}
             : { unread: { ...c.unread, [m.sessionId]: (c.unread[m.sessionId] ?? 0) + 1 } }),
         }));
-        if (!onScreen) this.deps?.onForegroundEvent?.(fp, title, m.kind);
+        // Away, the relay's push says it.
+        if (!onScreen && this.foreground) this.deps?.onForegroundEvent?.(fp, title, m.kind);
         return;
       }
       case "ack":

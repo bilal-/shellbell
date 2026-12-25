@@ -4763,7 +4763,7 @@ remains an explicit hardening task.
     "retainedCount": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 2000
+      "maximum": 20000
     }
   },
   "required": [

@@ -116,6 +116,8 @@ const KEEPALIVE_MS = 30_000;
 const QUIET_MS = 3 * ALIVE_INTERVAL_MS;
 const DIRECT_RECOVERY_MS = QUIET_MS + ALIVE_INTERVAL_MS;
 const QUIET_CHECK_MS = 1000;
+/** After the app comes back, a computer that sends `alive` is heard within this or the route died. */
+const RESUME_PROBE_MS = ALIVE_INTERVAL_MS + 1500;
 
 /** Mirrors apps/agent/src/relay-client.ts: these mean the config will never work. */
 const PERMANENT_AUTH_FAIL: Record<string, ErrorKind | undefined> = {
@@ -180,6 +182,10 @@ export class ComputerConnection {
   private quietCheckedAt = 0;
   private quietWatch: ReturnType<typeof setInterval> | null = null;
   private quiet = false;
+  /** The app is in the background: the route stays, but this phone needs its pushes. */
+  private away = false;
+  /** Set when the app came back: silence past this means the kept route is dead. */
+  private probeBy: number | null = null;
   private web: WebSession | null = null;
 
   constructor(private readonly o: ConnectionOptions) {
@@ -294,7 +300,20 @@ export class ComputerConnection {
     }
   }
 
+  /**
+   * The app left the screen or came back, with the connection kept. Away, the phone gives up its
+   * relay lease at once so pushes reach it; back, it checks that the kept route still answers.
+   */
+  setAway(away: boolean): void {
+    if (this.away === away) return;
+    this.away = away;
+    if (this.relayAuthed) this.sendLease();
+    this.probeBy = away || this.status !== "online" ? null : Date.now() + RESUME_PROBE_MS;
+  }
+
   close(reason: "background" | "user" = "user"): void {
+    this.away = false;
+    this.probeBy = null;
     this.pageIcons.clear();
     this.stopped = true;
     this.clearTimers();
@@ -492,6 +511,11 @@ export class ComputerConnection {
       // Timers stop while the phone sleeps or the app is away; that silence is the phone's own.
       if (now - this.quietCheckedAt > 3 * QUIET_CHECK_MS) this.heardAt = now;
       this.quietCheckedAt = now;
+      if (this.sendsAlive && this.probeBy !== null && now >= this.probeBy) {
+        this.probeBy = null;
+        this.endpoint?.interruptDirect();
+        return;
+      }
       const silentFor = now - this.heardAt;
       if (!this.sendsAlive || this.status !== "online" || silentFor < QUIET_MS) return;
       this.setQuiet(true);
@@ -503,11 +527,13 @@ export class ComputerConnection {
   private stopQuietWatch(): void {
     if (this.quietWatch) clearInterval(this.quietWatch);
     this.quietWatch = null;
+    this.probeBy = null;
     this.setQuiet(false);
   }
 
   private heard(): void {
     this.heardAt = Date.now();
+    this.probeBy = null;
     this.setQuiet(false);
   }
 
@@ -602,9 +628,10 @@ export class ComputerConnection {
   }
 
   /** A positive lease cancels and suppresses this phone's pushes, so hold one only while the
-   *  phone is online and can receive in-app notices; a v2 phone is online only on direct. */
+   *  phone is online and can receive in-app notices; a v2 phone is online only on direct, and
+   *  one whose app is in the background is not looking. */
   private sendLease(): void {
-    this.sendCtrl({ type: "lease", ttlMs: this.status === "online" ? LEASE_MS : 0 });
+    this.sendCtrl({ type: "lease", ttlMs: this.status === "online" && !this.away ? LEASE_MS : 0 });
   }
 
   private sendCtrl(body: CtrlMessageLoose): void {

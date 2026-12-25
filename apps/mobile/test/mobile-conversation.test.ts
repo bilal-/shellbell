@@ -48,13 +48,17 @@ const patch = (
   entries,
   ...overrides,
 });
-function fixture() {
+/** Small limits, so eviction tests stay quick; the real ones are the protocol's. */
+const LIMITS = { entries: 2000, bytes: 4_194_304 };
+function fixture(carried?: { entries: ConversationBatch["entries"]; chat: string }) {
   const frames: ConversationMessage[] = [];
   let next = 0;
   const state = { now: 0, send: (_message: ConversationMessage) => true };
   const view = new MobileConversation({
     subscriptionId: SUB,
     sessionId: "herdr:pane",
+    limits: LIMITS,
+    carried,
     now: () => state.now,
     newRequestId: () => id(`request${++next}`),
     send: (message) => {
@@ -143,7 +147,7 @@ describe("memory-only phone conversation", () => {
     let next = 100;
     while (
       f.view.snapshot.entries.reduce((sum, entry) => sum + encodeCbor(entry).byteLength, 0) <
-      CONVERSATION_LIMITS.retainedBytes - 60_000
+      LIMITS.bytes - 60_000
     ) {
       const entry = { ...row(next++, text), detail };
       expect(f.receive(base === 0 ? initial([entry]) : patch(base, id(next - 2), [entry]))).toBe(
@@ -176,7 +180,7 @@ describe("memory-only phone conversation", () => {
     expect(f.view.snapshot.entries.at(-1)?.id).toBe(id(next - 1));
     expect(
       f.view.snapshot.entries.reduce((sum, entry) => sum + encodeCbor(entry).byteLength, 0),
-    ).toBeLessThanOrEqual(CONVERSATION_LIMITS.retainedBytes);
+    ).toBeLessThanOrEqual(LIMITS.bytes);
   });
 
   it.each(["page", "complete"])(
@@ -481,7 +485,8 @@ describe("memory-only phone conversation", () => {
     expect(f.view.requestOlder()).toBe(false);
     f.state.now = CONVERSATION_LIMITS.progressMs;
     f.view.tick();
-    expect(f.view.nextDeadline()).toBeNull();
+    // It asks again by itself shortly; the owner can ask sooner.
+    expect(f.view.nextDeadline()).toBe(CONVERSATION_LIMITS.progressMs + 500);
     expect(f.view.snapshot).toMatchObject({ historyStatus: "unavailable", canRequestOlder: true });
     expect(f.view.requestOlder()).toBe(true);
     expect(f.frames.at(-1)).toEqual(first);
@@ -542,7 +547,7 @@ describe("memory-only phone conversation", () => {
       );
       base++;
     }
-    expect(f.view.snapshot.entries).toHaveLength(CONVERSATION_LIMITS.retainedEntries);
+    expect(f.view.snapshot.entries).toHaveLength(LIMITS.entries);
     expect(f.view.snapshot.entries[0]?.id).toBe(id(48));
     expect(f.view.snapshot.notice).toBe("evicted");
     expect(applied(f.frames).at(-1)).toMatchObject({
@@ -567,7 +572,7 @@ describe("memory-only phone conversation", () => {
     expect(entries.at(-1)?.id).toBe(id(179));
     expect(
       entries.reduce((sum, entry) => sum + encodeCbor(entry).byteLength, 0),
-    ).toBeLessThanOrEqual(CONVERSATION_LIMITS.retainedBytes);
+    ).toBeLessThanOrEqual(LIMITS.bytes);
     expect(f.view.snapshot.notice).toBe("evicted");
   });
 
@@ -779,8 +784,9 @@ describe("recovery keeps loaded rows", () => {
       history: "unloaded",
     });
     expect(texts(f)).toEqual([1, 2, 3, 4, 5, 6, 7].map((n) => `Message ${n}`));
-    expect(f.view.snapshot.entries.slice(1).map((entry) => entry.id)).toEqual(
-      [2, 3, 4, 5, 6, 7].map((n) => id(100 + n)),
+    // Rows already shown keep their ids, so the list stays where the owner left it.
+    expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual(
+      [1, 2, 3, 4, 5, 6, 107].map((n) => id(n)),
     );
     // One kept row is left: the next older page is asked for at once.
     expect(f.frames.at(-1)).toMatchObject({
@@ -821,5 +827,105 @@ describe("recovery keeps loaded rows", () => {
     f.receive(initial([again(5), again(6)], { generation: NEXT, batchId: id("reset2") }));
     f.receive(ready());
     expect(texts(f)).toEqual(["Message 5", "Message 6"]);
+  });
+
+  it("keeps showing loaded rows through a recovery, read-only", () => {
+    const f = loaded();
+    f.view.refresh();
+    expect(texts(f)).toHaveLength(6);
+    expect(f.view.snapshot).toMatchObject({ state: "ready", chat: null, heldChat: CHAT });
+    f.clear("recovery");
+    expect(texts(f)).toHaveLength(6);
+    expect(f.view.snapshot).toMatchObject({ canRequestOlder: false, heldChat: CHAT });
+  });
+
+  it("carries loaded rows into the subscription that follows a reconnect", () => {
+    const before = loaded();
+    const carried = before.view.carry()!;
+    before.view.close();
+    expect(before.view.carry()).toBeNull();
+    const f = fixture({ entries: [...carried.entries], chat: carried.chat });
+    expect(texts(f)).toHaveLength(6);
+    expect(f.view.snapshot).toMatchObject({ state: "ready", chat: null, heldChat: CHAT });
+    f.receive(initial([again(5), again(6), again(7)], { generation: NEXT }));
+    f.receive(ready());
+    expect(texts(f)).toEqual([1, 2, 3, 4, 5, 6, 7].map((n) => `Message ${n}`));
+    expect(f.view.snapshot.entries.slice(0, 6).map((entry) => entry.id)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((n) => id(n)),
+    );
+    expect(f.view.snapshot).toMatchObject({ chat: CHAT, heldChat: null });
+    // The computer is told its own ids, never the ones on screen.
+    expect(applied(f.frames).at(-1)).toMatchObject({ oldestId: id(105), newestId: id(107) });
+    // A changed row keeps its place and id with its new words.
+    f.receive(
+      patch(1, id(105), [row(106, "Message 6, longer")], { generation: NEXT, after: id(107) }),
+    );
+    expect(f.view.snapshot.entries[5]).toMatchObject({ id: id(6), text: "Message 6, longer" });
+  });
+
+  it("never carries rows once chat is off or the session ended", () => {
+    for (const reason of ["disabled", "ended"] as const) {
+      const f = loaded();
+      f.receive({
+        type: "conversation.clear",
+        subscriptionId: SUB,
+        clearId: id("over"),
+        reason,
+      });
+      expect(f.view.carry()).toBeNull();
+      expect(f.view.snapshot.entries).toEqual([]);
+    }
+  });
+});
+
+describe("older pages recover by themselves", () => {
+  const gets = (f: ReturnType<typeof fixture>) =>
+    f.frames.filter((frame) => frame.type === "conversation.history.get");
+  const end = (f: ReturnType<typeof fixture>, reason: string) => {
+    const request = gets(f).at(-1)!;
+    if (request.type !== "conversation.history.get") throw new Error("missing request");
+    return f.receive({
+      type: "conversation.history.end",
+      subscriptionId: SUB,
+      generation: GEN,
+      requestId: request.requestId,
+      reason,
+    });
+  };
+
+  it("asks again under a new id after a failed page, a bounded number of times", () => {
+    const f = fixture();
+    f.receive(initial([row(3)]));
+    f.view.requestOlder();
+    for (let i = 0; i < 20; i++) {
+      end(f, "unavailable");
+      const next = f.view.nextDeadline();
+      if (next === null) break;
+      f.state.now = next;
+      f.view.tick();
+    }
+    const requests = gets(f).map((m) => (m.type === "conversation.history.get" ? m.requestId : ""));
+    expect(requests).toHaveLength(6);
+    // The computer repeats its stored answer to an id it has seen.
+    expect(new Set(requests).size).toBe(6);
+    expect(f.view.nextDeadline()).toBeNull();
+    // The owner can still ask.
+    expect(f.view.snapshot.canRequestOlder).toBe(true);
+    expect(f.view.requestOlder()).toBe(true);
+  });
+
+  it("starts a fresh generation when the computer lost the place, keeping the rows", () => {
+    const f = fixture();
+    f.receive(initial([row(3)]));
+    f.receive({
+      type: "conversation.status",
+      subscriptionId: SUB,
+      state: "ready",
+      chat: id("chat"),
+    });
+    f.view.requestOlder();
+    end(f, "changed");
+    expect(f.frames.at(-1)?.type).toBe("conversation.refresh");
+    expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([id(3)]);
   });
 });

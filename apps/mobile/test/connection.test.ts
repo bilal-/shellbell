@@ -847,6 +847,72 @@ describe("ComputerConnection", () => {
     },
   );
 
+  it("gives up its lease while the app is away and checks the kept route when it returns", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const agent = await fakeAgent(relay, mac, kPair, phoneFp, () => {}, false);
+    const { c, inner } = makeConn({});
+    const lease = () => {
+      const last = leases().at(-1)?.msg;
+      return last?.type === "lease" ? last.ttlMs : undefined;
+    };
+    const hear = async () => {
+      const heard = inner.length;
+      agent.send({ type: "sessions", list: [] });
+      await waitFor(() => inner.length > heard);
+    };
+    try {
+      c.connect();
+      await waitFor(() => c.online);
+      agent.send({
+        type: "hello",
+        agentVersion: "t",
+        features: [ALIVE_FEATURE],
+        backends: [],
+        computerName: "MBP",
+        accent: "emerald",
+      });
+      await waitFor(() => inner.some((m) => m.type === "hello"));
+      await waitFor(() => lease() === 60_000);
+      const generation = c.handshakeGeneration;
+      c.setAway(true);
+      await waitFor(() => lease() === 0);
+      // The keepalive must not take the lease back while the app is away.
+      const before = leases().length;
+      vi.advanceTimersByTime(15_000);
+      await hear();
+      vi.advanceTimersByTime(15_000);
+      await waitFor(() => leases().length > before);
+      expect(
+        leases()
+          .slice(before)
+          .every((r) => r.msg.type === "lease" && r.msg.ttlMs === 0),
+      ).toBe(true);
+      await hear();
+
+      // Back, and the computer answers: the same route stays.
+      c.setAway(false);
+      await waitFor(() => lease() === 60_000);
+      await hear();
+      vi.advanceTimersByTime(7000);
+      expect(c.online).toBe(true);
+      expect(c.handshakeGeneration).toBe(generation);
+
+      // Back again, and nothing answers: recovery starts well before the usual twenty seconds.
+      await hear();
+      c.setAway(true);
+      c.setAway(false);
+      vi.advanceTimersByTime(6000);
+      expect(c.online).toBe(true);
+      vi.advanceTimersByTime(1000);
+      expect(c.online).toBe(false);
+      await waitFor(() => c.online && c.handshakeGeneration > generation);
+    } finally {
+      c.close();
+      agent.rc.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("never calls a computer that doesn't send alive quiet", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const quiet: boolean[] = [];

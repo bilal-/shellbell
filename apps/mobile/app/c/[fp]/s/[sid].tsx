@@ -463,8 +463,14 @@ function SessionScreen() {
           : null;
   // A closed subscription is about to be replaced, so Chat keeps opening rather than flipping.
   const snapshotState = conversation?.snapshot.state;
+  const heldChat = conversation?.snapshot.heldChat ?? undefined;
   const conversationState: ChatConversationState | undefined =
-    snapshotState === "ended" ? undefined : snapshotState;
+    snapshotState === "ended"
+      ? undefined
+      : // Rows kept through a reconnect show only while the session still names their chat.
+        heldChat !== undefined && chatId !== undefined && heldChat !== chatId
+        ? "checking"
+        : snapshotState;
   const { mode, shows } = chatMode({
     chosen,
     agentKind: runningAgent,
@@ -514,8 +520,9 @@ function SessionScreen() {
    * The session list already names another chat than the rows on screen: the computer has
    * moved on, and its clear and first page for the new chat haven't arrived yet.
    */
+  const rowsChat = streamChat ?? heldChat;
   const staleRows =
-    liveEntries > 0 && chatId !== undefined && streamChat !== undefined && streamChat !== chatId;
+    liveEntries > 0 && chatId !== undefined && rowsChat !== undefined && rowsChat !== chatId;
   /**
    * Input from Chat names the chat of the rows on screen, and only while the session list
    * agrees. A computer that tracks chats but whose stream hasn't named one yet gets no input.
@@ -531,7 +538,7 @@ function SessionScreen() {
   if (conversation && liveEntries > 0 && !covered.current)
     lastRows.current = {
       // The chat their own stream named, the same rule the cache keeps them by.
-      chat: streamChat,
+      chat: rowsChat,
       agent: agentKind,
       snapshot: conversation.snapshot,
     };
@@ -625,6 +632,38 @@ function SessionScreen() {
     (chatId === undefined || lastRows.current.chat === chatId)
       ? lastRows.current
       : null;
+  const chatRows =
+    shows === "unavailable-banner"
+      ? readOnlyRows && {
+          from: "read-only" as const,
+          snapshot: lastRowsSnapshot(readOnlyRows.snapshot),
+          agent: readOnlyRows.agent,
+          chat: readOnlyRows.chat,
+        }
+      : conversation && conversationShown
+        ? {
+            from: "live" as const,
+            snapshot: conversation.snapshot,
+            agent: agentKind,
+            chat: rowsChat,
+          }
+        : dimmedRows && {
+            from: "dimmed" as const,
+            snapshot: lastRowsSnapshot(dimmedRows.snapshot),
+            agent: dimmedRows.agent,
+            chat: dimmedRows.chat,
+          };
+  // The list starts over only for another chat, not when a chat's name arrives or it reconnects.
+  const listChat = useRef<{ chat: string | undefined; count: number }>({
+    chat: undefined,
+    count: 0,
+  });
+  if (chatRows?.chat !== undefined && chatRows.chat !== listChat.current.chat)
+    listChat.current = {
+      chat: chatRows.chat,
+      count: listChat.current.count + (listChat.current.chat === undefined ? 0 : 1),
+    };
+  const listKey = `${sessionId}:${listChat.current.count}`;
   // A different chat replaces the old rows; the notice says why the screen changed.
   const seenChat = useRef<{ id: string; agent?: string } | null>(null);
   const [switchNotice, setSwitchNotice] = useState<string | null>(null);
@@ -1162,62 +1201,46 @@ function SessionScreen() {
                 ) : null}
                 {shows === "start" ? (
                   <ChatStart agent={agentKind} />
-                ) : shows === "unavailable-banner" ? (
-                  readOnlyRows ? (
-                    <ConversationView
-                      key="last-rows"
-                      snapshot={lastRowsSnapshot(readOnlyRows.snapshot)}
-                      onLoadOlder={loadOlderConversation}
-                      accent={accent}
-                      files={fileLinks}
-                      agent={readOnlyRows.agent}
-                    />
-                  ) : null
-                ) : conversation && conversationShown ? (
-                  <ConversationView
-                    key={conversation.subscriptionId}
-                    snapshot={conversation.snapshot}
-                    onLoadOlder={loadOlderConversation}
-                    accent={accent}
-                    files={fileLinks}
-                    working={session?.state === "running"}
-                    idle={session?.state === "finished" || session?.state === "editing"}
-                    screenBackground={
-                      screenRows && !privateScreen
-                        ? readBackgroundCount(agentKind, screenRows)
-                        : null
-                    }
-                    screenRunning={screenRunning}
-                    agent={agentKind}
-                    liveTail={liveTail}
-                    onPickAnswer={composerHold === null ? pickAnswer : undefined}
-                    waitingQuestion={
-                      waiting
-                        ? [waiting.question, ...(dialog?.body ?? [])].filter(Boolean).join("\n")
-                        : null
-                    }
-                    receipt={receiptUnder !== null ? receiptView : null}
-                    receiptUnder={receiptUnder}
-                  />
-                ) : dimmedRows ? (
+                ) : chatRows ? (
+                  // One list for live, dimmed and read-only rows alike, so a reconnect never
+                  // moves the owner from what they were reading.
                   <>
-                    <ChatChecking />
+                    {chatRows.from === "dimmed" ? <ChatChecking /> : null}
                     <View
-                      testID="chat-dimmed"
-                      pointerEvents="none"
-                      style={{ flex: 1, opacity: 0.5 }}
+                      testID={chatRows.from === "dimmed" ? "chat-dimmed" : undefined}
+                      style={{ flex: 1, opacity: chatRows.from === "dimmed" ? 0.5 : 1 }}
                     >
                       <ConversationView
-                        key="last-rows"
-                        snapshot={lastRowsSnapshot(dimmedRows.snapshot)}
+                        key={listKey}
+                        snapshot={chatRows.snapshot}
                         onLoadOlder={loadOlderConversation}
                         accent={accent}
                         files={fileLinks}
-                        agent={dimmedRows.agent}
+                        agent={chatRows.agent}
+                        {...(chatRows.from === "live"
+                          ? {
+                              working: session?.state === "running",
+                              idle: session?.state === "finished" || session?.state === "editing",
+                              screenBackground:
+                                screenRows && !privateScreen
+                                  ? readBackgroundCount(agentKind, screenRows)
+                                  : null,
+                              screenRunning,
+                              liveTail,
+                              onPickAnswer: composerHold === null ? pickAnswer : undefined,
+                              waitingQuestion: waiting
+                                ? [waiting.question, ...(dialog?.body ?? [])]
+                                    .filter(Boolean)
+                                    .join("\n")
+                                : null,
+                              receipt: receiptUnder !== null ? receiptView : null,
+                              receiptUnder,
+                            }
+                          : {})}
                       />
                     </View>
                   </>
-                ) : awaitingFirstPage ? (
+                ) : shows === "unavailable-banner" ? null : awaitingFirstPage ? (
                   <ChatStart agent={agentKind} quiet={!notStarted} />
                 ) : (
                   <ChatOpening agent={agentKind} />

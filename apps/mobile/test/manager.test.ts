@@ -74,6 +74,7 @@ interface ConnOpts {
 
 interface RecordedConnection {
   networkChanged: ReturnType<typeof vi.fn>;
+  setAway: ReturnType<typeof vi.fn>;
   relayUrl: string;
   opts: ConnOpts;
   handshakeGeneration: number;
@@ -94,6 +95,7 @@ vi.mock("../src/net/connection", () => ({
   ComputerConnection: vi.fn().mockImplementation(function (this: unknown, opts: ConnOpts) {
     const inst: RecordedConnection = {
       networkChanged: vi.fn(),
+      setAway: vi.fn(),
       relayUrl: opts.relayUrl as string,
       opts,
       handshakeGeneration: 0,
@@ -599,13 +601,40 @@ describe("ConnectionManager", () => {
     }
   });
 
+  it.each(["inactive", "background"] as const)(
+    "keeps the same Conversation through a brief %s",
+    async (state) => {
+      const { connectionManager, conn, lease, batch, useConnectionsStore } =
+        await readyConversation();
+      try {
+        conn.opts.onInner(batch, encodeCbor(batch).byteLength);
+        const revision = lease.conversationRevision();
+        const shown = () => useConnectionsStore.getState().read("f1").conversationView;
+        const entries = shown()?.snapshot.entries.length;
+        expect(entries).toBeGreaterThan(0);
+        await setAppState(state);
+        expect(shown()?.snapshot.entries).toHaveLength(entries!);
+        await setAppState("active");
+        expect(lease.conversationRevision()).toBe(revision);
+        expect(conversationSubscriptions(conn)).toHaveLength(1);
+      } finally {
+        connectionManager.stop();
+      }
+    },
+  );
+
   it.each(["background", "route", "revoke", "leave", "session"])(
     "discards Conversation on %s",
     async (action) => {
       const { connectionManager, conn, lease, batch, useConnectionsStore } =
         await readyConversation();
       try {
-        if (action === "background") await setAppState("background");
+        if (action === "background") {
+          vi.useFakeTimers();
+          await setAppState("background");
+          const { BACKGROUND_GRACE_MS } = await import("../src/net/manager");
+          vi.advanceTimersByTime(BACKGROUND_GRACE_MS);
+        }
         if (action === "route")
           conn.opts.onTransport?.({
             route: "direct",
@@ -622,6 +651,7 @@ describe("ConnectionManager", () => {
         expect(lease.conversationRevision()).toBeNull();
       } finally {
         connectionManager.stop();
+        vi.useRealTimers();
       }
     },
   );
@@ -937,30 +967,50 @@ describe("ConnectionManager", () => {
     }
   });
 
-  it("keeps connections through a background shorter than the grace period", async () => {
-    const { BACKGROUND_GRACE_MS } = await import("../src/net/manager");
-    expect(BACKGROUND_GRACE_MS).toBe(5000);
+  it("comes back from a quick look at another app with nothing resubscribed", async () => {
+    const { VIEW_GRACE_MS } = await import("../src/net/manager");
     const { connectionManager, conn } = await readyManager();
     try {
       vi.useFakeTimers();
       conn.handshakeGeneration = 1;
       conn.opts.onStatus("online");
       const lease = connectionManager.claimView("f1", "tmux:a");
-      const subscribes = () =>
-        conn.sendForHandshake.mock.calls.filter(([, m]) => m.type === "stream.subscribe").length;
-      expect(subscribes()).toBe(1);
       await setAppState("background");
-      // Nothing new starts during the grace window.
+      expect(conn.setAway).toHaveBeenLastCalledWith(true);
+      vi.advanceTimersByTime(VIEW_GRACE_MS - 1);
+      await setAppState("active");
+      expect(conn.setAway).toHaveBeenLastCalledWith(false);
+      const sent = conn.sendForHandshake.mock.calls.map(([, m]) => m.type);
+      expect(sent.filter((type) => type === "stream.subscribe")).toHaveLength(1);
+      expect(sent).not.toContain("stream.cancel");
+      lease.release();
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps connections through a longer background, but lets the terminal go so it rings", async () => {
+    const { BACKGROUND_GRACE_MS, VIEW_GRACE_MS } = await import("../src/net/manager");
+    const { connectionManager, conn } = await readyManager();
+    try {
+      vi.useFakeTimers();
+      conn.handshakeGeneration = 1;
       conn.opts.onStatus("online");
-      expect(subscribes()).toBe(1);
-      vi.advanceTimersByTime(BACKGROUND_GRACE_MS - 1);
+      const lease = connectionManager.claimView("f1", "tmux:a");
+      const count = (type: string) =>
+        conn.sendForHandshake.mock.calls.filter(([, m]) => m.type === type).length;
+      expect(count("stream.subscribe")).toBe(1);
+      await setAppState("background");
+      vi.advanceTimersByTime(VIEW_GRACE_MS);
+      expect(count("stream.cancel")).toBe(1);
+      // Nothing new starts while away.
+      conn.opts.onStatus("online");
+      vi.advanceTimersByTime(BACKGROUND_GRACE_MS - VIEW_GRACE_MS - 1);
+      expect(count("stream.subscribe")).toBe(1);
       expect(conn.close).not.toHaveBeenCalled();
       await setAppState("active");
-      // Keep the connection, but revalidate the terminal source after the pause.
-      expect(conn.sendForHandshake.mock.calls.some(([, m]) => m.type === "stream.cancel")).toBe(
-        true,
-      );
-      expect(subscribes()).toBe(2);
+      expect(count("stream.subscribe")).toBe(2);
       vi.advanceTimersByTime(BACKGROUND_GRACE_MS * 2);
       expect(conn.close).not.toHaveBeenCalled();
       expect(created).toHaveLength(1);
@@ -971,7 +1021,45 @@ describe("ConnectionManager", () => {
     }
   });
 
-  it("resubscribes a view whose output arrived during the grace window", async () => {
+  it("starts over at once after a suspension the computer's route can't outlive", async () => {
+    const { ROUTE_LOST_MS } = await import("../src/net/manager");
+    const { connectionManager, conn } = await readyManager();
+    try {
+      vi.useFakeTimers();
+      await setAppState("background");
+      // Suspended: the clock moves and no timer runs.
+      vi.setSystemTime(Date.now() + ROUTE_LOST_MS);
+      await setAppState("active");
+      expect(conn.close).toHaveBeenCalledExactlyOnceWith("background");
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(created).toHaveLength(2));
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a short suspension's connection even when its overdue timers run first", async () => {
+    const { BACKGROUND_GRACE_MS } = await import("../src/net/manager");
+    const { connectionManager, conn } = await readyManager();
+    try {
+      vi.useFakeTimers();
+      await setAppState("background");
+      vi.advanceTimersByTime(BACKGROUND_GRACE_MS - 1500);
+      vi.setSystemTime(Date.now() + 10_000);
+      vi.advanceTimersByTime(1500);
+      expect(conn.close).not.toHaveBeenCalled();
+      await setAppState("active");
+      expect(conn.close).not.toHaveBeenCalled();
+      expect(created).toHaveLength(1);
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("resubscribes a view whose output arrived after the terminal was let go", async () => {
+    const { VIEW_GRACE_MS } = await import("../src/net/manager");
     const { connectionManager, conn } = await readyManager();
     try {
       vi.useFakeTimers();
@@ -982,6 +1070,7 @@ describe("ConnectionManager", () => {
         ([, m]) => m.type === "stream.subscribe",
       )?.[1] as { subscriptionId: string };
       await setAppState("background");
+      vi.advanceTimersByTime(VIEW_GRACE_MS);
       conn.opts.onInner(
         { type: "stream.error", subscriptionId: first.subscriptionId, reason: "unavailable" },
         100,
@@ -2280,8 +2369,9 @@ describe("ConnectionManager", () => {
             .map(([, m]) => m.offset),
         ).toEqual([0]);
         await setAppState("background");
+        expect(view()!.snapshot.output?.state).toBe("live");
+        vi.advanceTimersByTime(2000);
         expect(view()!.snapshot.output?.state).toBe("paused");
-        vi.advanceTimersByTime(1000);
         await setAppState("active");
         expect(subscriptions()).toHaveLength(2);
         expect(

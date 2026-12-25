@@ -58,7 +58,8 @@ function shortStep(row: Projected): Projected {
   bytes.fill(0);
   return { ...row, entry, hash };
 }
-const HISTORY_ANCESTORS = 4096;
+/** Claude branch nodes remembered across older pages: several per row the phone can keep. */
+export const HISTORY_ANCESTORS = 131_072;
 /** While idle, how often the follower's cheap change check runs without an early wake. */
 export const CONVERSATION_IDLE_CHECK_MS = 1000;
 /** First retry after missing identity proof; doubles up to `CONVERSATION_RETRY_MS`. */

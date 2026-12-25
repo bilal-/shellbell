@@ -25,7 +25,7 @@ import { fakeNativeDirectHub } from "../../agent/test/fakes/native-direct-hub.js
 import { waitFor } from "../../agent/test/fakes/wait.js";
 import { loadPairSecret } from "../src/identity/keys";
 import { ComputerConnection } from "../src/net/connection";
-import { BACKGROUND_GRACE_MS, connectionManager } from "../src/net/manager";
+import { connectionManager, VIEW_GRACE_MS } from "../src/net/manager";
 import { useComputersStore } from "../src/store/computers";
 import { useConnectionsStore } from "../src/store/connections";
 
@@ -1098,29 +1098,24 @@ describe("encrypted service and focused mobile usage cycles", () => {
     await waitFor(() => agent.connectedPhones[0]?.viewed === null);
   });
 
-  it("drops foreground demand and restores the desired route after AppState resumes", async () => {
+  it("lets the terminal go in the background and resumes it on the same connection", async () => {
     const native = (await import("react-native")) as unknown as {
       __setAppState: (state: string) => void;
     };
     const lease = connectionManager.claimView(computerFp, "iterm2:S1");
     try {
       await waitFor(() => agent.connectedPhones[0]?.viewed === "iterm2:S1");
-      const generation = connectionManager.get(computerFp)?.handshakeGeneration;
+      const connection = connectionManager.get(computerFp);
+      const generation = connection?.handshakeGeneration;
       native.__setAppState("background");
-      // The connection outlives the grace period's start, then closes when it ends.
-      expect(connectionManager.get(computerFp)).toBeDefined();
-      await waitFor(
-        () => connectionManager.get(computerFp) === undefined,
-        BACKGROUND_GRACE_MS + 3000,
-      );
-      await waitFor(() => agent.connectedPhones.length === 0);
+      // The computer stops counting it as looked at, so it rings; the route stays up.
+      await waitFor(() => agent.connectedPhones[0]?.viewed === null, VIEW_GRACE_MS + 3000);
+      expect(connectionManager.get(computerFp)).toBe(connection);
       expect(lease.revision()).toBeNull();
       native.__setAppState("active");
-      await waitFor(() => connectionManager.get(computerFp)?.online === true, 10_000);
       await waitFor(() => agent.connectedPhones[0]?.viewed === "iterm2:S1", 10_000);
-      expect(connectionManager.get(computerFp)?.handshakeGeneration).toBeGreaterThanOrEqual(
-        generation ?? 0,
-      );
+      expect(connectionManager.get(computerFp)).toBe(connection);
+      expect(connection?.handshakeGeneration).toBe(generation);
       await waitFor(
         () =>
           useConnectionsStore.getState().read(computerFp).boundedView?.snapshot.status === "live",

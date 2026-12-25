@@ -19,7 +19,23 @@ export interface MobileConversationOptions {
   newRequestId: () => string;
   /** One actual direct envelope; peer delivery must be queued until this synchronous call returns. */
   send: (message: ConversationMessage) => boolean;
+  /**
+   * The rows this session showed before the route or subscription was replaced. They stay on
+   * screen, and the first page of the same chat carries on from them.
+   */
+  carried?: CarriedConversation | null;
+  /** How much one view keeps in memory; the protocol's own ceiling unless a caller lowers it. */
+  limits?: { readonly entries: number; readonly bytes: number };
 }
+/** Rows on screen and the chat they belong to, handed from one subscription to the next. */
+export interface CarriedConversation {
+  readonly entries: readonly Readonly<ConversationWireEntry>[];
+  readonly chat: string;
+}
+/** Waits before an older page that failed is asked for again without the owner's help. */
+const HISTORY_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
+/** Fresh generations asked for when the computer lost the place older pages continue from. */
+const HISTORY_REFRESHES = 2;
 export interface MobileConversationSnapshot {
   readonly state: "checking" | "ready" | "disabled" | "unavailable" | "ended";
   readonly entries: readonly Readonly<ConversationWireEntry>[];
@@ -40,6 +56,11 @@ export interface MobileConversationSnapshot {
    * session list's, so it always matches the rows on screen.
    */
   readonly chat?: string | null;
+  /**
+   * Set while the rows are kept from before a reconnect or recovery: the chat they belong to.
+   * They are for reading only, since `chat` is null until the computer names it again.
+   */
+  readonly heldChat?: string | null;
 }
 type Retained = { entry: Readonly<ConversationWireEntry>; bytes: number };
 type Entry = Readonly<ConversationWireEntry>;
@@ -59,8 +80,9 @@ function sameRow(a: Entry, b: Entry): boolean {
 }
 /**
  * How many rows of `held` lie above `page`, a new generation's first page of the same chat: the
- * page's first rows follow on from them. Null when the page doesn't line up with them. A row the
- * first page shortens may differ, so the first few page rows are each tried as the match.
+ * page's first rows follow on from them, so page row `i` is held row `above + i`. Null when the
+ * page doesn't line up with them. A row the first page shortens may differ, so the first few page
+ * rows are each tried as the match.
  */
 function above(held: readonly Entry[], page: readonly Entry[]): number | null {
   let best: { run: number; above: number } | null = null;
@@ -78,7 +100,7 @@ function above(held: readonly Entry[], page: readonly Entry[]): number | null {
       if (!best || run > best.run || (run === best.run && at - first > best.above))
         best = { run, above: at - first };
     }
-  return best && best.above > 0 ? best.above : null;
+  return best ? best.above : null;
 }
 type HistoryRequest = {
   id: string;
@@ -92,6 +114,7 @@ type HistoryRequest = {
 /** Memory-only, one route/session. A clear acknowledgement gates the next generation. */
 export class MobileConversation {
   private readonly options: MobileConversationOptions;
+  private readonly limits: { readonly entries: number; readonly bytes: number };
   private started = false;
   private closed = false;
   private sending = false;
@@ -130,31 +153,57 @@ export class MobileConversation {
    * ready status names the same chat, while older pages load them again, one page at a time.
    */
   private older: { entries: readonly Entry[]; chat: string; confirmed: boolean } | null = null;
+  /**
+   * The row already on screen for a row of this generation, by its id here. A new generation
+   * names the same rows afresh; keeping the shown ids keeps the list where the owner left it.
+   */
+  private aliases = new Map<string, Entry>();
+  private renamed = new WeakMap<Entry, Entry>();
+  private historyRetry: { deadline: number } | null = null;
+  private historyFailures = 0;
+  private historyRefreshes = 0;
   private shown: {
     entries: readonly Entry[];
-    older: readonly Entry[];
+    older: readonly Entry[] | null;
     view: readonly Entry[];
   } | null = null;
 
   constructor(options: MobileConversationOptions) {
     this.options = { ...options };
+    this.limits = options.limits ?? {
+      entries: CONVERSATION_LIMITS.retainedEntries,
+      bytes: CONVERSATION_LIMITS.retainedBytes,
+    };
     if (
       !StreamIdSchema.safeParse(this.options.subscriptionId).success ||
       !SidSchema.safeParse(this.options.sessionId).success ||
       this.time() === null
     )
       throw new TypeError("Invalid conversation view");
+    const carried = options.carried;
+    if (carried?.entries.length) this.held = { entries: carried.entries, chat: carried.chat };
+  }
+
+  /** The rows on screen for the subscription that replaces this one, if they name their chat. */
+  carry(): CarriedConversation | null {
+    if (this.closed || this.state === "disabled" || this.state === "ended") return null;
+    const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
+    const entries = this.view();
+    return entries.length && chat ? { entries, chat } : null;
   }
 
   get snapshot(): Readonly<MobileConversationSnapshot> {
+    const holding = this.holding();
     return Object.freeze({
-      state: this.state,
+      // Rows kept through a reconnect or recovery stay readable rather than giving way to a notice.
+      state: holding ? "ready" : this.state,
       entries: this.view(),
+      heldChat: holding ? this.held!.chat : null,
       history: this.history,
       historyStatus: this.historyStatus,
       caughtUp: this.caughtUp,
       notice: this.notice,
-      reason: this.reason,
+      reason: holding ? null : this.reason,
       queued: this.queued,
       chat: this.chat,
       canRequestOlder:
@@ -294,26 +343,30 @@ export class MobileConversation {
       case "conversation.history.end": {
         const pending = this.pendingHistory;
         if (value.generation !== this.generation || value.requestId !== pending?.id) return false;
+        this.pendingHistory = null;
         if (pending.obsolete) {
-          this.pendingHistory = null;
           this.historyStatus = "limit";
           return true;
         }
-        this.older = null;
         if (value.reason === "changed") {
-          this.pendingHistory = null;
           this.cursor = null;
           this.historyStatus = "unavailable";
+          // The computer lost the place to continue from. A fresh generation finds it again, and
+          // the rows on screen stay while it does.
+          if (this.chat && this.historyRefreshes < HISTORY_REFRESHES) {
+            this.historyRefreshes++;
+            this.recover(true);
+          }
           return true;
         }
         if (value.reason === "complete") {
-          this.pendingHistory = null;
+          this.older = null;
           this.cursor = null;
           this.history = "complete";
           this.historyStatus = "idle";
         } else {
-          pending.timedOut = true;
-          this.historyStatus = "unavailable";
+          // The computer repeats its answer to a request id, so trying again takes a new one.
+          this.failHistory();
         }
         return true;
       }
@@ -338,6 +391,7 @@ export class MobileConversation {
       return false;
     }
     if (this.pendingHistory && !this.pendingHistory.timedOut) return false;
+    this.historyRetry = null;
     const now = this.time();
     if (now === null) {
       this.recover();
@@ -380,7 +434,7 @@ export class MobileConversation {
     });
     if (!sent && this.pendingHistory === pending) {
       pending.timedOut = true;
-      this.historyStatus = "unavailable";
+      this.failHistory();
     }
     return sent;
   }
@@ -399,16 +453,35 @@ export class MobileConversation {
       now >= this.pendingHistory.deadline
     ) {
       this.pendingHistory.timedOut = true;
-      this.historyStatus = "unavailable";
+      this.failHistory();
     }
+    if (this.historyRetry && now >= this.historyRetry.deadline) {
+      this.historyRetry = null;
+      this.requestOlder();
+    }
+  }
+
+  /** An older page didn't come: say so, and ask again shortly, a bounded number of times. */
+  private failHistory(): void {
+    this.historyStatus = "unavailable";
+    const wait = HISTORY_RETRY_MS[this.historyFailures];
+    const now = this.time();
+    if (wait === undefined || now === null) {
+      this.historyRetry = null;
+      return;
+    }
+    this.historyFailures++;
+    this.historyRetry = { deadline: now + wait };
   }
 
   nextDeadline(): number | null {
     if (this.closed) return null;
     const history =
       this.pendingHistory && !this.pendingHistory.timedOut ? this.pendingHistory.deadline : null;
-    const refresh = this.refreshRetry?.deadline ?? null;
-    return history === null ? refresh : refresh === null ? history : Math.min(history, refresh);
+    const deadlines = [history, this.refreshRetry?.deadline, this.historyRetry?.deadline].filter(
+      (value): value is number => typeof value === "number",
+    );
+    return deadlines.length ? Math.min(...deadlines) : null;
   }
 
   refresh(): void {
@@ -548,10 +621,7 @@ export class MobileConversation {
         : [...retained, ...incoming, ...suffix];
     let bytes = combined.reduce((total, row) => total + row.bytes, 0);
     let first = 0;
-    while (
-      combined.length - first > CONVERSATION_LIMITS.retainedEntries ||
-      bytes > CONVERSATION_LIMITS.retainedBytes
-    )
+    while (combined.length - first > this.limits.entries || bytes > this.limits.bytes)
       bytes -= combined[first++]!.bytes;
     this.retained = combined.slice(first);
     this.retainedBytes = bytes;
@@ -566,6 +636,11 @@ export class MobileConversation {
         held && count
           ? { entries: held.entries.slice(0, count), chat: held.chat, confirmed: false }
           : null;
+      if (held && count !== null)
+        this.entries.forEach((entry, index) => {
+          const before = held.entries[count + index];
+          if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
+        });
     } else if (batch.operation === "prepend" && this.older) {
       // The page loaded again: those rows are the generation's own now, if they are the same.
       const kept = this.older.entries;
@@ -574,6 +649,10 @@ export class MobileConversation {
       const same = page
         .slice(page.length - overlap)
         .every((entry, index) => sameRow(entry, kept[kept.length - overlap + index]!));
+      if (same)
+        page.slice(page.length - overlap).forEach((entry, index) => {
+          this.aliases.set(entry.id, kept[kept.length - overlap + index]!);
+        });
       this.older =
         same && overlap < kept.length
           ? { ...this.older, entries: kept.slice(0, kept.length - overlap) }
@@ -592,6 +671,9 @@ export class MobileConversation {
     if (batch.operation === "prepend") {
       this.pendingHistory = null;
       this.historyStatus = "idle";
+      this.historyRetry = null;
+      this.historyFailures = 0;
+      this.historyRefreshes = 0;
     }
     if (first > 0) {
       this.notice = "evicted";
@@ -611,7 +693,7 @@ export class MobileConversation {
   /** Keeps the rows on screen to reconcile the next generation with. */
   private hold(): void {
     const entries = this.view();
-    const chat = this.older?.chat ?? this.chat;
+    const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
     if (entries.length && chat) this.held = { entries, chat };
   }
 
@@ -633,15 +715,40 @@ export class MobileConversation {
     if (!this.requestOlder() && !this.pendingHistory) this.older = null;
   }
 
-  /** The rows on screen: kept older rows, once confirmed, above the generation's own. */
+  /** Kept rows are all there is to show: no generation has sent its first page yet. */
+  private holding(): boolean {
+    return (
+      !!this.held &&
+      this.generation === null &&
+      !this.closed &&
+      (this.state === "checking" || (this.state === "unavailable" && this.recovering))
+    );
+  }
+
+  /** The rows on screen: kept older rows above the generation's own, under the ids shown before. */
   private view(): readonly Entry[] {
-    const older = this.older?.confirmed ? this.older.entries : null;
-    if (!older?.length) return this.entries;
+    if (this.holding()) return this.held!.entries;
+    const older = this.older?.entries ?? null;
+    if (!older?.length && this.aliases.size === 0) return this.entries;
     const shown = this.shown;
     if (shown?.entries === this.entries && shown.older === older) return shown.view;
-    const view = Object.freeze([...older, ...this.entries]);
+    const view = Object.freeze([
+      ...(older ?? []),
+      ...this.entries.map((entry) => this.alias(entry)),
+    ]);
     this.shown = { entries: this.entries, older, view };
     return view;
+  }
+
+  private alias(entry: Entry): Entry {
+    const before = this.aliases.get(entry.id);
+    if (!before) return entry;
+    let named = this.renamed.get(entry);
+    if (!named) {
+      named = sameRow(before, entry) ? before : Object.freeze({ ...entry, id: before.id });
+      this.renamed.set(entry, named);
+    }
+    return named;
   }
 
   private acknowledge(batch: ConversationBatch): void {
@@ -714,13 +821,16 @@ export class MobileConversation {
     this.pendingHistory = null;
     this.older = null;
     this.shown = null;
+    this.aliases = new Map();
+    this.renamed = new WeakMap();
+    this.historyRetry = null;
+    this.historyFailures = 0;
   }
 
   private hasHistoryRoom(): boolean {
     return (
-      this.retained.length + CONVERSATION_LIMITS.entriesPerBatch <=
-        CONVERSATION_LIMITS.retainedEntries &&
-      this.retainedBytes + CONVERSATION_LIMITS.envelopeBytes <= CONVERSATION_LIMITS.retainedBytes
+      this.retained.length + CONVERSATION_LIMITS.entriesPerBatch <= this.limits.entries &&
+      this.retainedBytes + CONVERSATION_LIMITS.envelopeBytes <= this.limits.bytes
     );
   }
 

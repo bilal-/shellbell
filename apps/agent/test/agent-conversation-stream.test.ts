@@ -7,7 +7,10 @@ import {
   encodeCbor,
 } from "@shellbell/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { AgentConversationStream } from "../src/conversation/agent-conversation-stream.js";
+import {
+  AgentConversationStream,
+  HISTORY_ANCESTORS,
+} from "../src/conversation/agent-conversation-stream.js";
 import type {
   ConversationSnapshot,
   TranscriptPageAnchor,
@@ -566,7 +569,7 @@ describe("owned Conversation source", () => {
     f.follower.anchor = () => anchor;
     let page = 0;
     f.follower.older = async () => {
-      const offset = page++ * 2048;
+      const offset = page++ * (HISTORY_ANCESTORS / 2);
       return {
         status: "page",
         entries: [{ entry: row(-page), anchor }],
@@ -574,7 +577,7 @@ describe("owned Conversation source", () => {
         more: true,
         branch: {
           kind: "claude",
-          nodes: Array.from({ length: 2048 }, (_, i) => ({
+          nodes: Array.from({ length: HISTORY_ANCESTORS / 2 }, (_, i) => ({
             id: `older-${offset + i}`,
             start: offset + i,
           })),
