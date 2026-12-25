@@ -889,6 +889,14 @@ describe("recovery keeps loaded rows", () => {
       );
     });
 
+    it.each([1, 2, 3])("finds them when a page starts %i rows above", (above) => {
+      const f = back();
+      f.receive(ready());
+      const page = Array.from({ length: 10 + above }, (_, n) => again(n + 1 - above));
+      older(f, page);
+      expect(texts(f)).toEqual([...page.map((entry) => entry.text), ...numbered(11, 12)]);
+    });
+
     it("stops saying they are loading once it has given up", () => {
       const f = back();
       f.receive(ready());

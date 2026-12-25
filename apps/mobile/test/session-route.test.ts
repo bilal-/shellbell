@@ -1302,6 +1302,17 @@ describe("lean session header", () => {
         await update({ sessions: [sessionWith(start("s2"))], conversationView: empty });
         expect(texts(m.root)).toContain("Start a conversation with Codex");
         expect(m.button("Show terminal")).toBeDefined();
+        // A list that had to leave the session out changes nothing.
+        await update({ sessions: [], sessionsComplete: false });
+        await update({ sessions: [sessionWith(start("s2"))], sessionsComplete: true });
+        expect(texts(m.root)).toContain("Start a conversation with Codex");
+        // A lookup that fails later doesn't bring the cleared chat's rows back.
+        await update({
+          sessions: [sessionWith({ state: "none", agent: "codex", reason: "lookup-limit" })],
+        });
+        expect(unavailableBanner(m.root)).toHaveLength(1);
+        expect(conversationViews(m.root)).toHaveLength(0);
+        await update({ sessions: [sessionWith(start("s2"))] });
         // Another agent took over between two lists: it has had no chat here.
         await update({
           sessions: [sessionWith({ ...start("s3"), agent: "claude" }, { kind: "claude" })],

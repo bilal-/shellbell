@@ -86,7 +86,10 @@ import { useScreenReader } from "../../../../src/input/useScreenReader";
 import { useTerminalSend } from "../../../../src/input/useTerminalSend";
 import { conversationCache } from "../../../../src/net/conversation-cache";
 import { connectionManager, type FocusedViewLease } from "../../../../src/net/manager";
-import type { MobileConversationSnapshot } from "../../../../src/net/mobile-conversation";
+import {
+  type MobileConversationSnapshot,
+  withoutGap,
+} from "../../../../src/net/mobile-conversation";
 import { dismissComputerNotifications } from "../../../../src/notifications";
 import { ScreenView } from "../../../../src/screen/ScreenView";
 import { chosenModeKey, useChosenModes } from "../../../../src/store/chosen-modes";
@@ -146,6 +149,7 @@ function readOnlyCopy(
 ): Readonly<MobileConversationSnapshot> {
   return {
     ...snapshot,
+    entries: withoutGap(snapshot.entries),
     state: "ready",
     historyStatus: "idle",
     canRequestOlder: false,
@@ -210,7 +214,14 @@ function SessionScreen() {
   const computer = useComputersStore((s) => s.computers.find((c) => c.fp === fp));
   const conn = useConnectionsStore((s) => s.byComputer[fp ?? ""]);
   const session = conn?.sessions.find((s) => s.id === sessionId);
-  const instance = session?.instance;
+  // A list that had to leave this session out says nothing about it, so the last one stands.
+  const instanceMemory = useRef<string | undefined>(undefined);
+  if (session) instanceMemory.current = session.instance;
+  const instance = session
+    ? session.instance
+    : conn?.sessionsComplete === false
+      ? instanceMemory.current
+      : undefined;
   const savedChosen = useChosenModes((s) =>
     fp && instance ? (s.entries[chosenModeKey(fp, sessionId, instance)] ?? null) : null,
   );
@@ -402,10 +413,13 @@ function SessionScreen() {
     keptList.current = null;
   };
   // Gone with the view, once the owner turns chat off, and while another screen covers this one.
-  if (!chatOffered || conversationState === "disabled" || covered.current) lastRows.current = null;
+  // A chat known to be fresh and empty has replaced theirs.
+  const notStarted = chat?.state === "none" && chat.reason === "not-started";
+  const noRows = !chatOffered || conversationState === "disabled" || covered.current || notStarted;
+  if (noRows) lastRows.current = null;
   // Coming back within two minutes: the rows kept in memory show at once, dimmed, until the
   // computer's first page replaces them.
-  if (!lastRows.current && !covered.current && chatOffered && conversationState !== "disabled") {
+  if (!lastRows.current && !noRows) {
     const kept = conversationCache.peek(fp ?? "", sessionId);
     if (kept) lastRows.current = { ...kept };
   }
@@ -423,7 +437,6 @@ function SessionScreen() {
    * Input from Chat names the chat of the rows on screen, and only while the session list
    * agrees. A computer that tracks chats but whose stream hasn't named one yet gets no input.
    */
-  const notStarted = chat?.state === "none" && chat.reason === "not-started";
   // A new agent's first message names the session's start id: there is no stream to name one.
   // Once its conversation is found, input goes back to naming the stream's own chat.
   const inputChat = notStarted
@@ -447,7 +460,7 @@ function SessionScreen() {
       : null,
     toast,
   });
-  if (conversation && liveEntries > 0 && !covered.current)
+  if (conversation && liveEntries > 0 && !covered.current && !notStarted)
     lastRows.current = {
       // The chat their own stream named, the same rule the cache keeps them by.
       chat: rowsChat,

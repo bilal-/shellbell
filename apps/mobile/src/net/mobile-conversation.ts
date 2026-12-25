@@ -116,7 +116,7 @@ function lineUp(
         best = { run, first, at };
     }
   // Every held row can lie further down the page, as when loading back steps over a short chat.
-  for (let first = 4; !best && first < page.length; first++) {
+  for (let first = 1; !best && first < page.length; first++) {
     let run = 0;
     while (run < held.length && first + run < page.length && same(held[run]!, page[first + run]!))
       run++;
