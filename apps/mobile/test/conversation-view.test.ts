@@ -7,6 +7,7 @@ const scrollToOffset = vi.hoisted(() => vi.fn());
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: undefined,
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   Alert: { alert: vi.fn() },
   // Renders its rows, like the real list, beneath whatever providers wrap it.
   FlatList: ({

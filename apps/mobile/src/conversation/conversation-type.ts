@@ -17,9 +17,10 @@ const PROSE_ROW = 1.45;
  * Two faces that follow the same font size setting as Terminal. Prose (what you and the agent
  * write, headings, lists, notices) uses the platform's own sans-serif, a little larger, for
  * reading. The agent's own screen (code, tables, diffs, tool steps, file names) keeps the
- * terminal's monospace font and row height, so columns and box lines still line up.
+ * terminal's monospace font and row height, so columns and box lines still line up. The system
+ * enlarges text by `textScale` itself; what is measured in points beside text must do so too.
  */
-export function conversationType(fontSize: number) {
+export function conversationType(fontSize: number, textScale = 1) {
   const lineHeight = Math.round(fontSize * ROW);
   const mono = { fontFamily: FONT.regular, fontSize, lineHeight } as const;
   const proseSize = Math.round(fontSize * PROSE);
@@ -30,7 +31,10 @@ export function conversationType(fontSize: number) {
   return {
     lineHeight,
     /** The marker column: two cells, like the agent's own `⏺ ` and `⎿ `. */
-    gutter: Math.ceil(fontSize * CELL * 2),
+    gutter: Math.ceil(fontSize * CELL * 2 * textScale),
+    /** As tall as a line is drawn, for a mark that is a shape rather than text. */
+    drawnLine: Math.round(lineHeight * textScale),
+    textScale,
     mono,
     text: { ...mono, color: tokens.text },
     muted: { ...mono, color: tokens.textMuted },

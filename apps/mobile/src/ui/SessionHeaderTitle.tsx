@@ -21,6 +21,9 @@ const DOT: Record<TransportIndicator["tone"], string> = {
   error: tokens.accents.rose,
 };
 
+/** The bar's height is the system's and never grows, so its two lines grow only as far as fits. */
+const BAR_TEXT_SCALE = 1.15;
+
 /**
  * The session screen's title: the project, a short status line, and a dot for the committed
  * terminal route. The route only gets a word while it is not direct. Tapping opens the details
@@ -81,6 +84,7 @@ export function SessionHeaderTitle({
         <View style={{ flexShrink: 1 }}>
           <Text
             numberOfLines={1}
+            maxFontSizeMultiplier={BAR_TEXT_SCALE}
             style={{ color: tokens.text, fontSize: 17, fontWeight: "600", lineHeight: 22 }}
           >
             {title}
@@ -90,6 +94,7 @@ export function SessionHeaderTitle({
               {subtitle ? (
                 <Text
                   numberOfLines={1}
+                  maxFontSizeMultiplier={BAR_TEXT_SCALE}
                   style={{ color: tokens.textMuted, fontSize: 12, lineHeight: 16, flexShrink: 1 }}
                 >
                   {subtitle}
@@ -98,6 +103,7 @@ export function SessionHeaderTitle({
               {word ? (
                 <Text
                   numberOfLines={1}
+                  maxFontSizeMultiplier={BAR_TEXT_SCALE}
                   style={{ color, fontSize: 12, lineHeight: 16, fontWeight: "600" }}
                 >
                   {word}

@@ -8,6 +8,7 @@ import { useUiStore } from "../store/computers";
 import { readableOnBlack } from "../theme/contrast";
 import { tokens } from "../theme/tokens";
 import { LiveText } from "../ui/LiveText";
+import { useTextScale } from "../ui/text-scale";
 import type { TrayItem } from "./agentStatus";
 import {
   AgentNameContext,
@@ -153,7 +154,8 @@ function Conversation({
   const list = useRef<FlatList<ConversationRow>>(null);
   // The same font size as Terminal, so switching views keeps the text where it was.
   const fontSize = useUiStore((s) => s.fontSize);
-  const type = useMemo(() => conversationType(fontSize), [fontSize]);
+  const textScale = useTextScale();
+  const type = useMemo(() => conversationType(fontSize, textScale), [fontSize, textScale]);
   const screenReader = useScreenReader();
   const chrome = type.note;
   const [away, setAway] = useState(false);

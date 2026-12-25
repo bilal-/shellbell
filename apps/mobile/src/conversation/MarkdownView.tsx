@@ -251,7 +251,7 @@ export function Markdown({
   text: source,
   blocks: parsed,
 }: { text: string; blocks?: undefined } | { blocks: readonly MarkdownBlock[]; text?: undefined }) {
-  const { prose, proseMuted, paragraph } = useType();
+  const { prose, proseMuted, paragraph, textScale } = useType();
   const blocks = useMemo(() => parsed ?? markdownBlocks(source ?? ""), [parsed, source]);
   const indent = Math.round(prose.fontSize * 1.2);
   return (
@@ -300,7 +300,7 @@ export function Markdown({
           const widest = Math.max(
             ...block.items.map((item) => (item.task ? 1 : item.marker.length)),
           );
-          const markerWidth = Math.ceil(prose.fontSize * (0.62 * widest + 0.45));
+          const markerWidth = Math.ceil(prose.fontSize * textScale * (0.62 * widest + 0.45));
           return (
             <View key={key} style={{ gap: Math.round(paragraph / 3) }}>
               {block.items.map((item) => (

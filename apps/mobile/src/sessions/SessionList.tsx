@@ -38,8 +38,8 @@ import { transportPaused } from "../util/transport-state";
 import { AppsList } from "../web/AppsList";
 import { PAGES_ENABLED } from "../web/enabled";
 import { registeredApps } from "../web/page-catalog";
-
 import { preopenChat } from "./preopen-chat";
+import { ViewSwitch } from "./ViewSwitch";
 
 const ERROR_COPY: Record<string, { text: string; action?: string }> = {
   unpaired: { text: "This phone was unpaired on the computer.", action: "Re-pair" },
@@ -100,77 +100,6 @@ function useSettledOrder(
   }
   shown.current = shown.current ? settleOrder(shown.current, ids) : [...ids];
   return { order: shown.current, resort };
-}
-
-/** Per-computer views, with Apps only for a supported nonempty catalog. */
-function ViewSwitch({
-  view,
-  waiting,
-  hasApps,
-  onChange,
-}: {
-  view: SessionListView;
-  waiting: number;
-  hasApps: boolean;
-  onChange: (view: SessionListView) => void;
-}) {
-  const tab = (name: SessionListView, label: string) => (
-    <Pressable
-      accessibilityRole="tab"
-      accessibilityState={{ selected: view === name }}
-      accessibilityLabel={
-        name === "agents" && waiting ? `${label}, ${waiting} waiting for you` : label
-      }
-      onPress={() => onChange(name)}
-      style={{
-        flex: 1,
-        minHeight: 44,
-        borderRadius: 8,
-        alignItems: "center",
-        justifyContent: "center",
-        flexDirection: "row",
-        gap: 6,
-        backgroundColor: view === name ? tokens.surface2 : "transparent",
-      }}
-    >
-      <Text style={{ color: view === name ? tokens.text : tokens.textMuted, fontSize: 14 }}>
-        {label}
-      </Text>
-      {name === "agents" && waiting ? (
-        <View
-          style={{
-            minWidth: 18,
-            height: 18,
-            borderRadius: 9,
-            paddingHorizontal: 5,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: tokens.accents.amber,
-          }}
-        >
-          <Text style={{ color: tokens.bg, fontSize: 11, fontWeight: "600" }}>{waiting}</Text>
-        </View>
-      ) : null}
-    </Pressable>
-  );
-  return (
-    <View
-      accessibilityRole="tablist"
-      style={{
-        flexDirection: "row",
-        gap: 4,
-        padding: 3,
-        marginHorizontal: 12,
-        marginTop: 8,
-        borderRadius: 10,
-        backgroundColor: tokens.surface,
-      }}
-    >
-      {tab("agents", "Agents")}
-      {tab("terminals", "Terminals")}
-      {hasApps ? tab("apps", "Apps") : null}
-    </View>
-  );
 }
 
 /**

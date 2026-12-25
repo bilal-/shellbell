@@ -367,10 +367,10 @@ function Diff({ text: diff, shortened = false }: { text: string; shortened?: boo
  * owner declined.
  */
 function StatusDot({ state }: { state: StepState }) {
-  const { gutter, lineHeight } = useType();
+  const { gutter, drawnLine } = useType();
   const colors = useContext(ChatColorsContext);
   return (
-    <View style={{ width: gutter, height: lineHeight, justifyContent: "center" }}>
+    <View style={{ width: gutter, height: drawnLine, justifyContent: "center" }}>
       {state === "running" || state === "background" ? (
         <BreathingDot color={colors.agent} size={8} />
       ) : state === "none" || state === "pending" ? (

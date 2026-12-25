@@ -5,7 +5,11 @@ import { expect, it, vi } from "vitest";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 
-vi.mock("react-native", () => ({ Text: "Text", View: "View" }));
+vi.mock("react-native", () => ({
+  Text: "Text",
+  View: "View",
+  useWindowDimensions: () => ({ fontScale: 1 }),
+}));
 vi.mock("../src/ui/AppIcon", () => ({ AppIcon: () => null }));
 
 const { AGENT_HARNESSES } = await import("../src/agents/registry");

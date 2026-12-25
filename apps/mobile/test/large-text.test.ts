@@ -40,6 +40,10 @@ const { InputBar } = await import("../src/input/InputBar");
 const { ChatUnavailableBanner } = await import("../src/conversation/ChatPlaceholders");
 const { SessionDetailsSheet } = await import("../src/ui/SessionDetailsSheet");
 const { SessionRow } = await import("../src/ui/SessionRow");
+const { AgentMark } = await import("../src/agents/AgentMark");
+const { conversationType } = await import("../src/conversation/conversation-type");
+const { ViewSwitch } = await import("../src/sessions/ViewSwitch");
+const { SessionHeaderTitle } = await import("../src/ui/SessionHeaderTitle");
 const { useConnectionsStore } = await import("../src/store/connections");
 
 async function show(element: ReactElement): Promise<Root> {
@@ -134,5 +138,51 @@ describe("the system's largest text", () => {
     expect(strip.props.style).toMatchObject({ flexWrap: "wrap" });
     expect(strip.queryAll((n) => n.props.numberOfLines !== undefined)).toHaveLength(0);
     await act(async () => root.unmount());
+  });
+
+  it.each([1, 2])("draws an agent's mark inside its box at %sx", async (fontScale) => {
+    native.fontScale = fontScale;
+    const root = await show(createElement(AgentMark, { kind: "cursor" }));
+    const box = flat(root.container.queryAll((n) => n.type === "View")[0]!.props.style);
+    const text = flat(root.container.queryAll((n) => n.type === "Text")[0]!.props.style);
+    expect(box.height).toBeGreaterThanOrEqual(text.lineHeight! * fontScale);
+    await act(async () => root.unmount());
+  });
+
+  it("keeps a tab's word whole and its count inside the badge", async () => {
+    native.fontScale = 2;
+    const root = await show(
+      createElement(ViewSwitch, { view: "agents", waiting: 1, hasApps: false, onChange: () => {} }),
+    );
+    const label = root.container.queryAll((n) => n.type === "Text" && words(n) === "Terminals")[0]!;
+    expect(label.props).toMatchObject({ numberOfLines: 1, adjustsFontSizeToFit: true });
+    const count = root.container.queryAll((n) => n.type === "Text" && words(n) === "1")[0]!;
+    const badge = flat((count.parent as Node).props.style);
+    expect(badge.height).toBeGreaterThanOrEqual(flat(count.props.style).fontSize! * 2 * 1.2);
+    await act(async () => root.unmount());
+  });
+
+  it("fits the session's title and status in a bar that can't grow", async () => {
+    native.fontScale = 2;
+    const root = await show(
+      createElement(SessionHeaderTitle, { fp: "f", title: "orbit", subtitle: "Chat" }),
+    );
+    const height = root.container
+      .queryAll((n) => n.type === "Text" && ["orbit", "Chat"].includes(words(n)))
+      .map(
+        (n) =>
+          flat(n.props.style).lineHeight! * Math.min(2, Number(n.props.maxFontSizeMultiplier ?? 9)),
+      )
+      .reduce((a, b) => a + b, 0);
+    expect(height).toBeLessThanOrEqual(44);
+    await act(async () => root.unmount());
+  });
+
+  it("gives a chat's markers a column as wide as they are drawn", () => {
+    const usual = conversationType(14);
+    const large = conversationType(14, 2);
+    expect(large.gutter).toBeGreaterThanOrEqual(14 * 0.6 * 2 * 2);
+    expect(large.drawnLine).toBe(usual.lineHeight * 2);
+    expect(large.text).toEqual(usual.text);
   });
 });

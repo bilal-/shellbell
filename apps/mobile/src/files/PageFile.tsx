@@ -8,6 +8,7 @@ import { Markdown } from "../conversation/MarkdownView";
 import { useUiStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";
+import { useTextScale } from "../ui/text-scale";
 import type { FileLoad } from "./file-load";
 import { folderOf, pathFrom } from "./file-page";
 import { type HtmlDocument, htmlPage, pageAddress, pageLink } from "./html-page";
@@ -36,7 +37,8 @@ function Loading({ label }: { label: string }) {
 export function MarkdownPage({ file, load, onOpen }: PageProps) {
   const insets = useSafeAreaInsets();
   const fontSize = useUiStore((s) => s.fontSize);
-  const type = useMemo(() => conversationType(fontSize), [fontSize]);
+  const textScale = useTextScale();
+  const type = useMemo(() => conversationType(fontSize, textScale), [fontSize, textScale]);
   const folder = folderOf(file.path);
   const blocks = useMemo(() => documentBlocks(file.text), [file.text]);
   const files = useMemo<FileOpener>(
