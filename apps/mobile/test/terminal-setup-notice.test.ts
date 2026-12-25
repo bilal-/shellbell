@@ -48,3 +48,9 @@ it("still names a terminal that needs a step on the computer", async () => {
     "Open Shellbell → Settings → Terminals on that Mac, or run shellbell doctor there.",
   ]);
 });
+
+it("says how to turn iTerm2's API on when nothing else is connected", async () => {
+  const iterm = { name: "iterm2", connected: false, issue: "api-off" } as const;
+  expect((await shown([iterm])).join(" ")).toContain("turn on Enable Python API");
+  expect(await shown([iterm, { name: "tmux", connected: true }])).toEqual([]);
+});

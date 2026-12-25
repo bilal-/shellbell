@@ -58,7 +58,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Connection needs attention",
-      detail: "Open computer settings to check the connection.",
+      detail: "This computer’s session list says what to do.",
       tone: "offline",
       busy: false,
     };

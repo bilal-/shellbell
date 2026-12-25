@@ -2,8 +2,8 @@ import {
   noUsableMacTerminal,
   noUsableMacTerminalText,
   type TerminalSetup,
-  terminalNeedsAttention,
   terminalSetupText,
+  terminalsToSetUp,
 } from "@shellbell/protocol";
 import { Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
@@ -14,10 +14,9 @@ import { tokens } from "../theme/tokens";
  * them at all; working ones are untouched.
  */
 export function TerminalSetupNotice({ setup }: { setup?: readonly TerminalSetup[] }) {
-  const needing = (setup ?? []).filter(terminalNeedsAttention);
   const lines = noUsableMacTerminal(setup ?? [])
     ? [{ key: "none", ...noUsableMacTerminalText("phone") }]
-    : needing.map((terminal) => ({
+    : terminalsToSetUp(setup ?? []).map((terminal) => ({
         key: terminal.name,
         ...terminalSetupText(terminal, "phone"),
       }));

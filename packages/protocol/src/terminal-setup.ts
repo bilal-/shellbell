@@ -16,6 +16,18 @@ export function terminalNeedsAttention(setup: TerminalSetup): boolean {
   );
 }
 
+/**
+ * What to show someone looking for a terminal: every one that needs attention and, while none is
+ * connected, iTerm2 with its Python API off. That is how iTerm2 comes, so it is the likely reason
+ * nothing shows; beside a working terminal it may be a choice, and stays quiet.
+ */
+export function terminalsToSetUp(setup: readonly TerminalSetup[]): TerminalSetup[] {
+  const noneConnected = !setup.some((entry) => entry.connected);
+  return setup.filter(
+    (entry) => terminalNeedsAttention(entry) || (noneConnected && entry.issue === "api-off"),
+  );
+}
+
 export type TerminalSetupSurface = "mac-app" | "command-line" | "phone";
 
 const LABELS: Record<string, string> = { iterm2: "iTerm2", tmux: "tmux", herdr: "Herdr" };
@@ -34,6 +46,11 @@ export function terminalSetupText(
   const name = LABELS[setup.name] ?? setup.name;
   if (setup.connected && !setup.issue) return { status: "Connected. Ready for your paired phone." };
   if (surface === "phone") {
+    if (setup.issue === "api-off")
+      return {
+        status: `Your phone can't see ${name} yet.`,
+        fix: "In iTerm2 on your Mac, open Settings → General → Magic and turn on Enable Python API. Then open Shellbell → Settings → Terminals there and connect iTerm2.",
+      };
     return terminalNeedsAttention(setup)
       ? {
           status: `${name} needs one more step on your Mac.`,

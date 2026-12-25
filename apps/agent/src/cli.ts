@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { formatFingerprint, terminalNeedsAttention, terminalSetupText } from "@shellbell/protocol";
+import { formatFingerprint, terminalSetupText } from "@shellbell/protocol";
 import { Command, Option } from "commander";
 import qrcode from "qrcode-terminal";
 import pkg from "../package.json" with { type: "json" };
@@ -36,6 +36,7 @@ import {
   macApplicationInstalled,
   macApplicationLauncher,
   waitForBackend,
+  waitForITerm,
 } from "./backends/session-startup.js";
 import {
   ghosttyWindowLauncher,
@@ -44,11 +45,7 @@ import {
   type TerminalWindowLauncher,
 } from "./backends/terminal-launch.js";
 import { type StartTmuxOptions, startTmuxBackend } from "./backends/tmux/start.js";
-import {
-  BackendUnavailable,
-  NotShownOnComputer,
-  type TerminalSetupReport,
-} from "./backends/types.js";
+import { BackendUnavailable, type TerminalSetupReport } from "./backends/types.js";
 import { type BackgroundStatus, createBackground, ensureLinuxHost } from "./background.js";
 import {
   addBackgroundCommands,
@@ -538,19 +535,7 @@ export async function buildAgent(
   const readyITerm = async () => {
     await itermLauncher?.start();
     await firstConnect();
-    const issue = itermAccess?.issue;
-    if (
-      issue &&
-      !registry.connected().some((backend) => backend.name === "iterm2") &&
-      terminalNeedsAttention({ name: "iterm2", connected: false, issue })
-    ) {
-      const { status, fix } = terminalSetupText(
-        { name: "iterm2", connected: false, issue },
-        "phone",
-      );
-      throw new NotShownOnComputer(`${status} ${fix ?? ""}`.trim());
-    }
-    await waitForBackend(registry, "iterm2");
+    await waitForITerm(registry, () => itermAccess?.issue);
   };
   const terminalWindows: readonly TerminalWindowLauncher[] = deps.terminalWindows ?? [
     ...(ghosttyLauncher ? [ghosttyLauncher] : []),

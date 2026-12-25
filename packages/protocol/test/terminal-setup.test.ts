@@ -10,6 +10,7 @@ import {
   TerminalSetupListSchema,
   terminalNeedsAttention,
   terminalSetupText,
+  terminalsToSetUp,
   visibleTerminalsText,
 } from "../src/index.js";
 import { parseInner as oldParseInner } from "./fixtures/legacy-protocol-20260921/inner.js";
@@ -91,6 +92,20 @@ describe("terminalSetupText", () => {
     expect(terminalNeedsAttention(setup({ issue: "not-running" }))).toBe(false);
     expect(terminalNeedsAttention(setup({ issue: "api-off" }))).toBe(false);
     expect(terminalNeedsAttention(setup({ connected: true }))).toBe(false);
+  });
+});
+
+describe("terminalsToSetUp", () => {
+  const iterm: TerminalSetup = { name: "iterm2", connected: false, issue: "api-off" };
+  it("names iTerm2's switched-off API only while no terminal is connected", () => {
+    const quiet: TerminalSetup = { name: "tmux", connected: false, issue: "no-session" };
+    expect(terminalsToSetUp([iterm, quiet])).toEqual([iterm]);
+    expect(terminalsToSetUp([iterm, { name: "tmux", connected: true }])).toEqual([]);
+    expect(terminalSetupText(iterm, "phone").fix).toContain("Enable Python API");
+  });
+  it("always names one that needs attention", () => {
+    const denied: TerminalSetup = { ...iterm, issue: "automation-denied" };
+    expect(terminalsToSetUp([denied, { name: "tmux", connected: true }])).toEqual([denied]);
   });
 });
 
