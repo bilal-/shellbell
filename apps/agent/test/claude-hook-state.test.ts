@@ -1566,6 +1566,9 @@ describe("ClaudeHookStates: idle polling and async process start", () => {
     onTestFinished(() => states.stop());
     report(MAIN, "working", Date.now(), { event: "UserPromptSubmit" });
     states.start();
+    // The folder is real and the clock is not, so a late notice of the report above would count as a read.
+    const { folder } = states as unknown as { folder: { watcher: FSWatcher | null } };
+    folder.watcher!.removeAllListeners("change");
     await vi.advanceTimersByTimeAsync(2000);
     expect(states.hookState(PANE)).toBe("working");
     const reads = vi.spyOn(states as unknown as { load: () => unknown }, "load");
