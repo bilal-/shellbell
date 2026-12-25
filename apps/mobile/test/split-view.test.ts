@@ -84,4 +84,35 @@ describe("opening a session beside the list", () => {
     expect(row.props.accessibilityState).toEqual({ selected: true });
     await act(async () => root.unmount());
   });
+
+  it("offers a row's inner buttons to a screen reader, which reads the row as one", async () => {
+    const root = createRoot();
+    const did: string[] = [];
+    const type = (kind: string, value: string, label: string) => ({ kind, value, label }) as never;
+    await act(async () =>
+      root.render(
+        createElement(SessionRow, {
+          session: { id: "tmux:a", backend: "tmux", state: "idle", title: "a" } as never,
+          backend: "tmux",
+          accent: "#fff",
+          unread: false,
+          onPress: () => did.push("open"),
+          types: {
+            terminal: type("terminal", "tmux", "tmux"),
+            runs: type("agent", "codex", "Codex"),
+          },
+          filterable: (t) => t.value !== "tmux",
+          onFilter: (t) => did.push(t.label),
+          onDetails: () => did.push("details"),
+        }),
+      ),
+    );
+    const row = root.container.queryAll((n) => n.type === "Pressable")[0]!;
+    const actions = row.props.accessibilityActions as { name: string; label: string }[];
+    expect(actions.map((action) => action.label)).toEqual(["Details", "Show only Codex"]);
+    for (const { name } of actions)
+      row.props.onAccessibilityAction({ nativeEvent: { actionName: name } });
+    expect(did).toEqual(["details", "Codex"]);
+    await act(async () => root.unmount());
+  });
 });

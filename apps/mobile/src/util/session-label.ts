@@ -91,14 +91,17 @@ export function groupLabel(
 
 export function sessionAccessibilityLabel(
   s: Named,
-  o: { backend: string; state?: string; unread?: boolean },
+  o: { backend: string; state?: string; unread?: boolean; place?: string },
 ): string {
   const subtitle = sessionSubtitle(s);
   const task = s.agent?.task?.trim();
   return [
     sessionTitle(s),
-    ...(subtitle?.kind === "agent" ? [subtitle.agent, task] : [subtitle?.text]),
+    ...(subtitle?.kind === "agent"
+      ? [agentName(subtitle.agent) ?? subtitle.agent, task]
+      : [subtitle?.text]),
     o.backend,
+    o.place === o.backend ? undefined : o.place,
     o.state === undefined ? undefined : statePill(o.state)?.label,
     o.unread ? "unread activity" : undefined,
   ]

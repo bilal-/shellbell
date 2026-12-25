@@ -79,14 +79,31 @@ export function SessionRow({
           return text ? { ...full, text } : undefined;
         })()
       : full;
+  const filters = onFilter
+    ? [types?.terminal, types?.runs].filter((type) => type && filterable?.(type) !== false)
+    : [];
   return (
     <Pressable
       accessibilityRole="button"
+      // iOS reads the row as one button and never reaches the ones inside it.
+      accessibilityActions={[
+        ...(onDetails ? [{ name: "details", label: "Details" }] : []),
+        ...filters.map((type) => ({
+          name: `filter:${type!.kind}`,
+          label: `Show only ${type!.label}`,
+        })),
+      ]}
+      onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+        if (actionName === "details") onDetails?.();
+        const type = filters.find((type) => actionName === `filter:${type!.kind}`);
+        if (type) onFilter?.(type);
+      }}
       accessibilityLabel={sessionAccessibilityLabel(session, {
         backend,
         // An unrecognised state reads as its own words, so the Agents list's label is spoken.
         state: status?.label ?? session.state,
         unread,
+        place,
       })}
       accessibilityHint={hint}
       accessibilityState={selected ? { selected } : undefined}

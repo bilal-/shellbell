@@ -299,7 +299,7 @@ it("names rows by project with the agent's task, else a home-relative folder", a
       rows[1]!.queryAll((n) => n.type === "SymbolView" && n.props.name.ios !== "info.circle"),
     ).toHaveLength(0);
     expect(rows.map((row) => row.props.accessibilityLabel)).toEqual([
-      "shellbell, claude, Relay security for mobile and laptop, Herdr, running",
+      "shellbell, Claude, Relay security for mobile and laptop, Herdr, running",
       "notes, ~/code/notes, tmux, running",
       "zsh, ~/legacy, tmux, running",
     ]);
@@ -1050,7 +1050,7 @@ it("names a row's agent once, in its pill, keeping the task under the title", as
     expect(
       root.container.queryAll((n) => n.type === "Pill" && n.props.text === "Claude"),
     ).toHaveLength(1);
-    expect(rows[0]!.props.accessibilityLabel).toContain("claude, sb-chat-mode");
+    expect(rows[0]!.props.accessibilityLabel).toContain("Claude, sb-chat-mode");
   } finally {
     await act(async () => root.unmount());
   }

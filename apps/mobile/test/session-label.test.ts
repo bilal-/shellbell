@@ -96,7 +96,14 @@ describe("accessibility labels", () => {
         },
         { backend: "Herdr", state: "running", unread: true },
       ),
-    ).toBe("shellbell, claude, Relay security, Herdr, running, unread activity");
+    ).toBe("shellbell, Claude, Relay security, Herdr, running, unread activity");
+    // Two sessions alike but for their workspace sound different.
+    expect(
+      sessionAccessibilityLabel(
+        { ...base, agent: { kind: "agy" } },
+        { backend: "Herdr", place: "webBooks" },
+      ),
+    ).toBe("claude, Antigravity, Herdr, webBooks");
     expect(sessionAccessibilityLabel(base, { backend: "tmux" })).toBe(
       "claude, ~/code/shellbell, tmux",
     );

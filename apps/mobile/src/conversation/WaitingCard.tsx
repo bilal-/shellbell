@@ -645,7 +645,7 @@ export function WaitingCard({
               />
             ) : null}
           </View>
-        ) : question || clipped ? (
+        ) : (
           <View style={{ gap: 6 }}>
             {question ? (
               <Text numberOfLines={3} style={{ color: tokens.text, fontSize: 14 }}>
@@ -658,9 +658,13 @@ export function WaitingCard({
                   "Its choices don't all fit on the terminal, so they can't be shown here. Open the terminal to answer."
                 }
               </Text>
-            ) : null}
+            ) : (
+              <Text testID="waiting-elsewhere" style={{ color: tokens.textMuted, fontSize: 12 }}>
+                Open the terminal to read this and answer.
+              </Text>
+            )}
           </View>
-        ) : null}
+        )}
         {dialog && hidden ? (
           <Pressable
             testID="waiting-more"

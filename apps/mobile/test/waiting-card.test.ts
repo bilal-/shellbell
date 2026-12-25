@@ -330,6 +330,23 @@ describe("the waiting card's controls for each kind of question", () => {
     }
   });
 
+  it("says where to answer when it has no choices to offer", async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(WaitingCard, {
+          agent: "gemini",
+          question: null,
+          onEscape: () => {},
+          onShowTerminal: () => {},
+        }),
+      ),
+    );
+    const said = root.container.queryAll((n) => n.props.testID === "waiting-elsewhere")[0];
+    expect(said?.children.join("")).toContain("Open the terminal");
+    await act(async () => root.unmount());
+  });
+
   it("says why it offers no choices when they run off the terminal", async () => {
     const root = createRoot();
     await act(async () =>
