@@ -81,8 +81,12 @@ export function SessionFilterRow({
       accessibilityLabel={label === "All" ? "Show all sessions" : `Show only ${label}`}
       accessibilityState={{ selected }}
       onPress={onPress}
+      // 32 tall to look at, 44 to hit.
+      hitSlop={{ top: 6, bottom: 6 }}
       style={{
         minHeight: 32,
+        minWidth: 44,
+        alignItems: "center",
         paddingHorizontal: 12,
         borderRadius: 999,
         borderWidth: 1,
@@ -109,7 +113,14 @@ export function SessionFilterRow({
       )}
     </>
   );
-  const row = { flexDirection: "row", gap: 6, paddingHorizontal: 12, paddingTop: 8 } as const;
+  // Room for each chip's touch area, which stops at this row's edge and at the next line's.
+  const row = {
+    flexDirection: "row",
+    columnGap: 6,
+    rowGap: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  } as const;
   return oneLine ? (
     <ScrollView
       horizontal

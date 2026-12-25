@@ -38,7 +38,7 @@ vi.mock("../src/net/manager", () => ({ connectionManager: { get: () => undefined
 
 const { InputBar } = await import("../src/input/InputBar");
 const { ChatUnavailableBanner } = await import("../src/conversation/ChatPlaceholders");
-const { SessionDetailsSheet } = await import("../src/ui/SessionDetailsSheet");
+const { SessionDetailsSheet, SessionFilterRow } = await import("../src/ui/SessionDetailsSheet");
 const { SessionRow } = await import("../src/ui/SessionRow");
 const { AgentMark } = await import("../src/agents/AgentMark");
 const { conversationType } = await import("../src/conversation/conversation-type");
@@ -185,4 +185,28 @@ describe("the system's largest text", () => {
     expect(large.drawnLine).toBe(usual.lineHeight * 2);
     expect(large.text).toEqual(usual.text);
   });
+});
+
+it("gives each filter chip a 44-point touch area that no other chip overlaps", async () => {
+  const root = await show(
+    createElement(SessionFilterRow, {
+      options: [{ kind: "agent", value: "sh", label: "sh" }],
+      filter: null,
+      onChange: () => {},
+    }),
+  );
+  const row = flat(
+    root.container.queryAll((n) => n.props.testID === "session-filter")[0]!.props.style,
+  );
+  const chips = root.container.queryAll((n) => n.type === "Pressable");
+  expect(chips).toHaveLength(2);
+  for (const chip of chips) {
+    const style = flat(chip.props.style);
+    const slop = (chip.props.hitSlop ?? { top: 0, bottom: 0 }) as { top: number; bottom: number };
+    expect(style.minWidth).toBeGreaterThanOrEqual(44);
+    expect(style.minHeight! + slop.top + slop.bottom).toBeGreaterThanOrEqual(44);
+    expect(row.rowGap).toBeGreaterThanOrEqual(slop.top + slop.bottom);
+    expect(row.paddingVertical).toBeGreaterThanOrEqual(slop.bottom);
+  }
+  await act(async () => root.unmount());
 });

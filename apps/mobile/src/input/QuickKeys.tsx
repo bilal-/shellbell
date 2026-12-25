@@ -357,7 +357,7 @@ export function QuickKeys({
                     if (bytes !== null && onText(bytes) !== false)
                       setModifiers({ ...NO_MODIFIERS });
                   }}
-                  style={keyStyle(keyHeight, disabled, false, 36)}
+                  style={keyStyle(keyHeight, disabled)}
                 >
                   <Text style={{ color: tokens.text, fontSize: 13 }}>
                     {character === " " ? "Space" : character.toUpperCase()}
@@ -373,7 +373,7 @@ export function QuickKeys({
           disabled={disabled}
           accessibilityState={{ disabled }}
           onPress={onPaste}
-          style={keyStyle(keyHeight, disabled, false, 36)}
+          style={keyStyle(keyHeight, disabled)}
         >
           <Text style={{ color: tokens.text, fontSize: 13 }}>Paste</Text>
         </Pressable>
