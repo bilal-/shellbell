@@ -7,6 +7,7 @@ import {
   Pressable,
   ScrollView,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -244,12 +245,14 @@ function Picture({ uri, label, onError }: { uri: string; label: string; onError:
 
 /** Text with line numbers; the linked line is marked and scrolled to. */
 function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: number }) {
-  const fontSize = useUiStore((s) => s.fontSize);
+  // Rows have a height of their own, so the phone's text size is counted here, not by each Text.
+  const { fontScale } = useWindowDimensions();
+  const fontSize = useUiStore((s) => s.fontSize) * fontScale;
   const insets = useSafeAreaInsets();
   const rowHeight = Math.round(fontSize * ROW);
   const lines = useMemo(() => fileLines(text), [text]);
   const { rows, startOf } = useMemo(() => displayRows(lines), [lines]);
-  const gutter = Math.ceil(String(lines.length).length * fontSize * CELL) + 12;
+  const gutter = Math.ceil(String(lines.length).length * fontSize * CELL) + 15;
   const list = useRef<FlatList<DisplayRow>>(null);
   const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; count: number }>({ count: 0 });
   useEffect(() => () => clearTimeout(retry.current.timer), []);
@@ -282,12 +285,16 @@ function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: nu
         }}
       >
         <Text
+          allowFontScaling={false}
           accessible={false}
           importantForAccessibility="no"
           accessibilityElementsHidden
           style={{
             ...mono,
             width: gutter,
+            // The linked line is marked by a bar too, not by its colour alone.
+            borderLeftWidth: 3,
+            borderLeftColor: marked ? tokens.accents.amber : "transparent",
             paddingRight: 8,
             textAlign: "right",
             color: marked ? tokens.accents.amber : tokens.textFaint,
@@ -296,8 +303,11 @@ function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: nu
           {item.line ?? ""}
         </Text>
         <Text
+          allowFontScaling={false}
           selectable
-          accessibilityLabel={item.line ? `Line ${item.line}: ${item.text}` : item.text}
+          accessibilityLabel={
+            item.line ? `${marked ? "Linked line" : "Line"} ${item.line}: ${item.text}` : item.text
+          }
           style={{ ...mono, color: tokens.text, ...(wrap && { flex: 1 }) }}
         >
           {item.text || " "}

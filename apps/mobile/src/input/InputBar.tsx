@@ -68,6 +68,7 @@ export function InputBar({
   availableHeight = null,
   terminalControls,
   hardwareKeyboard = false,
+  returnAddsLine,
   onSubmitLine,
   onTerminalInput,
   alternateScreen,
@@ -89,6 +90,8 @@ export function InputBar({
   availableHeight?: number | null;
   terminalControls?: TerminalControls;
   hardwareKeyboard?: boolean;
+  /** Whether the Return just pressed on a physical keyboard asks for a new line, not to send. */
+  returnAddsLine?: () => boolean;
   /** `secret`: typed in Secret input, so its text must not be kept anywhere after sending. */
   onSubmitLine?: (
     line: string,
@@ -162,7 +165,9 @@ export function InputBar({
   const [secret, setSecret] = useState("");
   /** The mode Secret input returns to once the password is sent or dismissed. */
   const beforeSecret = useRef<InputMode>("command");
-  const accessories = !hardwareKeyboard && !hideKeys;
+  // A physical keyboard types its own Esc and arrows into the terminal, where the bar is gone
+  // altogether. In Chat it reaches only the draft, so the keys stay.
+  const accessories = !hideKeys;
   const offerSecret = secretPrompt && mode !== "secret";
   // The keys row says so and leads with the answering keys. Answers chosen from what the screen
   // seems to ask wait for a check that the prompt is still showing when they arrive.
@@ -359,6 +364,14 @@ export function InputBar({
     focusNext.current = fieldFocused.current;
     setMode(beforeSecret.current);
   };
+  const selection = useRef<{ start: number; end: number } | null>(null);
+  /** Return in the field: sends, unless it is Shift+Return in a message to an agent. */
+  const submitTyped = () => {
+    if (!agent || !returnAddsLine?.()) return submit();
+    const { start, end } = selection.current ?? { start: text.length, end: text.length };
+    setText(`${text.slice(0, start)}\n${text.slice(end)}`);
+    setHistIdx(-1);
+  };
   const submit = async () => {
     const line = text;
     if (!line.trim() || !(await sendLine(line))) return;
@@ -455,6 +468,7 @@ export function InputBar({
   }
   /** With nothing drafted, Send becomes the terminal's Enter key, to confirm or continue. */
   const drafted = Boolean(text.trim());
+  const returnSends = !agent || hardwareKeyboard;
   const sendable = connected && drafted && !submitting && !held;
   const onHistoryAction = (event: { nativeEvent: { actionName: string } }) => {
     if (event.nativeEvent.actionName === "longpress") browseHistory();
@@ -691,14 +705,18 @@ export function InputBar({
                     setText(value);
                     setHistIdx(-1);
                   }}
-                  // An agent takes a message: Return starts a new line and Send sends all of it.
-                  // A shell takes a command, so Return sends it.
-                  onSubmitEditing={agent ? undefined : submit}
+                  // An agent takes a message: Return on the phone's keyboard starts a new line and
+                  // Send sends all of it. A shell takes a command, so Return sends it, as it does
+                  // on a physical keyboard, where Shift+Return starts the line.
+                  onSubmitEditing={returnSends ? submitTyped : undefined}
+                  onSelectionChange={(event) => {
+                    selection.current = event.nativeEvent.selection;
+                  }}
                   blurOnSubmit={false}
                   // A held bar's reason stays on one line, ending in an ellipsis if it must.
                   multiline={!held}
                   numberOfLines={held ? 1 : undefined}
-                  submitBehavior={agent ? "newline" : "submit"}
+                  submitBehavior={returnSends ? "submit" : "newline"}
                   disableFullscreenUI
                   onContentSizeChange={(event) =>
                     setInputHeight(clampInputHeight(event.nativeEvent.contentSize.height))
@@ -717,7 +735,7 @@ export function InputBar({
                   autoComplete={ime.autoComplete}
                   textContentType="none"
                   keyboardType={ime.keyboardType}
-                  returnKeyType={agent ? "default" : "send"}
+                  returnKeyType={returnSends ? "send" : "default"}
                   style={{
                     flex: 1,
                     color: tokens.text,
@@ -793,7 +811,7 @@ export function InputBar({
         </View>
       </Bar>
       <Modal
-        visible={keysOpen && !hardwareKeyboard && !hidden}
+        visible={keysOpen && !hidden}
         animationType="slide"
         supportedOrientations={["portrait", "landscape-left", "landscape-right"]}
         onRequestClose={() => setKeysOpen(false)}

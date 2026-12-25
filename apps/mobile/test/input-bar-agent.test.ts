@@ -572,3 +572,57 @@ describe("Live keys toggle", () => {
     }
   });
 });
+
+describe("a physical keyboard in Chat", () => {
+  const chat = { agent: { kind: "claude" }, chatInput: true, terminalControls: undefined };
+  const submitLine = () => vi.fn(async () => true);
+  const press = (root: Root) =>
+    act(async () => field(root, "Command draft")!.props.onSubmitEditing?.());
+
+  it("sends with Enter, and starts a line with Shift+Enter where the caret is", async () => {
+    const { root, render } = setup();
+    const onSubmitLine = submitLine();
+    let shift = true;
+    const props = { ...chat, onSubmitLine, hardwareKeyboard: true, returnAddsLine: () => shift };
+    try {
+      await render(props);
+      const draft = () => field(root, "Command draft")!;
+      expect(draft().props.submitBehavior).toBe("submit");
+      await act(async () => draft().props.onChangeText("onetwo"));
+      await act(async () =>
+        draft().props.onSelectionChange({ nativeEvent: { selection: { start: 3, end: 3 } } }),
+      );
+      await press(root);
+      expect(draft().props.value).toBe("one\ntwo");
+      expect(onSubmitLine).not.toHaveBeenCalled();
+      shift = false;
+      await press(root);
+      expect(onSubmitLine).toHaveBeenCalledOnce();
+      expect(onSubmitLine.mock.calls[0]).toContain("one\ntwo");
+      expect(draft().props.value).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps the phone keyboard's Return for new lines", async () => {
+    const { root, render } = setup();
+    try {
+      await render(chat);
+      expect(field(root, "Command draft")!.props.submitBehavior).toBe("newline");
+      expect(field(root, "Command draft")!.props.onSubmitEditing).toBeUndefined();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps Esc and the other keys, which it can't type into the terminal from there", async () => {
+    const { root, render } = setup();
+    try {
+      await render({ ...chat, hardwareKeyboard: true });
+      expect(keyRow(root)).toContain("Escape");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});

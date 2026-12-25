@@ -56,7 +56,10 @@ vi.mock("expo-sqlite/kv-store", () => ({
     setItemSync: (key: string, value: string) => void savedModes.set(key, value),
   },
 }));
-vi.mock("../src/input/useHardwareKeyboard", () => ({ useHardwareKeyboard: () => false }));
+vi.mock("../src/input/useHardwareKeyboard", () => ({
+  returnHadShift: () => false,
+  useHardwareKeyboard: () => false,
+}));
 vi.mock("../src/input/useScreenReader", () => ({ useScreenReader: () => false }));
 vi.mock("../src/notifications", () => ({ dismissComputerNotifications: vi.fn(async () => {}) }));
 vi.mock("../src/net/manager", () => ({

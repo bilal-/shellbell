@@ -8,3 +8,5 @@ const monitor = new HardwareKeyboardMonitor(
 export function useHardwareKeyboard(): boolean {
   return useSyncExternalStore(monitor.subscribe, monitor.getSnapshot, monitor.getSnapshot);
 }
+/** Whether Shift was down for the last Return on a physical keyboard. */
+export const returnHadShift = monitor.returnHadShift;

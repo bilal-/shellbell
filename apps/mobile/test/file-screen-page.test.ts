@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   readFile: vi.fn(),
   path: "/w/README.md",
   line: undefined as string | undefined,
+  fontScale: 1,
 }));
 
 vi.mock("expo-router", () => ({
@@ -32,7 +33,7 @@ vi.mock("react-native", () => ({
   ScrollView: "ScrollView",
   Text: "Text",
   View: "View",
-  useWindowDimensions: () => ({ width: 400, height: 800 }),
+  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: state.fontScale }),
 }));
 vi.mock("../src/files/PageFile", () => ({ HtmlPage: "HtmlPage", MarkdownPage: "MarkdownPage" }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -106,5 +107,23 @@ it("shows other text as before", async () => {
   const screen = await show("/w/a.ts");
   expect(screen.all("MarkdownPage")).toHaveLength(0);
   expect(screen.all("FlatList")).toHaveLength(1);
+  await screen.close();
+});
+
+it("gives a line of source the height its text has at the phone's text size", async () => {
+  state.fontScale = 2;
+  const screen = await show("/w/a.ts", { line: "1" });
+  const list = screen.all("FlatList")[0]!;
+  const row = list.props.renderItem({ item: { line: 1, text: "a" }, index: 0 });
+  const texts = row.props.children as { props: Record<string, never> }[];
+  for (const { props } of texts) {
+    // Scaled once, by the row's own reckoning.
+    expect(props.allowFontScaling).toBe(false);
+    expect(props.style).toMatchObject({ fontSize: 28, lineHeight: row.props.style.height });
+  }
+  expect(row.props.style.height).toBeGreaterThan(28);
+  expect(list.props.getItemLayout(null, 3).offset).toBe(row.props.style.height * 3);
+  expect(texts[1]!.props.accessibilityLabel).toBe("Linked line 1: a");
+  state.fontScale = 1;
   await screen.close();
 });

@@ -926,7 +926,7 @@ describe("input size admission", () => {
     }
   });
 
-  it("retains command composition on older hosts with a hardware keyboard and hides key accessories", async () => {
+  it("retains command composition on older hosts with a hardware keyboard, and the keys it can't type there", async () => {
     const root = createRoot();
     try {
       useConnectionsStore.getState().patch("f", () => ({ status: "online" }));
@@ -948,7 +948,7 @@ describe("input size admission", () => {
             node.props.accessibilityLabel === "Key guide" ||
             node.props.accessibilityLabel === "Control modifier",
         ),
-      ).toHaveLength(0);
+      ).toHaveLength(2);
     } finally {
       await act(async () => root.unmount());
     }

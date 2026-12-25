@@ -280,7 +280,8 @@ history. Above it, a keys row sends at once and stays in short panes; its right
 edge fades while more keys lie beyond it. A shell session's row starts ^C, Tab,
 arrows, Esc, Enter; a session whose `agent` is reported (Claude Code, Codex)
 starts Esc, arrows, Enter, Shift-Tab, 1, 2, 3, ^C, and its bar reads "Message
-Codex…" with Return starting a new line; Send submits the whole message once,
+Codex…" with Return starting a new line (on a physical keyboard Return sends, and
+Shift+Return starts the line); Send submits the whole message once,
 as one `input.paste` with submit where the backend has `terminalPaste`. Esc and
 ^C are tinted amber. While the session is `blocked` and the command bar is in
 use, the keys row keeps its height and changes what it leads with: a `Waiting`

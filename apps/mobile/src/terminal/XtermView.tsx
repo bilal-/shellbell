@@ -795,6 +795,8 @@ export function XtermView({
               onPress={() => {
                 onSearchOpenChange?.(false);
                 command({ type: "clear-search" });
+                // The search field had the physical keyboard, and nothing else would take it back.
+                if (hardwareKeyboard) command({ type: "focus" });
               }}
               style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
             >

@@ -99,6 +99,19 @@ it("keeps no permanent Search / Select / Copy toolbar above the terminal", async
   }
 });
 
+it("gives a physical keyboard back to the terminal when search closes", async () => {
+  const m = await mountTerminal({ hardwareKeyboard: true, inputReady: true, searchOpen: true });
+  try {
+    await m.message({ type: "ready", document: "doc" });
+    await m.render({ searchOpen: true });
+    scripts.length = 0;
+    await act(async () => m.button("Close terminal search")!.props.onPress());
+    expect(m.commands().map((command) => command.type)).toEqual(["clear-search", "focus"]);
+  } finally {
+    await m.close();
+  }
+});
+
 it("opens search on request and keeps it, and the WebView, while typing", async () => {
   const onSearchOpenChange = vi.fn();
   const m = await mountTerminal({ onSearchOpenChange });
@@ -530,6 +543,7 @@ vi.mock("react-native-webview", () => ({
     nativeRenders.count++;
     useImperativeHandle(ref, () => ({
       injectJavaScript: (script: string) => scripts.push(script),
+      requestFocus() {},
     }));
     return createElement("WebView", props);
   }),

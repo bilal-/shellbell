@@ -95,7 +95,7 @@ import { InputBar } from "../../../../src/input/InputBar";
 import { inputTextExceedsLimit, lineExceedsLimit } from "../../../../src/input/limits";
 import { lineText, textScreen } from "../../../../src/input/secretPrompt";
 import { terminalInputFacts } from "../../../../src/input/terminalFacts";
-import { useHardwareKeyboard } from "../../../../src/input/useHardwareKeyboard";
+import { returnHadShift, useHardwareKeyboard } from "../../../../src/input/useHardwareKeyboard";
 import { useScreenReader } from "../../../../src/input/useScreenReader";
 import { conversationCache } from "../../../../src/net/conversation-cache";
 import { connectionManager, type FocusedViewLease } from "../../../../src/net/manager";
@@ -1356,6 +1356,7 @@ function SessionScreen() {
                   : undefined
               }
               hardwareKeyboard={hardwareKeyboard}
+              returnAddsLine={returnHadShift}
               availableHeight={availableHeight}
               fp={fp ?? ""}
               sessionId={sessionId}
