@@ -38,9 +38,8 @@ export function ReceiptView({
         accessibilityHint="Dismisses this message"
         accessibilityLiveRegion="polite"
         onPress={onDismiss}
-        hitSlop={{ top: 6, bottom: 6 }}
         style={{
-          minHeight: 32,
+          minHeight: 44,
           maxWidth: "100%",
           paddingHorizontal: 12,
           flexDirection: "row",

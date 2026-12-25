@@ -34,6 +34,9 @@ function shortenedRow(held: Entry, shown: Entry): boolean {
   return held.text.startsWith(shown.text) && sameRow({ ...rest, text: shown.text }, short);
 }
 
+/** The same row, whole or as a first page shortens it. */
+const same = (held: Entry, shown: Entry) => sameRow(held, shown) || shortenedRow(held, shown);
+
 /**
  * Where `page`, a new generation's first page of the same chat, carries on in `held`: how many
  * held rows lie `above` it, and the held row that page row `i` is, if any. Null when the two don't
@@ -44,7 +47,6 @@ export function lineUp(
   held: readonly Entry[],
   page: readonly Entry[],
 ): { above: number; rowOf: (index: number) => Entry | undefined } | null {
-  const same = (a: Entry, b: Entry) => sameRow(a, b) || shortenedRow(a, b);
   // The page reaches the newest message, so what follows a match is in it too, but for rows that
   // changed or went. A short exchange said twice, such as "continue", is no match by itself.
   const inPage = new Set(page.map((entry) => `${entry.kind}\n${entry.text}`));
@@ -81,11 +83,13 @@ export function lineUp(
         best = { run, first, at };
     }
   // Every held row can lie further down the page, as when loading back steps over a short chat.
-  for (let first = 1; !best && first < page.length; first++) {
+  const none = best === null;
+  for (let first = 1; none && first < page.length; first++) {
     let run = 0;
     while (run < held.length && first + run < page.length && same(held[run]!, page[first + run]!))
       run++;
-    if (run && (run === held.length || run >= 2)) best = { run, first, at: 0 };
+    if (!run || (run < held.length && (run < 2 || !carriesOn(run, run)))) continue;
+    if (!best || run > best.run) best = { run, first, at: 0 };
   }
   if (!best) return null;
   const { first, at } = best;
@@ -107,19 +111,23 @@ export function lineUp(
 
 /**
  * Kept rows with the pairing keys the computer uses now, learned from rows it sent again: a call
- * among them still finds its result, and a job its end, further down.
+ * among them still finds its result, and a job its end, further down. A row that changed, or only
+ * stands where another did, says nothing about keys.
  */
 export function rekeyed(
   rows: readonly Entry[],
   again: readonly (readonly [Entry | undefined, Entry])[],
 ): readonly Entry[] {
   const keys = new Map<string, string>();
-  for (const [before, now] of again)
+  for (const [before, now] of again) {
+    if (!before || (before.link === now.link && before.job === now.job) || !same(before, now))
+      continue;
     for (const part of ["link", "job"] as const) {
-      const old = before?.[part];
+      const old = before[part];
       const key = now[part];
       if (old && key && old !== key) keys.set(`${part}:${old}`, key);
     }
+  }
   if (!keys.size) return rows;
   return rows.map((entry) => {
     const link = entry.link && keys.get(`link:${entry.link}`);

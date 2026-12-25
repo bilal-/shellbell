@@ -1278,6 +1278,24 @@ describe("lean session header", () => {
       }
     });
 
+    it("shows a chat resumed after another one, before the session list names it", async () => {
+      const none = { state: "none", id: "s2", agent: "codex", reason: "not-started" };
+      const found = (id: string) => ({ state: "found", id, agent: "codex" });
+      const { m, update } = await mountWith(found("c1"), streamOf("c1"));
+      try {
+        await update({ sessions: [sessionWith(none)] });
+        await update({ sessions: [sessionWith(found("c2"))], conversationView: streamOf("c2") });
+        await update({
+          sessions: [sessionWith({ state: "finding", agent: "codex" })],
+          conversationView: streamOf("c1"),
+        });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        expect(m.root.container.queryAll((n) => n.props.testID === "chat-dimmed")).toHaveLength(0);
+      } finally {
+        await m.close();
+      }
+    });
+
     it("shows a cleared chat again once it is resumed, through a moment of not knowing", async () => {
       const found = { state: "found", id: "c1", agent: "codex" };
       const { m, update } = await mountWith(found, streamOf("c1"));
