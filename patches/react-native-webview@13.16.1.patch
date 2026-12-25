@@ -1,50 +1,16 @@
-diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
-index 80c68034b193a47bedb56ca527352de9548e8ac6..072498f6e471593a0f6e85579444e88956983322 100644
---- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
-+++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
-@@ -18,6 +18,7 @@ import android.webkit.WebViewClient;
- import androidx.annotation.NonNull;
- import androidx.annotation.Nullable;
- import androidx.webkit.JavaScriptReplyProxy;
-+import androidx.webkit.ScriptHandler;
- import androidx.webkit.WebMessageCompat;
- import androidx.webkit.WebViewCompat;
- import androidx.webkit.WebViewFeature;
-@@ -44,6 +45,7 @@ import com.reactnativecommunity.webview.events.TopMessageEvent;
- import org.json.JSONException;
- import org.json.JSONObject;
- 
-+import java.util.Collections;
- import java.util.List;
- import java.util.Map;
- import java.util.Set;
-@@ -308,6 +310,22 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
-         }
-     }
- 
-+    private @Nullable ScriptHandler documentStartScript;
-+
-+    /** Runs the script ahead of the page's own in every frame, when it is not for the main one only. */
-+    public void addDocumentStartScript() {
-+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
-+        if (documentStartScript != null) {
-+            documentStartScript.remove();
-+            documentStartScript = null;
-+        }
-+        if (injectedJavaScriptBeforeContentLoadedForMainFrameOnly || TextUtils.isEmpty(injectedJSBeforeContentLoaded)) return;
-+        documentStartScript = WebViewCompat.addDocumentStartJavaScript(
-+                this,
-+                "(function() {\n" + injectedJSBeforeContentLoaded + ";\n})();",
-+                Collections.singleton("*"));
-+    }
-+
-     public void callInjectedJavaScriptBeforeContentLoaded() {
-         if (getSettings().getJavaScriptEnabled() &&
-                 injectedJSBeforeContentLoaded != null &&
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
-index 0287e1c56b07b6c23b4049f3992d88b86fdc5c79..fb87a4e5b2a8a349fcea956c1a25022a74628d7d 100644
+index 0287e1c56b07b6c23b4049f3992d88b86fdc5c79..0bf066a7cb80e4775e5f6a876589b8cd0c9f14c1 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
+@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
+ 
+ public class RNCWebViewClient extends WebViewClient {
+     private static String TAG = "RNCWebViewClient";
+-    protected static final int SHOULD_OVERRIDE_URL_LOADING_TIMEOUT = 250;
++    protected static final int SHOULD_OVERRIDE_URL_LOADING_TIMEOUT = 1500;
+ 
+     protected boolean mLastLoadFailed = false;
+     protected RNCWebView.ProgressChangedFilter progressChangedFilter = null;
 @@ -92,6 +92,10 @@ public class RNCWebViewClient extends WebViewClient {
  
      @Override
@@ -94,15 +60,3 @@ index 0287e1c56b07b6c23b4049f3992d88b86fdc5c79..fb87a4e5b2a8a349fcea956c1a25022a
      }
  
      @Override
-diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
-index f83033b3597a425da159555233bacce250ccfce0..6117bda01cdfc58d6bb355e476e08f4585776ff9 100644
---- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
-+++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
-@@ -388,6 +388,7 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
-             if (source.hasKey("html")) {
-                 val html = source.getString("html")
-                 val baseUrl = if (source.hasKey("baseUrl")) source.getString("baseUrl") else ""
-+                view.addDocumentStartScript()
-                 view.loadDataWithBaseURL(
-                     baseUrl,
-                     html!!,

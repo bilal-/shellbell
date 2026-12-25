@@ -13,7 +13,7 @@ import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";
 import type { FileLoad } from "./file-load";
 import { folderOf, pathFrom } from "./file-page";
-import { type HtmlDocument, htmlPage, OFFLINE_SCRIPT, pageAddress, pageLink } from "./html-page";
+import { type HtmlDocument, htmlPage, pageAddress, pageLink } from "./html-page";
 import { type DocumentBlock, documentBlocks } from "./markdown-document";
 
 interface PageProps {
@@ -146,13 +146,13 @@ function DocumentPicture({
 const TAP_MS = 1000;
 
 /**
- * An HTML file as a browser shows it, kept to itself: offline until its web content is allowed, no
- * storage left behind, no way into the app. A link that was tapped comes back here, to open as a
+ * An HTML file as a browser shows it, kept to itself: no scripts and no web until they are turned
+ * on, no storage left behind, no way into the app. A link that was tapped comes back here, to open as a
  * file or, once agreed to, in the browser.
  */
 export function HtmlPage({ file, load, onOpen }: PageProps) {
   const openWeb = useWebLink();
-  const [web, setWeb] = useState(false);
+  const [on, setOn] = useState(false);
   const [page, setPage] = useState<HtmlDocument | null>(null);
   const touchedAt = useRef(Number.NEGATIVE_INFINITY);
   const drawn = useRef(false);
@@ -162,7 +162,7 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
     drawn.current = false;
     setPage(null);
     const cancelled = () => gone;
-    void htmlPage({ path, text }, (beside) => load(beside, cancelled), { web, cancelled }).then(
+    void htmlPage({ path, text }, (beside) => load(beside, cancelled), { on, cancelled }).then(
       (made) => {
         if (!gone) setPage(made);
       },
@@ -170,7 +170,7 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
     return () => {
       gone = true;
     };
-  }, [path, text, load, web]);
+  }, [path, text, load, on]);
   if (!page) return <Loading label="Loading page" />;
   const follow = (url: string): boolean => {
     // The page itself, as it first loads.
@@ -186,7 +186,7 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
   };
   return (
     <View style={{ flex: 1 }}>
-      {page.usesWeb && !web ? (
+      {page.active && !on ? (
         <View
           style={{
             flexDirection: "row",
@@ -197,9 +197,13 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
           }}
         >
           <Text style={{ flex: 1, color: tokens.textMuted, fontSize: 13 }}>
-            Some of this page is on the web.
+            Scripts and web content are off.
           </Text>
-          <TextButton label="Load web content" text="Load" onPress={() => setWeb(true)} />
+          <TextButton
+            label="Turn on scripts and web content"
+            text="Turn on"
+            onPress={() => setOn(true)}
+          />
         </View>
       ) : null}
       <View
@@ -210,12 +214,11 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
         }}
       >
         <WebView
-          key={web ? "web" : "offline"}
+          key={on ? "on" : "off"}
           testID="html-page"
           source={{ html: page.html, baseUrl: pageAddress(path) }}
           originWhitelist={["*"]}
-          injectedJavaScriptBeforeContentLoaded={web ? undefined : OFFLINE_SCRIPT}
-          injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
+          javaScriptEnabled={on}
           incognito
           sharedCookiesEnabled={false}
           thirdPartyCookiesEnabled={false}
@@ -232,7 +235,7 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
           // A frame inside the page, such as an embedded map, loads in place.
           onShouldStartLoadWithRequest={(request) =>
             request.isTopFrame === false
-              ? (web ? /^(?:https?|about|data|blob):/i : /^(?:about|blob):/i).test(request.url)
+              ? on && /^(?:https?|about|data|blob):/i.test(request.url)
               : follow(request.url)
           }
         />

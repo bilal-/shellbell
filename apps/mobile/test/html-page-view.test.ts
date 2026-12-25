@@ -37,7 +37,9 @@ async function show(text: string) {
       web().props.onShouldStartLoadWithRequest({ url, isTopFrame }),
     tap: () => web().parent!.props.onTouchStart(),
     button: () =>
-      root.container.queryAll((node) => node.props.accessibilityLabel === "Load web content")[0],
+      root.container.queryAll(
+        (node) => node.props.accessibilityLabel === "Turn on scripts and web content",
+      )[0],
     close: () => act(async () => root.unmount()),
   };
 }
@@ -66,17 +68,19 @@ it("goes nowhere unless a link was tapped, and once for each tap", async () => {
   await page.close();
 });
 
-it("loads web content only once asked to", async () => {
+it("runs scripts and loads web content only once asked to", async () => {
   const plain = await show("<p>hi</p>");
   expect(plain.button()).toBeUndefined();
   await plain.close();
   const page = await show('<script src="https://cdn.example/x.js"></script>');
   expect(page.web().props.source.html).toContain("Content-Security-Policy");
+  expect(page.web().props.javaScriptEnabled).toBe(false);
   // Pressing it is no tap on the page, which a waiting script could use to go somewhere.
   for (let node = page.button()!.parent; node; node = node.parent)
     expect(node.props.onTouchStart).toBeUndefined();
   await act(async () => page.button()!.props.onPress());
   expect(page.web().props.source.html).not.toContain("Content-Security-Policy");
+  expect(page.web().props.javaScriptEnabled).toBe(true);
   expect(page.button()).toBeUndefined();
   await page.close();
 });
@@ -84,7 +88,7 @@ it("loads web content only once asked to", async () => {
 it("lets a frame reach the web only once that is allowed", async () => {
   const page = await show('<iframe src="https://e.example/"></iframe>');
   expect(page.go("https://e.example/", false)).toBe(false);
-  expect(page.go("about:srcdoc", false)).toBe(true);
+  expect(page.go("about:srcdoc", false)).toBe(false);
   await act(async () => page.button()!.props.onPress());
   expect(page.go("https://e.example/", false)).toBe(true);
   await page.close();

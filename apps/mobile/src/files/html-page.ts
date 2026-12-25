@@ -6,10 +6,11 @@ import { folderOf, isInside, pathFrom } from "./file-page";
  * An HTML file as one self-contained page. The page view can't reach the computer's files, so the
  * style sheets, scripts and pictures next to the file are read here and written into it.
  *
- * The page is untrusted and may run scripts, so what is written into it is only what a page has a
- * use for: those kinds of file, by their real names, from its own folder and below. It can't ask
- * for a key or a `.env` by calling it a script. Its scripts can read what is written in, which a
- * browser would not allow, so the page stays offline until the person reading lets it on the web.
+ * The page is untrusted, so what is written into it is only what a page has a use for: those kinds
+ * of file, by their real names, from its own folder and below. It can't ask for a key or a `.env`
+ * by calling it a script. Its scripts could read what is written in and send it away: no policy
+ * covers every way out (a preconnect, a call between browsers), so none run until the person
+ * reading turns them on, with the web.
  */
 const PAGE_LIMITS = { files: 40, bytes: 12_000_000, atOnce: 2 } as const;
 
@@ -58,12 +59,20 @@ function named(tag: string, text: string): { path: string; before: string; whole
   return { path: match[2] ?? match[3] ?? match[4] ?? "", before: match[1]!, whole: match[0] };
 }
 
-/**
- * What a page may use while it is offline: itself, and what was written into it. Only a frame
- * with its own words or `blob:` is let in, as those keep these rules; a `data:` one would not.
- */
+/** What a page may use before it is turned on: how it looks, from what was written into it. */
 const OFFLINE =
-  "default-src data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src blob:; worker-src blob:; object-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src data: blob: 'unsafe-inline'; script-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
+
+/**
+ * The tags above, or the start of one that reaches the web or holds a page of its own without a
+ * script. The start alone is enough, however the rest of it is written.
+ */
+const ANY_TAG = new RegExp(
+  `${TAG.source}|<(?=(?:link|iframe|frame|fencedframe|portal)[\\s/>])`,
+  "gi",
+);
+const ACTIVE =
+  /<script\b|<iframe\b[^<>]{0,8000}?\ssrcdoc|[\s"'/]on[a-z]{3,30}\s{0,20}=|javascript:/i;
 
 const WEB_TAG =
   /<(?:link|script|img|iframe|source|video|audio|embed|object)\b[^<>]{0,8000}?\s(?:src|srcset|href|data)\s{0,20}=\s{0,20}["']?\s{0,20}(?:https?:)?\/\//i;
@@ -80,27 +89,20 @@ const asksWeb = (text: string) =>
 
 export interface HtmlDocument {
   readonly html: string;
-  /** Whether it, or a style sheet or script beside it, asks for anything from the web. */
-  readonly usesWeb: boolean;
+  /** Whether it has scripts, or it or a style sheet beside it asks for anything from the web. */
+  readonly active: boolean;
 }
-
-/**
- * Run ahead of an offline page's own scripts, in each frame: a call between browsers reaches the
- * network whatever the content policy says.
- */
-export const OFFLINE_SCRIPT =
-  "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) { try { delete window[name]; } catch {} } true;";
 
 /**
  * The page with the app's own rules ahead of every character of it: a page can hide a script
  * wherever it looks as if nothing could run yet, and a policy after one is ignored.
  */
-function withRules(html: string, original: string, web: boolean): string {
+function withRules(html: string, original: string, on: boolean): string {
   // The page's own doctype goes first too, as it decides how the rest is laid out.
   const doctype = /<!doctype[^<>]{0,1000}>/i.exec(html.slice(0, 5000))?.[0] ?? "";
-  const rules = web
+  const rules = on
     ? ""
-    : `<meta http-equiv="Content-Security-Policy" content="${OFFLINE}"><meta http-equiv="x-dns-prefetch-control" content="off"><script>${OFFLINE_SCRIPT}</script>`;
+    : `<meta http-equiv="Content-Security-Policy" content="${OFFLINE}"><meta http-equiv="x-dns-prefetch-control" content="off">`;
   // A page made for a phone says so; any other would be drawn desktop-wide and tiny.
   const viewport = /<meta\b[^<>]{0,2000}?\bname\s{0,20}=\s{0,20}["']?viewport/i.test(original)
     ? ""
@@ -111,7 +113,7 @@ function withRules(html: string, original: string, web: boolean): string {
 export async function htmlPage(
   file: { readonly path: string; readonly text: string },
   load: (path: string) => Promise<FileLoad>,
-  options: { readonly web?: boolean; readonly cancelled?: () => boolean } = {},
+  options: { readonly on?: boolean; readonly cancelled?: () => boolean } = {},
 ): Promise<HtmlDocument> {
   const folder = folderOf(file.path);
   const wanted = new Map<string, Tag>();
@@ -126,7 +128,7 @@ export async function htmlPage(
   const loaded = new Map<string, string>();
   const queue = [...wanted];
   let bytes = 0;
-  let usesWeb = asksWeb(file.text);
+  let active = ACTIVE.test(file.text) || asksWeb(file.text);
   const worker = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       if (options.cancelled?.()) return;
@@ -142,7 +144,7 @@ export async function htmlPage(
       // Words named as a picture aren't one; an SVG is both.
       if (tag === "img" && found.kind !== "image" && type !== PICTURES.svg) continue;
       bytes += found.size;
-      if (found.kind === "text" && asksWeb(found.text)) usesWeb = true;
+      if (found.kind === "text" && asksWeb(found.text)) active = true;
       loaded.set(
         path,
         found.kind === "image"
@@ -152,13 +154,16 @@ export async function htmlPage(
     }
   };
   await Promise.all(Array.from({ length: PAGE_LIMITS.atOnce }, worker));
-  const html = file.text.replace(TAG, (text, tag: string) => {
-    const reference = named(tag, text);
+  const on = options.on === true;
+  const html = file.text.replace(ANY_TAG, (text, tag?: string) => {
+    const reference = tag ? named(tag, text) : null;
     const path = reference && localPath(folder, reference.path);
     const data = path && loaded.get(path);
-    return data ? text.replace(reference.whole, () => `${reference.before}"${data}"`) : text;
+    if (data) return text.replace(reference.whole, () => `${reference.before}"${data}"`);
+    // Until the page is turned on, such a tag is one no browser knows.
+    return on || /^(?:script|img)$/i.test(tag ?? "") ? text : `<x-${text.slice(1)}`;
   });
-  return { html: withRules(html, file.text, options.web === true), usesWeb };
+  return { html: withRules(html, file.text, on), active };
 }
 
 /**

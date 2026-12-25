@@ -24,7 +24,7 @@ vi.mock("../src/store/connections", () => ({
   },
 }));
 
-const { openLocalLink } = await import("../src/web/links");
+const { frameStays, openLocalLink } = await import("../src/web/links");
 
 beforeEach(() => {
   state.alert.mockClear();
@@ -73,4 +73,11 @@ describe("a tapped link the computer won't open", () => {
     expect(openLocalLink("computer", "http://localhost:3000/\u202eexe.txt")).toBe(true);
     expect(state.alert.mock.calls[0]![1]).toBe("http://localhost:3000/exe.txt");
   });
+});
+
+it("keeps a frame inside a page to what the page holds", () => {
+  for (const url of ["about:blank", "about:srcdoc", "blob:http://127.0.0.1/x", "data:text/html,a"])
+    expect(frameStays(url)).toBe(true);
+  for (const url of ["https://e.example/", "http://localhost:3000/", "tel:1", "about:config"])
+    expect(frameStays(url)).toBe(false);
 });

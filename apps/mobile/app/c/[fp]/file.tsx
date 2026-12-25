@@ -205,7 +205,7 @@ export default function FileScreen() {
           onError={() => setLoad({ ok: false, error: "binary" })}
         />
       ) : shows === "page" ? (
-        <Page file={load.file} load={loadBeside} onOpen={open} />
+        <Page key={load.file.path} file={load.file} load={loadBeside} onOpen={open} />
       ) : (
         <TextFile text={load.file.text} wrap={wrap} line={line} />
       )}

@@ -12,7 +12,7 @@ import { tokens } from "../../../src/theme/tokens";
 import { HeaderButton } from "../../../src/ui/HeaderButton";
 import { Toast } from "../../../src/ui/Toast";
 import { WebDoor } from "../../../src/web/door";
-import { computerName, openLocalLink } from "../../../src/web/links";
+import { computerName, frameStays, openLocalLink } from "../../../src/web/links";
 import { nativeWebDoor } from "../../../src/web/native-door";
 import { PageIcon } from "../../../src/web/PageIcon";
 import { pageTitle } from "../../../src/web/page-title";
@@ -312,6 +312,8 @@ export default function PageScreen() {
               style={{ flex: 1, backgroundColor: PAGE_BACKGROUND }}
               onShouldStartLoadWithRequest={(request) => {
                 if (doorRef.current?.owns(request.url)) return true;
+                // A frame inside the page is no tapped link: it never opens anything of its own.
+                if (request.isTopFrame === false) return frameStays(request.url);
                 if (request.url === "about:blank") return true;
                 if (!inPage(request.url)) outside(request.url);
                 return false;

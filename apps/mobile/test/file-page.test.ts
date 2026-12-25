@@ -147,7 +147,7 @@ describe("an HTML file", () => {
     expect(page).toContain('<script defer src="data:text/javascript;charset=utf-8;base64,MQ=="');
     expect(page).toContain('<img src="data:image/png;base64,AAAA">');
     expect(page).toMatch(
-      /^<meta http-equiv="Content-Security-Policy"[^<]*><meta [^<]*><script>[^<]*<\/script><meta name="viewport"/,
+      /^<meta http-equiv="Content-Security-Policy"[^<]*><meta [^<]*><meta name="viewport"/,
     );
   });
   it("never reads what a page has no use for, or outside its folder", async () => {
@@ -156,7 +156,7 @@ describe("an HTML file", () => {
       '<script src=".env"></script><link href="id_rsa"><img src="../../secret.png"><script src="/etc/x.js"></script><script src="https://cdn.example/x.js"></script><img src="//e.example/a.png">';
     const { html: page } = await htmlPage({ path: "/r/a.html", text: html }, load({}, asked));
     expect(asked).toEqual([]);
-    expect(page).toContain(html);
+    expect(page).toContain(html.replaceAll("<link", "<x-link"));
   });
   it("refuses a link that leads to another kind of file or out of the folder", async () => {
     const { html: page } = await htmlPage(
@@ -186,14 +186,14 @@ describe("an HTML file", () => {
     html: string,
     files: Record<string, FileLoad> = {},
     web = false,
-  ) => htmlPage({ path, text: html }, load(files), { web });
+  ) => htmlPage({ path, text: html }, load(files), { on: web });
   it("is offline, whatever comes first in it, until its web content is allowed", async () => {
     const script = "<script>fetch('https://e.example/')</script>";
     const offline = await page("/r/a.html", `<!-- a --><!DOCTYPE html>${script}<head></head>`);
     expect(offline.html).toMatch(
       /^<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src data:/,
     );
-    expect(offline.usesWeb).toBe(true);
+    expect(offline.active).toBe(true);
     const online = await page("/r/a.html", script, {}, true);
     expect(online.html).not.toContain("Content-Security-Policy");
   });
@@ -206,9 +206,29 @@ describe("an HTML file", () => {
   ])("puts its rules ahead of anything %j could run", async (start) => {
     const { html } = await page("/r/a.html", start);
     expect(html).toMatch(/^<!DOCTYPE html><meta http-equiv="Content-Security-Policy"/);
-    expect(html).toContain("RTCPeerConnection");
-    expect(html.indexOf("x()")).toBeGreaterThan(html.indexOf("RTCPeerConnection"));
+    expect(html).toContain("script-src 'none'");
+    expect(html.indexOf("x()")).toBeGreaterThan(html.indexOf("script-src 'none'"));
   });
+  it.each([
+    '<link rel="preconnect" href="https://e.example">',
+    "<LINK/rel=preconnect href=https://e.example>",
+    '<link title=">" rel="preconnect" href="https://e.example">',
+    '<link\nrel="dns-prefetch" href="//e.example"',
+    '<iframe srcdoc="&lt;link rel=preconnect href=https://e.example>"></iframe>',
+  ])("turns off %j, which needs no script to reach the web", async (tag) => {
+    const load = async () => ({ ok: false, error: "missing" }) as const;
+    const file = { path: "/r/a.html", text: `<p>a</p>${tag}<p>b</p>` };
+    const off = await htmlPage(file, load);
+    expect(off.html).not.toMatch(/<(?:link|iframe)/i);
+    expect(off.active).toBe(true);
+    expect((await htmlPage(file, load, { on: true })).html).toContain(tag);
+  });
+  it.each(["<script>x()</script>", '<p onclick="x()">a</p>', '<a href="javascript:x()">a</a>'])(
+    "says %j has something to turn on",
+    async (text) => {
+      expect((await page("/r/a.html", text)).active).toBe(true);
+    },
+  );
   it("stays on the page for a place in it, however its own address is written", () => {
     const path = "/app/[fp]/a.html";
     expect(pageLink("https://file.shellbell.invalid/app/[fp]/a.html#part", path)).toEqual({
@@ -217,7 +237,7 @@ describe("an HTML file", () => {
   });
   it("says it uses the web only when it asks for something there", async () => {
     const link = '<a href="https://example.com">x</a><svg xmlns="http://www.w3.org/2000/svg"/>';
-    expect((await page("/r/a.html", link)).usesWeb).toBe(false);
+    expect((await page("/r/a.html", link)).active).toBe(false);
     for (const html of [
       '<script src="https://cdn.example/x.js"></script>',
       '<link rel="stylesheet" href="//cdn.example/x.css">',
@@ -227,9 +247,9 @@ describe("an HTML file", () => {
       '<img src="a.png" srcset="a.png 1x, https://e.example/b.png 2x">',
       '<video poster="https://e.example/a.png"></video>',
     ])
-      expect((await page("/r/a.html", html)).usesWeb).toBe(true);
+      expect((await page("/r/a.html", html)).active).toBe(true);
     const beside = { "/r/a.css": text("/r/a.css", "b{background:url(https://e.example/a.png)}") };
-    expect((await page("/r/a.html", '<link href="a.css">', beside)).usesWeb).toBe(true);
+    expect((await page("/r/a.html", '<link href="a.css">', beside)).active).toBe(true);
   });
   it("takes nothing in at the top of the disk, or words named as a picture", async () => {
     const asked: string[] = [];
