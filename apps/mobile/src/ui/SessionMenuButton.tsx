@@ -116,10 +116,8 @@ const SessionMenuSheet = memo(
     const { split: besideList, detail } = useSplitView();
     const requestPending = useRef(false);
     const backend = backendOf(sessionId);
-    const last = useRef<MenuSnapshot | null>(null);
     const state = useConnectionsStore(
       useShallow((s): MenuSnapshot => {
-        if (!open && last.current) return last.current;
         const c = s.byComputer[fp];
         const session = sessionId ? c?.sessions.find((x) => x.id === sessionId) : undefined;
         const hello = c?.hello;
@@ -134,7 +132,7 @@ const SessionMenuSheet = memo(
               ) ?? preferredLaunchTarget(strict, targets));
         const shownHere =
           session && target && session.shownIn?.includes(target.label) ? target : undefined;
-        const next: MenuSnapshot = {
+        return {
           hasSession: Boolean(session),
           title: session ? sessionTitle(session) : "Session",
           subtitle: session ? sessionSubtitle(session)?.text : undefined,
@@ -152,8 +150,6 @@ const SessionMenuSheet = memo(
             : undefined,
           connected: c?.status === "online" && c.transport?.ready !== false,
         };
-        last.current = next;
-        return next;
       }),
     );
 

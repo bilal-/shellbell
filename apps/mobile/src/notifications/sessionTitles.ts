@@ -111,8 +111,10 @@ export function saveSessionTitles(
     )
   )
     return;
-  book[fp] = next;
-  storage.setItemSync(KEY, JSON.stringify(book));
+  const updated = { ...book, [fp]: next };
+  storage.setItemSync(KEY, JSON.stringify(updated));
+  // Only once saved: a failed write is tried again with the next list.
+  books.set(storage, updated);
 }
 
 export function lookupSessionTitle(
@@ -137,6 +139,6 @@ export function evictUnpairedComputers(pairedFps: readonly string[], storage: Ti
     else changed = true;
   }
   if (!changed) return;
-  books.set(storage, next);
   storage.setItemSync(KEY, JSON.stringify(next));
+  books.set(storage, next);
 }

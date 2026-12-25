@@ -1,5 +1,5 @@
 import { useFocusEffect } from "expo-router";
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useShallow } from "zustand/react/shallow";
 import { useCloseWhenHidden } from "../security/screen-hidden";
@@ -126,25 +126,16 @@ export const ConnectionSheet = memo(
     const hidden = useCloseWhenHidden(visible, onClose);
     const network = useNetworkStore((s) => s.snapshot);
     const computerName = useComputersStore((s) => s.computers.find((c) => c.fp === fp)?.name);
-    const last = useRef<{
-      label: string;
-      detail: string;
-      busy: boolean;
-      tone: TransportIndicator["tone"];
-    } | null>(null);
     const state = useConnectionsStore(
       useShallow((s) => {
-        if (!visible && last.current) return last.current;
         const c = s.byComputer[fp];
         const presentation = transportPresentation(c, network);
-        const next = {
+        return {
           label: presentation.label,
           detail: presentation.detail,
           busy: presentation.busy,
           tone: transportIndicator(c, network).tone,
         };
-        last.current = next;
-        return next;
       }),
     );
     const color = DOT[state.tone];

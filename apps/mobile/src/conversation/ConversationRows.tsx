@@ -9,7 +9,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { type AgentStyle, agentStyle } from "../agents/registry";
@@ -158,56 +157,32 @@ export const TurnContext = createContext<{ working: boolean; idle: boolean }>({
   idle: false,
 });
 
-let tickNow = 0;
-let tickReadAt = -Infinity;
-let tickTimer: ReturnType<typeof setInterval> | null = null;
-const tickListeners = new Set<() => void>();
-
-function getActiveNow(): number {
-  const current = Date.now();
-  if (tickListeners.size === 0) {
-    // One reading across a render pass, refreshed on the next mount once idle.
-    if (current < tickReadAt || current - tickReadAt >= 50) {
-      tickNow = current;
-      tickReadAt = current;
-    }
-  } else if (current < tickNow || current - tickNow >= 2000) {
-    tickNow = current;
-  }
-  return tickNow;
-}
-
-function subscribeTick(listener: () => void): () => void {
-  if (tickListeners.size === 0) {
-    tickNow = getActiveNow();
-    tickTimer = setInterval(() => {
-      tickNow = Date.now();
-      for (const notify of [...tickListeners]) notify();
-    }, 1000);
-  }
-  tickListeners.add(listener);
+/** One clock for every running step on screen, so they tick, and render, together. */
+const clockReaders = new Set<(now: number) => void>();
+let clock: ReturnType<typeof setInterval> | undefined;
+function onSecond(read: (now: number) => void): () => void {
+  clockReaders.add(read);
+  clock ??= setInterval(() => {
+    const now = Date.now();
+    for (const reader of clockReaders) reader(now);
+  }, 1000);
   return () => {
-    tickListeners.delete(listener);
-    if (tickListeners.size === 0) {
-      if (tickTimer !== null) {
-        clearInterval(tickTimer);
-        tickTimer = null;
-      }
-      tickReadAt = -Infinity;
-    }
+    clockReaders.delete(read);
+    if (clockReaders.size) return;
+    clearInterval(clock);
+    clock = undefined;
   };
 }
 
-const NOOP_UNSUBSCRIBE = () => {};
-const subscribeInactive = () => NOOP_UNSUBSCRIBE;
-const getInactiveNow = () => 0;
-
-/** The phone's time, ticking on one shared 1 s clock while `active`, for a running step's elapsed time. */
+/** The phone's time, ticking each second while `active`, for a running step's elapsed time. */
 function useNow(active: boolean): number {
-  return useSyncExternalStore(
-    active ? subscribeTick : subscribeInactive,
-    active ? getActiveNow : getInactiveNow,
-  );
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    return onSecond(setNow);
+  }, [active]);
+  return now;
 }
 /** How long a step has run, from when the computer recorded its call; null without a time. */
 function elapsed(step: ConversationStep, now: number): string | null {
