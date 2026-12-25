@@ -49,6 +49,7 @@ vi.mock("react-native", async () => {
       props.visible ? React.createElement("Modal", props) : null,
     ActivityIndicator: "ActivityIndicator",
     StyleSheet: { create: <T>(styles: T) => styles, absoluteFill: {} },
+    AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
     Platform: { OS: "android" },
     BackHandler: {
       addEventListener: (_event: string, handler: () => boolean) => {

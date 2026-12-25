@@ -28,5 +28,14 @@ describe("rows kept across a reconnect", () => {
     const line = lineUp(held, [...rows(50, 55), ...said, ...rows(60, 70), ...held]);
     expect(line?.above).toBe(0);
     expect(line?.rowOf(17)).toBe(held[0]);
+    // A short match at the top doesn't hide the whole chat further down.
+    const chat = [...rows(0, 2), ...said, ...rows(4, 10)];
+    const whole = lineUp(chat, [...said, ...rows(50, 52), ...chat]);
+    expect(whole?.above).toBe(0);
+    expect(whole?.rowOf(4)).toBe(chat[0]);
+    // Said twice further down, the later one is it.
+    expect(lineUp(said, [...rows(50, 52), ...said, ...rows(60, 62), ...said])?.rowOf(6)).toBe(
+      said[0],
+    );
   });
 });

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
   applyStreamScreen,
@@ -1345,7 +1346,7 @@ it("tells phones on the direct route it still answers, and says so in its hello"
   const phone = await pairAndConnect();
   try {
     expect(phone.inner.find((m) => m.type === "hello")).toMatchObject({
-      features: expect.arrayContaining([ALIVE_FEATURE]),
+      features: expect.arrayContaining([ALIVE_FEATURE, ALIVE_ECHO_FEATURE]),
     });
     const alive = () => phone.inner.filter((m) => m.type === "alive").length;
     const before = alive();
@@ -1360,6 +1361,9 @@ it("tells phones on the direct route it still answers, and says so in its hello"
     await waitFor(() => alive() === before + 2);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(alive()).toBe(before + 2);
+    // A phone back from the background asks, and is answered at once.
+    phone.send(phone.phone.seal({ type: "alive" }));
+    await waitFor(() => alive() === before + 3);
   } finally {
     phone.ws.close();
   }

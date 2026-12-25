@@ -426,6 +426,8 @@ const screenCommon = {
  */
 /** In `hello.features`: this computer sends `alive` on the direct route. */
 export const ALIVE_FEATURE = "alive-v1";
+/** In `hello.features`: this computer answers a phone's `alive` with its own at once. */
+export const ALIVE_ECHO_FEATURE = "alive-echo-v1";
 /** How often a computer sends `alive`. */
 export const ALIVE_INTERVAL_MS = 5000;
 
@@ -492,7 +494,8 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   // Sent every `ALIVE_INTERVAL_MS` on the direct route. A phone that stops hearing anything
   // knows the computer stopped answering, say because it went to sleep, while the route itself
-  // still looks open. Older phones skip a message they can't read.
+  // still looks open. Older phones skip a message they can't read. A phone back from the
+  // background sends one too, and the answer shows that its kept route still works.
   z.object({ type: z.literal("alive") }),
   SessionsMessageSchema,
   z.object({

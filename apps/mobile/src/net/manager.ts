@@ -196,6 +196,7 @@ class Manager {
   >();
   /** While away: how long timers stood still, which is how long the app was suspended. */
   private away: {
+    since: number;
     checkedAt: number;
     suspendedMs: number;
     checker: ReturnType<typeof setInterval>;
@@ -1137,12 +1138,13 @@ class Manager {
       this.forgetKeyMisses();
       const away = this.away;
       const kept = this.cancelBackgroundClose();
-      const silent = Math.min(...[...this.conns.values()].map((c) => c.silentWhileAway));
       const suspended = away ? Math.max(away.suspendedMs, Date.now() - away.checkedAt) : 0;
       if (kept) {
+        const long = away !== null && Date.now() - away.since >= ROUTE_LOST_MS;
         // The computer has let go of a route this silent: start over now, not after a probe.
-        if (suspended >= ROUTE_LOST_MS && silent >= ROUTE_LOST_MS) this.closeAll("background");
-        else for (const connection of this.conns.values()) connection.setAway(false);
+        for (const [fp, connection] of this.conns)
+          if (long && connection.silentWhileAway >= ROUTE_LOST_MS) this.closeOne(fp, connection);
+          else connection.setAway(false);
       }
       void this.connectAll();
       if (!kept) return;
@@ -1161,6 +1163,7 @@ class Manager {
     }
     const now = Date.now();
     this.away = {
+      since: now,
       checkedAt: now,
       suspendedMs: 0,
       checker: setInterval(() => this.whileAway(), AWAY_CHECK_MS),
@@ -1439,6 +1442,16 @@ class Manager {
       if (lost.length > 0) this.noteLostInputs(fp, lost);
     }
     this.conns.clear();
+  }
+
+  /** Closes one computer's connection for `connectAll` to start again; the others stay. */
+  private closeOne(fp: string, connection: ComputerConnection): void {
+    if (this.conversation?.connection === connection) this.retireConversation();
+    if (this.active?.connection === connection) this.retireActive(true);
+    const lost = connection.pendingReqIds();
+    connection.close("background");
+    this.conns.delete(fp);
+    this.noteLostInputs(fp, lost);
   }
 
   /** Spec 12: any close with un-acked input raises the toast — not only a deliberate background. */

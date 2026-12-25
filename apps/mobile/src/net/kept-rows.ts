@@ -83,13 +83,15 @@ export function lineUp(
         best = { run, first, at };
     }
   // Every held row can lie further down the page, as when loading back steps over a short chat.
-  const none = best === null;
-  for (let first = 1; none && first < page.length; first++) {
+  for (let first = 1; first < page.length; first++) {
+    if (best && Math.min(held.length, page.length - first) < best.run) continue;
     let run = 0;
     while (run < held.length && first + run < page.length && same(held[run]!, page[first + run]!))
       run++;
     if (!run || (run < held.length && (run < 2 || !carriesOn(run, run)))) continue;
-    if (!best || run > best.run) best = { run, first, at: 0 };
+    // Of two as long this far down, the later one is the newer.
+    if (!best || run > best.run || (run === best.run && best.first > best.at))
+      best = { run, first, at: 0 };
   }
   if (!best) return null;
   const { first, at } = best;

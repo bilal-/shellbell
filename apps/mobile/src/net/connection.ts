@@ -1,4 +1,5 @@
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
   authMessage,
@@ -137,6 +138,10 @@ const DIRECT_RECOVERY_MS = QUIET_MS + ALIVE_INTERVAL_MS;
 const QUIET_CHECK_MS = 1000;
 /** After the app comes back, a computer that sends `alive` is heard within this or the route died. */
 const RESUME_PROBE_MS = ALIVE_INTERVAL_MS + 1500;
+/** As above for a computer that answers when asked, with time for a phone's radio to wake up. */
+const RESUME_ECHO_MS = 3000;
+/** The relay's own answer to a ping sent as the app comes back. */
+const RESUME_RELAY_ANSWER_MS = 4000;
 /** Dialling the relay and signing in take about a second; longer than this, the path is dead. */
 export const SIGN_IN_MS = 12_000;
 /** Signed in this long, a drop is a fault of the moment: the first retry comes soon after it. */
@@ -197,6 +202,7 @@ export class ComputerConnection {
   private notificationHelloGeneration = -1;
   /** Whether this session's computer said it sends `alive`; older ones never do. */
   private sendsAlive = false;
+  private echoesAlive = false;
   private heardAt = 0;
   /** While away: when the computer was last heard from, and the longest silence before that. */
   private awayHeard = { at: 0, silentMs: 0 };
@@ -340,7 +346,13 @@ export class ComputerConnection {
     this.away = away;
     if (away) this.awayHeard = { at: Date.now(), silentMs: 0 };
     if (this.relayAuthed) this.sendLease();
-    this.probeBy = away || this.status !== "online" ? null : Date.now() + RESUME_PROBE_MS;
+    this.probeBy = null;
+    if (away) return;
+    // Recovering a lost direct route needs the relay, so find out about both at once.
+    if (this.relayAuthed) this.pingRelay(RESUME_RELAY_ANSWER_MS);
+    if (this.status !== "online") return;
+    const asked = this.echoesAlive && this.send({ type: "alive" });
+    this.probeBy = Date.now() + (asked ? RESUME_ECHO_MS : RESUME_PROBE_MS);
   }
 
   /**
@@ -549,6 +561,8 @@ export class ComputerConnection {
   private startQuietWatch(): void {
     this.stopQuietWatch();
     this.heardAt = this.quietCheckedAt = Date.now();
+    // A route made while away is judged from its own start.
+    this.awayHeard = { at: this.heardAt, silentMs: 0 };
     this.quietWatch = setInterval(() => {
       const now = Date.now();
       // Timers stop while the phone sleeps or the app is away; that silence is the phone's own.
@@ -717,15 +731,7 @@ export class ComputerConnection {
         if (this.heldPushToken) this.sendPushToken(this.heldPushToken);
         else this.refreshPushToken();
         this.keepalive = setInterval(() => {
-          const socket = this.ws;
-          if (socket?.readyState !== 1) return;
-          try {
-            this.awaitAnswer(socket);
-            socket.send("ping");
-          } catch {
-            this.relayAnswered();
-            // Best effort, like the lease below; close/error owns reconnect state.
-          }
+          if (!this.pingRelay()) return;
           this.sendLease();
           // A live TURN-relayed peer keeps its credentials; keep the next ones ready before expiry.
           this.refreshIceIfDue();
@@ -882,7 +888,10 @@ export class ComputerConnection {
   }
 
   private dispatchInner(inner: InnerMessageLoose, envelopeBytes: number): void {
-    if (inner.type === "hello") this.sendsAlive = inner.features?.includes(ALIVE_FEATURE) ?? false;
+    if (inner.type === "hello") {
+      this.sendsAlive = inner.features?.includes(ALIVE_FEATURE) ?? false;
+      this.echoesAlive = inner.features?.includes(ALIVE_ECHO_FEATURE) ?? false;
+    }
     if (inner.type === "alive") return;
     if (inner.type === "hello" && this.notificationHelloGeneration !== this.generation) {
       this.notificationHelloGeneration = this.generation;
@@ -980,6 +989,7 @@ export class ComputerConnection {
     this.notificationEnrollment.cancel();
     this.notificationHelloGeneration = -1;
     this.sendsAlive = false;
+    this.echoesAlive = false;
   }
 
   private failPending(): void {
@@ -1006,10 +1016,26 @@ export class ComputerConnection {
     }, SIGN_IN_MS);
   }
 
+  /** False when the relay's socket isn't open. */
+  private pingRelay(answerMs = RELAY_ANSWER_MS): boolean {
+    const socket = this.ws;
+    if (socket?.readyState !== 1) return false;
+    try {
+      // A wait begun before the app went away says nothing about now.
+      if (answerMs !== RELAY_ANSWER_MS) this.relayAnswered();
+      this.awaitAnswer(socket, answerMs);
+      socket.send("ping");
+    } catch {
+      this.relayAnswered();
+      // Best effort, like the lease; close/error owns reconnect state.
+    }
+    return true;
+  }
+
   /** Closes a relay socket that takes our pings but answers nothing: its path is gone. */
-  private awaitAnswer(sock: WsLike): void {
+  private awaitAnswer(sock: WsLike, answerMs: number): void {
     if (this.answerTimer) return;
-    const due = Date.now() + RELAY_ANSWER_MS;
+    const due = Date.now() + answerMs;
     this.answerTimer = setTimeout(() => {
       this.answerTimer = null;
       if (this.ws !== sock) return;
@@ -1018,7 +1044,7 @@ export class ComputerConnection {
       this.ws = null;
       sock.close(4000, "relay not answering");
       this.onDown(1006);
-    }, RELAY_ANSWER_MS);
+    }, answerMs);
   }
 
   private relayAnswered(): void {

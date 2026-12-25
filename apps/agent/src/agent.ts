@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { realpathSync } from "node:fs";
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
   answerFits,
@@ -955,7 +956,13 @@ export class Agent {
   private helloMessage(backends = this.o.registry.connected()): InnerMessageOf<"hello"> {
     return {
       type: "hello",
-      features: [NOTIFICATION_FEATURE, CONVERSATION_FEATURE, ALIVE_FEATURE, WEB_FEATURE],
+      features: [
+        NOTIFICATION_FEATURE,
+        CONVERSATION_FEATURE,
+        ALIVE_FEATURE,
+        ALIVE_ECHO_FEATURE,
+        WEB_FEATURE,
+      ],
       conversationEnabled: this.agentConversationsEnabled,
       agentVersion: this.o.appVersion,
       hostPlatform: hostPlatform(process.platform),
@@ -1068,6 +1075,11 @@ export class Agent {
       if (reply.type === "file.error" && reply.error === "failed")
         this.log.warn("file read failed", { error: reply.error });
       if (this.ownsHandshake(link, generation)) link.send(reply);
+      return;
+    }
+    if (msg.type === "alive") {
+      if (this.ownsHandshake(link, generation) && link.activeRoute === "direct")
+        link.send({ type: "alive" });
       return;
     }
     if (msg.type.startsWith("conversation.")) {

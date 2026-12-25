@@ -1,4 +1,5 @@
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   CONVERSATION_LIMITS,
   type ConversationBatch,
@@ -1021,13 +1022,13 @@ describe("ComputerConnection", () => {
       ).toBe(true);
       await hear();
 
-      // Back, and the computer answers: the same route stays.
       // Heard from at 15 s, then not for 15 s.
       expect(c.silentWhileAway).toBe(15_000);
       vi.setSystemTime(Date.now() + 40_000);
       await hear();
       // One long silence counts, however recently something was heard after it.
       expect(c.silentWhileAway).toBeGreaterThanOrEqual(40_000);
+      // Back, and the computer answers: the same route stays.
       c.setAway(false);
       await waitFor(() => lease() === 60_000);
       await hear();
@@ -1040,6 +1041,58 @@ describe("ComputerConnection", () => {
       c.setAway(true);
       c.setAway(false);
       vi.advanceTimersByTime(6000);
+      expect(c.online).toBe(true);
+      vi.advanceTimersByTime(1000);
+      expect(c.online).toBe(false);
+      await waitFor(() => c.online && c.handshakeGeneration > generation);
+    } finally {
+      c.close();
+      agent.rc.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks a computer that answers at once whether the kept route still works", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const asked: string[] = [];
+    const agent = await fakeAgent(
+      relay,
+      mac,
+      kPair,
+      phoneFp,
+      (m) => asked.push((m as { type: string }).type),
+      false,
+    );
+    const { c, inner } = makeConn({});
+    const alive = () => asked.filter((type) => type === "alive").length;
+    try {
+      c.connect();
+      await waitFor(() => c.online);
+      agent.send({
+        type: "hello",
+        agentVersion: "t",
+        features: [ALIVE_FEATURE, ALIVE_ECHO_FEATURE],
+        backends: [],
+        computerName: "MBP",
+        accent: "emerald",
+      });
+      await waitFor(() => inner.some((m) => m.type === "hello"));
+      const generation = c.handshakeGeneration;
+      c.setAway(true);
+      expect(alive()).toBe(0);
+      c.setAway(false);
+      await waitFor(() => alive() === 1);
+      const heard = inner.length;
+      agent.send({ type: "sessions", list: [] });
+      await waitFor(() => inner.length > heard);
+      vi.advanceTimersByTime(4000);
+      expect(c.online).toBe(true);
+      expect(c.handshakeGeneration).toBe(generation);
+
+      // Asked again, and no answer: a new route starts after three seconds, not six.
+      c.setAway(true);
+      c.setAway(false);
+      vi.advanceTimersByTime(2000);
       expect(c.online).toBe(true);
       vi.advanceTimersByTime(1000);
       expect(c.online).toBe(false);

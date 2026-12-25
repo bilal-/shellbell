@@ -103,6 +103,7 @@ import { SessionMenuButton } from "../../../../src/ui/SessionMenuButton";
 import { StatusOverlay } from "../../../../src/ui/StatusOverlay";
 import { useSplitView } from "../../../../src/ui/split-view";
 import { TransportStatus } from "../../../../src/ui/TransportStatus";
+import { useLasting } from "../../../../src/ui/useLasting";
 import { activeBackends, backendLabel, cursorIsInferred } from "../../../../src/util/backends";
 import { connectionNotice } from "../../../../src/util/connection-state";
 import { sidFromRoute } from "../../../../src/util/routes";
@@ -234,7 +235,11 @@ function SessionScreen() {
   const mouseSupported =
     activeBackends(conn?.hello).find((backend) => backend.name === session?.backend)?.capabilities
       .mouseClick === true;
-  const inputReady = !transportPaused(conn);
+  const paused = transportPaused(conn);
+  const inputReady = !paused;
+  // Input stops at once with the route; only what the screen shows waits out a short reconnect.
+  const pauseLasts = useLasting(paused);
+  const dimmed = pauseLasts || (paused && (network.disconnected || conn?.status === "error"));
   const terminalSupported =
     activeBackends(conn?.hello).find((backend) => backend.name === session?.backend)?.capabilities
       .terminalInput === true;
@@ -253,8 +258,8 @@ function SessionScreen() {
   const runningStepNow = useRef<string | null>(null);
   const mouseMode = mouseSupported && inputReady && !readingMode && mouseOn;
   useEffect(() => {
-    if (!inputReady || !mouseSupported) setMouseOn(false);
-  }, [inputReady, mouseSupported]);
+    if (dimmed || !mouseSupported) setMouseOn(false);
+  }, [dimmed, mouseSupported]);
   const sendMouse = (click: TerminalMouseClick) => {
     const c = connectionManager.get(fp ?? "");
     if (!mouseMode || !c?.online || mousePending.current) return;
@@ -762,7 +767,10 @@ function SessionScreen() {
   };
   /** The computer's list, also for a session opened straight from the home screen. */
   const toSessions = () => router.dismissTo(`/c/${fp}`);
-  const dimmed = transportPaused(conn);
+  const rowsChecking = chatRows?.from === "dimmed";
+  const checkingLasts = useLasting(rowsChecking);
+  // Rows of a chat the session has left fade at once.
+  const rowsFaded = checkingLasts || (rowsChecking && staleRows);
   // Files the agent names open in the viewer; relative ones only where the session's folder is known.
   const routerRef = useRef(router);
   routerRef.current = router;
@@ -781,7 +789,7 @@ function SessionScreen() {
     showConversation && shows !== "start" && chatRows ? (
       <View
         testID={chatRows.from === "dimmed" ? "chat-dimmed" : undefined}
-        style={{ flex: 1, opacity: chatRows.from === "dimmed" ? 0.5 : 1 }}
+        style={{ flex: 1, opacity: rowsFaded ? 0.5 : 1 }}
       >
         <ConversationView
           key={listKey}
@@ -994,7 +1002,7 @@ function SessionScreen() {
                 }
           }
         />
-        {keyboardVisible ? null : <TransportStatus fp={fp ?? ""} pausedOnly />}
+        {keyboardVisible || !dimmed ? null : <TransportStatus fp={fp ?? ""} pausedOnly />}
         {mouseMode && !keyboardVisible ? (
           <Text
             accessibilityRole="text"
@@ -1086,7 +1094,7 @@ function SessionScreen() {
                     onShowTerminal={() => choose("terminal")}
                   />
                 ) : null}
-                {showConversation && chatRows?.from === "dimmed" ? <ChatChecking /> : null}
+                {showConversation && rowsFaded ? <ChatChecking /> : null}
                 {chatList ? (
                   chatList
                 ) : shows === "start" ? (

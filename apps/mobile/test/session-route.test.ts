@@ -2511,7 +2511,10 @@ describe("lean session header", () => {
           transport: { ...directTransport, route: "relay", phase: "connecting" },
         })),
       );
-      expect(strip()).toHaveLength(1);
+      // A short reconnect neither moves nor dims the screen, though input is held already.
+      expect(strip()).toHaveLength(0);
+      expect(m.root.container.queryAll((n) => n.type === "StatusOverlay")).toHaveLength(0);
+      await vi.waitFor(() => expect(strip()).toHaveLength(1), { timeout: 4000 });
       expect(strip()[0]!.props.accessibilityLabel).toBe("Connection: Connecting directly");
       expect(m.button("Use encrypted relay temporarily")).toBeUndefined();
       // Typing hides the banner; the header title still opens the same details.

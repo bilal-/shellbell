@@ -1160,6 +1160,33 @@ describe("ConnectionManager", () => {
     }
   });
 
+  it("starts over only with the computer that went silent while away", async () => {
+    const { ROUTE_LOST_MS } = await import("../src/net/manager");
+    const { useComputersStore } = await import("../src/store/computers");
+    const { connectionManager, conn } = await readyManager();
+    try {
+      useComputersStore.getState().add({ ...computer, fp: "f2" });
+      await vi.waitFor(() => expect(created).toHaveLength(2));
+      vi.useFakeTimers();
+      await setAppState("background");
+      // A timer ran once in between, as when a push wakes the app.
+      vi.setSystemTime(Date.now() + ROUTE_LOST_MS / 2);
+      vi.advanceTimersByTime(1000);
+      vi.setSystemTime(Date.now() + ROUTE_LOST_MS / 2);
+      conn.silentWhileAway = 5000;
+      await setAppState("active");
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(created).toHaveLength(3));
+      expect(created[1]!.close).toHaveBeenCalledExactlyOnceWith("background");
+      expect(created[2]!.opts.computerFp).toBe("f2");
+      expect(conn.close).not.toHaveBeenCalled();
+      expect(connectionManager.get(computer.fp)).toBe(conn);
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a short suspension's connection even when its overdue timers run first", async () => {
     const { BACKGROUND_GRACE_MS } = await import("../src/net/manager");
     const { connectionManager, conn } = await readyManager();
@@ -1170,6 +1197,8 @@ describe("ConnectionManager", () => {
       vi.setSystemTime(Date.now() + 10_000);
       vi.advanceTimersByTime(1500);
       expect(conn.close).not.toHaveBeenCalled();
+      // Heard from until the suspension.
+      conn.silentWhileAway = 11_500;
       await setAppState("active");
       expect(conn.close).not.toHaveBeenCalled();
       expect(created).toHaveLength(1);
