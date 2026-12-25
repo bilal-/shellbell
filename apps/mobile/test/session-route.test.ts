@@ -1257,6 +1257,27 @@ describe("lean session header", () => {
         }
       });
 
+    it("lets go of the hidden list once its chat is cleared from Terminal", async () => {
+      const { m, update } = await mountWith(
+        { state: "found", id: "c1", agent: "codex" },
+        streamOf("c1"),
+      );
+      const kept = () =>
+        m.root.container.queryAll((n) => n.props.testID === "conversation-view").length;
+      try {
+        await act(async () => m.button("Show terminal")!.props.onPress());
+        expect(kept()).toBe(1);
+        await update({
+          sessions: [
+            sessionWith({ state: "none", id: "s2", agent: "codex", reason: "not-started" }),
+          ],
+        });
+        expect(kept()).toBe(0);
+      } finally {
+        await m.close();
+      }
+    });
+
     it("opens a new agent in Terminal, moves to Chat with its first messages, and stays when cleared", async () => {
       const empty = {
         ...conversationReady,
@@ -1281,6 +1302,12 @@ describe("lean session header", () => {
         await update({ sessions: [sessionWith(start("s2"))], conversationView: empty });
         expect(texts(m.root)).toContain("Start a conversation with Codex");
         expect(m.button("Show terminal")).toBeDefined();
+        // Another agent took over between two lists: it has had no chat here.
+        await update({
+          sessions: [sessionWith({ ...start("s3"), agent: "claude" }, { kind: "claude" })],
+        });
+        expect(m.button("Show chat")).toBeDefined();
+        expect(texts(m.root)).not.toContain("Start a conversation with Claude");
       } finally {
         await m.close();
       }

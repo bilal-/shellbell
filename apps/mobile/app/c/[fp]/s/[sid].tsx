@@ -247,10 +247,11 @@ function SessionScreen() {
       : undefined;
   const running = agentRunning(runningAgent, chat);
   // Whether this run of the agent has had a chat here: clearing it then doesn't leave Chat.
+  const run = running ? JSON.stringify([instance, runningAgent]) : null;
   const chattedIn = useRef<string | null>(null);
-  if (!running) chattedIn.current = null;
-  else if (chat?.state === "found") chattedIn.current = sessionId;
-  const chatted = chattedIn.current === sessionId;
+  if (chattedIn.current !== run) chattedIn.current = null;
+  if (chat?.state === "found") chattedIn.current = run;
+  const chatted = run !== null && chattedIn.current === run;
   /** Whether to hold the conversation subscription; kept while chat is briefly off or hidden. */
   const conversationWanted = preferredMode(chosen, runningAgent, chat, chatted) === "chat";
   const conversationWantedRef = useRef(conversationWanted);
@@ -398,6 +399,7 @@ function SessionScreen() {
   } | null>(null);
   releaseRows.current = () => {
     lastRows.current = null;
+    keptList.current = null;
   };
   // Gone with the view, once the owner turns chat off, and while another screen covers this one.
   if (!chatOffered || conversationState === "disabled" || covered.current) lastRows.current = null;
@@ -916,6 +918,7 @@ function SessionScreen() {
     !running ||
     !chatOffered ||
     conversationState === "disabled" ||
+    chat?.state === "none" ||
     keptList.current?.sessionId !== sessionId ||
     (chatId !== undefined && keptList.current.chat !== chatId)
   )

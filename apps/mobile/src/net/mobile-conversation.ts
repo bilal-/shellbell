@@ -115,8 +115,17 @@ function lineUp(
       if (!best || run > best.run || (run === best.run && at - first > best.at - best.first))
         best = { run, first, at };
     }
+  // Every held row can lie further down the page, as when loading back steps over a short chat.
+  for (let first = 4; !best && first < page.length; first++) {
+    let run = 0;
+    while (run < held.length && first + run < page.length && same(held[run]!, page[first + run]!))
+      run++;
+    if (run && (run === held.length || run >= 2)) best = { run, first, at: 0 };
+  }
   if (!best) return null;
   const { first, at } = best;
+  if (first > at)
+    return { above: 0, rowOf: (index) => (index < first ? undefined : held[index - first]) };
   let above = at - first;
   // Held rows that moved to the end, as a checklist does, leave the page's first row further up.
   if (first > 0 && !same(held[above]!, page[0]!))
@@ -139,11 +148,14 @@ const GAP_ROW: Entry = Object.freeze({
   kind: "status",
   text: "Messages in between are still loading",
 });
-/** Rows to keep for later: the marker says nothing once its loading has stopped. */
-export const withoutGap = (entries: readonly Entry[]): readonly Entry[] =>
-  entries.some((entry) => entry.id === GAP_ID)
-    ? entries.filter((entry) => entry.id !== GAP_ID)
-    : entries;
+/**
+ * Rows to keep for later: with messages missing in the middle, only the newer ones, which the next
+ * first page carries on from. Without the marker the two halves would read as one conversation.
+ */
+export const withoutGap = (entries: readonly Entry[]): readonly Entry[] => {
+  const gap = entries.findIndex((entry) => entry.id === GAP_ID);
+  return gap < 0 ? entries : entries.slice(gap + 1);
+};
 type HistoryRequest = {
   id: string;
   cursor: string;
@@ -406,7 +418,7 @@ export class MobileConversation {
           if (this.chat && this.historyRefreshes < HISTORY_REFRESHES) {
             this.historyRefreshes++;
             this.recover(true);
-          }
+          } else this.dropGap();
           return true;
         }
         if (value.reason === "complete") {
@@ -507,8 +519,13 @@ export class MobileConversation {
     }
     if (this.historyRetry && now >= this.historyRetry.deadline) {
       this.historyRetry = null;
-      this.requestOlder();
+      if (!this.requestOlder() && !this.historyRetry) this.dropGap();
     }
+  }
+
+  /** Nothing loads the messages in between any more: the rows above them can't be joined. */
+  private dropGap(): void {
+    if (this.older?.gap !== undefined) this.older = null;
   }
 
   /** An older page didn't come: say so, and ask again shortly, a bounded number of times. */
@@ -518,6 +535,7 @@ export class MobileConversation {
     const now = this.time();
     if (wait === undefined || now === null) {
       this.historyRetry = null;
+      this.dropGap();
       return;
     }
     this.historyFailures++;
@@ -746,11 +764,8 @@ export class MobileConversation {
     pages: number,
   ): MobileConversation["older"] {
     const line = lineUp(kept.entries, this.entries);
-    if (!line) {
-      // All of a short chat can lie within the new rows, further down.
-      if (pages <= 0 || lineUp(this.entries, kept.entries)) return null;
-      return { entries: kept.entries, chat: kept.chat, confirmed, gap: pages };
-    }
+    if (!line)
+      return pages > 0 ? { entries: kept.entries, chat: kept.chat, confirmed, gap: pages } : null;
     this.entries.forEach((entry, index) => {
       const before = line.rowOf(index);
       if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);

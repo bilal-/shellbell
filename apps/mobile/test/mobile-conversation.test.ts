@@ -865,10 +865,8 @@ describe("recovery keeps loaded rows", () => {
       expect(f.view.snapshot).toMatchObject({ heldChat: CHAT, canRequestOlder: false });
       f.receive(ready());
       expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, BETWEEN, 11, 12));
-      // The marker is ours: it is never carried to the next connection.
-      expect(f.view.carry()!.entries.map((entry) => entry.text)).toEqual(
-        numbered(1, 2, 3, 4, 5, 6, 11, 12),
-      );
+      // Carried to the next connection, the two halves would read as one conversation.
+      expect(f.view.carry()!.entries.map((entry) => entry.text)).toEqual(numbered(11, 12));
       older(f, [again(8), again(9), again(10)]);
       expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, BETWEEN, 8, 9, 10, 11, 12));
       older(f, [again(5), again(6), again(7)]);
@@ -878,6 +876,27 @@ describe("recovery keeps loaded rows", () => {
         [1, 2, 3, 4, 5, 6].map((n) => id(n)),
       );
       expect(new Set(f.view.snapshot.entries.map((entry) => entry.id)).size).toBe(12);
+    });
+
+    it("keeps the ids of rows a loaded page steps right over", () => {
+      const f = back();
+      f.receive(ready());
+      const all = Array.from({ length: 16 }, (_, n) => again(n - 5));
+      older(f, all);
+      expect(texts(f)).toEqual([...all.map((entry) => entry.text), ...numbered(11, 12)]);
+      expect(f.view.snapshot.entries.slice(6, 12).map((entry) => entry.id)).toEqual(
+        [1, 2, 3, 4, 5, 6].map((n) => id(n)),
+      );
+    });
+
+    it("stops saying they are loading once it has given up", () => {
+      const f = back();
+      f.receive(ready());
+      for (let tries = 0; tries < 40 && texts(f).includes(BETWEEN); tries++) {
+        f.state.now += 60_000;
+        f.view.tick();
+      }
+      expect(texts(f)).toEqual(numbered(11, 12));
     });
 
     it("never puts them above another chat", () => {
