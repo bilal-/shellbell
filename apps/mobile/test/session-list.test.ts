@@ -3,6 +3,7 @@ import { act, createElement, Profiler, type ReactNode } from "react";
 import { createRoot } from "test-renderer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Computer from "../app/c/[fp]/index";
+import { SessionList } from "../src/sessions/SessionList";
 import { useChosenModes } from "../src/store/chosen-modes";
 import { useConnectionsStore } from "../src/store/connections";
 
@@ -1240,4 +1241,23 @@ describe("per-computer Apps view", () => {
       await act(async () => root.unmount());
     }
   });
+});
+
+it("beside a session, opening another one ends a New session sheet left waiting", async () => {
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore.getState().patch("computer", () => ({ status: "online", sessions: [] }));
+  const root = createRoot();
+  const list = (selectedId: string | null) =>
+    createElement(SessionList, { fp: "computer", beside: true, selectedId, onOpen: vi.fn() });
+  const sheet = () => root.container.queryAll((node) => node.type === "NewSessionSheet")[0]!;
+  await act(async () => root.render(list(null)));
+  const empty = root.container.queryAll((node) => node.type === "EmptyState")[0]!;
+  await act(async () => empty.props.action.onPress());
+  const before = sheet();
+  expect(before.props.visible).toBe(true);
+  await act(async () => root.render(list("tmux:other")));
+  expect(sheet().props.visible).toBe(false);
+  // Another sheet altogether: one still waiting for its tab can no longer open it here.
+  expect(sheet()).not.toBe(before);
+  await act(async () => root.unmount());
 });

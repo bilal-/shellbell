@@ -552,7 +552,10 @@ function SessionScreen() {
       : null;
   /** The same chat opening again: its earlier rows stay, dimmed, until the new page swaps in. */
   const dimmedRows = staleRows
-    ? lastRows.current
+    ? // Rows held through a reconnect go once the session names another chat.
+      heldChat === undefined
+      ? lastRows.current
+      : null
     : shows === "opening" && liveEntries === 0 && keptRows && keptRows.chat === chatId
       ? keptRows
       : null;
@@ -943,6 +946,8 @@ function SessionScreen() {
     setSelecting(false);
     choose("chat");
   };
+  /** The computer's list, also for a session opened straight from the home screen. */
+  const toSessions = () => router.dismissTo(`/c/${fp}`);
   const dimmed = transportPaused(conn);
   // Files the agent names open in the viewer; relative ones only where the session's folder is known.
   const routerRef = useRef(router);
@@ -1049,7 +1054,7 @@ function SessionScreen() {
                             <HeaderButton
                               icon="left"
                               label="Back to sessions"
-                              onPress={() => router.back()}
+                              onPress={toSessions}
                             />
                           )}
                           <HeaderButton
@@ -1061,7 +1066,9 @@ function SessionScreen() {
                       )
                     : undefined,
                   headerTitle: () => (
+                    // Switching beside the list reuses this header; nothing of the last session's stays.
                     <SessionHeaderTitle
+                      key={`title:${sessionId}`}
                       fp={fp ?? ""}
                       title={name}
                       subtitle={
@@ -1074,6 +1081,7 @@ function SessionScreen() {
                   headerBackTitle: session ? backend : undefined,
                   headerRight: () => (
                     <SessionMenuButton
+                      key={`menu:${sessionId}`}
                       fp={fp ?? ""}
                       sessionId={sessionId}
                       view={{
@@ -1146,10 +1154,7 @@ function SessionScreen() {
             style={{ flex: 1, opacity: showConversation ? 0 : 1 }}
           >
             {ended ? (
-              <EmptyState
-                text="Session ended."
-                action={{ label: "Back", onPress: () => router.back() }}
-              />
+              <EmptyState text="Session ended." action={{ label: "Back", onPress: toSessions }} />
             ) : !stream ? (
               <EmptyState text="Waiting for output…" />
             ) : (

@@ -20,7 +20,7 @@ vi.mock("expo-router", async () => {
       useEffect(() => (focused ? effect() : undefined), [focused, effect]);
     },
     useLocalSearchParams: () => useContext(FocusContext).params,
-    useRouter: () => ({ back: () => {} }),
+    useRouter: () => ({ dismissTo: () => {} }),
     Stack: {
       Screen: (props: {
         options?: {

@@ -156,6 +156,8 @@ const vtRenderer = new VtRenderer(
   () => createHiddenTerminal(),
 );
 let vtStatusScheduled = false;
+/** The wait before a report under Chat, which ends when Chat does. */
+let vtStatusTimer: ReturnType<typeof setTimeout> | undefined;
 /** A report fell in the middle of a write: it goes as soon as one ends. */
 let vtStatusOwed = false;
 let vtStatusAt = 0;
@@ -201,11 +203,12 @@ function postVtStatus() {
   }
   vtStatusScheduled = true;
   const report = () => {
+    vtStatusTimer = undefined;
     vtStatusScheduled = false;
     reportVtStatus();
   };
   const wait = frame?.covered ? vtStatusAt + COVERED_STATUS_MS - performance.now() : 0;
-  if (wait > 0) setTimeout(report, wait);
+  if (wait > 0) vtStatusTimer = setTimeout(report, wait);
   else requestAnimationFrame(report);
 }
 function reportVtStatus() {
@@ -747,7 +750,14 @@ window.shellbellReceive = async (next) => {
   frame = next;
   revision = next.revision;
   if (vtMode) {
-    if (uncovered) reportVtStatus();
+    if (uncovered) {
+      if (vtStatusTimer !== undefined) {
+        clearTimeout(vtStatusTimer);
+        vtStatusTimer = undefined;
+        vtStatusScheduled = false;
+      }
+      reportVtStatus();
+    }
     try {
       term.options.disableStdin = !next.inputReady;
       if (!keyboardInput() && document.activeElement === helper) helper?.blur();

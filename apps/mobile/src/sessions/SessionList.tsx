@@ -193,6 +193,12 @@ export function SessionList({
   const [showNewSession, setShowNewSession] = useState(false);
   // A notification tap can open a session over this list; the sheet must not wait behind it.
   useFocusEffect(useCallback(() => () => setShowNewSession(false), []));
+  // Beside a session the list never loses focus, so the session opened there says it instead.
+  const [sheetFor, setSheetFor] = useState(selectedId);
+  if (sheetFor !== selectedId) {
+    setSheetFor(selectedId);
+    setShowNewSession(false);
+  }
   const computer = useComputersStore((s) => s.computers.find((c) => c.fp === fp));
   // Only what the list shows: an open session's terminal frames patch the same connection, and
   // must not redraw the list hidden under it.
@@ -297,6 +303,8 @@ export function SessionList({
         onClose={() => setDetailsId(null)}
       />
       <NewSessionSheet
+        // Opening another session beside the list ends this sheet, and any tab it still waits for.
+        key={beside ? selectedId : undefined}
         fp={fp}
         visible={showNewSession}
         onClose={() => setShowNewSession(false)}
