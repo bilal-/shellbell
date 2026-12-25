@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
 import type {
   Capabilities,
   CreateWhere,
@@ -8,12 +7,9 @@ import type {
   SessionInfo,
   TerminalMouseClick,
 } from "@shellbell/protocol";
-import { canonicalAgent } from "../../agents.js";
-import { AntigravityParents } from "../../conversation/antigravity-parent.js";
 import { resolveClaudeBackgroundIn } from "../../conversation/claude-background.js";
 import { claudeConfigDirs } from "../../conversation/claude-dirs.js";
 import {
-  antigravityHeld,
   type ProcessBindingOptions,
   runProcessCommand,
 } from "../../conversation/process-binding.js";
@@ -42,6 +38,7 @@ import {
   Unsupported,
   type VtSource,
 } from "../types.js";
+import { AntigravityPanes, type AntigravityProof } from "./antigravity-panes.js";
 import {
   GONE_CODES,
   type HerdrClient,
@@ -88,12 +85,6 @@ const MAX_READ_LINES = 1000;
 const ANTIGRAVITY_REPROVE_MS = 300;
 /** How often a pane whose Antigravity report is still unresolved is proved again. */
 const ANTIGRAVITY_RETRY_MS = 2000;
-/**
- * How long a reported Antigravity conversation no parent claims stays unresolved before it counts
- * as a new top-level one, when no presence lock says. Antigravity records a subagent's id in its
- * parent once the subagent has started, which may come just after the subagent's own hook.
- */
-const ANTIGRAVITY_UNLINKED_MS = 30_000;
 /** Cap on events buffered during a bootstrap, so a storm cannot grow without bound. */
 const MAX_BUFFERED_EVENTS = 1000;
 
@@ -175,19 +166,6 @@ function scrollOf(v: unknown): PaneScroll | undefined {
 function sameSet(a: string[], b: Set<string>): boolean {
   return a.length === b.size && a.every((x) => b.has(x));
 }
-
-/** What an Antigravity pane's process proves about its conversation; see `antigravityForeground`. */
-type AntigravityProof =
-  | { status: "unchanged" | "unavailable" }
-  | {
-      status: "resolved";
-      session: string;
-      owner: string;
-      /** The lock this proof found, remembered only once the proof stands. */
-      held?: { process: string; session: string };
-      /** Herdr's report is unresolved: the pane's conversation is kept and proved again. */
-      unsettled?: boolean;
-    };
 
 interface Pane {
   /** The pane's proven conversation; for Antigravity, not necessarily Herdr's last report. */
@@ -307,7 +285,7 @@ export interface HerdrBackendOptions {
    */
   processBinding?: Pick<ProcessBindingOptions, "claudeDirs" | "run" | "antigravityDir">;
   platform?: string;
-  /** See `ANTIGRAVITY_UNLINKED_MS`. */
+  /** How long a report no parent claims stays unresolved; see `AntigravityPanes`. */
   antigravityUnlinkedMs?: number;
 }
 
@@ -355,6 +333,7 @@ export class HerdrBackend implements TerminalBackend {
   private readonly handlers = new Set<(e: BackendEvent) => void>();
   private readonly log: Logger;
   private readonly client: HerdrClient;
+  private readonly antigravity: AntigravityPanes;
   private readonly screenObserver: HerdrScreenObserver;
 
   private active: StreamState | null = null;
@@ -376,6 +355,11 @@ export class HerdrBackend implements TerminalBackend {
     this.client = opts.client;
     this.mouse = opts.mouse ?? new HerdrMouseController({ socketPath: this.client.socketPath });
     this.log = opts.log.child({ backend: "herdr" });
+    this.antigravity = new AntigravityPanes({
+      dir: opts.processBinding?.antigravityDir,
+      platform: opts.platform as NodeJS.Platform | undefined,
+      unlinkedMs: opts.antigravityUnlinkedMs,
+    });
     this.screenObserver = new HerdrScreenObserver({
       watchedMs: opts.screenPollMs,
       backgroundMs: opts.backgroundScreenPollMs,
@@ -564,7 +548,7 @@ export class HerdrBackend implements TerminalBackend {
     const owner = pane.conversationOwner;
     const reported = pane.reported;
     const bound = pane.conversation?.agent === "agy" ? pane.conversation.value.toLowerCase() : null;
-    const order = ++this.antigravityProofs;
+    const order = this.antigravity.begin();
     const revision = pane.conversationRevision;
     const epoch = this.conversationEpoch;
     try {
@@ -601,14 +585,7 @@ export class HerdrBackend implements TerminalBackend {
       const run = this.opts.processBinding?.run ?? runProcessCommand;
       const agy = nativeReference?.agent === "agy";
       const background = agy
-        ? await this.antigravityForeground(
-            pane.paneId,
-            nativeReference,
-            bound,
-            processes,
-            signal,
-            run,
-          )
+        ? await this.antigravity.prove(pane.paneId, nativeReference, bound, processes, signal, run)
         : await resolveClaudeBackgroundIn(
             this.opts.processBinding?.claudeDirs ?? claudeConfigDirs(),
             nativeReference,
@@ -640,15 +617,8 @@ export class HerdrBackend implements TerminalBackend {
         result.pane.revision < revision
       )
         return null;
-      // Only a proof still current may say which conversation the agent last held: a slower,
-      // older one must not bring back a conversation a newer proof has moved on from.
       const proved = agy ? (background as AntigravityProof) : null;
-      if (agy) {
-        if ((this.antigravityStood.get(pane.paneId) ?? 0) > order) return null;
-        this.antigravityStood.set(pane.paneId, order);
-      }
-      if (proved?.status === "resolved" && proved.held)
-        this.antigravityHeld.set(pane.paneId, proved.held);
+      if (proved && !this.antigravity.accept(pane.paneId, order, proved)) return null;
       this.setConversationReference(current, identity, result.pane.revision);
       // A report that came in meanwhile is proved by the next proof, not this one. One this proof
       // couldn't resolve is proved again shortly, the pane's conversation kept meanwhile.
@@ -690,98 +660,6 @@ export class HerdrBackend implements TerminalBackend {
     }
   }
 
-  /**
-   * Antigravity's Herdr integration names the conversation whose hook ran last, which is often a
-   * subagent's or a background task's own conversation. The pane's agent holds one presence
-   * lock, for the conversation on screen: that one is followed. While the same process holds no
-   * lock for a moment, or more than one, the conversation it last proved stands. With no lock at
-   * all, such as an older Antigravity, a subagent's conversation leads to its top-level parent.
-   *
-   * Only evidence of another top-level conversation moves the pane off the one `bound`: a report
-   * nothing resolves keeps it, `unsettled`, and is proved again. One no parent claims becomes the
-   * pane's after `ANTIGRAVITY_UNLINKED_MS`. `held` is the lock to remember once the proof stands.
-   */
-  private async antigravityForeground(
-    paneId: string,
-    reference: AgentTranscriptReference,
-    bound: string | null,
-    foreground: () => Promise<readonly { pid: number; name?: string }[]>,
-    signal: AbortSignal,
-    run: NonNullable<ProcessBindingOptions["run"]>,
-  ): Promise<AntigravityProof> {
-    try {
-      const listed = await foreground();
-      if (listed.length > 256 || listed.some(({ pid }) => !Number.isSafeInteger(pid) || pid < 1))
-        return { status: "unavailable" };
-      // Only the agent's own process holds the lock; its helpers needn't be listed one by one.
-      const named = listed.filter(
-        ({ name }) => typeof name === "string" && canonicalAgent(name) === "agy",
-      );
-      const pids = [...new Set((named.length ? named : listed).map(({ pid }) => pid))];
-      const dir =
-        this.opts.processBinding?.antigravityDir ?? join(homedir(), ".gemini", "antigravity-cli");
-      const held = await antigravityHeld(
-        pids,
-        dir,
-        signal,
-        run,
-        (this.opts.platform as NodeJS.Platform | undefined) ?? process.platform,
-      );
-      const value = reference.value.toLowerCase();
-      const holder = pids.join(",");
-      const last = this.antigravityHeld.get(paneId);
-      const same = last?.process === holder;
-      const resolved = (
-        session: string,
-        extra?: { held?: { process: string; session: string }; unsettled?: boolean },
-      ): AntigravityProof => {
-        // Anything but waiting for a parent to claim the report ends that wait.
-        if (!extra?.unsettled) this.antigravityUnlinked.delete(paneId);
-        return session === value && !extra
-          ? { status: "unchanged" }
-          : { status: "resolved", session, owner: `agy-presence:${session}`, ...extra };
-      };
-      /**
-       * Nothing says which conversation is the agent's: the one shown stands until something does,
-       * proved again shortly when time may tell.
-       */
-      const unresolved = (retry = true): AntigravityProof =>
-        !bound
-          ? { status: "unavailable" }
-          : bound === value || !retry
-            ? resolved(bound)
-            : resolved(bound, { unsettled: true });
-      if (held.size === 1) {
-        const session = [...held][0]!;
-        return resolved(session, { held: { process: holder, session } });
-      }
-      if (same && (held.size === 0 || held.has(last.session))) return resolved(last.session);
-      if (held.size > 1) {
-        if (bound && held.has(bound)) return resolved(bound);
-        return held.has(value) ? resolved(value) : unresolved();
-      }
-      this.antigravityParents ??= new AntigravityParents(join(dir, "conversations"));
-      const lineage = await this.antigravityParents.topLevel(
-        value,
-        [last?.session, bound].filter((id): id is string => !!id),
-      );
-      if (lineage.kind === "parent") return resolved(lineage.id);
-      // A parent chain doesn't change: proving it again wouldn't tell more.
-      if (lineage.kind === "unknown") return unresolved(false);
-      // No parent has recorded it, yet: a subagent only just started, or a new top-level one.
-      if (!bound || bound === value) return resolved(value);
-      const pending = this.antigravityUnlinked.get(paneId);
-      const since = pending?.value === value ? pending.since : Date.now();
-      if (Date.now() - since < (this.opts.antigravityUnlinkedMs ?? ANTIGRAVITY_UNLINKED_MS)) {
-        this.antigravityUnlinked.set(paneId, { value, since });
-        return unresolved();
-      }
-      return resolved(value);
-    } catch {
-      return { status: "unavailable" };
-    }
-  }
-
   /** A report no proof has resolved yet: proved again shortly while the pane still names it. */
   private retryAntigravity(sessionId: string): void {
     if (this.closed || this.antigravityRetries.has(sessionId)) return;
@@ -795,15 +673,6 @@ export class HerdrBackend implements TerminalBackend {
     this.antigravityRetries.set(sessionId, timer);
   }
   private readonly antigravityRetries = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Per pane, a reported conversation no parent has claimed, and since when. */
-  private readonly antigravityUnlinked = new Map<string, { value: string; since: number }>();
-  /** Antigravity proofs in the order they started, and per pane the newest that has stood. */
-  private antigravityProofs = 0;
-  private readonly antigravityStood = new Map<string, number>();
-
-  /** The conversation each pane's `agy` process last held a presence lock for. */
-  private readonly antigravityHeld = new Map<string, { process: string; session: string }>();
-  private antigravityParents: AntigravityParents | null = null;
   /** Panes whose Antigravity conversation is being proved again, after Herdr named another. */
   private readonly antigravityReproving = new Map<string, { again: boolean }>();
 
@@ -1915,10 +1784,7 @@ export class HerdrBackend implements TerminalBackend {
     }
     this.panes = next;
     this.byPaneId = byPaneId;
-    for (const paneId of this.antigravityHeld.keys())
-      if (!byPaneId.has(paneId)) this.antigravityHeld.delete(paneId);
-    for (const map of [this.antigravityUnlinked, this.antigravityStood])
-      for (const paneId of map.keys()) if (!byPaneId.has(paneId)) map.delete(paneId);
+    this.antigravity.prune((paneId) => byPaneId.has(paneId));
     this.workspaces = workspaces;
     this.focusedWorkspace = snap.focused_workspace_id ?? null;
     this.sortOrder();
