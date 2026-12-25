@@ -11,7 +11,7 @@ const native = vi.hoisted(() => ({
   height: 844,
   fontScale: 1,
   size: { cols: 54, rows: 40 },
-  listeners: new Map<string, () => void>(),
+  listeners: new Map<string, (event: { endCoordinates: { height: number } }) => void>(),
 }));
 vi.mock("../src/terminal/new-session-size", () => ({ newSessionSize: () => native.size }));
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -41,7 +41,7 @@ vi.mock("react-native", () => ({
   Keyboard: {
     isVisible: () => native.keyboard,
     dismiss: vi.fn(),
-    addListener: (name: string, fn: () => void) => {
+    addListener: (name: string, fn: (event: { endCoordinates: { height: number } }) => void) => {
       native.listeners.set(name, fn);
       return { remove: () => native.listeners.delete(name) };
     },
@@ -64,6 +64,8 @@ vi.mock("react-native-keyboard-controller", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 24, bottom: 34 }),
 }));
+
+const keyboard = (height: number) => ({ endCoordinates: { height } });
 
 function advertise(names: string[]) {
   useConnectionsStore.getState().patch("computer", () => ({
@@ -547,6 +549,28 @@ describe("new session picker", () => {
     }
   });
 
+  it("scrolls its buttons away when the keyboard leaves no room for the size fields", async () => {
+    advertise(["iterm2"]);
+    native.width = 1280;
+    native.height = 800;
+    const m = await mount();
+    const inScroll = () =>
+      m.root.container
+        .queryAll((n) => n.type === "ScrollView")
+        .some((n) => n.queryAll((c) => c.props.accessibilityLabel === "Create window").length > 0);
+    try {
+      await m.choose("iTerm2");
+      await m.choose("Custom");
+      expect(inScroll()).toBe(false);
+      await act(async () => native.listeners.get("keyboardDidShow")?.(keyboard(376)));
+      expect(inScroll()).toBe(true);
+      await act(async () => native.listeners.get("keyboardDidHide")?.(keyboard(0)));
+      expect(inScroll()).toBe(false);
+    } finally {
+      await m.unmount();
+    }
+  });
+
   it("refreshes Fit phone after rotating with the custom keyboard open", async () => {
     advertise(["iterm2"]);
     connection.request.mockResolvedValue({ ok: true, sessionId: "iterm2:new" });
@@ -556,7 +580,7 @@ describe("new session picker", () => {
       await m.choose("Custom");
       await act(async () => {
         native.keyboard = true;
-        native.listeners.get("keyboardDidShow")?.();
+        native.listeners.get("keyboardDidShow")?.(keyboard(300));
       });
       native.width = 844;
       native.height = 390;
@@ -575,7 +599,7 @@ describe("new session picker", () => {
       expect(m.button("Create window").props.disabled).toBe(true);
       await act(async () => {
         native.keyboard = false;
-        native.listeners.get("keyboardDidHide")?.();
+        native.listeners.get("keyboardDidHide")?.(keyboard(0));
       });
       await m.choose("Create window");
       expect(connection.request.mock.calls[0]![0].in.initialSize).toEqual({ cols: 110, rows: 24 });
@@ -630,7 +654,7 @@ describe("new session picker", () => {
         await m.choose("Custom");
         await act(async () => {
           native.keyboard = true;
-          native.listeners.get("keyboardDidShow")?.();
+          native.listeners.get("keyboardDidShow")?.(keyboard(300));
         });
         vi.mocked(Keyboard.dismiss).mockClear();
         if (action === "backdrop") await m.choose("Dismiss new session");

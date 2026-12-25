@@ -68,6 +68,7 @@ export function NewSessionSheet({
   const { detail: window } = useSplitView();
   const textScale = useTextScale();
   const [keyboardVisible, setKeyboardVisible] = useState(Keyboard.isVisible());
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const openContext = useMemo(() => ({ fp, visible }), [fp, visible]);
   const latestContext = useRef(openContext);
   latestContext.current = openContext;
@@ -105,12 +106,18 @@ export function NewSessionSheet({
     sizeValid &&
     !creating &&
     !(sizeMode === "phone" && keyboardVisible);
-  // Larger text fills the sheet sooner, as a shorter window does.
-  const compact = window.height < 500 * textScale;
+  // The buttons scroll with the rest where they would leave the fields no room.
+  const compact = window.height - keyboardHeight < 500 * textScale;
 
   useEffect(() => {
-    const shown = Keyboard.addListener("keyboardDidShow", () => setKeyboardVisible(true));
-    const hidden = Keyboard.addListener("keyboardDidHide", () => setKeyboardVisible(false));
+    const shown = Keyboard.addListener("keyboardDidShow", ({ endCoordinates }) => {
+      setKeyboardVisible(true);
+      setKeyboardHeight(endCoordinates.height);
+    });
+    const hidden = Keyboard.addListener("keyboardDidHide", () => {
+      setKeyboardVisible(false);
+      setKeyboardHeight(0);
+    });
     return () => {
       shown.remove();
       hidden.remove();
