@@ -995,6 +995,43 @@ container.addEventListener(
   },
   { passive: true },
 );
+/** A wheel turn that scrolls lines, rather than panning sideways or zooming the page. */
+function scrollsLines(event: WheelEvent) {
+  return (
+    Math.abs(event.deltaY) > Math.abs(event.deltaX) &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey
+  );
+}
+// xterm takes every wheel turn over it, so a grid taller than the window would never move. As a
+// finger does, reach the grid's own hidden rows first going up, and after its history going down.
+container.addEventListener(
+  "wheel",
+  (event) => {
+    if (!scrollsLines(event)) return;
+    const up = event.deltaY < 0;
+    const { viewportY, baseY } = term.buffer.active;
+    if (!up && viewportY !== baseY) return;
+    const lines = event.deltaMode === WheelEvent.DOM_DELTA_LINE;
+    const unit = lines
+      ? surface.querySelector(".xterm-screen")!.getBoundingClientRect().height / term.rows
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        ? container.clientHeight
+        : 1;
+    const before = container.scrollTop;
+    container.scrollTop = before + event.deltaY * unit;
+    if (container.scrollTop === before) return;
+    event.preventDefault();
+    event.stopPropagation();
+    touchScrolling.cancel();
+    gesture = true;
+    wheeledAt = event.timeStamp;
+    scrolled(up);
+    selection.refresh();
+  },
+  { passive: false, capture: true },
+);
 container.addEventListener(
   "wheel",
   (event) => {
@@ -1002,13 +1039,7 @@ container.addEventListener(
     // outside xterm, so its wheel accumulator and history limits remain the owner.
     if (surface.contains(event.target as Node)) return;
     // The outer viewport owns horizontal panning and browser zoom gestures.
-    if (
-      Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
-      event.shiftKey ||
-      event.ctrlKey ||
-      event.metaKey
-    )
-      return;
+    if (!scrollsLines(event)) return;
     const screen = surface.querySelector(".xterm-screen");
     if (!screen) return;
     event.preventDefault();
@@ -1043,8 +1074,7 @@ surface.addEventListener(
   (event) => {
     // Before xterm scrolls, and even where it keeps the event to itself.
     gesture = true;
-    const up = event.deltaY < 0 && Math.abs(event.deltaY) > Math.abs(event.deltaX);
-    if (!up || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    if (event.deltaY >= 0 || !scrollsLines(event)) return;
     const fresh = event.timeStamp - wheeledAt > WHEEL_PAUSE_MS;
     wheeledAt = event.timeStamp;
     // Already at the oldest line nothing moves, so xterm reports no scroll.

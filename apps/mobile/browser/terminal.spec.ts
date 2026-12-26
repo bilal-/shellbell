@@ -2220,6 +2220,54 @@ for (const renderer of ["normal", "dom"] as const) {
     await expect.poll(following).toBe(true);
   });
 
+  test(`${renderer}: one long scroll to the first line of a grid taller than the window asks for older lines`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 500, height: 400 });
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 60 };
+    const long = Array.from({ length: 90 }, (_, row) => `kept row ${row}`).join("\r\n");
+    const none = { bytes: 0, rows: 0, dropped: false };
+    const steps: [string, NonNullable<TerminalVtMessage["checkpoint"]>][] = [
+      ["", { kind: "restore", ...size, history: none }],
+      [long, { kind: "seed", complete: true }],
+    ];
+    for (const [index, [data, checkpoint]] of steps.entries())
+      await page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: index + 1,
+        epoch: 1,
+        data: Buffer.from(data).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older").length);
+    const top = () => page.locator("#container").evaluate((element) => element.scrollTop);
+    expect(await top()).toBeGreaterThan(100);
+    await page.mouse.move(100, 200);
+    // Never a pause long enough to count as a second scroll.
+    for (let turn = 0; turn < 60; turn++) await page.mouse.wheel(0, -60);
+    await expect.poll(top).toBe(0);
+    await expect.poll(older).toBe(1);
+    // Down again: the history first, then the rest of the grid, back to live.
+    const following = () =>
+      page.evaluate(
+        () =>
+          window.__terminalEvents.filter((event) => event.type === "viewport").at(-1)?.following,
+      );
+    expect(await following()).toBe(false);
+    await page.mouse.wheel(0, 60);
+    expect(await top()).toBe(0);
+    for (let turn = 0; turn < 60; turn++) await page.mouse.wheel(0, 60);
+    await expect.poll(top).toBeGreaterThan(100);
+    await expect.poll(following).toBe(true);
+    expect(await older()).toBe(1);
+  });
+
   test(`${renderer}: only scrolling up past the first line asks for older lines`, async ({
     page,
   }) => {
