@@ -538,10 +538,10 @@ describe("lean session header", () => {
       vi.mocked(connectionManager.get).mockReturnValue(connection as never);
       const m = await mountSession();
       const input = () => m.root.container.queryAll((n) => n.type === "InputBar")[0]!;
-      const send = (reqId: string) => {
+      const send = (reqId: string, options?: object) => {
         let result: Promise<unknown> = Promise.resolve();
         act(() => {
-          result = input().props.onSubmitLine("hello", reqId);
+          result = input().props.onSubmitLine("hello", reqId, options);
         });
         return result;
       };
@@ -729,7 +729,8 @@ describe("lean session header", () => {
       vi.useFakeTimers();
       const { m, acks, connection, send } = await chatWithConnection();
       try {
-        const result = send("r1");
+        const onLateDelivery = vi.fn();
+        const result = send("r1", { onLateDelivery });
         await act(async () => vi.advanceTimersByTime(10_000));
         await expect(result).resolves.toBe("delivery-unknown");
         expect(receiptText(m.root)).toBe(
@@ -739,8 +740,11 @@ describe("lean session header", () => {
         await act(async () => vi.advanceTimersByTime(60_000));
         expect(receiptText(m.root)).toContain("Not sure");
         expect(connection.request).toHaveBeenCalledOnce();
+        expect(onLateDelivery).not.toHaveBeenCalled();
         await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
         expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        // The composer clears the draft it had kept.
+        expect(onLateDelivery).toHaveBeenCalledOnce();
       } finally {
         await m.close();
         vi.useRealTimers();

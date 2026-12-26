@@ -31,6 +31,13 @@ export interface ChatOnScreen {
   readonly busy: boolean;
 }
 
+export interface SubmitOptions {
+  /** Typed in Secret input, so its text must not be kept anywhere after sending. */
+  secret?: true;
+  /** The outcome was unknown after 10 s, and then the computer said it had arrived. */
+  onLateDelivery?: () => void;
+}
+
 /**
  * How one session's screen sends typed input: raw keys, a draft completed with Tab, and whole
  * lines. Each says in plain words why something didn't go, in Chat as a receipt under the
@@ -138,13 +145,13 @@ export function useTerminalSend({
 
   /**
    * The composer's send. In Chat its outcome is the receipt under the conversation; in Terminal a
-   * refusal is a toast. After 10 s without an ack the outcome is unknown, the draft stays, and a
-   * late ack still updates the receipt.
+   * refusal is a toast. After 10 s without an ack the outcome is unknown and the draft stays; a
+   * late ack still updates the receipt, and tells the composer the draft was delivered after all.
    */
   const submitLine = async (
     text: string,
     reqId: string,
-    options?: { secret: true },
+    options?: SubmitOptions,
   ): Promise<ComposedInputResult> => {
     const report = (next: SendReceipt) => {
       if (chat) setReceipt((current) => settleReceipt(current, next));
@@ -179,9 +186,11 @@ export function useTerminalSend({
       report(localRefusal(reqId, sent || refusalText(undefined, agent)));
       return INPUT_NOT_SENT;
     }
-    const outcome = await withDeliveryTimeout(sent, (late) =>
-      report(receiptFromOutcome(reqId, late, agent)),
-    );
+    const outcome = await withDeliveryTimeout(sent, (late) => {
+      const result = receiptFromOutcome(reqId, late, agent);
+      report(result);
+      if (result.state === "sent") options?.onLateDelivery?.();
+    });
     const result = receiptFromOutcome(reqId, outcome, agent);
     report(result);
     if (result.state === "unknown") return INPUT_DELIVERY_UNKNOWN;

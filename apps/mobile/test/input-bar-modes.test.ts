@@ -52,6 +52,7 @@ vi.mock("../src/net/manager", () => ({
 
 import { InputBar } from "../src/input/InputBar";
 import { LIVE_BATCH_MS, LIVE_IDLE_RESET_MS } from "../src/input/liveKeys";
+import type { SubmitOptions } from "../src/input/useTerminalSend";
 import { useConnectionsStore } from "../src/store/connections";
 import { TerminalControls } from "../src/terminal/controls";
 
@@ -406,7 +407,10 @@ describe("Secret input", () => {
       await act(async () => secret.props.onChangeText("hunter2 x"));
       await act(async () => pressable(root, "Send secret")[0]!.props.onPress());
       // Marked secret, so nothing downstream keeps its text, such as to match it in the chat.
-      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("hunter2 x", "r1", { secret: true });
+      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("hunter2 x", "r1", {
+        secret: true,
+        onLateDelivery: expect.any(Function),
+      });
       expect(useConnectionsStore.getState().read("f").history).toEqual([]);
       // Back to the command bar, draft intact, and history browsing never shows the password.
       expect(field(root, "Secret input")).toBeUndefined();
@@ -445,7 +449,7 @@ describe("Secret input", () => {
   it("keeps no trace of a password that was not sent once it is changed", async () => {
     const { root, render } = setup();
     const onSubmitLine = vi.fn(
-      async (_line: string, _reqId: string, _options?: { secret: true }) => "not-sent" as const,
+      async (_line: string, _reqId: string, _options?: SubmitOptions) => "not-sent" as const,
     );
     let id = 0;
     native.newReqId.mockImplementation(() => `s${++id}`);
@@ -499,7 +503,7 @@ describe("Secret input", () => {
   it("never takes a password for a retry of the same words sent as a line", async () => {
     const { root, render } = setup();
     const onSubmitLine = vi.fn(
-      async (_line: string, _reqId: string, _options?: { secret: true }) => "not-sent" as const,
+      async (_line: string, _reqId: string, _options?: SubmitOptions) => "not-sent" as const,
     );
     let id = 0;
     native.newReqId.mockImplementation(() => `s${++id}`);
@@ -552,13 +556,62 @@ describe("send outcomes", () => {
       native.newReqId.mockReturnValueOnce("r2");
       await act(async () => pressable(root, "Send")[0]!.props.onPress());
       expect(onSubmitLine.mock.calls).toEqual([
-        ["hello", "r1"],
-        ["hello", "r1"],
+        ["hello", "r1", { onLateDelivery: expect.any(Function) }],
+        ["hello", "r1", { onLateDelivery: expect.any(Function) }],
       ]);
       // Without receipts, Terminal still says it with a toast.
       await render({ onSubmitLine, receipts: false, agent: { kind: "claude" } });
       await act(async () => pressable(root, "Send")[0]!.props.onPress());
       expect(useConnectionsStore.getState().read("f").toast).toContain("Delivery unconfirmed");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
+describe("a send that arrives after it was given up on", () => {
+  const setupLate = () => {
+    let arrive = () => {};
+    const onSubmitLine = vi.fn(async (_line: string, _reqId: string, options?: SubmitOptions) => {
+      arrive = () => options?.onLateDelivery?.();
+      return "delivery-unknown" as const;
+    });
+    return { ...setup(), onSubmitLine, arrive: () => act(async () => arrive()) };
+  };
+
+  it("clears the draft, so it isn't sent a second time, and remembers it", async () => {
+    const { root, render, onSubmitLine, arrive } = setupLate();
+    try {
+      await render({ onSubmitLine });
+      await act(async () => field(root, "Command draft")!.props.onChangeText("make deploy"));
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      expect(field(root, "Command draft")!.props.value).toBe("make deploy");
+      expect(useConnectionsStore.getState().read("f").history).toEqual([]);
+      await arrive();
+      expect(field(root, "Command draft")!.props.value).toBe("");
+      expect(useConnectionsStore.getState().read("f").history).toEqual(["make deploy"]);
+      expect(useConnectionsStore.getState().read("f").toast).toBe("Delivered after all.");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps what was typed since, and closes a password that arrived", async () => {
+    const { root, render, onSubmitLine, arrive } = setupLate();
+    try {
+      await render({ onSubmitLine, secretPrompt: true });
+      await act(async () => field(root, "Command draft")!.props.onChangeText("one"));
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      await act(async () => field(root, "Command draft")!.props.onChangeText("one more"));
+      await arrive();
+      expect(field(root, "Command draft")!.props.value).toBe("one more");
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
+      await act(async () => field(root, "Secret input")!.props.onChangeText("fixture"));
+      await act(async () => pressable(root, "Send secret")[0]!.props.onPress());
+      expect(field(root, "Secret input")).toBeDefined();
+      await arrive();
+      expect(field(root, "Secret input")).toBeUndefined();
+      expect(useConnectionsStore.getState().read("f").history).toEqual(["one"]);
     } finally {
       await act(async () => root.unmount());
     }

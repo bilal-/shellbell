@@ -296,6 +296,7 @@ describe("Send and Enter", () => {
       expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith(
         "Fix the flaky test\nthen run the suite",
         "r1",
+        { onLateDelivery: expect.any(Function) },
       );
       expect(native.request).not.toHaveBeenCalled();
       expect(field(root, "Command draft")!.props.value).toBe("");
@@ -314,7 +315,9 @@ describe("Send and Enter", () => {
       expect(draft.props.returnKeyType).toBe("send");
       await act(async () => draft.props.onChangeText("make test"));
       await act(async () => draft.props.onSubmitEditing());
-      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("make test", "r1");
+      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("make test", "r1", {
+        onLateDelivery: expect.any(Function),
+      });
     } finally {
       await act(async () => root.unmount());
     }

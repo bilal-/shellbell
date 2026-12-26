@@ -432,7 +432,9 @@ describe("mounted compact input", () => {
       expect(commands).not.toHaveBeenCalled();
       expect(native.request).not.toHaveBeenCalled();
       await act(async () => button("Send").props.onPress());
-      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("first\nsecond", "r1");
+      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("first\nsecond", "r1", {
+        onLateDelivery: expect.any(Function),
+      });
       expect(commands).not.toHaveBeenCalled();
       expect(field.props.value).toBe("");
     } finally {
@@ -1235,7 +1237,9 @@ describe("input size admission", () => {
       await act(async () => {
         void button("Send").props.onPress();
       });
-      expect(submitLine).toHaveBeenCalledExactlyOnceWith("retain me", "r1");
+      expect(submitLine).toHaveBeenCalledExactlyOnceWith("retain me", "r1", {
+        onLateDelivery: expect.any(Function),
+      });
       expect(field.props.value).toBe("retain me");
       expect(button("Send").props.disabled).toBe(true);
       await act(async () => {

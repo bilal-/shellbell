@@ -34,6 +34,7 @@ import { TerminalBatcher } from "./liveKeys";
 import { QuickKeys } from "./QuickKeys";
 import { ReplyChips } from "./ReplyChips";
 import { SendButton } from "./SendButton";
+import type { SubmitOptions } from "./useTerminalSend";
 
 function KeyGuideSafeArea({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets();
@@ -108,7 +109,7 @@ export function InputBar({
   onSubmitLine?: (
     line: string,
     reqId: string,
-    options?: { secret: true },
+    options?: SubmitOptions,
   ) => Promise<ComposedInputResult>;
   /** Exact terminal bytes, without the xterm round trip. */
   onTerminalInput?: (data: string) => boolean;
@@ -289,6 +290,30 @@ export function InputBar({
     const c = conn();
     return Boolean(c && fire({ type: "input.text", reqId: c.newReqId(), sessionId, text: data }));
   };
+  const rememberLine = (line: string) =>
+    useConnectionsStore.getState().patch(fp, (state) => ({
+      history: [...state.history.filter((item) => item !== line), line].slice(-100),
+    }));
+  /**
+   * A line given up on after 10 s got there after all. Left in the field it reads as unsent, and
+   * after the smallest edit Send would run it a second time.
+   */
+  const deliveredLate = (reqId: string) => {
+    const sent = retry.current;
+    if (!mounted.current || sent?.reqId !== reqId) return;
+    retry.current = null;
+    if (sent.secret) {
+      closeSentSecret();
+    } else {
+      rememberLine(sent.line);
+      if (latest.current === sent.line) {
+        edit("");
+        setHistIdx(-1);
+        setInputHeight(INPUT_MIN_HEIGHT);
+      }
+    }
+    if (!receipts) toast("Delivered after all.");
+  };
   const sendLine = async (line: string, remember = true, secret = false): Promise<boolean> => {
     if (submission.current) return false;
     if (held) {
@@ -317,7 +342,10 @@ export function InputBar({
     setSendingAs(secret ? "secret" : "line");
     try {
       const outcome = onSubmitLine
-        ? await (secret ? onSubmitLine(line, reqId, { secret: true }) : onSubmitLine(line, reqId))
+        ? await onSubmitLine(line, reqId, {
+            ...(secret ? { secret: true as const } : {}),
+            onLateDelivery: () => deliveredLate(reqId),
+          })
         : terminalControls
           ? null
           : await fire({ type: "input.line", reqId, sessionId, text: line });
@@ -340,10 +368,7 @@ export function InputBar({
             agent?.kind,
           ),
         );
-      if (accepted && remember)
-        useConnectionsStore.getState().patch(fp, (state) => ({
-          history: [...state.history.filter((item) => item !== line), line].slice(-100),
-        }));
+      if (accepted && remember) rememberLine(line);
       return accepted;
     } catch {
       toast("Command was not sent. Your draft is retained.");
@@ -402,11 +427,13 @@ export function InputBar({
     onSecretSent?.();
     const sent = await sendLine(line, false, true);
     onSecretSent?.();
-    if (!sent) return;
+    if (sent) closeSentSecret();
+  };
+  function closeSentSecret() {
     setSecret("");
     focusNext.current = fieldFocused.current;
     setMode(beforeSecret.current);
-  };
+  }
   /** The draft and its selection as last known, ahead of the render that will show them. */
   const latest = useRef(text);
   useLayoutEffect(() => {
