@@ -83,6 +83,7 @@ import { PageHost } from "./web/page-host.js";
 
 type ConnectedPhoneLink = V2PhoneLink;
 
+import { chatNames } from "./conversation/chat-names.js";
 import { ChatStatus } from "./conversation/chat-status.js";
 import {
   ConversationCoordinator,
@@ -359,6 +360,7 @@ export class Agent {
       },
     });
     this.chat = new ChatStatus({
+      nameOf: chatNames(o.identity),
       enabled: () => this.agentConversationsEnabled,
       active: () => this.viewLeases.size > 0,
       viewed: (id) => [...this.viewLeases.values()].some((v) => v.lease.viewedSessionId === id),

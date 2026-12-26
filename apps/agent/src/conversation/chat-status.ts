@@ -1,4 +1,4 @@
-import { randomBytes, type SessionChat, toBase64Url } from "@shellbell/protocol";
+import type { SessionChat } from "@shellbell/protocol";
 import type { ConversationReference } from "./reference.js";
 import { createTranscriptIdentityProbe } from "./transcript-binding.js";
 import type { TranscriptAgent } from "./transcript-file.js";
@@ -48,16 +48,16 @@ export interface ChatStatusOptions {
    */
   replaced?(sessionId: string): void;
   now?(): number;
-  newId?(): string;
+  /** The id to publish for a chat, from a text that stays on this computer: `chatNames`. */
+  nameOf(chat: string): string;
   refreshMs?: number;
 }
 
-/** One native ownership generation. Its key stays on the computer; only `id` is published. */
 /**
  * One native ownership generation: a conversation (`found`), or a running agent with no
  * conversation yet (`not-started`), whose first message from Chat starts one. A conversation
  * that appears from that same agent keeps its start id as an alias, so a first message already
- * sent with it still goes.
+ * sent with it still goes. `key` stays on the computer; only the ids are published.
  */
 type Generation = {
   readonly id: string;
@@ -83,7 +83,7 @@ interface Tracked {
  * keeps the native owner but names another session, so the owner alone is not enough. The owner
  * is left out: it changes whenever the backend's watch on the pane is renewed, as when any Herdr
  * tab opens or closes, while the pane still runs the same conversation. Readers still end with
- * their owner. Stays on the computer; only a random id is published.
+ * their owner. Stays on the computer; only an id made from it is published.
  */
 const conversationKey = (reference: ConversationReference) =>
   JSON.stringify([reference.agent, reference.kind, reference.value]);
@@ -269,7 +269,7 @@ export class ChatStatus {
     if (this.closed || !this.options.enabled() || !tracked?.present) return undefined;
     const key = conversationKey(reference);
     if (tracked.generation?.key !== key || tracked.generation.kind !== "found") {
-      tracked.generation = this.found(tracked.generation, key);
+      tracked.generation = this.found(sessionId, tracked.generation, key);
       tracked.unsettled = 0;
       tracked.due = this.now() + (this.options.refreshMs ?? CHAT_STATUS_REFRESH_MS);
     }
@@ -301,9 +301,9 @@ export class ChatStatus {
   }
 
   /** A conversation's generation; its own start id stays usable when it came from that start. */
-  private found(previous: Generation | null, key: string): Generation {
+  private found(sessionId: string, previous: Generation | null, key: string): Generation {
     return {
-      id: this.newId(),
+      id: this.nameOf(sessionId, "found", key),
       key,
       kind: "found",
       ...(previous?.kind === "not-started" && previous.key === key && { alias: previous.id }),
@@ -458,7 +458,7 @@ export class ChatStatus {
       const key = conversationKey(referenced);
       if (tracked.generation?.key !== key || tracked.generation.kind !== "found") {
         const previous = tracked.generation;
-        tracked.generation = this.found(previous, key);
+        tracked.generation = this.found(sessionId, previous, key);
         // A reader can only have been open on another conversation.
         if (previous?.kind === "found") this.options.replaced?.(sessionId);
       }
@@ -482,7 +482,11 @@ export class ChatStatus {
         const key = conversationKey(referenced);
         if (tracked.generation?.key !== key || tracked.generation.kind !== "not-started") {
           if (tracked.generation?.kind === "found") this.options.replaced?.(sessionId);
-          tracked.generation = { id: this.newId(), key, kind: "not-started" };
+          tracked.generation = {
+            id: this.nameOf(sessionId, "not-started", key),
+            key,
+            kind: "not-started",
+          };
         }
         info = {
           state: "none",
@@ -529,8 +533,8 @@ export class ChatStatus {
     }
   }
 
-  private newId(): string {
-    const id = this.options.newId?.() ?? toBase64Url(randomBytes(16));
+  private nameOf(sessionId: string, kind: Generation["kind"], key: string): string {
+    const id = this.options.nameOf(JSON.stringify([sessionId, kind, key]));
     if (id.length < 1 || id.length > 32) throw new TypeError("Invalid chat id");
     return id;
   }

@@ -250,7 +250,8 @@ export const SessionChatSchema = z
     /** `finding`: lookup pending. `found`: a located conversation, not yet read. */
     state: z.enum(["finding", "found", "none"]),
     /**
-     * Random per conversation; a new value means a different conversation. With `found`, and
+     * Opaque, and the same for as long as it is the same conversation, also after the computer's
+     * service restarts; another value means a different conversation. With `found`, and
      * with `none` + `not-started`, where it names the running agent whose first message starts
      * the conversation. Input from Chat names it in `expect.chat` either way.
      */

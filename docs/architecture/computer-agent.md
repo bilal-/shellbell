@@ -232,8 +232,10 @@ resyncs after any tab opens or closes, keeps the chat and its id until a second 
 agrees; the resync settling retries at once. No conversation
 contents are read and nothing is cached: a `found` status is a hint, and every
 read, delivery and input proves ownership again. Each conversation (the agent's
-native session id or transcript path) gets a random `id` that is never derived from
-native IDs. The native owner is not part of it: a renewed native watch, such as every
+native session id or transcript path) gets an `id` for that session
+that shows nothing of the native ID: a keyed hash (`src/conversation/chat-names.ts`) whose key
+comes from the computer's own identity and never leaves it. It is the same after the service
+restarts or updates, so a phone keeps its rows and its place. The native owner is not part of it: a renewed native watch, such as every
 Herdr pane's after any tab opens or closes, starts a new ownership generation for
 readers but keeps the chat's `id`, so the phone keeps its rows while they reload. A
 Chat stream whose proof is missing, however long, keeps the phone's rows, older pages
