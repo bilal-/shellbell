@@ -336,15 +336,10 @@ function liveScrollTarget() {
 }
 function scrolled() {
   viewport();
-  if (
-    !painting &&
-    !navigating &&
-    gesture &&
-    term.buffer.active.viewportY === 0 &&
-    (!vtMode || vtRenderer.nativeHistoryValid)
-  ) {
+  if (!painting && !navigating && gesture && term.buffer.active.viewportY === 0) {
     gesture = false;
-    post({ type: "older" });
+    // Reaching the top is worth telling even where pages can't be joined: a refresh is offered.
+    post({ type: "older", joinable: !vtMode || vtRenderer.nativeHistoryValid });
   }
 }
 function bindScrolling() {
@@ -1032,7 +1027,14 @@ container.addEventListener(
 surface.addEventListener(
   "wheel",
   () => {
+    // Before xterm scrolls, and even where it keeps the event to itself.
     gesture = true;
+  },
+  { passive: true, capture: true },
+);
+surface.addEventListener(
+  "wheel",
+  () => {
     // Read after xterm's wheel handler, before another parser task can finish
     // and auto-follow over the reader's explicit scroll decision.
     queueMicrotask(viewport);

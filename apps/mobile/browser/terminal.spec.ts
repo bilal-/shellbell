@@ -2054,6 +2054,38 @@ for (const renderer of ["normal", "dom"] as const) {
     await expect(stills).toHaveCount(0);
   });
 
+  test(`${renderer}: reaching the top after a reconnect is reported, though no page can join`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 10 };
+    const text = Array.from({ length: 60 }, (_, row) => `kept row ${row}`).join("\r\n");
+    const steps: [number, string, NonNullable<TerminalVtMessage["checkpoint"]>][] = [
+      [1, "", { kind: "restore", ...size, history: { bytes: 0, rows: 0, dropped: false } }],
+      [1, text, { kind: "seed", complete: true }],
+      [2, "", { kind: "capture", ...size, stitch: "reconnect" }],
+      [2, text, { kind: "seed", complete: true }],
+    ];
+    for (const [index, [epoch, data, checkpoint]] of steps.entries())
+      await page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: index + 1,
+        epoch,
+        data: Buffer.from(data).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older"));
+    expect(await older()).toEqual([]);
+    await page.locator(".xterm-screen").first().hover();
+    for (let turn = 0; turn < 40; turn++) await page.mouse.wheel(0, -60);
+    await expect.poll(older).toMatchObject([{ joinable: false }]);
+  });
+
   test(`${renderer}: retained raw history stays searchable through reseed and reload`, async ({
     page,
   }) => {

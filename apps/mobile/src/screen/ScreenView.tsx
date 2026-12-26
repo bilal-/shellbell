@@ -134,6 +134,8 @@ export function ScreenView({
   const protectHistoryRef = useRef(onProtectHistory);
   protectHistoryRef.current = onProtectHistory;
   const [following, setFollowing] = useState(true);
+  /** The terminal whose oldest line the reader has reached, wanting more. */
+  const [wantedOlder, setWantedOlder] = useState<unknown>(null);
   const [focusedHistoryAction, setFocusedHistoryAction] = useState<string | null>(null);
   const startScale = useRef(fontSizeSetting);
   // Read fresh inside the gesture's worklet-adjacent JS callbacks without forcing the gesture
@@ -297,7 +299,13 @@ export function ScreenView({
       stream.screen &&
       stream.screen.scrollbackTotal > stream.history.anchor.before,
   );
+  // A reconnect joins the phone's lines to the new screen and only older ones need a refresh:
+  // worth a row above the terminal once someone looks for them, not after every app switch.
+  const reconnected =
+    rawPresented && vt?.log instanceof VtReplayLog && vt.log.stitch === "reconnect";
+  const refreshUnasked = reconnected && historyStatus === "reset" && wantedOlder !== vt?.log;
   const canRefresh =
+    !refreshUnasked &&
     (!rawPresented || stream?.nativeHistoryRefreshable === true) &&
     (historyReadOnly ||
       newerHistory ||
@@ -329,7 +337,10 @@ export function ScreenView({
         : "Older lines were trimmed to save memory"
       : newerHistory && !historyReadOnly
         ? "Newer lines are available"
-        : (notice ?? "The terminal changed, so older lines stopped loading");
+        : (notice ??
+          (reconnected
+            ? "Lines from before you reconnected may be missing"
+            : "The terminal changed, so older lines stopped loading"));
   const noticeInBar = Boolean(notice) && !hideToolbar && canRefresh && refreshReason === notice;
   const action = (label: string, onPress: () => void) => (
     <Pressable
@@ -502,8 +513,9 @@ export function ScreenView({
               if (topKey !== null) setBoundaryKey(topKey);
               protectHistoryRef.current?.(anchor);
             }}
-            onLoadOlder={() => {
-              if (canLoad) onLoadOlder();
+            onLoadOlder={(joinable) => {
+              if (canLoad && joinable) onLoadOlder();
+              else if (vt) setWantedOlder(vt.log);
             }}
             searchOpen={searchOpen}
             onSearchOpenChange={onSearchOpenChange}

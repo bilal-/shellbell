@@ -52,7 +52,8 @@ interface Props {
     topKey: string | null,
     bottomKey: string | null,
   ) => void;
-  onLoadOlder: () => void;
+  /** The reader reached the oldest line; `joinable` when an older page can go above it. */
+  onLoadOlder: (joinable: boolean) => void;
   onRenderer?: (renderer: "webgl" | "dom") => void;
   mouseMode?: boolean;
   liveRows?: number;
@@ -354,6 +355,7 @@ export function XtermView({
       revision?: number;
       anchor?: string | null;
       following?: boolean;
+      joinable?: unknown;
       topKey?: string | null;
       bottomKey?: string | null;
       url?: unknown;
@@ -630,7 +632,7 @@ export function XtermView({
       return;
     }
     if (message.type === "older") {
-      onLoadOlder();
+      onLoadOlder(message.joinable === true);
       return;
     }
     if (
