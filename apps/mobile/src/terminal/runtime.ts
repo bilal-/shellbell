@@ -335,17 +335,17 @@ function liveScrollTarget() {
     ),
   );
 }
-function scrolled() {
+function scrolled(up = true) {
   viewport();
   // A rebuild puts the reader back where they were; that is not them reaching the top.
-  if (painting || navigating || vtRebuilding || !gesture || term.buffer.active.viewportY !== 0)
-    return;
-  const joinable = !vtMode || vtRenderer.nativeHistoryValid;
+  if (painting || navigating || vtRebuilding || !gesture || !up) return;
+  // On a grid taller than the window its first line can still be out of sight.
+  if (term.buffer.active.viewportY !== 0 || container.scrollTop > 1) return;
   // A full-screen program is always at its top, and has no older lines to ask for.
-  if (!joinable && term.buffer.active.type !== "normal") return;
+  if (term.buffer.active.type !== "normal") return;
   gesture = false;
   // Reaching the top is worth telling even where pages can't be joined: a refresh is offered.
-  post({ type: "older", joinable });
+  post({ type: "older", joinable: !vtMode || vtRenderer.nativeHistoryValid });
 }
 function bindScrolling() {
   return bindTouchScroll(term, surface, container, {
@@ -896,6 +896,8 @@ window.shellbellJumpToLive = () => {
   container.scrollTop = liveScrollTarget();
   viewport();
 };
+// Before xterm's scrollbar acts on it, and even where that keeps the event to itself.
+surface.addEventListener("pointerdown", () => (gesture = true), { passive: true, capture: true });
 let pointer: {
   id: number;
   x: number;
@@ -909,7 +911,6 @@ let pointer: {
 surface.addEventListener(
   "pointerdown",
   (event) => {
-    gesture = true;
     pointer =
       frame?.mouse && !selection.enabled && event.isTrusted && !painting
         ? {
@@ -1037,16 +1038,12 @@ surface.addEventListener(
   (event) => {
     // Before xterm scrolls, and even where it keeps the event to itself.
     gesture = true;
+    const up = event.deltaY < 0 && Math.abs(event.deltaY) > Math.abs(event.deltaX);
+    if (!up || event.shiftKey || event.ctrlKey || event.metaKey) return;
     const fresh = event.timeStamp - wheeledAt > WHEEL_PAUSE_MS;
     wheeledAt = event.timeStamp;
     // Already at the oldest line nothing moves, so xterm reports no scroll.
-    if (
-      fresh &&
-      event.deltaY < 0 &&
-      term.buffer.active.type === "normal" &&
-      term.modes.mouseTrackingMode === "none"
-    )
-      scrolled();
+    if (fresh && term.modes.mouseTrackingMode === "none") scrolled();
   },
   { passive: true, capture: true },
 );

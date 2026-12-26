@@ -2192,6 +2192,73 @@ for (const renderer of ["normal", "dom"] as const) {
     await expect.poll(following).toBe(true);
   });
 
+  test(`${renderer}: only scrolling up past the first line asks for older lines`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    let sequence = 0;
+    const send = (text: string, checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>) =>
+      page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: ++sequence,
+        epoch: 1,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older").length);
+    const wheel = (init: { deltaX?: number; deltaY: number; ctrlKey?: boolean }) =>
+      page
+        .locator(".xterm-screen")
+        .first()
+        .evaluate(
+          (element, init) =>
+            element.dispatchEvent(
+              new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init }),
+            ),
+          init,
+        );
+    const drag = (by: number) =>
+      page
+        .locator(".xterm-screen")
+        .first()
+        .evaluate((element, by) => {
+          const box = element.getBoundingClientRect();
+          const touch = (type: string, y: number) => {
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            const point = { identifier: 1, clientX: box.x + 20, clientY: y };
+            Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [point] });
+            element.dispatchEvent(event);
+          };
+          touch("touchstart", box.y + 40);
+          for (let step = 1; step <= 4; step++) touch("touchmove", box.y + 40 + (by * step) / 4);
+          touch("touchend", 0);
+        }, by);
+    const none = { bytes: 0, rows: 0, dropped: false };
+    await send("", { kind: "restore", cols: 40, rows: 10, history: none });
+    await send("short", { kind: "seed", complete: true });
+
+    await wheel({ deltaX: 60, deltaY: -1 });
+    await wheel({ deltaY: -60, ctrlKey: true });
+    await wheel({ deltaY: 60 });
+    await drag(-30);
+    expect(await older()).toBe(0);
+    // Straight after scrolling down, without a pause.
+    await wheel({ deltaY: -60 });
+    expect(await older()).toBe(1);
+    await drag(30);
+    await expect.poll(older).toBe(2);
+    // A full-screen program is always at its top.
+    await send("\x1b[?1049h", { kind: "tail" });
+    await drag(30);
+    await page.waitForTimeout(100);
+    expect(await older()).toBe(2);
+  });
+
   test(`${renderer}: retained raw history stays searchable through reseed and reload`, async ({
     page,
   }) => {
