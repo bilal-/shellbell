@@ -9,14 +9,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { AppState, Dimensions, Linking, Pressable, Text, TextInput, View } from "react-native";
+import { AppState, Dimensions, Linking, Pressable, Text, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { fieldHasKeyboard } from "../input/keyboard-focus";
 import type { StreamDisplayRow } from "../screen/stream-presentation";
 import { tokens } from "../theme/tokens";
-import { AppIcon } from "../ui/AppIcon";
 import { JumpToLiveButton } from "../ui/JumpToLiveButton";
-import { LiveText } from "../ui/LiveText";
 import { Toast } from "../ui/Toast";
 import { LocalLinkContext } from "../web/link-context";
 import type { TerminalRow } from "./adapter";
@@ -27,6 +25,7 @@ import { terminalHtml } from "./gen/document";
 import { initialTerminalSizer } from "./initial-size";
 import { terminalWebUrl } from "./links";
 import { terminalMouseClick } from "./mouse";
+import { TerminalSearch } from "./TerminalSearch";
 import type { VtPendingOperation } from "./vt-bridge";
 import type { VtRenderError } from "./vt-wire";
 
@@ -176,12 +175,6 @@ export function XtermView({
   const inputSequence = useRef(0);
   const copyRequest = useRef<string | null>(null);
   const [selected, setSelected] = useState(false);
-  const [query, setQuery] = useState("");
-  const [searchOptions, setSearchOptions] = useState({
-    caseSensitive: false,
-    wholeWord: false,
-    regex: false,
-  });
   const [searchStatus, setSearchStatus] = useState("Search loaded history");
   const command = useCallback(
     (value: TerminalCommand): boolean => {
@@ -776,84 +769,12 @@ export function XtermView({
           ) : null}
         </View>
       ) : null}
-      {searchOpen ? (
-        <View style={{ backgroundColor: tokens.surface, padding: 8, gap: 6 }}>
-          <TextInput
-            accessibilityLabel="Find in loaded terminal history"
-            autoFocus
-            value={query}
-            maxLength={256}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder="Find in loaded history"
-            placeholderTextColor={tokens.textMuted}
-            style={{ color: tokens.text, padding: 10, backgroundColor: tokens.bg, borderRadius: 8 }}
-            onChangeText={(text) => {
-              setQuery(text);
-              command({ type: "search", text, direction: "next", ...searchOptions });
-            }}
-          />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
-            {(["caseSensitive", "wholeWord"] as const).map((name) => (
-              <Pressable
-                key={name}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  {
-                    caseSensitive: "Match case",
-                    wholeWord: "Whole word",
-                    regex: "Regular expression",
-                  }[name]
-                }
-                accessibilityState={{ selected: searchOptions[name] }}
-                onPress={() => {
-                  const next = { ...searchOptions, [name]: !searchOptions[name] };
-                  setSearchOptions(next);
-                  command({ type: "search", text: query, direction: "next", ...next });
-                }}
-                style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
-              >
-                <Text
-                  style={
-                    searchOptions[name]
-                      ? { color: tokens.accents.emerald, textDecorationLine: "underline" }
-                      : { color: tokens.textMuted }
-                  }
-                >
-                  {{ caseSensitive: "Aa", wholeWord: "Word", regex: ".*" }[name]}
-                </Text>
-              </Pressable>
-            ))}
-            {(["previous", "next"] as const).map((direction) => (
-              <Pressable
-                key={direction}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  direction === "next" ? "Next search match" : "Previous search match"
-                }
-                onPress={() =>
-                  command({ type: "search", text: query, direction, ...searchOptions })
-                }
-                style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
-              >
-                <AppIcon name={direction === "next" ? "down" : "up"} />
-              </Pressable>
-            ))}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close terminal search"
-              onPress={() => {
-                onSearchOpenChange?.(false);
-                command({ type: "clear-search" });
-              }}
-              style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
-            >
-              <Text style={{ color: tokens.text }}>Done</Text>
-            </Pressable>
-          </View>
-          <LiveText style={{ color: tokens.textMuted, fontSize: 12 }}>{searchStatus}</LiveText>
-        </View>
-      ) : null}
+      <TerminalSearch
+        open={searchOpen}
+        status={searchStatus}
+        command={command}
+        onClose={() => onSearchOpenChange?.(false)}
+      />
       <View style={{ flex: 1, minHeight: 0 }}>
         {surface}
         {statusOverlay ? (
