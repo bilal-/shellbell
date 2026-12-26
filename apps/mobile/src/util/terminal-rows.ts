@@ -11,27 +11,40 @@ type Listed = Pick<
   "id" | "backend" | "windowId" | "windowNumber" | "windowLabel" | "shownIn" | "title" | "project"
 >;
 
-/** The Terminals list: sessions in the computer's order, under a heading for each window. */
+/**
+ * The Terminals list: sessions in the computer's order. A window has its own heading when it holds
+ * several sessions or its name or app says more than its one row does. The windows between those
+ * share a heading with just the terminal's name, and need none when they are the whole list.
+ */
 export function terminalRows<S extends Listed>(
   sessions: readonly S[],
   backendName: (backend: string) => string,
 ): TerminalRow<S>[] {
-  const out: TerminalRow<S>[] = [];
   const groupOf = (s: S) => `${s.backend}:${s.windowId}`;
   const sizes = new Map<string, number>();
   for (const s of sessions) sizes.set(groupOf(s), (sizes.get(groupOf(s)) ?? 0) + 1);
-  let lastGroup = "";
+  const sections: { id: string; heading: GroupHeading; shared: boolean; sessions: S[] }[] = [];
   for (const s of sessions) {
-    const group = groupOf(s);
-    if (group !== lastGroup) {
-      const label = groupLabel(backendName(s.backend), s);
-      // "HERDR · shellbell" above a lone "shellbell" row says nothing the row does not, unless
-      // it also says which app shows it.
-      if (sizes.get(group) !== 1 || label.name !== sessionTitle(s) || label.shownIn)
-        out.push({ kind: "header", key: `h:${group}`, ...label });
-      lastGroup = group;
-    }
-    out.push({ kind: "session", key: s.id, s });
+    const label = groupLabel(backendName(s.backend), s);
+    const own =
+      sizes.get(groupOf(s)) !== 1 ||
+      label.shownIn !== undefined ||
+      (label.name !== undefined && label.name !== sessionTitle(s));
+    const id = own ? `window:${groupOf(s)}` : `shared:${s.backend}`;
+    const last = sections.at(-1);
+    if (last?.id === id) last.sessions.push(s);
+    else
+      sections.push({
+        id,
+        heading: own ? label : { backend: backendName(s.backend).toUpperCase() },
+        shared: !own,
+        sessions: [s],
+      });
   }
-  return out;
+  return sections.flatMap(({ id, heading, shared, sessions }) => [
+    ...(shared && sections.length === 1
+      ? []
+      : [{ kind: "header" as const, key: `h:${id}:${sessions[0]!.id}`, ...heading }]),
+    ...sessions.map((s) => ({ kind: "session" as const, key: s.id, s })),
+  ]);
 }

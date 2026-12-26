@@ -212,7 +212,7 @@ it("uses the advertised adapter label in headers and pills, including catalog-on
         .filter((value) => typeof value === "string");
     const pills = () =>
       root.container.queryAll((node) => node.type === "Pill").map((node) => node.props.text);
-    expect(header()).toContain("EXAMPLE TERMINAL · WINDOW 1");
+    expect(header()).toContain("EXAMPLE TERMINAL");
     expect(pills()).toContain("Example Terminal");
     await act(async () =>
       useConnectionsStore.getState().patch("computer", (current) => ({
@@ -225,7 +225,7 @@ it("uses the advertised adapter label in headers and pills, including catalog-on
         } as never,
       })),
     );
-    expect(header()).toContain("RENAMED TERMINAL · WINDOW 1");
+    expect(header()).toContain("RENAMED TERMINAL");
     expect(pills()).toContain("Renamed Terminal");
   } finally {
     await act(async () => root.unmount());
@@ -346,14 +346,14 @@ it("drops a group heading that only repeats its one row's title", async () => {
   useConnectionsStore.getState().patch("computer", () => ({
     status: "online",
     sessions: [
-      // One session whose heading repeats its title: no heading.
+      // One session whose heading would repeat its title: only the terminal, to set it apart.
       session("herdr:a", { project: "shellbell", windowLabel: "shellbell", windowId: "herdr:w1" }),
       // One session under a different label: heading kept.
       session("herdr:b", { project: "notes", windowLabel: "writing", windowId: "herdr:w2" }),
       // Two sessions under the same label as one title: heading kept.
       session("herdr:c", { project: "books", windowLabel: "books", windowId: "herdr:w3" }),
       session("herdr:d", { project: "books", windowLabel: "books", windowId: "herdr:w3" }),
-      // A window-number heading never matches a title.
+      // A window's number says nothing its one row needs.
       session("tmux:e", { project: "zsh" }),
       // A repeated title still heads its row when it names the app showing it.
       session("herdr:f", {
@@ -374,9 +374,10 @@ it("drops a group heading that only repeats its one row's title", async () => {
       .queryAll((n) => n.type === "Text" && n.props.style?.letterSpacing === 1)
       .map((n) => flat(n as unknown as Node));
     expect(headings).toEqual([
+      "HERDR",
       "HERDR · writing",
       "HERDR · books",
-      "TMUX · WINDOW 1",
+      "TMUX",
       "HERDR · web · in Ghostty",
     ]);
   } finally {
