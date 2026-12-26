@@ -71,6 +71,25 @@ export function conversationUnavailable(
   return "Chat isn’t available right now.";
 }
 
+/** What stands above the oldest message on screen: why there is no more, or that more is coming. */
+function olderMessagesText(snapshot: Readonly<MobileConversationSnapshot>): string {
+  if (snapshot.historyStatus === "loading") return "Loading earlier messages…";
+  if (snapshot.historyStatus === "limit" || snapshot.notice === "evicted")
+    return "Earlier messages are left out to keep this view within its memory limit.";
+  if (snapshot.historyStatus === "unavailable")
+    return "Earlier messages aren’t available right now.";
+  switch (snapshot.history) {
+    case "complete":
+      return "Beginning of this session";
+    case "unlinked":
+      return "Some earlier messages couldn’t be linked to this session.";
+    case "truncated":
+      return "Some earlier messages could not be shown.";
+    default:
+      return "Earlier messages haven’t been loaded.";
+  }
+}
+
 /** Plain, memory-only records. Inverted rows keep the latest reply at the bottom;
  * loading older rows preserves the visible row instead of jumping to the oldest. */
 /**
@@ -314,20 +333,6 @@ function Conversation({
   useEffect(() => {
     if (nearTop && canLoad) onLoadOlder();
   }, [nearTop, canLoad, onLoadOlder]);
-  const olderText =
-    snapshot.historyStatus === "loading"
-      ? "Loading earlier messages…"
-      : snapshot.historyStatus === "limit" || snapshot.notice === "evicted"
-        ? "Earlier messages are left out to keep this view within its memory limit."
-        : snapshot.historyStatus === "unavailable"
-          ? "Earlier messages aren’t available right now."
-          : snapshot.history === "complete"
-            ? "Beginning of this session"
-            : snapshot.history === "unlinked"
-              ? "Some earlier messages couldn’t be linked to this session."
-              : snapshot.history === "truncated"
-                ? "Some earlier messages could not be shown."
-                : "Earlier messages haven’t been loaded.";
   return (
     <OpenCardsContext.Provider value={cards}>
       <OpenQuestionContext.Provider value={question}>
@@ -439,7 +444,7 @@ function Conversation({
                                 snapshot.entries.length > 0 ? (
                                   <View style={{ ...COLUMN, padding: 16, alignItems: "center" }}>
                                     <Text style={{ ...chrome, textAlign: "center" }}>
-                                      {olderText}
+                                      {olderMessagesText(snapshot)}
                                     </Text>
                                     {snapshot.canRequestOlder ? (
                                       <Pressable
