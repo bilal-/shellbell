@@ -315,6 +315,12 @@ close before anything can cause it, then asks the main window where the keyboard
 is. When upgrading the library, leave with the keyboard open and return, several
 times, before dropping it.
 
+The same patch makes the library's `dismiss` work while the focused field is being removed, as
+when a question being answered on the phone is answered at the computer. The library looked the
+field up before switching to the UI thread; gone by then, Android refuses the request and still
+reports success. Unit tests can't show this: try it on an emulator several times, because it
+depends on timing.
+
 ## Extension boundary
 
 Screenshots cannot reveal arbitrary terminal modes. General mouse gestures,

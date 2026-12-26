@@ -7,6 +7,10 @@ import { describe, expect, it, vi } from "vitest";
 
 const scrollToEnd = vi.hoisted(() => vi.fn());
 const dismissKeyboard = vi.hoisted(() => vi.fn());
+const closeKeyboard = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { dismiss: closeKeyboard },
+}));
 
 const native = vi.hoisted(() => ({ os: "android", said: [] as string[] }));
 vi.mock("react-native", () => ({
@@ -425,14 +429,14 @@ describe("the waiting card's controls for each kind of question", () => {
       expect(scrollToEnd).toHaveBeenCalled();
       // Back removes the field without a blur; the screen still gets its composer back.
       await act(async () => card.byId("answer-field")!.props.onChangeText("x"));
-      dismissKeyboard.mockClear();
+      closeKeyboard.mockClear();
       const back = card.root.container.queryAll(
         (n) => n.props.accessibilityLabel === "Back to the choices",
       )[0]!;
       await act(async () => back.props.onPress());
       expect(typing.at(-1)).toBe(false);
       // With no field left to type into, the keyboard goes too.
-      expect(dismissKeyboard).toHaveBeenCalledTimes(1);
+      expect(closeKeyboard).toHaveBeenCalledTimes(1);
       // Not typing, a layout change doesn't pull the list to its end.
       scrollToEnd.mockClear();
       await act(async () => card.byId("waiting-dialog")!.props.onLayout());
@@ -454,14 +458,14 @@ describe("the waiting card's controls for each kind of question", () => {
     await act(async () => words().props.onBlur());
     expect(typing.at(-1)).toBe(false);
     // Blurred by the owner moving on, the keyboard is left to whatever has it now.
-    dismissKeyboard.mockClear();
+    closeKeyboard.mockClear();
     await act(async () => words().props.onFocus());
     expect(typing.at(-1)).toBe(true);
-    expect(dismissKeyboard).not.toHaveBeenCalled();
+    expect(closeKeyboard).not.toHaveBeenCalled();
     // Answered at the computer, the whole card goes with the field still focused.
     await act(async () => card.root.unmount());
     expect(typing.at(-1)).toBe(false);
-    expect(dismissKeyboard).toHaveBeenCalledTimes(1);
+    expect(closeKeyboard).toHaveBeenCalledTimes(1);
   });
 });
 

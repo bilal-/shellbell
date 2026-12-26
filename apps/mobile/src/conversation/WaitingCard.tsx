@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { agentName } from "../input/agentPrompt";
 import { FONT, tokens } from "../theme/tokens";
 import { useLiveRegion } from "../ui/announce";
@@ -229,12 +230,13 @@ export function WaitingCard({
     if (typing) scroller.current?.scrollToEnd({ animated: false });
   }, [typing, onTyping]);
   // Android leaves the keyboard up when the field it types into goes, such as with a question
-  // answered at the computer: it would cover the next one's choices.
+  // answered at the computer: it would cover the next one's choices. React Native's own dismiss
+  // needs a field that is still there.
   const fieldGone = focused !== null && !typing;
   useEffect(() => {
     if (!fieldGone) return;
     setFocused(null);
-    Keyboard.dismiss();
+    void KeyboardController.dismiss();
   }, [fieldGone]);
   const typingNow = useRef(typing);
   typingNow.current = typing;
@@ -243,7 +245,7 @@ export function WaitingCard({
   typingCallback.current = onTyping;
   useEffect(
     () => () => {
-      if (typingNow.current) Keyboard.dismiss();
+      if (typingNow.current) void KeyboardController.dismiss();
       typingCallback.current?.(false);
     },
     [],
