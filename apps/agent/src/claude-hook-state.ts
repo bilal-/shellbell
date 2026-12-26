@@ -4,6 +4,7 @@ import type { AgentState, BackendEvent } from "./backends/types.js";
 import { CLAUDE_HOOK_FORMAT } from "./claude-hook.js";
 import type { ConversationReference } from "./conversation/reference.js";
 import { HookStateFolder } from "./hook-state-folder.js";
+import { type ClaudeScreen, QuestionScreen } from "./question-screen.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
 /** The states the hook reports. */
@@ -119,11 +120,6 @@ function claudeSession(reference: ConversationReference | null): string | null {
   return SESSION.test(value) ? value : null;
 }
 
-/** Whether a question is one Shellbell reads off the screen: a permission, or Claude's own. */
-function screenRead(hook: ClaudeHookRecord): boolean {
-  return hook.event === "PermissionRequest" || hook.event === "PreToolUse";
-}
-
 export function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -157,9 +153,6 @@ export function processStartedAt(pid: number, signal?: AbortSignal): Promise<num
     );
   });
 }
-
-/** What Claude's screen shows: a question, its input box with the draft in it, or neither for sure. */
-export type ClaudeScreen = "dialog" | "unclear" | { draft: string };
 
 export interface ClaudeHookStatesOptions {
   /** The folder the hook writes to (`claudeStateDir`). */
@@ -243,21 +236,6 @@ const BLOCKED_MS = 30 * 60_000;
 const POLL_MS = 1000;
 /** How long a done or idle hook must be silent before a terminal calling Claude working wins. */
 const QUIET_HOOK_MS = 5 * 60_000;
-/** Screen reads for an open question: after a change, while it stays up, after a failed read. */
-const SCREEN_GAP_MS = 1000;
-const DIALOG_CHECK_MS = 15_000;
-/** The same for a question not yet seen on the screen, whose dialog may still be being drawn. */
-const UNSEEN_GAP_MS = 250;
-/** How long Claude's input box must stay, its draft unchanged, to prove a question gone. */
-const INPUT_BOX_MS = 3000;
-/**
- * How long the screen is still read after a question closed: Claude asks queued questions one
- * after another, and the next one is drawn only once the last is answered.
- */
-const NEXT_QUESTION_MS = 10_000;
-/** How long after an answer from a phone the screen is read again without waiting for a redraw. */
-const ANSWERED_MS = 10_000;
-const RETRY_MS = 2000;
 /** The least time between two proofs of one pane while hook reports name another session. */
 const PROVE_GAP_MS = 2000;
 /**
@@ -327,35 +305,6 @@ export class ClaudeHookStates {
     string,
     { timer: ReturnType<typeof setTimeout>; due: number }
   >();
-  /** The last screen read for a question the hook reported, per session. */
-  private readonly checks = new Map<
-    string,
-    {
-      /** When the question was asked (`since`), which names it. */
-      asked: number;
-      at: number;
-      shown: ClaudeScreen | null;
-      /** Whether any read of this question found it on the screen. */
-      seen: boolean;
-      reading: boolean;
-      changed: boolean;
-    }
-  >();
-  /** A question the terminal itself reported, by when it was asked. */
-  private readonly saw = new Map<string, number>();
-  /**
-   * When a question was last known to be on the pane's screen, whoever read it: every question of
-   * that session asked by then has been seen, as Claude shows one dialog at a time.
-   */
-  private readonly seenAt = new Map<string, { session: string; at: number }>();
-  /** When a phone last answered the question on the pane's screen. */
-  private readonly answeredAt = new Map<string, number>();
-  /**
-   * A question the screen showed gone, by when it was asked. Claude shows one dialog at a time,
-   * so a screen with none shows every question asked until then gone, such as an approved one
-   * whose call still runs while a later one is answered.
-   */
-  private readonly dismissed = new Map<string, { session: string; since: number; at: number }>();
   /**
    * When each pane was first considered, to tell a question asked since from an old one, until
    * the hook first spoke for it.
@@ -371,7 +320,15 @@ export class ClaudeHookStates {
   private stopped = false;
   private readonly aborts = new Set<AbortController>();
 
+  private readonly screen: QuestionScreen;
+
   constructor(private readonly o: ClaudeHookStatesOptions) {
+    this.screen = new QuestionScreen({
+      ...(o.dialogShown && { dialogShown: (id) => o.dialogShown!(id) }),
+      recheck: (id, ms) => this.recheck(id, ms),
+      resolve: (id) => this.resolve(id),
+      now: () => this.now(),
+    });
     this.now = o.now ?? (() => Date.now());
     this.alive = o.alive ?? processExists;
     this.startedAt = o.startedAt ?? processStartedAt;
@@ -391,7 +348,7 @@ export class ClaudeHookStates {
     this.folder.close();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
-    this.checks.clear();
+    this.screen.stop();
     this.starts.clear();
     for (const abort of this.aborts) abort.abort();
     this.aborts.clear();
@@ -429,11 +386,7 @@ export class ClaudeHookStates {
     this.backend.delete(sessionId);
     this.proofs.delete(sessionId);
     this.shown.delete(sessionId);
-    this.checks.delete(sessionId);
-    this.dismissed.delete(sessionId);
-    this.saw.delete(sessionId);
-    this.seenAt.delete(sessionId);
-    this.answeredAt.delete(sessionId);
+    this.screen.forget(sessionId);
     this.completions.delete(sessionId);
     this.asked.delete(sessionId);
     this.firstSeen.delete(sessionId);
@@ -756,9 +709,9 @@ export class ClaudeHookStates {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
       // The turn behind it shows, still the hook's word, unless the terminal reported since.
       // Only questions read off the screen, and only the session's own.
-      const gone = this.closed(sessionId, hook);
+      const gone = this.screen.gone(sessionId, hook);
       if (gone) {
-        if (now - gone.at < NEXT_QUESTION_MS) this.askScreen(sessionId, hook);
+        this.screen.lookForNext(sessionId, hook);
         return newer && newer.state !== "blocked" && newer.state !== hook.turn
           ? { state: newer.state, hook: false }
           : { state: hook.turn, hook: true };
@@ -767,8 +720,8 @@ export class ClaudeHookStates {
       // says whether it's still up: a question once seen on it is gone when it no longer shows.
       // Herdr reporting the dialog counts as having seen it.
       if (backend?.state === "blocked" && backend.at >= hook.since)
-        this.saw.set(sessionId, hook.since);
-      else this.askScreen(sessionId, hook);
+        this.screen.onTerminalReport(sessionId, hook);
+      else this.screen.look(sessionId, hook);
       return { state, hook: true, record: hook };
     }
     if (newer) {
@@ -790,95 +743,6 @@ export class ClaudeHookStates {
   }
 
   /**
-   * Reads the screen to see whether an open question is still on it. A question once seen there is
-   * gone when it no longer shows. One never seen may be a dialog Shellbell can't read, such as one
-   * too tall for its pane, so its absence proves nothing: only Claude's input box, back in its
-   * place and staying, does.
-   */
-  private askScreen(sessionId: string, hook: ClaudeHookRecord): void {
-    const dialogShown = this.o.dialogShown;
-    if (!dialogShown || !screenRead(hook)) return;
-    const now = this.now();
-    const last = this.checks.get(sessionId);
-    const same = last?.asked === hook.since ? last : undefined;
-    if (same?.reading) return;
-    const gap = !same
-      ? 0
-      : same.shown === null
-        ? RETRY_MS
-        : typeof same.shown === "object" && !same.seen
-          ? INPUT_BOX_MS
-          : same.changed ||
-              this.closed(sessionId, hook) ||
-              now - (this.answeredAt.get(sessionId) ?? -ANSWERED_MS) < ANSWERED_MS
-            ? same.seen
-              ? SCREEN_GAP_MS
-              : UNSEEN_GAP_MS
-            : DIALOG_CHECK_MS;
-    const at = same?.at ?? 0;
-    if (now - at < gap) {
-      this.recheck(sessionId, at + gap - now);
-      return;
-    }
-    const check = {
-      asked: hook.since,
-      at: now,
-      shown: null as ClaudeScreen | null,
-      seen: same?.seen || this.saw.get(sessionId) === hook.since || this.wasSeen(sessionId, hook),
-      reading: true,
-      changed: false,
-    };
-    this.checks.set(sessionId, check);
-    const finish = (shown: ClaudeScreen | null) => {
-      if (this.stopped || this.checks.get(sessionId) !== check) return;
-      check.reading = false;
-      check.shown = shown;
-      if (shown === "dialog") {
-        check.seen = true;
-        this.seenAt.set(sessionId, { session: hook.session, at: check.at });
-        // Closed a moment ago, and a question shows again: the next one, still to be answered.
-        this.dismissed.delete(sessionId);
-      }
-      // Answered from a phone while this read was under way.
-      if (this.wasSeen(sessionId, hook)) check.seen = true;
-      // Never seen, such as one too tall to read or answered at once: Claude's input box back in
-      // its place says so too. Not at the first sight of it, as the question may still be about to
-      // be drawn, nor while its draft changes, as Claude can hold a question back from a typist.
-      const input =
-        typeof shown === "object" &&
-        typeof same?.shown === "object" &&
-        shown?.draft !== undefined &&
-        shown.draft === same.shown?.draft;
-      if (shown !== null && shown !== "dialog" && (check.seen || input)) {
-        const gone = this.dismissed.get(sessionId);
-        this.dismissed.set(sessionId, {
-          session: hook.session,
-          since: gone?.session === hook.session ? Math.max(gone.since, hook.since) : hook.since,
-          at: gone && gone.since >= hook.since ? gone.at : check.at,
-        });
-      }
-      this.resolve(sessionId);
-    };
-    void dialogShown(sessionId).then(
-      (shown) => finish(shown),
-      () => finish(null),
-    );
-  }
-
-  /** When the screen showed this question gone, if it has. */
-  private closed(sessionId: string, hook: ClaudeHookRecord): { at: number } | null {
-    const gone = this.dismissed.get(sessionId);
-    return screenRead(hook) && gone?.session === hook.session && gone.since >= hook.since
-      ? gone
-      : null;
-  }
-
-  private wasSeen(sessionId: string, hook: ClaudeHookRecord): boolean {
-    const seen = this.seenAt.get(sessionId);
-    return seen?.session === hook.session && seen.at >= hook.since;
-  }
-
-  /**
    * A phone is answering the question on the pane's screen, which was just read and matched. No
    * hook says a permission was given until the approved call ends, which can take many minutes, so
    * the screen is read until the question has gone.
@@ -886,17 +750,13 @@ export class ClaudeHookStates {
   onAnswered(sessionId: string): void {
     const hook = this.stopped ? null : this.hookFor(sessionId);
     if (!hook) return;
-    this.seenAt.set(sessionId, { session: hook.session, at: this.now() });
-    this.answeredAt.set(sessionId, this.now());
+    this.screen.onAnswered(sessionId, hook);
     this.onScreenChanged(sessionId);
   }
 
   /** The pane's screen changed: a question shown may have gone. */
   onScreenChanged(sessionId: string): void {
-    const check = this.checks.get(sessionId);
-    if (this.stopped || !check || check.changed) return;
-    check.changed = true;
-    this.resolve(sessionId);
+    if (!this.stopped && this.screen.onChanged(sessionId)) this.resolve(sessionId);
   }
 
   private recheck(sessionId: string, delayMs: number): void {
