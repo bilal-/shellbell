@@ -34,9 +34,13 @@ function blank(term: Terminal): boolean {
  */
 export class TerminalStill {
   private picture: HTMLElement | null = null;
+  /** Counts rebuilds, so one that ends late leaves the next one's picture alone. */
+  private rebuild = 0;
 
   async hold(term: Terminal): Promise<void> {
-    if (this.picture || blank(term)) return;
+    this.rebuild++;
+    // A picture still up from the last rebuild serves this one too.
+    if (this.picture?.isConnected || blank(term)) return;
     await drawn(term, () => {
       const screen = term.element?.querySelector<HTMLElement>(".xterm-screen");
       if (!screen?.parentElement || !screen.clientWidth) return;
@@ -66,14 +70,14 @@ export class TerminalStill {
 
   /** Takes the picture away once the terminal beneath it has drawn. */
   async release(term: Terminal): Promise<void> {
-    const picture = this.picture;
-    if (!picture) return;
+    if (!this.picture) return;
+    const { rebuild } = this;
     await drawn(term);
-    this.drop(picture);
+    if (rebuild === this.rebuild) this.drop();
   }
 
-  drop(picture = this.picture): void {
-    picture?.remove();
-    if (picture === this.picture) this.picture = null;
+  drop(): void {
+    this.picture?.remove();
+    this.picture = null;
   }
 }

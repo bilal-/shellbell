@@ -2054,6 +2054,47 @@ for (const renderer of ["normal", "dom"] as const) {
     await expect(stills).toHaveCount(0);
   });
 
+  test(`${renderer}: a rebuild right behind another keeps the picture up`, async ({ page }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 10 };
+    const none = { bytes: 0, rows: 0, dropped: false };
+    let sequence = 0;
+    const message = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+    ) =>
+      ({
+        document,
+        sequence: ++sequence,
+        epoch,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      }) as TerminalVtMessage;
+    // Sent from inside the page, so nothing is drawn between the end of one and the next.
+    const send = (messages: TerminalVtMessage[]) =>
+      page.evaluate(async (all) => {
+        for (const one of all) await window.shellbellVt(one);
+      }, messages);
+    await send([
+      message(1, "", { kind: "restore", ...size, history: none }),
+      message(1, "kept", { kind: "seed", complete: true }),
+      message(2, "", { kind: "capture", ...size, stitch: "reconnect" }),
+      message(2, "kept", { kind: "seed", complete: true }),
+      message(3, "", { kind: "capture", ...size, stitch: "reconnect" }),
+    ]);
+    const stills = page.locator("[data-still]");
+    // Longer than the first rebuild waits for a drawing.
+    await page.waitForTimeout(400);
+    await expect(stills).toHaveCount(1);
+    await send([message(3, "kept", { kind: "seed", complete: true })]);
+    await expect(stills).toHaveCount(0);
+  });
+
   test(`${renderer}: reaching the top after a reconnect is reported, though no page can join`, async ({
     page,
   }) => {
