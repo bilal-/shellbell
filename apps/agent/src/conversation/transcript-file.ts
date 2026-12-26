@@ -2,7 +2,7 @@ import type { EventEmitter } from "node:events";
 import { constants, type Stats } from "node:fs";
 import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
-import { type CodexLineage, codexLineage, readSpan } from "./codex-lineage.js";
+import { type CodexLineage, codexLineage, newestFiles, readSpan } from "./codex-lineage.js";
 import { type ConversationReference, sameTranscriptReference } from "./reference.js";
 
 /** `agy` is Antigravity CLI, whose conversations are SQLite databases rather than JSONL. */
@@ -141,6 +141,9 @@ export class TranscriptFile {
   /** What a Codex file goes on from. */
   private from: CodexLineage = { status: "whole" };
   private inherited = 0;
+  /** Codex's sessions folder, and its newest files when last looked at. */
+  private sessions: string | null = null;
+  private started = "";
   private readonly onAbort = () => {
     this.stop("cancelled");
   };
@@ -208,6 +211,7 @@ export class TranscriptFile {
       if (!reader.installFences(await reader.captureFences(opened.size)))
         return { status: "stopped", reason: reader.stopped! };
       if (identity.agent === "codex") {
+        reader.sessions = allowed;
         reader.from = await codexLineage(allowed, path, file);
         if (reader.from.status === "joined")
           reader.inherited = reader.from.spans.reduce((total, span) => total + span.bytes, 0);
@@ -348,12 +352,18 @@ export class TranscriptFile {
 
   /**
    * The cheap check while idle, with no ownership proof: whether the pathname still names the
-   * same file with the same size and timestamps as at the last full validation. Any difference,
-   * or any error, means a full validation and read are due.
+   * same file with the same size and timestamps as at the last full validation, and Codex has
+   * started no other. Any difference, or any error, means a full validation and read are due.
    */
   async unchanged(): Promise<boolean> {
     if (this.reason || this.reading) return false;
     try {
+      if (this.sessions) {
+        const started = await newestFiles(this.sessions);
+        const same = started === this.started;
+        this.started = started;
+        if (!same) return false;
+      }
       const named = await lstat(this.path);
       const seen = this.observed;
       return (

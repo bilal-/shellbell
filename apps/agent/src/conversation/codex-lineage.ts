@@ -37,12 +37,22 @@ function madeAt(id: string): number | null {
  */
 export function codexDays(id: string): string[] {
   const made = madeAt(id);
-  if (made === null) return [];
+  return made === null ? [] : [0, -1, 1].map((days) => localDay(made + days * DAY_MS));
+}
+function localDay(time: number): string {
+  const date = new Date(time);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return [0, -1, 1].map((days) => {
-    const date = new Date(made + days * DAY_MS);
-    return join(String(date.getFullYear()), pad(date.getMonth() + 1), pad(date.getDate()));
-  });
+  return join(String(date.getFullYear()), pad(date.getMonth() + 1), pad(date.getDate()));
+}
+
+/**
+ * Changes when Codex starts a file, which it puts in today's folder. Going back to an earlier
+ * message leaves the thread's old file as it was, so nothing about that file says so.
+ */
+export async function newestFiles(root: string): Promise<string> {
+  const today = localDay(Date.now());
+  const stat = await lstat(join(root, today)).catch(() => null);
+  return `${today} ${stat?.mtimeMs ?? ""}`;
 }
 
 /** Of one thread's files, the one Codex made last and so writes to; null when that isn't proven. */

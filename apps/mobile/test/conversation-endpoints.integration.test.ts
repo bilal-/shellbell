@@ -18,7 +18,7 @@ import {
 import { MobileConversation } from "../src/net/mobile-conversation";
 
 const id = (n: number | string) => String(n).padStart(22, "0");
-function fixture(count = 100, follower?: TranscriptFollower) {
+function fixture(count = 100, follower?: TranscriptFollower | (() => TranscriptFollower | null)) {
   let sequence = 0;
   const state = {
     now: 1,
@@ -68,7 +68,7 @@ function fixture(count = 100, follower?: TranscriptFollower) {
     newId: () => id(++sequence),
     enabled: () => state.enabled,
     follow: () =>
-      follower ?? {
+      (typeof follower === "function" ? follower() : follower) ?? {
         poll: async () => ({
           status: "snapshot",
           snapshot: projection(),
@@ -348,3 +348,79 @@ describe("Conversation source and phone contract", () => {
     }
   });
 });
+
+it.each([
+  ["a few messages", 12, 9],
+  ["far back, past what the phone paged in", 300, 40],
+  ["near the end of a long chat it paged through", 300, 295],
+])(
+  "shows a Codex chat as it is after going back %s while it is open",
+  async (_name, count, keep) => {
+    const id = (n: number) => `01a0b2c3-d4e${n}-7000-8000-000000000000`;
+    const root = await realpath(await mkdtemp(join(tmpdir(), "shellbell-revert-")));
+    const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+    const said = (text: string) =>
+      line({ type: "event_msg", payload: { type: "user_message", message: text } });
+    const text = (i: number) => `Message ${i} ${"word ".repeat(200)}`.trim();
+    const texts = Array.from({ length: count }, (_, i) => text(i));
+    const meta = line({ type: "session_meta", payload: { id: id(0), history_mode: "paginated" } });
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const today = join(
+      root,
+      String(now.getFullYear()),
+      pad(now.getMonth() + 1),
+      pad(now.getDate()),
+    );
+    await mkdir(today, { recursive: true });
+    const at = (n: number) =>
+      join(today, `rollout-2026-01-01T00-00-0${n}-${id(0)}${n ? `_${id(n)}` : ""}.jsonl`);
+    await writeFile(at(0), meta + texts.map(said).join(""));
+    let path = at(0);
+    const pool = new TranscriptFollowers();
+    const reference = { agent: "codex", kind: "id", value: id(0), owner: "pane" } as const;
+    const f = fixture(0, () =>
+      pool.create({
+        enabled: () => true,
+        roots: { claude: [], codex: [root] },
+        identity: async () => ({ agent: "codex", path, session: id(0), owner: "pane", reference }),
+      }),
+    );
+    const shown = () => f.phone.snapshot.entries.map((entry) => entry.text);
+    try {
+      for (let i = 0; i < 300 && shown().length < count; i++) {
+        if (f.phone.snapshot.canRequestOlder) f.phone.requestOlder();
+        await f.step(200);
+      }
+      expect(shown()).toEqual(texts);
+      const kept = texts.slice(0, keep);
+      await writeFile(
+        at(1),
+        line({
+          type: "session_meta",
+          payload: {
+            id: id(0),
+            history_mode: "paginated",
+            history_base: {
+              thread_id: id(0),
+              end_ordinal_exclusive: keep + 1,
+              end_byte_offset: Buffer.byteLength(meta + kept.map(said).join("")),
+            },
+          },
+        }) + said("Another way"),
+      );
+      path = at(1);
+      for (let i = 0; i < 300; i++) {
+        if (f.phone.snapshot.canRequestOlder) f.phone.requestOlder();
+        await f.step(200);
+      }
+      expect(shown().map((value) => value.slice(0, 12))).toEqual(
+        [...kept, "Another way"].map((value) => value.slice(0, 12)),
+      );
+    } finally {
+      f.close();
+      pool.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
