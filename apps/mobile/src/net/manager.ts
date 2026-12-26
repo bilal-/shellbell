@@ -26,6 +26,7 @@ import type { VtSource } from "../terminal/vt-bridge";
 import { VtReplayLog } from "../terminal/vt-replay-log";
 import type { VtRenderError } from "../terminal/vt-wire";
 import { sessionTitle } from "../util/session-label";
+import { Absence } from "./absence";
 import type { ConnectionOptions, StatusExtra } from "./connection";
 import { ComputerConnection, type PushTokenInfo } from "./connection";
 import { conversationCache } from "./conversation-cache";
@@ -40,7 +41,6 @@ import {
   UNKNOWN_NETWORK,
 } from "./network-monitor";
 import { RetainedTerminal } from "./retained-terminal";
-import { shortAbsence } from "./short-absence";
 import { LOST_INPUT_TOAST, SESSION_GONE_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
 
 export { LOST_INPUT_TOAST };
@@ -53,7 +53,6 @@ export const BACKGROUND_GRACE_MS = 60_000;
 export const STREAM_STALLED_MS = 4000;
 /** The computer drops a route silent for thirty seconds, as when the phone suspends the app. */
 export const ROUTE_LOST_MS = 25_000;
-const AWAY_CHECK_MS = 1000;
 /** Signal lost for less than this, as in a lift or between cells, leaves the connections be. */
 export const NETWORK_LOSS_MS = 1500;
 
@@ -198,8 +197,6 @@ class Manager {
   /** Bumped by `closeAll`; a `connectAll` in flight when it changes must not resume as if
    *  still foregrounded (spec 11.3: a backgrounded phone must not hold a connection open). */
   private generation = 0;
-  /** Pending `closeAll("background")` while the app is briefly away; cleared on return. */
-  private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly keyRetries = new KeyRetries(
     (fp, quiet) =>
       useConnectionsStore.getState().patch(fp, () => ({
@@ -209,13 +206,8 @@ class Manager {
       })),
     () => void this.connectAll(),
   );
-  /** While away: how long timers stood still, which is how long the app was suspended. */
-  private away: {
-    since: number;
-    checkedAt: number;
-    suspendedMs: number;
-    checker: ReturnType<typeof setInterval>;
-  } | null = null;
+  /** Set while the app is off the screen with its connections kept. */
+  private away: Absence | null = null;
   /** Set (R57) when a computer was skipped/bailed this round and might need a retry once the
    *  app is confirmed active again; consumed only where a `starting` lock actually releases (see
    *  `connectAll`), never eagerly, so a still-in-flight lock is never busy-polled. */
@@ -1004,7 +996,7 @@ class Manager {
   }
 
   stop(): void {
-    this.cancelBackgroundClose();
+    this.endAbsence();
     if (this.networkLoss) clearTimeout(this.networkLoss);
     this.networkLoss = null;
     this.sub?.remove();
@@ -1179,11 +1171,11 @@ class Manager {
   private onAppState(s: AppStateStatus): void {
     if (s === "active") {
       this.keyRetries.forgetAll();
-      const away = this.away;
-      const kept = this.cancelBackgroundClose();
-      const suspended = away ? Math.max(away.suspendedMs, Date.now() - away.checkedAt) : 0;
+      const kept = this.away !== null;
+      const suspended = this.away?.suspended ?? 0;
+      const long = (this.away?.lasted ?? 0) >= ROUTE_LOST_MS;
+      this.endAbsence();
       if (kept) {
-        const long = away !== null && Date.now() - away.since >= ROUTE_LOST_MS;
         for (const [fp, connection] of this.conns) {
           const silent = connection.silentWhileAway ?? suspended;
           // The computer has let go of a route this silent: start over now, not after a probe.
@@ -1206,51 +1198,16 @@ class Manager {
       this.closeAll("background");
       return;
     }
-    const now = Date.now();
-    this.away = {
-      since: now,
-      checkedAt: now,
-      suspendedMs: 0,
-      checker: setInterval(() => this.whileAway(), AWAY_CHECK_MS),
-    };
+    this.away = new Absence(BACKGROUND_GRACE_MS, () => {
+      this.pauseView();
+      this.closeAll("background");
+    });
     for (const connection of this.conns.values()) connection.setAway(true);
-    this.scheduleBackgroundClose(BACKGROUND_GRACE_MS);
-    shortAbsence?.begin(BACKGROUND_GRACE_MS);
   }
 
-  private scheduleBackgroundClose(wait: number): void {
-    const due = Date.now() + wait;
-    this.backgroundTimer = setTimeout(() => {
-      this.backgroundTimer = null;
-      if (!this.away) return;
-      // A suspended app runs this late, just before it hears that it is active again.
-      if (Date.now() - due > AWAY_CHECK_MS) this.scheduleBackgroundClose(AWAY_CHECK_MS);
-      else {
-        this.pauseView();
-        this.closeAll("background");
-      }
-    }, wait);
-  }
-
-  /** Notices time the app spent suspended. */
-  private whileAway(): void {
-    const away = this.away;
-    if (!away) return;
-    const now = Date.now();
-    away.suspendedMs = Math.max(away.suspendedMs, now - away.checkedAt);
-    away.checkedAt = now;
-  }
-
-  private cancelBackgroundClose(): boolean {
-    if (this.away) {
-      clearInterval(this.away.checker);
-      shortAbsence?.end();
-    }
-    const away = this.away !== null;
+  private endAbsence(): void {
+    this.away?.end();
     this.away = null;
-    if (this.backgroundTimer) clearTimeout(this.backgroundTimer);
-    this.backgroundTimer = null;
-    return away;
   }
 
   /** Output and deadline ticks skipped while away leave the focused stream behind or closed. */
@@ -1298,7 +1255,7 @@ class Manager {
         this.away &&
         (snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot))
       ) {
-        this.cancelBackgroundClose();
+        this.endAbsence();
         this.closeAll("background");
       }
       return;
@@ -1455,7 +1412,7 @@ class Manager {
   }
 
   private closeAll(reason: "background" | "user"): void {
-    this.cancelBackgroundClose();
+    this.endAbsence();
     this.keyRetries.forgetAll();
     this.generation++;
     this.retireConversation();
