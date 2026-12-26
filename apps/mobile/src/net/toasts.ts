@@ -12,3 +12,6 @@ export const NOT_SENT_TOAST = "Not sent: the connection isn’t ready. Try again
 /** A notification's tmux pane closed when tmux restarted; another pane now has its number. */
 export const TERMINAL_REPLACED_TOAST =
   "That terminal closed when tmux restarted, so here's what's open on your computer now.";
+
+/** A tapped notification's session is not among the computer's any more. */
+export const SESSION_GONE_TOAST = "That session has ended.";

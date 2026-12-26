@@ -3,10 +3,15 @@ import { createSessionOpener } from "../src/notifications/session-opener";
 
 afterEach(() => vi.useRealTimers());
 
-function opener(current = () => false, instance = (): string | undefined => undefined) {
+function opener(
+  current = () => false,
+  instance = (): string | undefined => undefined,
+  listed = () => true,
+) {
   const navigate = vi.fn();
   const push = vi.fn();
   const terminalReplaced = vi.fn();
+  const sessionGone = vi.fn();
   const value = createSessionOpener({
     pairedFps: () => ["f1"],
     navigate,
@@ -14,9 +19,11 @@ function opener(current = () => false, instance = (): string | undefined => unde
     isSessionCurrent: () => current(),
     sessionInstance: () => instance(),
     terminalReplaced,
+    isListed: () => listed(),
+    sessionGone,
     sessionId: (route) => `tmux:${route}`,
   });
-  return { value, navigate, push, terminalReplaced };
+  return { value, navigate, push, terminalReplaced, sessionGone };
 }
 
 describe("opening a notification's session", () => {
@@ -131,12 +138,47 @@ describe("opening a notification's session", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
-  it("stays on the sessions list when the session never arrives", () => {
+  it("waits for a slow connection, then opens the session", () => {
     vi.useFakeTimers();
-    const { value, push } = opener();
+    let connected = false;
+    const { value, push, sessionGone } = opener(
+      () => connected,
+      () => undefined,
+      () => connected,
+    );
+    value.open({ computerFp: "f1", sessionRoute: "a" });
+    value.routeChanged("/c/f1");
+    vi.advanceTimersByTime(25_000);
+    expect(sessionGone).not.toHaveBeenCalled();
+    connected = true;
+    vi.advanceTimersByTime(500);
+    expect(push).toHaveBeenCalledExactlyOnceWith("/c/f1/s/a");
+  });
+
+  it("gives up quietly on a computer that never answers, whose list says why", () => {
+    vi.useFakeTimers();
+    let connected = false;
+    const { value, push, sessionGone } = opener(
+      () => connected,
+      () => undefined,
+      () => connected,
+    );
+    value.open({ computerFp: "f1", sessionRoute: "a" });
+    vi.advanceTimersByTime(61_000);
+    expect(vi.getTimerCount()).toBe(0);
+    connected = true;
+    vi.advanceTimersByTime(5000);
+    expect(push).not.toHaveBeenCalled();
+    expect(sessionGone).not.toHaveBeenCalled();
+  });
+
+  it("stays on the sessions list, and says so, when the session never arrives", () => {
+    vi.useFakeTimers();
+    const { value, push, sessionGone } = opener();
     value.open({ computerFp: "f1", sessionRoute: "a" });
     vi.advanceTimersByTime(20_000);
     expect(push).not.toHaveBeenCalled();
+    expect(sessionGone).toHaveBeenCalledExactlyOnceWith("f1");
     expect(vi.getTimerCount()).toBe(0);
   });
 

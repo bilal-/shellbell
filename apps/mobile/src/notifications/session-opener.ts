@@ -5,6 +5,10 @@ export interface SessionOpenerDeps {
   navigate(path: string): void;
   push(path: string): void;
   isSessionCurrent(computerFp: string, sessionId: string): boolean;
+  /** Whether the computer has sent its sessions since it last connected. */
+  isListed(computerFp: string): boolean;
+  /** The computer sent its sessions and the tap's never came; the phone stays on the list. */
+  sessionGone?(computerFp: string): void;
   /** Which terminal holds a current session now, when the computer says. */
   sessionInstance?(computerFp: string, sessionId: string): string | undefined;
   /** A tap's terminal has gone and another holds its ID; the phone stays on the session list. */
@@ -13,12 +17,15 @@ export interface SessionOpenerDeps {
 }
 
 const RETRY_MS = 500;
+/** Tries once the computer has sent its sessions, as the newest can come a moment later. */
 const ATTEMPTS = 20;
+/** How long a slow or lost connection is waited for: after that, an open would surprise. */
+const CONNECT_MS = 60_000;
 
 /**
  * Spec 10.8: open the computer immediately, then the session once `sessions` has actually arrived
- * and contains it. If it never arrives (a session that ended while the phone was away), stay on
- * the sessions list — a push is a hint, never an instruction. A pending session open belongs to
+ * and contains it. A slow connection is waited for. If the list comes without the session (it ended
+ * while the phone was away), stay on the sessions list and say so — a push is a hint, never an instruction. A pending session open belongs to
  * the computer screen it opened; leaving that screen retires it, so it never pulls the user back.
  */
 export function createSessionOpener(deps: SessionOpenerDeps) {
@@ -49,6 +56,7 @@ export function createSessionOpener(deps: SessionOpenerDeps) {
       home = computer;
       arrived = current === computer;
       let attempts = 0;
+      const until = Date.now() + CONNECT_MS;
       const tryOpen = () => {
         timer = null;
         if (!deps.pairedFps().includes(t.computerFp)) return cancel();
@@ -74,9 +82,15 @@ export function createSessionOpener(deps: SessionOpenerDeps) {
           deps.push(`${computer}/s/${route}`);
           return;
         }
-        attempts += 1;
-        if (attempts < ATTEMPTS) timer = setTimeout(tryOpen, RETRY_MS);
-        else home = null;
+        const listed = deps.isListed(t.computerFp);
+        if (listed) attempts += 1;
+        if (listed ? attempts < ATTEMPTS : Date.now() < until) {
+          timer = setTimeout(tryOpen, RETRY_MS);
+          return;
+        }
+        home = null;
+        // Listed but on a server the computer never named, it may still be the one.
+        if (listed && now === undefined) deps.sessionGone?.(t.computerFp);
       };
       tryOpen();
     },

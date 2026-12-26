@@ -61,6 +61,8 @@ const sessions = createSessionOpener({
   navigate: (path) => router.navigate(path as Href),
   push: (path) => router.push(path as Href),
   isSessionCurrent: (fp, sessionId) => connectionManager.isSessionCurrent(fp, sessionId),
+  isListed: (fp) => connectionManager.isListed(fp),
+  sessionGone: (fp) => connectionManager.sessionGone(fp),
   sessionInstance: (fp, sessionId) => connectionManager.sessionInstance(fp, sessionId),
   terminalReplaced: (fp) => connectionManager.terminalReplaced(fp),
   sessionId: sidFromRoute,

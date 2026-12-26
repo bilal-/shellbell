@@ -39,7 +39,7 @@ import {
   UNKNOWN_NETWORK,
 } from "./network-monitor";
 import { RetainedTerminal } from "./retained-terminal";
-import { LOST_INPUT_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
+import { LOST_INPUT_TOAST, SESSION_GONE_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
 
 export { LOST_INPUT_TOAST };
 
@@ -1032,7 +1032,25 @@ class Manager {
     useConnectionsStore.getState().patch(fp, () => ({ toast: TERMINAL_REPLACED_TOAST }));
   }
 
+  /** A notification's session never showed in the computer's list. */
+  sessionGone(fp: string): void {
+    // A list too long for one message leaves some out: the session may still be there.
+    if (useConnectionsStore.getState().read(fp).sessionsComplete === false) return;
+    useConnectionsStore.getState().patch(fp, () => ({ toast: SESSION_GONE_TOAST }));
+  }
+
   isSessionCurrent(fp: string, sessionId: string): boolean {
+    return (
+      this.isListed(fp) &&
+      useConnectionsStore
+        .getState()
+        .read(fp)
+        .sessions.some((session) => session.id === sessionId)
+    );
+  }
+
+  /** Whether the computer has sent its sessions over the connection it has now. */
+  isListed(fp: string): boolean {
     if (!useComputersStore.getState().computers.some((c) => c.fp === fp && !c.removing))
       return false;
     const conn = this.conns.get(fp);
@@ -1040,8 +1058,7 @@ class Manager {
     return (
       !!conn &&
       state?.status === "online" &&
-      this.sessionGenerations.get(conn) === conn.handshakeGeneration &&
-      state.sessions.some((session) => session.id === sessionId)
+      this.sessionGenerations.get(conn) === conn.handshakeGeneration
     );
   }
 

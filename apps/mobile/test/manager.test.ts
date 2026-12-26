@@ -1515,6 +1515,9 @@ describe("ConnectionManager", () => {
       expect(useConnectionsStore.getState().read("f1").sessionsListed).toBe(true);
       expect(useConnectionsStore.getState().read("f1").sessionsComplete).toBe(false);
       expect(subscribes()).toBe(before);
+      // Nor does a tapped notification call a session ended that the list may have left out.
+      connectionManager.sessionGone("f1");
+      expect(useConnectionsStore.getState().read("f1").toast).toBeUndefined();
       // After a reconnect the old list no longer says that there are none.
       conn.opts.onInner({ type: "hello", computerName: "mac", accent: "#fff" });
       expect(useConnectionsStore.getState().read("f1").sessionsListed).toBeUndefined();
