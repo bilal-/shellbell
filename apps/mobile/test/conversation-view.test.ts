@@ -168,7 +168,7 @@ it("shows every call still waiting in the newest work as running", async () => {
   const list = root.container.queryAll((node) => node.type === "FlatList")[0]!;
   const rows = list.props.data as { key: string }[];
   const item = list.props.renderItem({ item: rows[0], index: 0 });
-  const { TurnContext } = await import("../src/conversation/ConversationRows");
+  const { TurnContext } = await import("../src/conversation/chat-context");
   const row = createRoot();
   await act(async () =>
     row.render(
@@ -405,7 +405,8 @@ it("gives a reply that starts with a list one marker on its first line, not two"
 });
 
 it("mutes a question the owner dismissed, unlike a real answer", async () => {
-  const { Row, ChatColorsContext } = await import("../src/conversation/ConversationRows");
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { ChatColorsContext } = await import("../src/conversation/chat-context");
   const { tokens } = await import("../src/theme/tokens");
   const entry = { id: "1".padStart(22, "0"), kind: "question", text: "Tea?", reply: "menu" };
   const root = createRoot();
@@ -643,7 +644,8 @@ it("shows a lone tool step as a quiet line and keeps the card for two or more", 
 
 it("copies a reply on a long press, with a copy button for those who can't", async () => {
   const Clipboard = await import("expo-clipboard");
-  const { Row, CopyButtonContext } = await import("../src/conversation/ConversationRows");
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { CopyButtonContext } = await import("../src/conversation/chat-context");
   const row = { kind: "assistant", key: "r", entry: snapshot().entries[0] } as never;
   const root = createRoot();
   const render = (screenReader: boolean) =>
@@ -775,7 +777,7 @@ it("groups tool steps in a card with a dot per step, a coloured tool name and a 
     { id: id(4), kind: "tool-result", text: "Tool error" },
     { id: id(5), kind: "tool-call", text: "Read · README.md" },
   ]);
-  const { TurnContext } = await import("../src/conversation/ConversationRows");
+  const { TurnContext } = await import("../src/conversation/chat-context");
   const root = createRoot();
   await act(async () =>
     root.render(
@@ -1429,7 +1431,8 @@ describe("running and background steps", () => {
     entries: import("@shellbell/protocol").ConversationWireEntry[],
     turn: { working: boolean; idle: boolean },
   ) => {
-    const { Row, TurnContext } = await import("../src/conversation/ConversationRows");
+    const { Row } = await import("../src/conversation/ConversationRows");
+    const { TurnContext } = await import("../src/conversation/chat-context");
     const { conversationRows } = await import("../src/conversation/conversation-rows");
     const row = conversationRows(entries).find((r) => r.kind === "work")!;
     const root = createRoot();

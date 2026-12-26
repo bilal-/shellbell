@@ -11,6 +11,7 @@ import { tokens } from "../theme/tokens";
 import { LiveText } from "../ui/LiveText";
 import { useTextScale } from "../ui/text-scale";
 import type { TrayItem } from "./agentStatus";
+import { Row } from "./ConversationRows";
 import {
   AgentNameContext,
   AgentStyleContext,
@@ -18,12 +19,10 @@ import {
   CopyButtonContext,
   LiveTailContext,
   OpenQuestionContext,
-  Row,
   RunningActivityContext,
-  RunningNow,
   TurnContext,
   WaitingCardContext,
-} from "./ConversationRows";
+} from "./chat-context";
 import {
   type ConversationRow,
   cardQuestion,
@@ -37,6 +36,7 @@ import {
 import { ConversationTypeContext, conversationType } from "./conversation-type";
 import { FileLinkContext, type FileOpener } from "./LinkedText";
 import { RiseIn } from "./motion";
+import { RunningNow } from "./RunningNow";
 import { newReadingPlace, OpenCardsContext, openingAt, type ReadingPlace } from "./reading-place";
 import { useReplyAnnouncement } from "./useReplyAnnouncement";
 

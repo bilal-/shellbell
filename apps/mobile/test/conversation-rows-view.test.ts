@@ -20,11 +20,13 @@ vi.mock("../src/conversation/motion", () => ({
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-linking", () => ({ openURL: vi.fn(async () => true) }));
 
-import { Row, RunningNow, TurnContext } from "../src/conversation/ConversationRows";
+import { Row } from "../src/conversation/ConversationRows";
+import { TurnContext } from "../src/conversation/chat-context";
 import { conversationRows } from "../src/conversation/conversation-rows";
 import { FileLinkContext } from "../src/conversation/LinkedText";
 import * as linksModule from "../src/conversation/links";
 import * as markdownModule from "../src/conversation/markdown";
+import { RunningNow } from "../src/conversation/RunningNow";
 
 afterEach(() => {
   vi.restoreAllMocks();
