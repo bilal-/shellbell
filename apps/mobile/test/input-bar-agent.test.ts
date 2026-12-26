@@ -94,7 +94,7 @@ function setup() {
         }),
       ),
     );
-  return { root, commands, onTerminalInput, render };
+  return { root, controls, commands, onTerminalInput, render };
 }
 
 const pressable = (root: Root, label: string) =>
@@ -658,12 +658,48 @@ describe("a physical keyboard in Chat", () => {
     const { root, render } = setup();
     try {
       await render({ ...chat, hardwareKeyboard: true, secretPrompt: true });
-      await act(async () => pressable(root, "Secret input")[0]?.props.onPress?.());
-      if (!field(root, "Secret input"))
-        await act(async () => pressable(root, "Use secret input")[0]?.props.onPress?.());
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
       expect(field(root, "Secret input")).toBeDefined();
       native.focus.mockClear();
       await render({ ...chat, hardwareKeyboard: true, secretPrompt: true, returns: 1 });
+      expect(native.focus).toHaveBeenCalledExactlyOnceWith("Secret input");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("types into the draft once a password has been sent", async () => {
+    const { root, render } = setup();
+    const props = { ...chat, hardwareKeyboard: true, secretPrompt: true };
+    try {
+      await render({ ...props, onSubmitLine: submitLine() });
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
+      await act(async () => field(root, "Secret input")!.props.onChangeText("fixture"));
+      native.focus.mockClear();
+      await act(async () => pressable(root, "Send secret")[0]!.props.onPress());
+      expect(field(root, "Secret input")).toBeUndefined();
+      expect(native.focus).toHaveBeenLastCalledWith("Command draft");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("types into Secret input when Chat brings it back from a covered terminal", async () => {
+    const { root, render, controls } = setup();
+    const props = { ...chat, secretPrompt: true };
+    try {
+      await render(props);
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
+      await render({ ...props, chatInput: false, terminalControls: controls });
+      await render({
+        ...props,
+        chatInput: false,
+        terminalControls: controls,
+        hardwareKeyboard: true,
+      });
+      expect(field(root, "Secret input")).toBeUndefined();
+      native.focus.mockClear();
+      await render({ ...props, hardwareKeyboard: true });
       expect(native.focus).toHaveBeenCalledExactlyOnceWith("Secret input");
     } finally {
       await act(async () => root.unmount());

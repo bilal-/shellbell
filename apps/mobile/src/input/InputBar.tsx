@@ -236,16 +236,18 @@ export function InputBar({
     if (!fieldHasKeyboard()) terminalControls?.command({ type: "focus" });
   }, [hardwareKeyboard, terminalControls, returns]);
   // A physical keyboard types into the bar's field, without a tap on it first: the draft in Chat,
-  // and Secret input wherever it is open.
+  // and Secret input wherever it is open. Sending turns the field off, which can drop its focus.
   const typedField = useRef<TextInput>(null);
   const fieldReady =
     hardwareKeyboard &&
     !barHidden &&
+    !terminalControls &&
+    !submitting &&
     (mode === "secret" || (chatInput && mode === "command" && !held));
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` asks for the focus again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` asks for the focus again, and each mode has its own field.
   useEffect(() => {
     if (fieldReady && !fieldHasKeyboard()) typedField.current?.focus();
-  }, [fieldReady, returns]);
+  }, [fieldReady, mode, returns]);
 
   /** Live keystrokes, batched; everything else flushes them first so the host sees key order. */
   const sendLive = (data: string) => {

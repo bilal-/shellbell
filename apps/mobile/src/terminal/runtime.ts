@@ -1012,7 +1012,8 @@ container.addEventListener(
     if (!scrollsLines(event)) return;
     const up = event.deltaY < 0;
     const { viewportY, baseY } = term.buffer.active;
-    if (!up && viewportY !== baseY) return;
+    // With mouse tracking on, xterm never scrolls its history for a wheel, so don't wait for it.
+    if (!up && viewportY !== baseY && term.modes.mouseTrackingMode === "none") return;
     const lines = event.deltaMode === WheelEvent.DOM_DELTA_LINE;
     const unit = lines
       ? surface.querySelector(".xterm-screen")!.getBoundingClientRect().height / term.rows
@@ -1022,6 +1023,8 @@ container.addEventListener(
     const before = container.scrollTop;
     container.scrollTop = before + event.deltaY * unit;
     if (container.scrollTop === before) return;
+    // A last fraction of a pixel would count as reaching the first line twice.
+    if (up && container.scrollTop <= 1) container.scrollTop = 0;
     event.preventDefault();
     event.stopPropagation();
     touchScrolling.cancel();

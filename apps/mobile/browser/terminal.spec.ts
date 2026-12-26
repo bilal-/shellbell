@@ -2253,6 +2253,14 @@ for (const renderer of ["normal", "dom"] as const) {
     for (let turn = 0; turn < 60; turn++) await page.mouse.wheel(0, -60);
     await expect.poll(top).toBe(0);
     await expect.poll(older).toBe(1);
+    // Coasting on after a stop just short of the top is the same scroll.
+    await page.locator("#container").evaluate((element) => {
+      element.scrollTop = 10;
+    });
+    await page.waitForTimeout(250);
+    await page.mouse.wheel(0, -9.5);
+    await page.mouse.wheel(0, -9.5);
+    await expect.poll(older).toBe(2);
     // Down again: the history first, then the rest of the grid, back to live.
     const following = () =>
       page.evaluate(
@@ -2265,7 +2273,7 @@ for (const renderer of ["normal", "dom"] as const) {
     for (let turn = 0; turn < 60; turn++) await page.mouse.wheel(0, 60);
     await expect.poll(top).toBeGreaterThan(100);
     await expect.poll(following).toBe(true);
-    expect(await older()).toBe(1);
+    expect(await older()).toBe(2);
   });
 
   test(`${renderer}: only scrolling up past the first line asks for older lines`, async ({
