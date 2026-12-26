@@ -86,7 +86,7 @@ function harness(
     proven?: Record<string, string | null>;
     alive?: (pid: number) => boolean;
     startedAt?: (pid: number) => number | null;
-    dialog?: () => boolean | null;
+    dialog?: () => boolean | null | { draft: string };
     sessions?: string[];
     markers?: Record<string, { herdr?: string; tmuxPane?: string }>;
     /** Makes the next native lookup fail (throw) or time out (never answer). */
@@ -117,7 +117,9 @@ function harness(
     ...(o.dialog && {
       dialogShown: async () => {
         reads++;
-        return o.dialog!();
+        const shown = o.dialog!();
+        if (typeof shown !== "boolean") return shown;
+        return shown ? "dialog" : "unclear";
       },
     }),
     now: () => now,
@@ -1075,6 +1077,144 @@ describe("with the dialog watch and the event engine", () => {
     expect(engine.stateOf(PANE)).toBe("finished");
     states.stop();
     watch.stop();
+  });
+});
+
+describe("ClaudeHookStates: a question answered while its command still runs", () => {
+  it("stops waiting once a phone answered, though no read had found the question", async () => {
+    // The first read comes before Claude has drawn the dialog; the phone's own read then finds it.
+    const h = harness({ dialog: () => false });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked"]);
+    h.advance(5000);
+    h.states.onAnswered(PANE);
+    await h.settle();
+    await h.settle();
+    // The approved command runs on for minutes, and no hook has said anything since.
+    expect(h.states_()).toEqual(["blocked", "working"]);
+  });
+
+  it("reads again without a redraw while the answered question is still drawn", async () => {
+    let shown = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(5000);
+    h.states.onAnswered(PANE);
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked"]);
+    shown = false;
+    h.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+  });
+
+  it("must not fire: the question after the one answered is still waiting", async () => {
+    const h = harness({ dialog: () => false });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(1000);
+    h.states.onAnswered(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+    h.advance(3000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(60_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working", "blocked"]);
+  });
+
+  it("closes a question it never read once Claude's input box is back for good", async () => {
+    // Too tall to read, and answered at the computer; the approved command runs on.
+    let shown: boolean | { draft: string } = false;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(20_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked"]);
+    shown = { draft: "" };
+    h.states.onScreenChanged(PANE);
+    h.advance(1000);
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked"]);
+    h.advance(3000);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+  });
+
+  it("must not fire: a question not drawn yet, or held back while the owner types", async () => {
+    let shown: boolean | { draft: string } = { draft: "" };
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    for (const draft of ["f", "fix", "fix the"]) {
+      shown = { draft };
+      h.states.onScreenChanged(PANE);
+      h.advance(3000);
+      await h.settle();
+    }
+    expect(h.reads()).toBe(4);
+    shown = true;
+    h.advance(3000);
+    await h.settle();
+    h.advance(60_000);
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked"]);
+  });
+
+  it("must not fire: the next of two queued questions is still waiting", async () => {
+    // Claude asked both at once and draws the second only after the first is answered.
+    let shown = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(5000);
+    shown = false;
+    h.states.onAnswered(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+    shown = true;
+    h.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working", "blocked"]);
+    // Answered too: closed for good, and the screen is left alone after a while.
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    for (let i = 0; i < 20; i++) {
+      h.advance(1000);
+      await h.settle();
+    }
+    expect(h.states_()).toEqual(["blocked", "working", "blocked", "working"]);
+    const reads = h.reads();
+    h.advance(60_000);
+    await h.settle();
+    expect(h.reads()).toBe(reads);
+  });
+
+  it("sees a question that shows for less than a second", async () => {
+    let shown = false;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    shown = true;
+    h.states.onScreenChanged(PANE);
+    h.advance(300);
+    await h.settle();
+    // Answered at the computer at once.
+    shown = false;
+    h.states.onScreenChanged(PANE);
+    h.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
   });
 });
 

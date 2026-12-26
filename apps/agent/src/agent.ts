@@ -40,6 +40,7 @@ import {
   WEB_FEATURE,
   type WebMessage,
 } from "@shellbell/protocol";
+import { claudeDraft, menuWaiting } from "./agent-busy.js";
 import { AgyHookStates } from "./agy-hook-state.js";
 import { BACKEND_ORDER, type BackendRegistry } from "./backends/registry.js";
 import {
@@ -443,7 +444,11 @@ export class Agent {
           reference: (id, signal) => o.registry.conversationReference(id, signal),
           dialogShown: async (id) => {
             const screen = await this.screenWithin(id, DIALOG_SCREEN_MS);
-            return screen === null ? null : promptDialog(screen) !== null;
+            if (screen === null) return null;
+            // One too tall to read whole still shows its choices and hint.
+            if (promptDialog(screen) || menuWaiting(screen)) return "dialog";
+            const draft = claudeDraft(screen);
+            return draft === null ? "unclear" : { draft };
           },
           // And the other way round.
           deliver: (e) =>
@@ -1277,6 +1282,7 @@ export class Agent {
               start = await this.checkAnswer(msg.sessionId, msg.expect, msg.answer);
             },
           );
+          this.safe("claude-hooks", () => this.claudeHooks?.onAnswered(msg.sessionId));
           return okAck(msg.reqId);
         }
         case "input.mouse":
