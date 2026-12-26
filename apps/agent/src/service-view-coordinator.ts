@@ -58,6 +58,8 @@ type Entry = {
   unregister: () => void;
   background: Background | null;
   revision: number;
+  /** Terminal history to send at first, once this connection proved too slow for all of it. */
+  historyLines?: number;
 };
 
 /** Service view adapter. The endpoint owns handshake/key fences before calling a lease. */
@@ -402,6 +404,7 @@ export class ServiceViewCoordinator {
         source: this.options.backend.openVtStream(view.sessionId),
         extensions,
         retained,
+        historyLines: entry.historyLines,
         now: () => this.options.now(),
         newTransferId: () => this.options.newTransferId(),
         sendChunk: (chunk) =>
@@ -462,6 +465,8 @@ export class ServiceViewCoordinator {
     if (this.viewerOwners.get(view.trackerKey)?.view === view)
       this.viewerOwners.delete(view.trackerKey);
     this.tracker.dropViewer(view.trackerKey);
+    if (view.stream instanceof AgentVtStream)
+      entry.historyLines = view.stream.fewerHistoryLines() ?? entry.historyLines;
     view.stream.cancel();
   }
 

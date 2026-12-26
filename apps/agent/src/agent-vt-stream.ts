@@ -27,6 +27,8 @@ export interface AgentVtStreamOptions {
   source: VtSource;
   extensions?: readonly string[];
   retained?: boolean;
+  /** History lines in the first seed, fewer after an earlier one took too long. */
+  historyLines?: number;
   now: () => number;
   newTransferId: () => string;
   sendChunk: (chunk: StreamChunk) => boolean;
@@ -40,6 +42,8 @@ export interface AgentVtStreamOptions {
 export const VT_BACKLOG_BYTES = 256 * 1024;
 /** History lines in the first seed; halved while a seed exceeds one screen transfer. */
 export const VT_HISTORY_LINES = 2000;
+/** A slow connection still gets this much; the phone loads older lines as it scrolls. */
+export const VT_SLOW_HISTORY_LINES = 100;
 
 const encoder = new TextEncoder();
 
@@ -64,7 +68,9 @@ export class AgentVtStream {
   /** Output was dropped; send nothing more until the next seed. */
   private behind = false;
   private reseedRequested = false;
-  private historyLines = VT_HISTORY_LINES;
+  private historyLines: number;
+  /** When the seed now on its way was handed over; none once the phone has all of it. */
+  private seedSentAt: number | null = null;
   private readonly extensions: string[];
   private negotiationPending: boolean;
   private negotiationDeadline: number | null = null;
@@ -79,6 +85,7 @@ export class AgentVtStream {
   private seeded = false;
 
   constructor(private readonly options: AgentVtStreamOptions) {
+    this.historyLines = options.historyLines ?? VT_HISTORY_LINES;
     this.extensions = selectStreamExtensions(
       options.extensions,
       options.source.continuation
@@ -237,6 +244,8 @@ export class AgentVtStream {
     if (message.type === "stream.refresh") {
       if (message.history && this.history) {
         this.refreshHistory = true;
+        // Asked for by the owner, so all of it again.
+        this.historyLines = VT_HISTORY_LINES;
       }
       this.requestReseed();
       return;
@@ -280,6 +289,7 @@ export class AgentVtStream {
     }
     if (result === "invalid") this.close("invalid-transfer");
     else if (result === "advanced") {
+      if (this.sender.canOffer("vt")) this.seedSentAt = null;
       this.history?.acknowledge(message.through);
       this.ready();
     }
@@ -352,6 +362,7 @@ export class AgentVtStream {
           this.refreshHistory = false;
         this.state = null;
         this.seeded = true;
+        this.seedSentAt = this.readClock();
       }
       return;
     }
@@ -376,6 +387,17 @@ export class AgentVtStream {
       this.backlog = [];
       this.backlogBytes = 0;
     }
+  }
+
+  /**
+   * History for the next stream on this connection, when this one ended with its seed still on
+   * its way after long enough to matter: a seed that can't arrive in time would only be sent
+   * from the start again, for as long as the connection stays slow. Null when it kept up.
+   */
+  fewerHistoryLines(): number | null {
+    if (this.seedSentAt === null) return null;
+    if (this.readClock() - this.seedSentAt < STREAM_LIMITS.progressMs) return null;
+    return Math.max(VT_SLOW_HISTORY_LINES, Math.floor(this.historyLines / 4));
   }
 
   private requestReseed(): void {
