@@ -1196,6 +1196,40 @@ describe("ComputerConnection", () => {
     },
   );
 
+  it("judges a route already recovering on return by what the relay last said", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await fakeAgent(relay, mac, kPair, phoneFp, () => {}, false);
+    const { c } = makeConn({});
+    const internals = c as unknown as {
+      endpoint: { interruptDirect(): void };
+      status: string;
+      ws: unknown;
+    };
+    try {
+      c.connect();
+      await waitFor(() => c.online);
+      c.setAway(true);
+      // Suspended for a minute; then the app runs, and finds the direct route gone.
+      vi.setSystemTime(Date.now() + 60_000);
+      internals.endpoint.interruptDirect();
+      expect(c.online).toBe(false);
+      expect(c.silentWhileAway).toBeGreaterThanOrEqual(60_000);
+      // A socket the relay never answered is dead, however recently it was dialled.
+      const heard = internals as unknown as { relayHeard: boolean; relayHeardAt: number };
+      heard.relayHeard = false;
+      heard.relayHeardAt = Date.now() - 1000;
+      expect(c.silentWhileAway).toBe(1000);
+      heard.relayHeardAt = Date.now() - 10_000;
+      expect(c.silentWhileAway).toBe(Number.POSITIVE_INFINITY);
+      // The relay answers, so there is nothing to start over.
+      await waitFor(() => c.online || (c.silentWhileAway ?? 60_000) < 1000);
+      expect(internals.ws).not.toBeNull();
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up its lease while the app is away and checks the kept route when it returns", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const agent = await fakeAgent(relay, mac, kPair, phoneFp, () => {}, false);

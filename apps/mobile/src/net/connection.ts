@@ -219,6 +219,10 @@ export class ComputerConnection {
   private heardAt = 0;
   /** While away: when the computer was last heard from, and the longest silence before that. */
   private awayHeard = { at: 0, silentMs: 0 };
+  /** When the relay last said anything on the present socket, or that socket was dialled. */
+  private relayHeardAt = 0;
+  /** Whether the relay has said anything on the present socket. */
+  private relayHeard = false;
   private quietCheckedAt = 0;
   private quietWatch: ReturnType<typeof setInterval> | null = null;
   private quiet = false;
@@ -399,11 +403,19 @@ export class ComputerConnection {
 
   /**
    * The longest the computer went unheard since the app left the screen, or null when that can't
-   * tell: it doesn't send `alive`, or the route isn't open. Android stops timers for an app in the
-   * background but can still deliver messages, so this, not the timers, shows whether it lived.
+   * tell. Android stops timers for an app in the background but can still deliver messages, so
+   * this, not the timers, shows whether it lived. iOS runs the app for up to a second before it
+   * says it is active, long enough to be recovering already: then the relay's last word counts.
    */
   get silentWhileAway(): number | null {
-    if (!this.away || this.status !== "online" || !this.sendsAlive) return null;
+    if (!this.away) return null;
+    if (this.status !== "online") {
+      if (!this.ws) return null;
+      const silent = Date.now() - this.relayHeardAt;
+      // Dialled before the app was suspended again and never answered: that socket is dead.
+      return this.relayHeard || silent < RESUME_RELAY_ANSWER_MS ? silent : Number.POSITIVE_INFINITY;
+    }
+    if (!this.sendsAlive) return null;
     return Math.max(this.awayHeard.silentMs, Date.now() - this.awayHeard.at);
   }
 
@@ -691,6 +703,8 @@ export class ComputerConnection {
     const sock = ws;
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.relayHeardAt = Date.now();
+    this.relayHeard = false;
     this.armSignIn(sock);
     if (this.activeRoute !== "direct") this.setStatus("connecting");
     ws.onopen = () => {
@@ -699,6 +713,8 @@ export class ComputerConnection {
     };
     ws.onmessage = (ev) => {
       if (this.ws !== sock) return;
+      this.relayHeardAt = Date.now();
+      this.relayHeard = true;
       this.relayAnswered();
       const data = ev.data;
       if (typeof data === "string") return;
