@@ -11,6 +11,7 @@ const native = vi.hoisted(() => ({
   newReqId: vi.fn(() => "r1"),
   haptic: vi.fn(async () => {}),
   focus: vi.fn(),
+  typingIn: null as object | null,
 }));
 vi.mock("react-native", async () => {
   const { createElement, useImperativeHandle } = await import("react");
@@ -24,10 +25,13 @@ vi.mock("react-native", async () => {
     Text: host("Text"),
     Pressable: host("Pressable"),
     ActivityIndicator: host("ActivityIndicator"),
-    TextInput: ({ ref, ...props }: { ref?: React.Ref<unknown>; accessibilityLabel?: string }) => {
-      useImperativeHandle(ref, () => ({ focus: () => native.focus(props.accessibilityLabel) }));
-      return createElement("TextInput", props);
-    },
+    TextInput: Object.assign(
+      ({ ref, ...props }: { ref?: React.Ref<unknown>; accessibilityLabel?: string }) => {
+        useImperativeHandle(ref, () => ({ focus: () => native.focus(props.accessibilityLabel) }));
+        return createElement("TextInput", props);
+      },
+      { State: { currentlyFocusedInput: () => native.typingIn } },
+    ),
     ScrollView: host("ScrollView"),
     Modal: (props: { visible: boolean }) => (props.visible ? createElement("Modal", props) : null),
   };
@@ -626,7 +630,12 @@ describe("a physical keyboard in Chat", () => {
       expect(native.focus).toHaveBeenCalledExactlyOnceWith("Command draft");
       await render({ ...chat, hardwareKeyboard: true, holdReason: null, returns: 1 });
       expect(native.focus).toHaveBeenCalledTimes(2);
+      // Not from a field someone is typing in, such as one in a sheet.
+      native.typingIn = {};
+      await render({ ...chat, hardwareKeyboard: true, holdReason: null, returns: 2 });
+      expect(native.focus).toHaveBeenCalledTimes(2);
     } finally {
+      native.typingIn = null;
       await act(async () => root.unmount());
     }
   });
@@ -638,7 +647,11 @@ describe("a physical keyboard in Chat", () => {
       commands.mockClear();
       await render({ hardwareKeyboard: true, returns: 1 });
       expect(commands).toHaveBeenCalledExactlyOnceWith({ type: "focus" });
+      native.typingIn = {};
+      await render({ hardwareKeyboard: true, returns: 2 });
+      expect(commands).toHaveBeenCalledOnce();
     } finally {
+      native.typingIn = null;
       await act(async () => root.unmount());
     }
   });

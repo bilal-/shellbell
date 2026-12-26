@@ -449,6 +449,9 @@ export function NewSessionSheet({
                         style={[styles.sizeChoice, sizeMode === mode && styles.selected]}
                       >
                         <Text style={styles.choiceText}>{label}</Text>
+                        {sizeMode === mode && (
+                          <AppIcon name="check" color={tokens.accents.emerald} />
+                        )}
                       </Pressable>
                     ))}
                   </View>
@@ -590,7 +593,9 @@ const styles = StyleSheet.create({
     borderRadius: tokens.radius.sm,
     minHeight: 48,
     paddingHorizontal: 12,
-    justifyContent: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   choiceText: { color: tokens.text, fontSize: 14 },
   dimensions: { flexDirection: "row", gap: 12 },

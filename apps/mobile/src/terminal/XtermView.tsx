@@ -11,6 +11,7 @@ import {
 } from "react";
 import { AppState, Dimensions, Linking, Pressable, Text, TextInput, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import { fieldHasKeyboard } from "../input/keyboard-focus";
 import type { StreamDisplayRow } from "../screen/stream-presentation";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
@@ -199,12 +200,14 @@ export function XtermView({
     [displayError, inputReady],
   );
   // The page takes a physical keyboard's keys only while its web view holds the focus, which a
-  // pause or Chat may have given away. An open search keeps it for its own field.
+  // pause, a search or Chat may have taken.
   const takeKeys = useRef(() => {});
   takeKeys.current = () => {
-    if (!searchOpen) command({ type: "focus" });
+    if (!fieldHasKeyboard()) command({ type: "focus" });
   };
-  const typing = hardwareKeyboard && inputReady && !covered;
+  // An open search has the keys, inside the page as well as outside it.
+  const keysHere = hardwareKeyboard && !searchOpen;
+  const typing = keysHere && inputReady && !covered;
   useEffect(() => {
     if (typing) takeKeys.current();
   }, [typing]);
@@ -283,7 +286,7 @@ export function XtermView({
       liveRows,
       inputReady,
       hostPaste,
-      hardwareKeyboard,
+      hardwareKeyboard: keysHere,
       screenReader,
       covered,
       vt: raw,
@@ -316,7 +319,7 @@ export function XtermView({
       mouseMode,
       liveRows,
       inputReady,
-      hardwareKeyboard,
+      keysHere,
       screenReader,
       covered,
       hostPaste,
@@ -415,7 +418,7 @@ export function XtermView({
       setError(null);
       setVtError(null);
       reportedFailure.current = null;
-      if (hardwareKeyboard && inputReady) web.current?.requestFocus();
+      if (keysHere && inputReady && !fieldHasKeyboard()) web.current?.requestFocus();
       bridge.ready(message.document, initialAnchor);
       if (message.renderer === "webgl" || message.renderer === "dom")
         onRenderer?.(message.renderer);
@@ -811,7 +814,11 @@ export function XtermView({
                 style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
               >
                 <Text
-                  style={{ color: searchOptions[name] ? tokens.accents.emerald : tokens.textMuted }}
+                  style={
+                    searchOptions[name]
+                      ? { color: tokens.accents.emerald, textDecorationLine: "underline" }
+                      : { color: tokens.textMuted }
+                  }
                 >
                   {{ caseSensitive: "Aa", wholeWord: "Word", regex: ".*" }[name]}
                 </Text>
@@ -838,8 +845,6 @@ export function XtermView({
               onPress={() => {
                 onSearchOpenChange?.(false);
                 command({ type: "clear-search" });
-                // The search field had the physical keyboard, and nothing else would take it back.
-                if (hardwareKeyboard) command({ type: "focus" });
               }}
               style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
             >

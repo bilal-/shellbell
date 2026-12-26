@@ -25,6 +25,7 @@ import {
 } from "./fireInput";
 import { clampInputHeight, INPUT_MIN_HEIGHT, inputMinHeight } from "./height";
 import { COMPOSER_IME, SECRET_IME } from "./imeProps";
+import { fieldHasKeyboard } from "./keyboard-focus";
 import { keyPresentation } from "./keyPresentation";
 import { LiveKeysField } from "./LiveKeysField";
 import { composerLayout, REPLY_CHIP_HEIGHT } from "./layout";
@@ -229,14 +230,14 @@ export function InputBar({
   useEffect(() => {
     if (!hardwareKeyboard) return;
     setKeysOpen(false);
-    terminalControls?.command({ type: "focus" });
+    if (!fieldHasKeyboard()) terminalControls?.command({ type: "focus" });
   }, [hardwareKeyboard, terminalControls, returns]);
   // In Chat a physical keyboard types into the draft, without a tap on it first.
   const draftField = useRef<TextInput>(null);
   const draftReady = hardwareKeyboard && chatInput && mode === "command" && !held;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` asks for the focus again.
   useEffect(() => {
-    if (draftReady) draftField.current?.focus?.();
+    if (draftReady && !fieldHasKeyboard()) draftField.current?.focus();
   }, [draftReady, returns]);
 
   /** Live keystrokes, batched; everything else flushes them first so the host sees key order. */

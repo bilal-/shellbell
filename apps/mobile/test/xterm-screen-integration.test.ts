@@ -3,6 +3,7 @@ import { createRoot } from "test-renderer";
 import { expect, it, vi } from "vitest";
 import type { TerminalFrame, TerminalVtMessage } from "../src/terminal/bridge";
 
+const typingIn = vi.hoisted(() => ({ current: null as object | null }));
 const baseProps = {
   cols: 80,
   fontSize: 14,
@@ -106,6 +107,7 @@ it("gives a physical keyboard back to the terminal when search closes", async ()
     await m.render({ searchOpen: true });
     scripts.length = 0;
     await act(async () => m.button("Close terminal search")!.props.onPress());
+    await m.render({ searchOpen: false });
     expect(m.commands().map((command) => command.type)).toEqual(["clear-search", "focus"]);
   } finally {
     await m.close();
@@ -295,7 +297,9 @@ vi.mock("react-native", () => ({
   },
   View: "View",
   Text: "Text",
-  TextInput: "TextInput",
+  TextInput: Object.assign((props: object) => createElement("TextInput", props), {
+    State: { currentlyFocusedInput: () => typingIn.current },
+  }),
   Pressable: "Pressable",
   ScrollView: "ScrollView",
   useWindowDimensions: () => ({ width: 390, height: 800 }),
@@ -557,7 +561,15 @@ it("takes a physical keyboard's keys back after a pause, but not from Chat or an
     await m.render({ searchOpen: true, inputReady: false });
     await m.render({ inputReady: true });
     expect(focuses()).toBe(2);
+    await m.render({ searchOpen: false });
+    expect(focuses()).toBe(3);
+    // A reconnect while someone types in a sheet leaves them there.
+    typingIn.current = {};
+    await m.render({ inputReady: false });
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(3);
   } finally {
+    typingIn.current = null;
     await m.close();
   }
 });
