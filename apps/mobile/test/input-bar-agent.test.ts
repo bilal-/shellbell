@@ -305,6 +305,38 @@ describe("Send and Enter", () => {
     }
   });
 
+  it("doesn't take the second tap of a double-tapped Send for Enter", async () => {
+    const { root, onTerminalInput, render } = setup();
+    try {
+      await render({ agent: { kind: "claude" }, onSubmitLine: vi.fn(async () => true as const) });
+      await act(async () => field(root, "Command draft")!.props.onChangeText("Fix it"));
+      await act(async () => action(root).props.onPress());
+      await act(async () => action(root).props.onPress());
+      expect(JSON.stringify([native.log, onTerminalInput.mock.calls])).not.toMatch(/enter|\\r/i);
+      expect(action(root).props.accessibilityLabel).toBe("Enter");
+      await act(async () => vi.advanceTimersByTime(700));
+      native.log.length = 0;
+      await act(async () => action(root).props.onPress());
+      expect(native.log).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("tells a screen reader why the field is held, and what sends the draft", async () => {
+    const { root, render } = setup();
+    try {
+      await render({ agent: { kind: "claude" } });
+      expect(field(root, "Command draft")!.props.accessibilityHint).toBe(
+        "The Send button sends it",
+      );
+      await render({ agent: { kind: "claude" }, held: true, holdReason: "Answer above first" });
+      expect(field(root, "Command draft")!.props.accessibilityHint).toBe("Answer above first");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("keeps Return as send for a shell", async () => {
     const { root, render } = setup();
     const onSubmitLine = vi.fn(async () => true as const);

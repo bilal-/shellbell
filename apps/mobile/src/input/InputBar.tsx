@@ -80,6 +80,9 @@ const delivered = (outcome: unknown): boolean =>
   outcome === true ||
   (typeof outcome === "object" && outcome !== null && "ok" in outcome && outcome.ok === true);
 
+/** Send becomes Enter as the draft clears: this long, a tap there is still meant for Send. */
+const DOUBLE_TAP_MS = 600;
+
 export function InputBar({
   fp,
   sessionId,
@@ -689,6 +692,13 @@ export function InputBar({
   }
   /** With nothing drafted, Send becomes the terminal's Enter key, to confirm or continue. */
   const drafted = Boolean(text.trim());
+  const clearedAt = useRef(Number.NEGATIVE_INFINITY);
+  useLayoutEffect(() => {
+    if (!drafted) return;
+    return () => {
+      clearedAt.current = Date.now();
+    };
+  }, [drafted]);
   const returnSends = !agent || hardwareKeyboard;
   const sendable = connected && drafted && !submitting && !held;
   const onHistoryAction = (event: { nativeEvent: { actionName: string } }) => {
@@ -904,6 +914,13 @@ export function InputBar({
                 <TextInput
                   ref={typedField}
                   accessibilityLabel="Command draft"
+                  accessibilityHint={
+                    held && holdReason
+                      ? holdReason
+                      : returnSends
+                        ? undefined
+                        : "The Send button sends it"
+                  }
                   autoFocus={focusNext.current}
                   onFocus={() => {
                     fieldFocused.current = true;
@@ -997,7 +1014,10 @@ export function InputBar({
                   onAccessibilityAction={onHistoryAction}
                   disabled={!connected || held}
                   accessibilityState={{ disabled: !connected || held }}
-                  onPress={() => sendKey("enter")}
+                  onPress={() => {
+                    // The second tap of a double-tapped Send, not an Enter for what comes up next.
+                    if (Date.now() - clearedAt.current >= DOUBLE_TAP_MS) sendKey("enter");
+                  }}
                   onLongPress={browseHistory}
                   style={{
                     width: 44,
