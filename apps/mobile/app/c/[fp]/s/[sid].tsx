@@ -1070,7 +1070,8 @@ function SessionScreen() {
                     onShowTerminal={() => choose("terminal")}
                   />
                 ) : null}
-                {showConversation && rowsFaded ? <ChatChecking /> : null}
+                {/* While the connection is paused, the banner above already says why. */}
+                {showConversation && rowsFaded && !dimmed ? <ChatChecking /> : null}
                 {chatList ? (
                   chatList
                 ) : shows === "start" ? (

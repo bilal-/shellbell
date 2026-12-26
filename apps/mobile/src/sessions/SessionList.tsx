@@ -223,8 +223,8 @@ export function SessionList({
         paddingRight: insets.right,
       }}
     >
-      {/* Beside a session, its header shows the route; here only a pause needs saying. */}
-      <TransportStatus fp={fp} pausedOnly={beside} />
+      {/* A session open beside the list says itself that the connection is paused. */}
+      {beside && selectedId ? null : <TransportStatus fp={fp} pausedOnly={beside} />}
       <View testID="session-column" style={COLUMN}>
         {showSwitch ? (
           <ViewSwitch view={view} waiting={waiting} hasApps={hasApps} onChange={setView} />

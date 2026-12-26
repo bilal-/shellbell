@@ -2302,6 +2302,54 @@ describe("lean session header", () => {
     }
   });
 
+  it("says once that a chat waits for the connection", async () => {
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+      sessions: [
+        {
+          id: "tmux:a",
+          title: "codex",
+          agent: { kind: "codex" },
+          backend: "tmux",
+          state: "running",
+          chat: { state: "found", id: "c1", agent: "codex" },
+        },
+      ],
+    });
+    const m = await mountSession();
+    const strip = () =>
+      m.root.container.queryAll(
+        (n) =>
+          n.type === "NativePressable" &&
+          String(n.props.accessibilityLabel).startsWith("Connection:"),
+      );
+    const dimmed = () => m.root.container.queryAll((n) => n.props.testID === "chat-dimmed");
+    try {
+      await act(async () =>
+        store.getState().patch("f1", () => ({
+          status: "waiting-direct",
+          transport: { ...directTransport, route: "relay", phase: "connecting" },
+          conversationView: {
+            ...conversationReady,
+            snapshot: { ...conversationReady.snapshot, state: "checking" },
+          } as never,
+        })),
+      );
+      await vi.waitFor(() => expect(strip()).toHaveLength(1), { timeout: 6000 });
+      expect(dimmed()).toHaveLength(1);
+      expect(texts(m.root)).not.toContain("Checking…");
+      // Connected again, the chat may still be opening: now that is what there is to say.
+      await act(async () =>
+        store.getState().patch("f1", () => ({ status: "online", transport: directTransport })),
+      );
+      expect(strip()).toHaveLength(0);
+      expect(texts(m.root)).toContain("Checking…");
+    } finally {
+      await m.close();
+    }
+  });
+
   it("shows a left session's kept rows at once, dimmed, until the first page arrives", async () => {
     const { conversationCache } = await import("../src/net/conversation-cache");
     const opening = {

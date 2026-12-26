@@ -103,7 +103,9 @@ vi.mock("../src/store/network", () => ({
 vi.mock("../src/ui/NewSessionSheet", () => ({
   NewSessionSheet: (props: object) => createElement("NewSessionSheet", props),
 }));
-vi.mock("../src/ui/TransportStatus", () => ({ TransportStatus: () => null }));
+vi.mock("../src/ui/TransportStatus", () => ({
+  TransportStatus: (props: object) => createElement("TransportStatus", props),
+}));
 vi.mock("../src/ui/EmptyState", () => ({
   EmptyState: (props: object) => createElement("EmptyState", props),
 }));
@@ -1314,6 +1316,27 @@ describe("per-computer Apps view", () => {
       await act(async () => root.unmount());
     }
   });
+});
+
+it("leaves a paused connection to the session open beside the list", async () => {
+  const root = createRoot();
+  const show = (props: { beside?: boolean; selectedId?: string | null }) =>
+    act(async () =>
+      root.render(createElement(SessionList, { fp: "computer", onOpen: vi.fn(), ...props })),
+    );
+  const banners = () =>
+    root.container.queryAll((n) => n.type === "TransportStatus").map((n) => n.props.pausedOnly);
+  try {
+    await show({ beside: true, selectedId: "tmux:a" });
+    expect(banners()).toEqual([]);
+    // Nothing open beside it, or a screen of its own: nobody else says it.
+    await show({ beside: true, selectedId: null });
+    expect(banners()).toEqual([true]);
+    await show({});
+    expect(banners()).toEqual([false]);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it("beside a session, opening another one ends a New session sheet left waiting", async () => {
