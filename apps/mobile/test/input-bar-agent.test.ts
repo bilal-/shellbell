@@ -330,7 +330,7 @@ describe("Send and Enter", () => {
       expect(field(root, "Command draft")!.props.accessibilityHint).toBe(
         "The Send button sends it",
       );
-      await render({ agent: { kind: "claude" }, held: true, holdReason: "Answer above first" });
+      await render({ agent: { kind: "claude" }, holdReason: "Answer above first" });
       expect(field(root, "Command draft")!.props.accessibilityHint).toBe("Answer above first");
     } finally {
       await act(async () => root.unmount());
