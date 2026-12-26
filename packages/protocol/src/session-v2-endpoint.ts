@@ -89,6 +89,9 @@ export function isV2Hello(
   }
 }
 
+/** Long enough for the failed peer to close on both sides. */
+const FIRST_RETRY_MS = 500;
+
 /** Shared endpoint orchestration; native ICE and application dispatch stay in their apps. */
 export class V2PairEndpoint {
   private carrier: V2PairedCarrier | null = null;
@@ -451,8 +454,12 @@ export class V2PairEndpoint {
     const attempt = this.direct;
     if (!attempt) return;
     const phase = this.diagnostics.phase;
-    const base = Math.min(60_000, 5_000 * 2 ** this.retryFailures);
-    this.retryFailures = Math.min(this.retryFailures + 1, 4);
+    // Nothing shows until a direct route works, so one failure is tried again almost at once.
+    const base =
+      this.retryFailures === 0
+        ? FIRST_RETRY_MS
+        : Math.min(60_000, 5_000 * 2 ** (this.retryFailures - 1));
+    this.retryFailures = Math.min(this.retryFailures + 1, 5);
     this.retryAt = this.clock() + Math.min(60_000, base * (0.8 + (0.4 * randomBytes(1)[0]!) / 255));
     this.lastFailure = code;
     if (!attempt.session?.ready) {

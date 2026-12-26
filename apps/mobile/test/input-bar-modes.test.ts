@@ -680,6 +680,44 @@ describe("a send that arrives after it was given up on", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it("keeps the screen private for a password that lands after the field moved on", async () => {
+    const { root, render, onSubmitLine, arrive } = setupLate();
+    const onSecretSent = vi.fn();
+    try {
+      await render({ onSubmitLine, secretPrompt: true, onSecretSent });
+      await act(async () => pressable(root, "Type password securely")[0]!.props.onPress());
+      await act(async () => field(root, "Secret input")!.props.onChangeText("fixture"));
+      await act(async () => pressable(root, "Send secret")[0]!.props.onPress());
+      await act(async () => field(root, "Secret input")!.props.onChangeText("fixture two"));
+      onSecretSent.mockClear();
+      await arrive();
+      expect(onSecretSent).toHaveBeenCalledOnce();
+      // What is being typed now is another password: it stays, in its own field.
+      expect(field(root, "Secret input")!.props.value).toBe("fixture two");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("remembers a command that lands after another was sent", async () => {
+    const { root, render, onSubmitLine, arrive } = setupLate();
+    try {
+      await render({ onSubmitLine });
+      await act(async () => field(root, "Command draft")!.props.onChangeText("one"));
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      const first = onSubmitLine.mock.calls[0]![2]!;
+      await act(async () => field(root, "Command draft")!.props.onChangeText("two"));
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      await act(async () => first.onLateOutcome?.(true));
+      expect(useConnectionsStore.getState().read("f").history).toEqual(["one"]);
+      expect(field(root, "Command draft")!.props.value).toBe("two");
+      await arrive();
+      expect(field(root, "Command draft")!.props.value).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });
 
 describe("waiting for you", () => {

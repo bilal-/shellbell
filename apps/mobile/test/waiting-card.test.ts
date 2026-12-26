@@ -467,6 +467,36 @@ describe("the waiting card's controls for each kind of question", () => {
     expect(typing.at(-1)).toBe(false);
     expect(closeKeyboard).toHaveBeenCalledTimes(1);
   });
+
+  it("closes the keyboard when one question's words field gives way to the next one's", async () => {
+    const typing: boolean[] = [];
+    const show = (body?: string[]) =>
+      createElement(WaitingCard, {
+        agent: "claude",
+        question: null,
+        dialog: { ...captured("claude-2.1.353-ask-multi.txt"), ...(body && { body }) },
+        answerable: true,
+        onAnswer: () => {},
+        onEscape: () => {},
+        onShowTerminal: () => {},
+        onTyping: (now) => void typing.push(now),
+      });
+    const root = createRoot();
+    await act(async () => root.render(show()));
+    try {
+      const words = () =>
+        root.container.queryAll((n) => n.type === "TextInput" && n.props.onFocus)[0]!;
+      await act(async () => words().props.onFocus());
+      closeKeyboard.mockClear();
+      // Answered at the computer: the next question has the same kind of field.
+      await act(async () => root.render(show(["Another question?"])));
+      expect(words()).toBeDefined();
+      expect(typing.at(-1)).toBe(false);
+      expect(closeKeyboard).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });
 
 describe("the waiting card on phones and tablets", () => {

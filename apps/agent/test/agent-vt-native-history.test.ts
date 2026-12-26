@@ -62,6 +62,7 @@ class Source extends EventEmitter {
   close() {
     this.closed = true;
   }
+  oldest = 2;
   seed(reason: "refresh" | "resize" = "refresh") {
     const seed: VtSeed = {
       generation: ++this.generation,
@@ -71,8 +72,8 @@ class Source extends EventEmitter {
       continuation: { data: "screen only", reason },
       nativeHistory: {
         capture: Object.freeze({}),
-        from: 2,
-        to: 4,
+        from: this.oldest,
+        to: this.oldest + 2,
         lines: [{ r: [{ t: "new2" }] }, { r: [{ t: "new3" }] }],
         replay: "prefix-safe full seed",
       },
@@ -419,8 +420,13 @@ describe("negotiated native raw history delivery", () => {
 
 describe("a short first seed and the fill behind it", () => {
   /** Opens a terminal whose first seed takes `ms` to be acknowledged. */
-  function open(ms: number, first: { historyLines?: number; retained?: boolean } = {}) {
+  function open(
+    ms: number,
+    first: { historyLines?: number; retained?: boolean } = {},
+    before: (source: Source) => void = () => {},
+  ) {
     const f = harness(extensions, first);
+    before(f.source);
     void f.stream.start();
     f.source.seed();
     while (f.stream.sendOne()) if (f.chunks.length) break;
@@ -475,6 +481,15 @@ describe("a short first seed and the fill behind it", () => {
     f.applied();
     expect(f.source.asked).toEqual([VT_SHORT_HISTORY_LINES]);
     expect(f.closed).toEqual([]);
+    f.stream.cancel();
+  });
+
+  it("does not draw a terminal again that has no older lines", () => {
+    const f = open(50, {}, (source) => {
+      source.oldest = 0;
+    });
+    f.applied();
+    expect(f.source.asked).toEqual([VT_SHORT_HISTORY_LINES]);
     f.stream.cancel();
   });
 

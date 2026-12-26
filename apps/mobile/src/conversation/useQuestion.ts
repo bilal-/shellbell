@@ -152,10 +152,11 @@ export function useQuestion({
   const isAnswered = key !== null && answered?.key === key;
   const answerable = live !== null && connected && armed === key && !isAnswered;
 
-  // Two taps can land before the first one's render turns the choices off.
-  const inFlight = useRef(false);
+  // Two taps can land before the first one's render turns the choices off. Kept by question: one
+  // answer that never settles must not lock the next question.
+  const inFlight = useRef<string | null>(null);
   const answer = (choice: PromptAnswer) => {
-    if (!live || !chat || !answerable || key === null || inFlight.current) return;
+    if (!live || !chat || !answerable || key === null || inFlight.current === key) return;
     const c = connectionManager.get(fp);
     if (!c?.online) {
       toast("Not sent: your computer isn’t connected.");
@@ -164,7 +165,7 @@ export function useQuestion({
     const mine = { key, pending: true };
     const settle = (next: typeof mine | null) => setAnswered((now) => (now === mine ? next : now));
     setAnswered(mine);
-    inFlight.current = true;
+    inFlight.current = key;
     void fireInput(
       c,
       {
@@ -176,7 +177,7 @@ export function useQuestion({
       },
       pendingInputHooks(fp, sessionId),
     ).then((outcome) => {
-      inFlight.current = false;
+      if (inFlight.current === key) inFlight.current = null;
       const result = receiptFromOutcome("", outcome, agent);
       if (result.state === "refused" || result.state === "unknown") toast(result.text);
       // Nothing was typed, or the connection dropped first: the question, if the computer still

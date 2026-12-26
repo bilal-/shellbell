@@ -54,8 +54,9 @@ network change, such as losing Wi-Fi or a VPN. Recovery waits for a reachable
 relay and a fresh direct route. A pause in the phone's own timers resets the
 silence check.
 
-The phone retries native negotiation with jittered exponential backoff, starting
-around five seconds and capped at sixty seconds. Attempts wait for outstanding
+The phone retries native negotiation once within a second, since nothing shows without a
+direct route, then with jittered exponential backoff, starting around five seconds and
+capped at sixty seconds. Attempts wait for outstanding
 input acknowledgements. After thirty-two attempts the phone refreshes the relay
 connection to bound attempt tracking. Native attempts have a fifteen-second
 deadline, and stale callbacks are fenced by attempt ownership.

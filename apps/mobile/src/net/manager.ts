@@ -1566,7 +1566,8 @@ class Manager {
         const priorVersion = store.read(fp).hello?.agentVersion;
         const versionChanged = priorVersion !== undefined && priorVersion !== m.agentVersion;
         this.helloGenerations.set(conn, conn.handshakeGeneration);
-        store.patch(fp, () => ({ hello: m }));
+        // The list follows; one from before the reconnect says nothing about now.
+        store.patch(fp, () => ({ hello: m, sessionsListed: undefined }));
         if (m.conversationEnabled !== true) {
           conversationCache.forgetComputer(fp);
           if (this.desired?.fp === fp) this.desired.carried = undefined;

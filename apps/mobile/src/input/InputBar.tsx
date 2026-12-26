@@ -324,19 +324,20 @@ export function InputBar({
   // The owner may have gone from Chat to Terminal, or back, while it was on its way.
   const receiptsNow = useRef(receipts);
   receiptsNow.current = receipts;
-  const settledLate = (reqId: string, accepted: boolean) => {
-    const sent = retry.current;
-    if (!mounted.current || sent?.reqId !== reqId) return;
-    retry.current = null;
+  const settledLate = (sent: NonNullable<typeof retry.current>, accepted: boolean) => {
+    if (!mounted.current) return;
+    // Something else may have been sent since, or the password changed: the fields are not its own.
+    const latestSend = retry.current === sent;
     // Refused, so the next try is a new request rather than the same answer again.
+    if (latestSend) retry.current = null;
     if (!accepted) return;
     if (sent.secret) {
       // Its echo can still come: the screen stays private a moment longer.
       onSecretSent?.();
-      closeSentSecret();
+      if (latestSend) closeSentSecret();
     } else {
       rememberLine(sent.line);
-      if (!sent.edited && latest.current === sent.line) {
+      if (latestSend && !sent.edited && latest.current === sent.line) {
         edit("");
         setHistIdx(-1);
         setInputHeight(INPUT_MIN_HEIGHT);
@@ -367,14 +368,15 @@ export function InputBar({
     // Explicit retries keep their identity while delivery is unconfirmed.
     if (retry.current?.line !== line || retry.current.secret !== secret || retry.current.edited)
       retry.current = { line, reqId: c.newReqId(), secret };
-    const { reqId } = retry.current;
+    const attempt = retry.current;
+    const { reqId } = attempt;
     submission.current = true;
     setSendingAs(secret ? "secret" : "line");
     try {
       const outcome = onSubmitLine
         ? await onSubmitLine(line, reqId, {
             ...(secret ? { secret: true as const } : {}),
-            onLateOutcome: (accepted) => settledLate(reqId, accepted),
+            onLateOutcome: (accepted) => settledLate(attempt, accepted),
           })
         : terminalControls
           ? null

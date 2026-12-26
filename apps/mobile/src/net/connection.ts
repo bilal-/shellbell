@@ -861,7 +861,8 @@ export class ComputerConnection {
           this.dispatchInner(inner, frameBytes);
         },
         routeChanged: (route) => {
-          if (route) this.bootstrapFailures = 0;
+          // The computer answers again, so a drop from here on is a first one.
+          if (route) this.attempt = this.bootstrapFailures = 0;
           // Page streams don't survive a route change; the page reloads when it's back.
           this.closeWeb();
           const lost = this.pendingReqIds();

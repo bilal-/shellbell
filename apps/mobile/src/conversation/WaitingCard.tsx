@@ -187,7 +187,12 @@ export function WaitingCard({
   const multi = dialog?.options.some((o) => o.checked !== undefined) ?? false;
   // Which of the card's fields has the keyboard. A field that goes, with Send or Back or a new
   // question, can leave without a blur, so only one still shown counts.
-  const [focused, setFocused] = useState<"field" | "words" | null>(null);
+  const [focus, setFocus] = useState<{ id: string; field: "field" | "words" } | null>(null);
+  const setFocused = (which: "field" | "words") => setFocus({ id, field: which });
+  const blurred = (which: "field" | "words") =>
+    setFocus((now) => (now?.id === id && now.field === which ? null : now));
+  // The next question has fields of its own, none of which has the keyboard yet.
+  const focused = focus?.id === id ? focus.field : null;
   const wordsShown =
     multi && !field && (dialog?.options.some((o) => o.role === "free-text" && !o.checked) ?? false);
   const typing =
@@ -232,10 +237,10 @@ export function WaitingCard({
   // Android leaves the keyboard up when the field it types into goes, such as with a question
   // answered at the computer: it would cover the next one's choices. React Native's own dismiss
   // needs a field that is still there.
-  const fieldGone = focused !== null && !typing;
+  const fieldGone = focus !== null && !typing;
   useEffect(() => {
     if (!fieldGone) return;
-    setFocused(null);
+    setFocus(null);
     void KeyboardController.dismiss();
   }, [fieldGone]);
   const typingNow = useRef(typing);
@@ -384,7 +389,7 @@ export function WaitingCard({
           value={words}
           onChangeText={(text) => setExtra({ id, text })}
           onFocus={() => setFocused("words")}
-          onBlur={() => setFocused((now) => (now === "words" ? null : now))}
+          onBlur={() => blurred("words")}
           placeholder={`${option.label}…`}
           placeholderTextColor={tokens.textFaint}
           multiline
@@ -565,7 +570,7 @@ export function WaitingCard({
                     value={draft}
                     onChangeText={setDraft}
                     onFocus={() => setFocused("field")}
-                    onBlur={() => setFocused((now) => (now === "field" ? null : now))}
+                    onBlur={() => blurred("field")}
                     // Its placeholder goes once words are typed; its name must not.
                     accessibilityLabel={fieldPrompt}
                     placeholder={fieldPrompt}

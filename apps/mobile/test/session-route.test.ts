@@ -1197,6 +1197,23 @@ describe("lean session header", () => {
       }
     });
 
+    it("takes an answer to the next question while the last one's never settles", async () => {
+      const request = vi.fn(() => new Promise(() => {}));
+      const q = await openQuestion(request);
+      try {
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        const next = rows.map((row) => row.replace(/\b(rm|touch|mkdir|curl|echo)\b/g, "ls"));
+        expect(next).not.toEqual(rows);
+        await q.patch({ boundedView: viewOf(next) });
+        await wait(500);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        expect(request).toHaveBeenCalledTimes(2);
+      } finally {
+        await q.close();
+      }
+    });
+
     it("lets it go when the chat never opens again", async () => {
       const q = await openQuestion(async () => ({ ok: true }));
       try {

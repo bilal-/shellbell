@@ -291,6 +291,25 @@ describe("a relay fault under a working direct route", () => {
   });
 });
 
+describe("a direct route after failed secure sessions", () => {
+  it("starts the next reconnect from the shortest wait again", async () => {
+    const pair = await scriptedPair();
+    try {
+      const inside = pair.c as unknown as {
+        attempt: number;
+        bootstrapFailures: number;
+        endpoint: { options: { routeChanged(route: string, revision: number): void } };
+      };
+      inside.attempt = inside.bootstrapFailures = 3;
+      inside.endpoint.options.routeChanged("direct", 99);
+      expect([inside.attempt, inside.bootstrapFailures]).toEqual([0, 0]);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+});
+
 describe("authenticated stream capability", () => {
   it("does not overwrite a rotated registration with a pending authenticated acquisition", async () => {
     let resolveToken!: (token: {

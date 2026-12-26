@@ -204,7 +204,9 @@ export class AgentVtStream {
         bytes,
       };
       if (this.fill === "wanted") this.fill = null;
-      this.seedLines = seed.rows + this.historyLines;
+      // The phone already has every line there is.
+      if (native?.from === 0) this.fill = null;
+      this.seedLines = seed.rows + (retained && !replace ? 0 : this.historyLines);
       this.status = null;
       if (extended && !this.probePending) this.nextProbeAt = this.readClock() + 2_000;
       this.backlog = [];

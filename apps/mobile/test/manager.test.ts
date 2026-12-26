@@ -1510,6 +1510,9 @@ describe("ConnectionManager", () => {
       expect(useConnectionsStore.getState().read("f1").sessionsListed).toBe(true);
       expect(useConnectionsStore.getState().read("f1").sessionsComplete).toBe(false);
       expect(subscribes()).toBe(before);
+      // After a reconnect the old list no longer says that there are none.
+      conn.opts.onInner({ type: "hello", computerName: "mac", accent: "#fff" });
+      expect(useConnectionsStore.getState().read("f1").sessionsListed).toBeUndefined();
       // A complete list that leaves it out ends it.
       conn.opts.onInner({ type: "sessions", list: [], complete: true });
       expect(subscribes()).toBeGreaterThan(before);
