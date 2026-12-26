@@ -108,6 +108,8 @@ export interface TranscriptRecord {
   readonly session?: string | null;
   /** Whether a canonical Codex header describes a supported, self-contained legacy file. */
   readonly supported?: boolean;
+  /** A Codex header that is supported once the earlier files it goes on from are read too. */
+  readonly inherits?: boolean;
   /** A recognized history rewrite whose meaning this adapter cannot reconstruct safely. */
   readonly invalidates?: boolean;
   /** The agent's own version that wrote this record, when it says. */

@@ -411,19 +411,22 @@ export function codex(
   const payload = object(value.payload);
   const metadata = object(value.metadata);
   entries.at = recordTime(value) ?? undefined;
-  if (value.type === "session_meta")
+  if (value.type === "session_meta") {
+    const known =
+      !!payload &&
+      (payload.history_mode === undefined ||
+        payload.history_mode === "legacy" ||
+        payload.history_mode === "paginated") &&
+      payload.subagent_history_start_ordinal == null;
+    // Without a history base, a paginated file holds its whole conversation, like legacy.
+    const inherits = known && payload.history_base != null;
     return {
       kind: "session",
       session: transcriptSessionId(payload?.id),
-      supported:
-        !!payload &&
-        // Paginated files without a history base hold their whole conversation, like legacy.
-        (payload.history_mode === undefined ||
-          payload.history_mode === "legacy" ||
-          payload.history_mode === "paginated") &&
-        payload.history_base == null &&
-        payload.subagent_history_start_ordinal == null,
+      supported: known && !inherits,
+      ...(inherits && { inherits }),
     };
+  }
   if (
     value.type === "turn_context" ||
     value.type === "token_usage_record" ||

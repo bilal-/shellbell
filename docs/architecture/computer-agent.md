@@ -493,8 +493,11 @@ summary into the conversation it replaced; the summary row stays collapsed betwe
 them. Only the boundary's own `logicalParentUuid` counts, and the selected leaf's
 session ID still has to match. Codex requires its canonical first `session_meta`
 record at byte zero; inherited later metadata cannot establish or change that
-identity. A history base in another file and subagent history ordinal boundaries
-are unsupported; the projector does not label those partial files complete. A
+identity. Going back to an earlier message, or forking, makes Codex start another file whose
+`history_base` names an earlier file and the byte it goes on from. `codex-lineage.ts` finds those
+files and `TranscriptFile` reads them as one: the newest file's own header, the earlier files up
+to those bytes, then the rest of its own. When one is missing the chat stays unsupported, as are
+subagent history ordinal boundaries; the projector does not label partial files complete. A
 paginated file with no history base holds its whole conversation and reads like a
 legacy file, except that it has no user-message events: there, a user record counts
 as a typed prompt only when its retained source is the user and it carries an input

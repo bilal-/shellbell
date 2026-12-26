@@ -113,6 +113,23 @@ describe("bounded transcript candidate lookup", () => {
     });
   });
 
+  it("takes the file Codex made last once the owner went back to an earlier message", async () => {
+    const f = await fixture();
+    const id = (n: number) => `01a0b2c3-d4e${n}-7000-8000-000000000000`;
+    await f.codex(id(0));
+    // The later file, though its name's local time is earlier, as after a clock change.
+    const path = await f.codex(id(0), `_${id(2)}`, "2026-10-21T09-00-00");
+    await f.codex(id(0), `_${id(1)}`, "2026-10-21T11-00-00");
+    expect(
+      await f.locator.locate({ ...reference, agent: "codex", kind: "id", value: id(0) }),
+    ).toEqual({ status: "candidate", candidate: { agent: "codex", path, session: id(0) } });
+    // The same file twice is still no answer.
+    await f.codex(id(0), `_${id(2)}`, "2026-10-21T09-00-00", "2026/10/22");
+    expect(
+      await f.locator.locate({ ...reference, agent: "codex", kind: "id", value: id(0) }),
+    ).toEqual({ status: "unavailable", reason: "ambiguous" });
+  });
+
   it.each([".jsonl.zst", ".zst", ".json.zst", " 2.jsonl", "-copy.jsonl", ".JSONL"])(
     "fails closed on the unknown Codex variant %s",
     async (suffix) => {

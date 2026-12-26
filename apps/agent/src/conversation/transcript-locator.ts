@@ -1,20 +1,19 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
+import { codexRollout, newestRollout } from "./codex-lineage.js";
 import type { AgentTranscriptReference } from "./reference.js";
 import type { TranscriptAgent, TranscriptRoots } from "./transcript-file.js";
 
 export const TRANSCRIPT_LOCATOR_DIRECTORIES = 512;
 export const TRANSCRIPT_LOCATOR_ENTRIES = 16_384;
 export const TRANSCRIPT_LOCATOR_MS = 2000;
+/** The most files one Codex thread is looked for in. */
+const CODEX_FILES = 64;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SESSION = new RegExp(`^${UUID}$`, "i");
 const CLAUDE_FILE = new RegExp(`^(${UUID})\\.jsonl$`, "i");
 const AGY_FILE = new RegExp(`^(${UUID})\\.db$`, "i");
-const CODEX_FILE = new RegExp(
-  `^rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-(${UUID})(?:_(${UUID}))?\\.jsonl$`,
-  "i",
-);
 /** Gemini names a file by its start time and the first 8 characters of the session ID. */
 const GEMINI_FILE = /^session-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-([0-9a-f]{8})\.jsonl$/i;
 const CODEX_DATE_PARTS = [/^\d{4}$/, /^(0[1-9]|1[0-2])$/, /^(0[1-9]|[12]\d|3[01])$/];
@@ -74,7 +73,8 @@ function missing(error: unknown): boolean {
 function sessionFromName(agent: TranscriptAgent, name: string): string | null {
   if (agent === "agy") return AGY_FILE.exec(name)?.[1]?.toLowerCase() ?? null;
   if (!name.endsWith(".jsonl")) return null;
-  return (agent === "claude" ? CLAUDE_FILE : CODEX_FILE).exec(name)?.[1]?.toLowerCase() ?? null;
+  if (agent === "codex") return codexRollout(name)?.thread ?? null;
+  return CLAUDE_FILE.exec(name)?.[1]?.toLowerCase() ?? null;
 }
 function codexDatePart(part: string, depth: number): boolean {
   return CODEX_DATE_PARTS[depth]?.test(part) ?? false;
@@ -277,7 +277,11 @@ class Scan {
       }
     }
     if (!this.candidates.size) throw new Stop("unbound");
-    const [path, before] = [...this.candidates][0]!;
+    const paths = [...this.candidates.keys()];
+    // Going back to an earlier message starts another file for the same Codex thread.
+    const path = paths.length > 1 ? newestRollout(paths, basename) : paths[0]!;
+    if (!path) throw new Stop("ambiguous");
+    const before = this.candidates.get(path)!;
     const now = await lstat(path, { bigint: true });
     this.check();
     if (!now.isFile() || !owned(now) || !sameInode(before, now)) throw new Stop("changed");
@@ -314,7 +318,8 @@ class Scan {
     if (!stat.isFile() || !owned(stat) || (await realpath(path)) !== path) throw new Stop("unsafe");
     this.check();
     this.candidates.set(path, stat);
-    if (this.candidates.size > 1) throw new Stop("ambiguous");
+    if (this.candidates.size > (this.reference.agent === "codex" ? CODEX_FILES : 1))
+      throw new Stop("ambiguous");
   }
 
   private async visit(path: string, action: (name: string) => Promise<void>): Promise<void> {

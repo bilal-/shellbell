@@ -535,7 +535,12 @@ class Follower implements TranscriptFollower {
       this.consumed += framed.consumed;
       if (this.consumed === this.raw.byteLength) this.clearRaw();
       if (this.header && framed.lines.length) {
-        const first = decodeTranscriptRecord(file.identity.agent, framed.lines[0]!);
+        let first = decodeTranscriptRecord(file.identity.agent, framed.lines[0]!);
+        // Opened before Codex had written what it goes on from: opening it again finds that.
+        if (first.inherits && file.lineage === "unwritten") return this.stop("changed");
+        // Read together with the files it goes on from, it holds its whole conversation.
+        if (first.inherits && file.lineage === "joined")
+          first = Object.freeze({ ...first, supported: true });
         this.header.observe(first);
         if (this.header.status !== "verified")
           return this.stop(this.header.status === "mismatch" ? "unbound" : "unsupported");
