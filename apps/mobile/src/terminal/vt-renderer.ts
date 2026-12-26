@@ -120,7 +120,7 @@ export class VtRenderer {
     private visibleSerializer: HistorySerializer,
     private readonly document: string,
     private readonly post: (event: VtRendererEvent) => void,
-    private readonly beforeRebuild: () => void = () => {},
+    private readonly beforeRebuild: () => void | Promise<void> = () => {},
     private readonly createHidden?: () => HiddenVtTerminal,
   ) {}
 
@@ -272,7 +272,8 @@ export class VtRenderer {
         this.mode = "legacy";
         this.replacing = true;
         this.clearReader();
-        this.beforeRebuild();
+        await this.beforeRebuild();
+        if (!active()) return;
         await restoreVtHistory(this.term, emptyHistory(), message.reset.cols, message.reset.rows);
         if (!active()) return;
       } else if (this.mode !== "legacy") throw new RenderFailure("invalid-transfer");
@@ -301,7 +302,8 @@ export class VtRenderer {
         this.clearReader();
         this.mode = "seed";
         this.stage = null;
-        this.beforeRebuild();
+        await this.beforeRebuild();
+        if (!active()) return;
         const stitch = command.stitch ? { screen: 0 } : undefined;
         const history = await checkpointVtHistory(
           this.term,
@@ -405,7 +407,8 @@ export class VtRenderer {
         this.mode = "history";
         this.replacing = false;
         this.clearReader();
-        if (!this.hidden) this.beforeRebuild();
+        if (!this.hidden) await this.beforeRebuild();
+        if (!active()) return;
         this.dropped = history.dropped;
         this.stage = {
           cols: command.cols,

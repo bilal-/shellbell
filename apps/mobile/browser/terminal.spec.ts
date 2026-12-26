@@ -2007,6 +2007,53 @@ for (const renderer of ["normal", "dom"] as const) {
     });
   }
 
+  test(`${renderer}: a reconnect keeps the last picture up while the terminal is rebuilt`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    let sequence = 0;
+    const send = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+    ) =>
+      page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: ++sequence,
+        epoch,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    // The cursor stays hidden, so two pictures of the same text are the same.
+    const words = Array.from({ length: 8 }, (_, row) => `kept row ${row} ########`).join("\r\n");
+    const seed = `\x1b[?25l${words}`;
+    const size = { cols: 40, rows: 10 };
+    const none = { bytes: 0, rows: 0, dropped: false };
+    await send(1, "", { kind: "restore", ...size, history: none });
+    await send(1, seed, { kind: "seed", complete: true });
+    const stills = page.locator("[data-still]");
+    await expect(stills).toHaveCount(0);
+    const terminal = page.locator(".xterm-screen").first();
+    const before = await terminal.screenshot();
+
+    await send(2, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await expect(stills).toHaveCount(1);
+    expect((await terminal.screenshot()).equals(before)).toBe(true);
+    await send(2, seed, { kind: "seed", complete: true });
+    await expect(stills).toHaveCount(0);
+    expect((await terminal.screenshot()).equals(before)).toBe(true);
+
+    // A rebuild that fails must not leave an old picture over the terminal.
+    await send(3, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await expect(stills).toHaveCount(1);
+    await send(3, "", { kind: "seed", complete: "no" as never });
+    await expect(stills).toHaveCount(0);
+  });
+
   test(`${renderer}: retained raw history stays searchable through reseed and reload`, async ({
     page,
   }) => {

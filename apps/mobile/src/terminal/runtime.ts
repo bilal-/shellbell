@@ -13,6 +13,7 @@ import { TERMINAL_BUFFER_LIMIT, TerminalBuffer } from "./buffer";
 import type { TerminalCommand } from "./controls";
 import { terminalWebUrl } from "./links";
 import { TerminalSelection } from "./selection";
+import { TerminalStill } from "./still";
 import { bindTouchScroll } from "./touchScroll";
 import { resetVtTerminal } from "./vt-checkpoint";
 import { type HiddenVtTerminal, VtRenderer } from "./vt-renderer";
@@ -140,6 +141,7 @@ let activeSearch: Extract<TerminalCommand, { type: "search" }> | null = null;
  */
 let vtMode = false;
 let vtRebuilding = false;
+const still = new TerminalStill();
 const vtRenderer = new VtRenderer(
   term,
   serialize,
@@ -152,6 +154,8 @@ const vtRenderer = new VtRenderer(
     term.clearSelection();
     search.clearDecorations();
     post({ type: "search-pending" });
+    // Under Chat nobody sees the terminal, and drawing it is not free.
+    if (!frame?.covered) return still.hold(term);
   },
   () => createHiddenTerminal(),
 );
@@ -732,6 +736,7 @@ window.shellbellReceive = async (next) => {
     // Switching between raw and snapshot output: neither may build on the other's screen.
     vtMode = false;
     await vtRenderer.reset();
+    still.drop();
     vtRebuilding = false;
     search.clearDecorations();
     post({ type: "search-reset" });
@@ -860,7 +865,7 @@ window.shellbellVt = async (message) => {
     !(message.checkpoint?.kind === "restore" && message.checkpoint.nativePage);
   if (writesVisible) vtWritesPending++;
   try {
-    await vtRenderer.receive(message);
+    if (!(await vtRenderer.receive(message))) still.drop();
   } finally {
     if (writesVisible) vtWritesPending--;
   }
@@ -881,6 +886,7 @@ window.shellbellVt = async (message) => {
     selection.refresh();
     viewport();
     postVtStatus();
+    void still.release(term);
   }
 };
 window.shellbellJumpToLive = () => {
