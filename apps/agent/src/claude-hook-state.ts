@@ -756,8 +756,8 @@ export class ClaudeHookStates {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
       // The turn behind it shows, still the hook's word, unless the terminal reported since.
       // Only questions read off the screen, and only the session's own.
-      const gone = this.dismissed.get(sessionId);
-      if (screenRead(hook) && gone?.session === hook.session && gone.since >= hook.since) {
+      const gone = this.closed(sessionId, hook);
+      if (gone) {
         if (now - gone.at < NEXT_QUESTION_MS) this.askScreen(sessionId, hook);
         return newer && newer.state !== "blocked" && newer.state !== hook.turn
           ? { state: newer.state, hook: false }
@@ -809,7 +809,7 @@ export class ClaudeHookStates {
         : typeof same.shown === "object" && !same.seen
           ? INPUT_BOX_MS
           : same.changed ||
-              this.dismissed.has(sessionId) ||
+              this.closed(sessionId, hook) ||
               now - (this.answeredAt.get(sessionId) ?? -ANSWERED_MS) < ANSWERED_MS
             ? same.seen
               ? SCREEN_GAP_MS
@@ -863,6 +863,14 @@ export class ClaudeHookStates {
       (shown) => finish(shown),
       () => finish(null),
     );
+  }
+
+  /** When the screen showed this question gone, if it has. */
+  private closed(sessionId: string, hook: ClaudeHookRecord): { at: number } | null {
+    const gone = this.dismissed.get(sessionId);
+    return screenRead(hook) && gone?.session === hook.session && gone.since >= hook.since
+      ? gone
+      : null;
   }
 
   private wasSeen(sessionId: string, hook: ClaudeHookRecord): boolean {

@@ -1199,6 +1199,29 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
     expect(h.reads()).toBe(reads);
   });
 
+  it("doesn't keep reading for a later question it can't read", async () => {
+    let shown = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    shown = false;
+    h.states.onAnswered(PANE);
+    h.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+    h.advance(60_000);
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    const reads = h.reads();
+    for (let i = 0; i < 40; i++) {
+      h.advance(250);
+      await h.settle();
+    }
+    expect(h.reads()).toBe(reads);
+    expect(h.states_()).toEqual(["blocked", "working", "blocked"]);
+  });
+
   it("sees a question that shows for less than a second", async () => {
     let shown = false;
     const h = harness({ dialog: () => shown });
