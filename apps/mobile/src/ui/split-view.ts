@@ -1,8 +1,10 @@
 import { useWindowDimensions } from "react-native";
 import { useUiStore } from "../store/computers";
 
-/** The session list beside an open session, on a tablet or an unfolded phone. */
-export const SIDEBAR_WIDTH = 320;
+/** The session list beside an open session, on a tablet or an unfolded phone, at ordinary text. */
+const SIDEBAR_WIDTH = 320;
+/** Large text widens the list only while the session keeps this much of the window. */
+const SIDEBAR_MAX_SHARE = 0.4;
 /** Below this the two do not fit; a phone on its side is wide enough but too short. */
 export const SPLIT_MIN_WIDTH = 640;
 export const SPLIT_MIN_HEIGHT = 500;
@@ -25,18 +27,26 @@ export function splitView(
   return { available, split: available && (chosen ?? window.width >= SPLIT_AUTO_WIDTH) };
 }
 
+export function sidebarWidth(window: { width: number; fontScale: number }): number {
+  const wanted = Math.min(SIDEBAR_WIDTH * window.fontScale, window.width * SIDEBAR_MAX_SHARE);
+  return Math.round(Math.max(SIDEBAR_WIDTH, wanted));
+}
+
 export function useSplitView(): SplitView & {
   toggle: () => void;
+  sidebar: number;
   /** The part of the window an open session has to itself. */
   detail: { width: number; height: number };
 } {
   const window = useWindowDimensions();
   const chosen = useUiStore((s) => s.sidebar);
   const { available, split } = splitView(window, chosen);
+  const sidebar = sidebarWidth(window);
   return {
     available,
     split,
+    sidebar,
     toggle: () => useUiStore.getState().setSidebar(!split),
-    detail: { width: window.width - (split ? SIDEBAR_WIDTH : 0), height: window.height },
+    detail: { width: window.width - (split ? sidebar : 0), height: window.height },
   };
 }

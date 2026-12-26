@@ -4,13 +4,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useComputersStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { HeaderButton } from "../ui/HeaderButton";
-import { SIDEBAR_WIDTH } from "../ui/split-view";
+import { useSplitView } from "../ui/split-view";
 import { openBesideList, sessionInPath } from "./open-session";
 import { SessionList } from "./SessionList";
 
 /** A computer's sessions, kept on screen beside the one that is open. */
 export function SessionSidebar({ fp }: { fp: string }) {
   const insets = useSafeAreaInsets();
+  const { sidebar } = useSplitView();
   const router = useRouter();
   const pathname = usePathname();
   const name = useComputersStore((s) => s.computers.find((c) => c.fp === fp)?.name);
@@ -18,7 +19,7 @@ export function SessionSidebar({ fp }: { fp: string }) {
     <View
       testID="session-sidebar"
       style={{
-        width: SIDEBAR_WIDTH,
+        width: sidebar,
         paddingTop: insets.top,
         backgroundColor: tokens.bg,
         borderRightWidth: 1,

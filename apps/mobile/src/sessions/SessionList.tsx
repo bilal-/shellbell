@@ -80,8 +80,8 @@ const NO_POSITION_HOLD = { disabled: true } as const;
 /**
  * The Agents order, held still while the list is on screen so a tap lands on the row it was
  * aimed at: new agents join at the end and ended ones leave (see `settleOrder`). It re-sorts
- * when the list comes into view, on pull-to-refresh, and when `resetKey` (the filter, and which
- * tab shows) changes.
+ * when the list comes into view, on pull-to-refresh, and when `resetKey` (the filter, which tab
+ * shows, and the session open beside it) changes.
  */
 function useSettledOrder(
   ids: readonly string[],
@@ -285,7 +285,8 @@ export function SessionList({
   // Switching tabs leaves the route focused, so Agents re-sorts as it comes into view here.
   const { order: agentOrder, resort: resortAgents } = useSettledOrder(
     agents.map((s) => s.id),
-    `${view === "agents"}|${filter ? `${filter.kind}:${filter.value}` : ""}`,
+    // Opening a session beside the list is the end of a tap, so waiting agents can come up then.
+    `${selectedId ?? ""}|${view === "agents"}|${filter ? `${filter.kind}:${filter.value}` : ""}`,
   );
   const orderKey = agentOrder.join("\n");
   // Ages and dimming move with the clock, not only when the computer sends something.

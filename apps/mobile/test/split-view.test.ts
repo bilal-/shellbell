@@ -3,7 +3,7 @@ import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
 import { openBesideList, sessionInPath } from "../src/sessions/open-session";
 import { SessionRow } from "../src/ui/SessionRow";
-import { splitView } from "../src/ui/split-view";
+import { sidebarWidth, splitView } from "../src/ui/split-view";
 import { sidToRoute } from "../src/util/routes";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -32,6 +32,17 @@ describe("the session list beside a session", () => {
     expect(splitView({ width: 1194, height: 834 }, false).split).toBe(false);
     expect(splitView({ width: 673, height: 829 }, true).split).toBe(true);
     expect(splitView({ width: 390, height: 844 }, true).split).toBe(false);
+  });
+
+  it.each([
+    ["ordinary text", 1194, 1, 320],
+    ["smaller text", 1194, 0.85, 320],
+    ["large text", 1194, 1.35, 432],
+    ["the largest text", 1366, 3.1, 546],
+    ["large text on a tablet upright", 820, 2, 328],
+    ["large text on an unfolded phone", 673, 2, 320],
+  ])("is wide enough at %s and leaves the session room", (_name, width, fontScale, list) => {
+    expect(sidebarWidth({ width, fontScale })).toBe(list);
   });
 });
 

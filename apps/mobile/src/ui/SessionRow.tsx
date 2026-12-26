@@ -108,6 +108,7 @@ export function SessionRow({
         state: status?.label ?? session.state,
         unread,
         place,
+        active: session.isFocusedOnMac,
       })}
       accessibilityHint={hint}
       accessibilityState={selected ? { selected } : undefined}
@@ -124,12 +125,28 @@ export function SessionRow({
         gap: 10,
       }}
     >
+      {selected ? (
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 10,
+            bottom: 10,
+            width: 3,
+            borderRadius: 2,
+            backgroundColor: tokens.text,
+          }}
+        />
+      ) : null}
       <View
         style={{
           width: 8,
           height: 8,
           borderRadius: 4,
-          backgroundColor: session.isFocusedOnMac ? accent : tokens.textFaint,
+          // Filled or hollow, so the active one doesn't rest on colour alone.
+          ...(session.isFocusedOnMac
+            ? { backgroundColor: accent }
+            : { borderWidth: 1.5, borderColor: tokens.textFaint }),
         }}
       />
       <View style={{ flex: 1, minWidth: 0 }}>

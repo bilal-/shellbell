@@ -97,6 +97,9 @@ describe("accessibility labels", () => {
         { backend: "Herdr", state: "running", unread: true },
       ),
     ).toBe("shellbell, Claude, Relay security, Herdr, running, unread activity");
+    expect(sessionAccessibilityLabel(base, { backend: "tmux", active: true })).toBe(
+      "claude, ~/code/shellbell, tmux, active on your computer",
+    );
     // Two sessions alike but for their workspace sound different.
     expect(
       sessionAccessibilityLabel(

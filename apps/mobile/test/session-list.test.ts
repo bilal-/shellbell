@@ -1297,3 +1297,55 @@ it("beside a session, opening another one ends a New session sheet left waiting"
   expect(sheet()).not.toBe(before);
   await act(async () => root.unmount());
 });
+
+it("beside a session, opening another one brings waiting agents up", async () => {
+  ui.sessionViews = { computer: "agents" };
+  const now = Date.now();
+  const agent = (id: string, project: string, state: string) =>
+    session(id, {
+      project,
+      state,
+      activeAt: now,
+      agent: { kind: "claude", reportsState: true },
+      isFocusedOnMac: project === "alpha",
+    });
+  const show = (betaState: string) =>
+    act(async () => {
+      useConnectionsStore.getState().patch("computer", () => ({
+        status: "online",
+        sessionsComplete: true,
+        sessions: [
+          agent("herdr:a", "alpha", "running"),
+          agent("herdr:b", "beta", betaState),
+        ] as never,
+      }));
+    });
+  useConnectionsStore.setState({ byComputer: {} });
+  await show("running");
+  const root = createRoot();
+  const list = (selectedId: string) =>
+    createElement(SessionList, { fp: "computer", beside: true, selectedId, onOpen: vi.fn() });
+  const rows = () =>
+    root.container.queryAll(
+      (n) => n.type === "Pressable" && typeof n.props.accessibilityHint === "string",
+    );
+  const names = () => rows().map((row) => row.props.accessibilityLabel.split(", ")[0]);
+  try {
+    await act(async () => root.render(list("herdr:a")));
+    expect(names()).toEqual(["alpha", "beta"]);
+    // The active one is heard and has a shape of its own, not only a colour.
+    expect(rows()[0]!.props.accessibilityLabel).toContain("active on your computer");
+    expect(rows()[1]!.props.accessibilityLabel).not.toContain("active on your computer");
+    const hollow = (row: { queryAll: typeof root.container.queryAll }) =>
+      row.queryAll((n) => n.type === "View" && n.props.style?.borderWidth === 1.5).length;
+    expect(rows().map(hollow)).toEqual([0, 1]);
+    // Nothing moves under a finger.
+    await show("blocked");
+    expect(names()).toEqual(["alpha", "beta"]);
+    await act(async () => root.render(list("herdr:other")));
+    expect(names()).toEqual(["beta", "alpha"]);
+  } finally {
+    await act(async () => root.unmount());
+    ui.sessionViews = { computer: "terminals" };
+  }
+});
