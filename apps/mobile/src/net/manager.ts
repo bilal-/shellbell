@@ -1318,10 +1318,7 @@ class Manager {
         if (!current || current.removing) conversationCache.forgetComputer(fp);
         if (this.desired?.fp === fp && (!current || current.removing)) this.endView();
         else if (this.active?.connection === conn) this.retireActive(true);
-        const lost = conn.pendingReqIds();
-        conn.close("user");
-        this.conns.delete(fp);
-        this.noteLostInputs(fp, lost);
+        this.drop(fp, conn, "user");
         this.clearOtherViews(this.desired);
       }
     }
@@ -1447,12 +1444,15 @@ class Manager {
     this.generation++;
     this.retireConversation();
     this.retireActive(reason === "background");
-    for (const [fp, conn] of this.conns) {
-      const lost = conn.pendingReqIds();
-      conn.close(reason);
-      if (lost.length > 0) this.noteLostInputs(fp, lost);
-    }
-    this.conns.clear();
+    for (const [fp, conn] of this.conns) this.drop(fp, conn, reason);
+  }
+
+  /** Closes a connection for good, and tells the owner if typing it never confirmed was lost. */
+  private drop(fp: string, connection: ComputerConnection, reason: "background" | "user"): void {
+    const lost = connection.pendingReqIds();
+    connection.close(reason);
+    this.conns.delete(fp);
+    this.noteLostInputs(fp, lost);
   }
 
   /** Closes one computer's connection for `connectAll` to start again; the others stay. */
@@ -1462,10 +1462,7 @@ class Manager {
       this.pauseTerminal();
       this.retireActive(true);
     }
-    const lost = connection.pendingReqIds();
-    connection.close("background");
-    this.conns.delete(fp);
-    this.noteLostInputs(fp, lost);
+    this.drop(fp, connection, "background");
   }
 
   /** Spec 12: any close with un-acked input raises the toast — not only a deliberate background. */
