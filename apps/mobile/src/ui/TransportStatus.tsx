@@ -6,8 +6,9 @@ import { connectionManager } from "../net/manager";
 import { useConnectionsStore } from "../store/connections";
 import { useNetworkStore } from "../store/network";
 import { tokens } from "../theme/tokens";
-import { directRouteDetail, transportPaused, transportPresentation } from "../util/transport-state";
+import { directRouteDetail, transportPresentation } from "../util/transport-state";
 import { AppIcon } from "./AppIcon";
+import { usePauseShown } from "./usePauseShown";
 
 /**
  * The committed terminal route, never an inference from Wi-Fi, 5G, or socket presence.
@@ -16,12 +17,11 @@ import { AppIcon } from "./AppIcon";
  */
 export function TransportStatus({ fp, pausedOnly = false }: { fp: string; pausedOnly?: boolean }) {
   const network = useNetworkStore((s) => s.snapshot);
-  const { paused, online, label, detail, tone, busy } = useConnectionsStore(
+  const { online, label, detail, tone, busy } = useConnectionsStore(
     useShallow((s) => {
       const c = s.byComputer[fp];
       const presentation = transportPresentation(c, network);
       return {
-        paused: transportPaused(c),
         online: c?.status === "online",
         label: presentation.label,
         detail: presentation.detail,
@@ -30,6 +30,7 @@ export function TransportStatus({ fp, pausedOnly = false }: { fp: string; paused
       };
     }),
   );
+  const pauseShown = usePauseShown(fp);
   const [expanded, setExpanded] = useState(false);
   const color =
     tone === "direct"
@@ -40,7 +41,7 @@ export function TransportStatus({ fp, pausedOnly = false }: { fp: string; paused
   const details = pausedOnly || expanded || !online;
   const canExpand = !pausedOnly && online && tone === "direct";
   const route = useRouteStats(fp, canExpand && expanded);
-  if (pausedOnly && !paused) return null;
+  if (pausedOnly && !pauseShown) return null;
   return (
     <View
       style={{

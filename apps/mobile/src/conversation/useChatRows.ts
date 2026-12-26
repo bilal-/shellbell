@@ -100,7 +100,7 @@ export function useChatRows({
   if (notStarted && !wasNotStarted.current && rowsChat !== undefined) cleared.current = rowsChat;
   // Its stream has ended, or it was resumed and is the session's own chat again.
   else if (
-    (conversation && rowsChat !== cleared.current) ||
+    (rowsChat !== undefined && rowsChat !== cleared.current) ||
     (chatId !== undefined && chatId === cleared.current)
   )
     cleared.current = undefined;

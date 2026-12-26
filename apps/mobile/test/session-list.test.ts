@@ -38,6 +38,7 @@ vi.mock("expo-router", async () => {
   };
 });
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   Platform: { OS: "android" },
   View: "View",
@@ -445,6 +446,15 @@ it("dims a paused list without a floating pill that repeats the banner", async (
     const overlays = root.container.queryAll((node) => node.type === "StatusOverlay");
     expect(overlays).toHaveLength(1);
     expect(overlays[0]!.props.text).toBeUndefined();
+    // Back in use, then a short reconnect: the list stays as it is, unless waiting won't help.
+    const dims = () => root.container.queryAll((node) => node.type === "StatusOverlay").length;
+    const set = (status: "online" | "waiting-direct" | "error") =>
+      act(async () => useConnectionsStore.getState().patch("computer", () => ({ status })));
+    await set("online");
+    await set("waiting-direct");
+    expect(dims()).toBe(0);
+    await set("error");
+    expect(dims()).toBe(1);
   } finally {
     await act(async () => root.unmount());
   }

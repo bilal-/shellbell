@@ -1296,6 +1296,30 @@ describe("lean session header", () => {
       }
     });
 
+    it("keeps a cleared chat hidden while its stream starts again", async () => {
+      const none = { state: "none", id: "s2", agent: "codex", reason: "not-started" };
+      const { m, update } = await mountWith(
+        { state: "found", id: "c1", agent: "codex" },
+        streamOf("c1"),
+      );
+      try {
+        await update({ sessions: [sessionWith(none)] });
+        // A new subscription names no chat at first, then still the old one.
+        const opening = streamOf("c1");
+        await update({
+          sessions: [sessionWith({ state: "finding", agent: "codex" })],
+          conversationView: {
+            ...opening,
+            snapshot: { ...opening.snapshot, state: "opening", chat: null, entries: [] },
+          } as never,
+        });
+        await update({ conversationView: streamOf("c1") });
+        expect(conversationViews(m.root)).toHaveLength(0);
+      } finally {
+        await m.close();
+      }
+    });
+
     it("shows a cleared chat again once it is resumed, through a moment of not knowing", async () => {
       const found = { state: "found", id: "c1", agent: "codex" };
       const { m, update } = await mountWith(found, streamOf("c1"));
@@ -2514,7 +2538,7 @@ describe("lean session header", () => {
       // A short reconnect neither moves nor dims the screen, though input is held already.
       expect(strip()).toHaveLength(0);
       expect(m.root.container.queryAll((n) => n.type === "StatusOverlay")).toHaveLength(0);
-      await vi.waitFor(() => expect(strip()).toHaveLength(1), { timeout: 4000 });
+      await vi.waitFor(() => expect(strip()).toHaveLength(1), { timeout: 6000 });
       expect(strip()[0]!.props.accessibilityLabel).toBe("Connection: Connecting directly");
       expect(m.button("Use encrypted relay temporarily")).toBeUndefined();
       // Typing hides the banner; the header title still opens the same details.
@@ -2556,6 +2580,16 @@ describe("search and selection from the session menu", () => {
       await act(async () => m.button("Terminal mouse")!.props.onPress());
       expect(m.screen()!.props.mouseMode).toBe(true);
       expect(lease.setRawStream).toHaveBeenLastCalledWith(false);
+      // A short reconnect leaves the mouse on and the screen as it is, but no click is sent.
+      const { useConnectionsStore } = await import("../src/store/connections");
+      await act(async () =>
+        useConnectionsStore.getState().patch("f1", () => ({ status: "waiting-direct" })),
+      );
+      expect(m.screen()!.props.mouseMode).toBe(true);
+      await act(async () =>
+        useConnectionsStore.getState().patch("f1", () => ({ status: "online" })),
+      );
+      expect(m.screen()!.props.mouseMode).toBe(true);
       await act(async () => m.button("Session actions")!.props.onPress());
       await act(async () => m.button("Terminal mouse")!.props.onPress());
       expect(lease.setRawStream).toHaveBeenLastCalledWith(true);

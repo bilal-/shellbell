@@ -104,6 +104,7 @@ import { StatusOverlay } from "../../../../src/ui/StatusOverlay";
 import { useSplitView } from "../../../../src/ui/split-view";
 import { TransportStatus } from "../../../../src/ui/TransportStatus";
 import { useLasting } from "../../../../src/ui/useLasting";
+import { usePauseShown } from "../../../../src/ui/usePauseShown";
 import { activeBackends, backendLabel, cursorIsInferred } from "../../../../src/util/backends";
 import { connectionNotice } from "../../../../src/util/connection-state";
 import { sidFromRoute } from "../../../../src/util/routes";
@@ -238,8 +239,7 @@ function SessionScreen() {
   const paused = transportPaused(conn);
   const inputReady = !paused;
   // Input stops at once with the route; only what the screen shows waits out a short reconnect.
-  const pauseLasts = useLasting(paused);
-  const dimmed = pauseLasts || (paused && (network.disconnected || conn?.status === "error"));
+  const dimmed = usePauseShown(fp ?? "");
   const terminalSupported =
     activeBackends(conn?.hello).find((backend) => backend.name === session?.backend)?.capabilities
       .terminalInput === true;
@@ -256,13 +256,13 @@ function SessionScreen() {
    */
   const secretHold = useRef<{ step: string | null; at: number } | null>(null);
   const runningStepNow = useRef<string | null>(null);
-  const mouseMode = mouseSupported && inputReady && !readingMode && mouseOn;
+  const mouseMode = mouseSupported && !dimmed && !readingMode && mouseOn;
   useEffect(() => {
     if (dimmed || !mouseSupported) setMouseOn(false);
   }, [dimmed, mouseSupported]);
   const sendMouse = (click: TerminalMouseClick) => {
     const c = connectionManager.get(fp ?? "");
-    if (!mouseMode || !c?.online || mousePending.current) return;
+    if (!mouseMode || !inputReady || !c?.online || mousePending.current) return;
     const token = Symbol("mouse input");
     mousePending.current = token;
     const reqId = c.newReqId();

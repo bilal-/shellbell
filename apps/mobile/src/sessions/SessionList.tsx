@@ -24,6 +24,7 @@ import { StatusOverlay } from "../ui/StatusOverlay";
 import { useSteadyRows } from "../ui/steady-rows";
 import { TerminalSetupNotice } from "../ui/TerminalSetupNotice";
 import { TransportStatus } from "../ui/TransportStatus";
+import { usePauseShown } from "../ui/usePauseShown";
 import { agentRows, agentSessions, settleOrder, waitingCount } from "../util/agents-view";
 import { backendLabel } from "../util/backends";
 import { connectionNotice } from "../util/connection-state";
@@ -34,7 +35,6 @@ import {
   type SessionType,
   sessionTypes,
 } from "../util/session-types";
-import { transportPaused } from "../util/transport-state";
 import { AppsList } from "../web/AppsList";
 import { PAGES_ENABLED } from "../web/enabled";
 import { registeredApps } from "../web/page-catalog";
@@ -154,7 +154,7 @@ export function SessionList({
     }),
   );
   /** Derived here, from the whole connection, so they redraw only when their answer changes. */
-  const dimmed = useConnectionsStore((s) => transportPaused(s.byComputer[fp]));
+  const dimmed = usePauseShown(fp);
   const notice = useConnectionsStore((s) =>
     connectionNotice(s.byComputer[fp], network, computer?.name),
   );

@@ -1006,7 +1006,7 @@ describe("ComputerConnection", () => {
       await waitFor(() => inner.some((m) => m.type === "hello"));
       await waitFor(() => lease() === 60_000);
       const generation = c.handshakeGeneration;
-      expect(c.silentWhileAway).toBe(Number.POSITIVE_INFINITY);
+      expect(c.silentWhileAway).toBeNull();
       c.setAway(true);
       await waitFor(() => lease() === 0);
       // The keepalive must not take the lease back while the app is away.

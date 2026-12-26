@@ -30,6 +30,7 @@ vi.mock("expo-router", async () => {
   };
 });
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   ActivityIndicator: "ActivityIndicator",
   Alert: { alert: vi.fn() },

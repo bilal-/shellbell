@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { AppState } from "react-native";
 
-/** Reconnecting usually takes one to two seconds; shorter than this, the screen says nothing. */
-export const PAUSE_SHOWN_MS = 2000;
+/**
+ * Android cuts an app off the network soon after it leaves the screen, and coming back to a new
+ * route takes two to three and a half seconds. Shorter than this, the screen says nothing.
+ */
+export const PAUSE_SHOWN_MS = 4000;
 
 /**
  * True once `active` has lasted `ms` with the app in front, so a short reconnect, as after a switch

@@ -77,7 +77,8 @@ interface RecordedConnection {
   networkChanged: ReturnType<typeof vi.fn>;
   internetBack: ReturnType<typeof vi.fn>;
   setAway: ReturnType<typeof vi.fn>;
-  silentWhileAway: number;
+  silentWhileAway: number | null;
+  failed: boolean;
   relayUrl: string;
   opts: ConnOpts;
   handshakeGeneration: number;
@@ -100,7 +101,8 @@ vi.mock("../src/net/connection", () => ({
       networkChanged: vi.fn(),
       internetBack: vi.fn(),
       setAway: vi.fn(),
-      silentWhileAway: Number.POSITIVE_INFINITY,
+      silentWhileAway: null,
+      failed: false,
       relayUrl: opts.relayUrl as string,
       opts,
       handshakeGeneration: 0,
@@ -1160,6 +1162,30 @@ describe("ConnectionManager", () => {
     }
   });
 
+  it("keeps a connection that can't tell, or has failed for good, after a long time away", async () => {
+    const { ROUTE_LOST_MS } = await import("../src/net/manager");
+    const { connectionManager, conn } = await readyManager();
+    try {
+      vi.useFakeTimers();
+      // Timers ran all along, so the app was never suspended: nothing says the route is gone.
+      await setAppState("background");
+      vi.advanceTimersByTime(ROUTE_LOST_MS + 5000);
+      await setAppState("active");
+      expect(conn.close).not.toHaveBeenCalled();
+      // Unpaired, say: starting over would hide why.
+      conn.failed = true;
+      await setAppState("background");
+      vi.setSystemTime(Date.now() + ROUTE_LOST_MS);
+      await setAppState("active");
+      expect(conn.close).not.toHaveBeenCalled();
+      expect(conn.setAway).toHaveBeenLastCalledWith(false);
+      expect(created).toHaveLength(1);
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("starts over only with the computer that went silent while away", async () => {
     const { ROUTE_LOST_MS } = await import("../src/net/manager");
     const { useComputersStore } = await import("../src/store/computers");
@@ -1174,6 +1200,7 @@ describe("ConnectionManager", () => {
       vi.advanceTimersByTime(1000);
       vi.setSystemTime(Date.now() + ROUTE_LOST_MS / 2);
       conn.silentWhileAway = 5000;
+      created[1]!.silentWhileAway = ROUTE_LOST_MS;
       await setAppState("active");
       vi.useRealTimers();
       await vi.waitFor(() => expect(created).toHaveLength(3));

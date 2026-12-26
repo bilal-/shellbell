@@ -13,6 +13,7 @@ import { type VtStatus, XtermView } from "../terminal/XtermView";
 import { tokens } from "../theme/tokens";
 import { JumpToLiveButton } from "../ui/JumpToLiveButton";
 import { LiveText } from "../ui/LiveText";
+import { useLasting } from "../ui/useLasting";
 import { ReadingRow } from "./ReadingRow";
 import { projectReadingRows, type ReadingDisplayRow } from "./reading-presentation";
 import { SelectionSheet } from "./SelectionSheet";
@@ -233,28 +234,32 @@ export function ScreenView({
     : stream?.status === "closed" && !outputRetrying;
   // Receive/render progress already appears in the fixed-height session header.
   // Adding a catch-up row above visible content would resize the WebView on each batch.
+  const routePaused = stream?.output?.state === "paused" && stream.output.reason === "route";
+  const routePauseShown = useLasting(routePaused);
   const outputStatus = stream?.output
-    ? stream.output.state === "paused"
-      ? `Paused · ${
-          {
-            source: "Waiting for the terminal to respond",
-            applying: "Phone is catching up with output",
-            renderer: "Reload the terminal renderer",
-            route: "Waiting for a direct connection",
-            stalled: "Output delivery stalled",
-            "invalid-transfer": "Invalid output transfer. Retry to start a new subscription",
-            "screen-too-large": "Screen is too large. Resize the terminal or retry",
-            unsupported: "This screen cannot be streamed",
-            "session-gone": "Session ended",
-          }[stream.output.reason ?? "stalled"]
-        }`
-      : stream.output.state === "catching-up"
-        ? displayScreen || vt
-          ? null
-          : "Catching up…"
-        : stream.output.state === "ended"
-          ? "Ended"
-          : null
+    ? routePaused && !routePauseShown
+      ? null
+      : stream.output.state === "paused"
+        ? `Paused · ${
+            {
+              source: "Waiting for the terminal to respond",
+              applying: "Phone is catching up with output",
+              renderer: "Reload the terminal renderer",
+              route: "Waiting for a direct connection",
+              stalled: "Output delivery stalled",
+              "invalid-transfer": "Invalid output transfer. Retry to start a new subscription",
+              "screen-too-large": "Screen is too large. Resize the terminal or retry",
+              unsupported: "This screen cannot be streamed",
+              "session-gone": "Session ended",
+            }[stream.output.reason ?? "stalled"]
+          }`
+        : stream.output.state === "catching-up"
+          ? displayScreen || vt
+            ? null
+            : "Catching up…"
+          : stream.output.state === "ended"
+            ? "Ended"
+            : null
     : outputStopped
       ? {
           stalled: "Output stopped: delivery stalled",

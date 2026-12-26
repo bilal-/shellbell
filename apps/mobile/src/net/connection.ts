@@ -356,13 +356,18 @@ export class ComputerConnection {
   }
 
   /**
-   * The longest the computer went unheard since the app left the screen. Android stops timers for
-   * an app in the background but still delivers messages, so this, not the timers, shows whether
-   * the route lived.
+   * The longest the computer went unheard since the app left the screen, or null when that can't
+   * tell: it doesn't send `alive`, or the route isn't open. Android stops timers for an app in the
+   * background but can still deliver messages, so this, not the timers, shows whether it lived.
    */
-  get silentWhileAway(): number {
-    if (!this.away || this.status !== "online") return Number.POSITIVE_INFINITY;
+  get silentWhileAway(): number | null {
+    if (!this.away || this.status !== "online" || !this.sendsAlive) return null;
     return Math.max(this.awayHeard.silentMs, Date.now() - this.awayHeard.at);
+  }
+
+  /** Stopped for good, as when unpaired: starting over would only lose the reason. */
+  get failed(): boolean {
+    return this.status === "error";
   }
 
   close(reason: "background" | "user" = "user"): void {

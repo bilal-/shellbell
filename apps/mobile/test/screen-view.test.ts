@@ -137,6 +137,7 @@ describe("older history without a Load older bar", () => {
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   Platform: { OS: "android" },
   ActivityIndicator: "ActivityIndicator",
   Modal: "Modal",
@@ -738,7 +739,11 @@ it("shows recovery and replacement reasons without adding a healthy output bar",
     await m.render({ stream: { ...stream(), output: { state: "catching-up" } } });
     expect(m.words()).not.toContain("Catching up…");
     await m.render({ stream: { ...stream(), output: { state: "paused", reason: "route" } } });
-    expect(m.words()).toContain("Waiting for a direct connection");
+    // A short reconnect leaves the terminal where it is.
+    expect(m.words()).not.toContain("Waiting for a direct connection");
+    await vi.waitFor(() => expect(m.words()).toContain("Waiting for a direct connection"), {
+      timeout: 6000,
+    });
     await act(async () => m.button("Retry output").props.onPress());
     expect(m.retry).toHaveBeenCalledOnce();
     await m.render({
@@ -783,7 +788,11 @@ it.each([false, true])(
         expect(m.root.container.queryAll((node) => node.type === "View")).toHaveLength(views);
       }
       await m.render({ stream: { ...current, output: { state: "paused", reason: "route" } } });
-      expect(m.words()).toContain("Waiting for a direct connection");
+      // A short reconnect leaves the terminal where it is.
+      expect(m.words()).not.toContain("Waiting for a direct connection");
+      await vi.waitFor(() => expect(m.words()).toContain("Waiting for a direct connection"), {
+        timeout: 6000,
+      });
       expect(m.button("Retry output")).toBeDefined();
     } finally {
       await m.close();
