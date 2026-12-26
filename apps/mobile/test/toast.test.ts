@@ -133,3 +133,41 @@ it("keeps to the open session beside a list, off the list's own buttons", async 
     await act(async () => root.unmount());
   }
 });
+
+it("gives a screen reader time to read a plain message", async () => {
+  vi.useFakeTimers();
+  reader.on = true;
+  const root = createRoot();
+  const onDone = vi.fn();
+  try {
+    await act(async () => root.render(createElement(Toast, { text: "Not sent", onDone })));
+    await act(async () => vi.advanceTimersByTime(8000));
+    expect(onDone).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(2000));
+    expect(onDone).toHaveBeenCalledTimes(1);
+  } finally {
+    reader.on = false;
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it("gives the same words about another session their own time", async () => {
+  vi.useFakeTimers();
+  const root = createRoot();
+  const onDone = vi.fn();
+  const show = (about: string) =>
+    act(async () =>
+      root.render(createElement(Toast, { text: "Claude · api", about, onDone, onOpen() {} })),
+    );
+  try {
+    await show("tmux:%1");
+    await act(async () => vi.advanceTimersByTime(5000));
+    await show("tmux:%2");
+    await act(async () => vi.advanceTimersByTime(5000));
+    expect(onDone).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});

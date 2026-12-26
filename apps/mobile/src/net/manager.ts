@@ -1041,7 +1041,7 @@ class Manager {
 
   isSessionCurrent(fp: string, sessionId: string): boolean {
     return (
-      this.isListed(fp) &&
+      this.hasList(fp) &&
       useConnectionsStore
         .getState()
         .read(fp)
@@ -1049,8 +1049,15 @@ class Manager {
     );
   }
 
-  /** Whether the computer has sent its sessions over the connection it has now. */
+  /**
+   * Whether the computer has sent its sessions over the connection it has now, and that connection
+   * still answers: just back from the background, both can be from before.
+   */
   isListed(fp: string): boolean {
+    return this.hasList(fp) && this.conns.get(fp)?.confirming === false;
+  }
+
+  private hasList(fp: string): boolean {
     if (!useComputersStore.getState().computers.some((c) => c.fp === fp && !c.removing))
       return false;
     const conn = this.conns.get(fp);

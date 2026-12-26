@@ -1157,7 +1157,7 @@ describe("lean session header", () => {
 
     it("shows and answers the question the computer reads before the terminal is drawn", async () => {
       const sent: Record<string, unknown>[] = [];
-      const readQuestion = vi.fn(async () => ({ screen: viewOf(rows).snapshot.screen }));
+      const readQuestion = vi.fn(async () => ({ screen: { cursorY: rows.length - 1, rows } }));
       const q = await openQuestion(
         async (message) => {
           sent.push(message);
@@ -1182,7 +1182,7 @@ describe("lean session header", () => {
         await wait(6000);
         expect(q.byId("answer-1")!.props.disabled).toBe(false);
         await q.patch({ boundedView: viewOf(rows.map(() => "")) });
-        await wait(300);
+        await wait(6000);
         expect(q.byId("answer-1")!.props.disabled).toBe(false);
         // The terminal is drawn: its own word counts, and nothing more is asked.
         await q.patch({ boundedView: viewOf(rows) });
@@ -1190,6 +1190,32 @@ describe("lean session header", () => {
         readQuestion.mockClear();
         await wait(5000);
         expect(readQuestion).not.toHaveBeenCalled();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("believes the computer that the question is over, before the terminal is drawn", async () => {
+      let screen: object | null = { cursorY: rows.length - 1, rows };
+      const q = await openQuestion(async () => ({ ok: true }), {
+        readQuestion: async () => ({ screen }),
+      });
+      try {
+        const [session] = q.store.getState().read("f1").sessions;
+        const list = (state: string) => ({ sessions: [{ ...session, state }] });
+        await q.patch({ ...list("blocked"), boundedView: undefined });
+        await wait(9000);
+        expect(q.byId("answer-1")).toBeDefined();
+        // Answered at the computer: the card doesn't wait as it would for a lost connection.
+        await q.patch(list("running"));
+        await wait(2000);
+        expect(q.byId("answer-1")).toBeUndefined();
+        expect(q.byId("waiting-elsewhere")).toBeUndefined();
+        // Waiting on something Chat can't show: it says so instead of loading.
+        screen = null;
+        await q.patch(list("blocked"));
+        await wait(2500);
+        expect(q.byId("waiting-elsewhere")?.children.join("")).toContain("Open the terminal");
       } finally {
         await q.close();
       }

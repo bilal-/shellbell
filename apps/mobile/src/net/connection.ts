@@ -346,6 +346,11 @@ export class ComputerConnection {
     this.open();
   }
 
+  /** Away, or back but not yet heard from: what is known may be from before. */
+  get confirming(): boolean {
+    return this.away || this.probeBy !== null;
+  }
+
   /**
    * The app left the screen or came back, with the connection kept. Away, the phone gives up its
    * relay lease at once so pushes reach it; back, it checks that the kept route still answers.

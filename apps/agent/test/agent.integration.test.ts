@@ -50,6 +50,7 @@ import {
   StreamReceiver,
   seal,
   sign,
+  textScreen,
   WEB_FEATURE,
 } from "@shellbell/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1096,6 +1097,12 @@ it("reads a waiting agent's question for Chat, and no other screen", async () =>
     .replace(/\n$/, "")
     .split("\n");
   backend.addSession("Q1", { rows: dialog.length, cols: 140, lines: dialog });
+  // A menu left above a password prompt, as when a command it allowed asks for one.
+  const secret = [...dialog, "[sudo] password for me: "];
+  backend.addSession("Q3", { rows: secret.length, cols: 140, lines: secret });
+  // More than one message holds.
+  const huge = [...Array.from({ length: 400 }, () => "x".repeat(139)), ...dialog];
+  backend.addSession("Q4", { rows: huge.length, cols: 140, lines: huge });
   backend.addSession("Q2", { rows: 2, cols: 80, lines: ["$ sudo ls", "Password: hunter2"] });
   const phone = await pairAndConnect();
   try {
@@ -1107,15 +1114,18 @@ it("reads a waiting agent's question for Chat, and no other screen", async () =>
       phone.send(phone.phone.seal({ type: "question.read", reqId, sessionId }));
       const reply = () =>
         phone.inner.find((m) => m.type === "question.screen" && m.reqId === reqId) as
-          | { screen: { lines: unknown[] } | null }
+          | { screen: { cursorY: number; rows: string[] } | null }
           | undefined;
       await waitFor(() => reply() !== undefined);
       return reply()!.screen;
     };
-    expect(promptDialog((await read("asks", "iterm2:Q1")) as never)?.key).toBe(
+    const asked = (await read("asks", "iterm2:Q1"))!;
+    expect(promptDialog(textScreen(asked.rows, asked.cursorY))?.key).toBe(
       promptDialog((await backend.getScreen("Q1")) as never)!.key,
     );
     expect(await read("secret", "iterm2:Q2")).toBeNull();
+    expect(await read("menu-secret", "iterm2:Q3")).toBeNull();
+    expect(await read("huge", "iterm2:Q4")).toBeNull();
     expect(await read("gone", "iterm2:Q9")).toBeNull();
   } finally {
     phone.ws.close();

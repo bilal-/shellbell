@@ -1,3 +1,4 @@
+import { textScreen } from "@shellbell/protocol";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -62,7 +63,6 @@ vi.mock("../src/net/manager", () => ({
 
 import { blockedPrompt } from "../src/input/agentPrompt";
 import { InputBar } from "../src/input/InputBar";
-import { textScreen } from "../src/input/secretPrompt";
 import { useConnectionsStore } from "../src/store/connections";
 import { TerminalControls } from "../src/terminal/controls";
 

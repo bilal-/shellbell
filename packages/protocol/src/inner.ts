@@ -47,6 +47,10 @@ export const RunSchema = z.object({
   n: z.number().int().min(0).max(4096).optional(),
 });
 export const LineSchema = z.object({ r: z.array(RunSchema).max(2048), w: z.boolean().optional() });
+/** The most rows, and UTF-8 bytes of them, in one `question.screen`: well inside one message. */
+export const QUESTION_ROWS = 1000;
+export const QUESTION_BYTES = 48_000;
+
 export const CursorSchema = z.object({ x: z.number().int(), y: z.number().int() });
 
 export const CapabilitiesSchema = z.object({
@@ -520,11 +524,16 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
     lines: z.array(LineSchema).max(200),
     oldestAvailable: z.number().int().nonnegative(),
   }),
-  /** computer -> phone: the screen `question.read` asked for; null without a whole question on it. */
+  /**
+   * computer -> phone: the screen `question.read` asked for, as plain rows; null without a whole
+   * question on it, or when it is too large for one message.
+   */
   z.object({
     type: z.literal("question.screen"),
     reqId,
-    screen: z.object({ cursor: CursorSchema, lines: z.array(LineSchema).max(1000) }).nullable(),
+    screen: z
+      .object({ cursorY: z.number().int(), rows: z.array(z.string()).max(QUESTION_ROWS) })
+      .nullable(),
   }),
   EventMessageSchema,
   z.object({

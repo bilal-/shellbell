@@ -1,5 +1,5 @@
+import { textScreen } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
-import { textScreen } from "../src/input/secretPrompt";
 import { terminalInputFacts } from "../src/input/terminalFacts";
 import type { MobileStreamSnapshot } from "../src/net/mobile-screen-stream";
 import { VtReplayLog, type VtSeed } from "../src/terminal/vt-replay-log";

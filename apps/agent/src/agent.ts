@@ -15,6 +15,7 @@ import {
   type Identity,
   type InnerMessage,
   type InnerMessageOf,
+  lineText,
   MAX_PAIRINGS,
   type NativeDirectFactory,
   NOTIFICATION_FEATURE,
@@ -22,9 +23,12 @@ import {
   type PromptAnswer,
   PromptAnswerError,
   type PromptDialog,
+  type PromptScreen,
   pairRevocationIdV2,
   promptDialog,
   promptEvidence,
+  QUESTION_BYTES,
+  QUESTION_ROWS,
   type RoutableEnvelope,
   randomBytes,
   type SessionInfo,
@@ -94,6 +98,16 @@ import { fitSessionList, ProjectNames } from "./session-naming.js";
 import { preservePairProtocolFloor } from "./state-schema.js";
 import { CookieJars } from "./web/cookie-jar.js";
 import { WebHost } from "./web/web-host.js";
+
+/** A screen with a whole question on it, as text; none for any other, or one asking for a password. */
+function questionScreen(screen: PromptScreen | null) {
+  if (screen === null || promptDialog(screen) === null) return null;
+  const rows = screen.lines.map(lineText);
+  // Each row costs up to three bytes more in the message than its text.
+  const bytes = rows.reduce((sum, row) => sum + Buffer.byteLength(row) + 3, 0);
+  if (rows.length > QUESTION_ROWS || bytes > QUESTION_BYTES) return null;
+  return { cursorY: screen.cursor.y, rows };
+}
 
 /** Minimum interval between `pairings.json` writes triggered purely by `lastSeenAt` churn. */
 const LAST_SEEN_SAVE_THROTTLE_MS = 60_000;
@@ -1094,13 +1108,7 @@ export class Agent {
       const known = this.sessions.some((session) => session.id === msg.sessionId);
       const screen = known ? await this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS) : null;
       if (!this.ownsHandshake(link, generation)) return;
-      // Only a whole question leaves this way, never a password prompt or other output.
-      const asks = screen !== null && promptDialog(screen) !== null;
-      link.send({
-        type: "question.screen",
-        reqId: msg.reqId,
-        screen: asks ? { cursor: screen.cursor, lines: screen.lines } : null,
-      });
+      link.send({ type: "question.screen", reqId: msg.reqId, screen: questionScreen(screen) });
       return;
     }
     if (msg.type === "alive") {

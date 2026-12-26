@@ -1,5 +1,6 @@
 import {
   dialogQuestion,
+  lineText,
   type PromptAnswer,
   type PromptDialog,
   type PromptScreen,
@@ -87,9 +88,9 @@ export function useQuestion({
   // Until the phone's own terminal is drawn, the question comes from the computer's reading of it.
   // Live is not yet drawn: its rows can be missing or blank for a moment, and letting go of the
   // computer's reading then would switch the choices off under the owner's finger.
-  const settled = useLasting(ownFresh, REDRAW_MS);
-  const drawn =
-    ownFresh && (settled || (own !== undefined && !hidden && promptDialog(own) !== null));
+  const readable = ownFresh && own !== undefined && own.lines.some((line) => lineText(line).trim());
+  const settled = useLasting(readable, REDRAW_MS);
+  const drawn = readable && (settled || (!hidden && promptDialog(own) !== null));
   const asked = useAskedScreen(
     fp,
     sessionId,
@@ -97,12 +98,12 @@ export function useQuestion({
       connected &&
       !drawn &&
       !hidden &&
-      waiting !== null &&
       chat !== undefined &&
       ANSWERING_AGENTS.has(agent ?? ""),
+    waiting !== null,
   );
   const screen = asked ?? own;
-  const fresh = ownFresh || asked !== null;
+  const fresh = readable || asked !== undefined;
   const live = useMemo(
     () =>
       waiting && screen && fresh && !hidden && chat && ANSWERING_AGENTS.has(agent ?? "")

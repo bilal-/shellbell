@@ -2791,147 +2791,22 @@ remains an explicit hardening task.
         {
           "type": "object",
           "properties": {
-            "cursor": {
-              "type": "object",
-              "properties": {
-                "x": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
-                "y": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                }
-              },
-              "required": [
-                "x",
-                "y"
-              ],
-              "additionalProperties": false
+            "cursorY": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
             },
-            "lines": {
+            "rows": {
               "maxItems": 1000,
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "r": {
-                    "maxItems": 2048,
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "t": {
-                          "type": "string",
-                          "maxLength": 4096
-                        },
-                        "fg": {
-                          "anyOf": [
-                            {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 255
-                            },
-                            {
-                              "type": "array",
-                              "prefixItems": [
-                                {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 255
-                                },
-                                {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 255
-                                },
-                                {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 255
-                                }
-                              ],
-                              "items": false,
-                              "minItems": 3,
-                              "maxItems": 3
-                            }
-                          ]
-                        },
-                        "bg": {
-                          "anyOf": [
-                            {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 255
-                            },
-                            {
-                              "type": "array",
-                              "prefixItems": [
-                                {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 255
-                                },
-                                {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 255
-                                },
-                                {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 255
-                                }
-                              ],
-                              "items": false,
-                              "minItems": 3,
-                              "maxItems": 3
-                            }
-                          ]
-                        },
-                        "b": {
-                          "type": "boolean"
-                        },
-                        "i": {
-                          "type": "boolean"
-                        },
-                        "u": {
-                          "type": "boolean"
-                        },
-                        "s": {
-                          "type": "boolean"
-                        },
-                        "f": {
-                          "type": "boolean"
-                        },
-                        "n": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 4096
-                        }
-                      },
-                      "required": [
-                        "t"
-                      ],
-                      "additionalProperties": false
-                    }
-                  },
-                  "w": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "r"
-                ],
-                "additionalProperties": false
+                "type": "string"
               }
             }
           },
           "required": [
-            "cursor",
-            "lines"
+            "cursorY",
+            "rows"
           ],
           "additionalProperties": false
         },

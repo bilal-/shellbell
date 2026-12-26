@@ -187,4 +187,26 @@ describe("opening a notification's session", () => {
     value.open({ computerFp: "other", sessionRoute: "a" });
     expect(navigate).not.toHaveBeenCalled();
   });
+
+  it("gives a new list its own tries when the connection drops while waiting", () => {
+    vi.useFakeTimers();
+    let current = false;
+    let listed = true;
+    const { value, push, sessionGone } = opener(
+      () => current,
+      () => undefined,
+      () => listed,
+    );
+    value.open({ computerFp: "f1", sessionRoute: "a" });
+    value.routeChanged("/c/f1");
+    vi.advanceTimersByTime(8000);
+    listed = false;
+    vi.advanceTimersByTime(5000);
+    listed = true;
+    vi.advanceTimersByTime(5000);
+    expect(sessionGone).not.toHaveBeenCalled();
+    current = true;
+    vi.advanceTimersByTime(500);
+    expect(push).toHaveBeenCalledExactlyOnceWith("/c/f1/s/a");
+  });
 });

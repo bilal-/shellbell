@@ -1,7 +1,9 @@
 import {
   CONVERSATION_FEATURE,
+  lineText,
   type SessionChat,
   type TerminalMouseClick,
+  textScreen,
 } from "@shellbell/protocol";
 import * as Haptics from "expo-haptics";
 import { useKeepAwake } from "expo-keep-awake";
@@ -78,7 +80,6 @@ import { openFile } from "../../../../src/files/open-file";
 import { agentName, blockedPrompt } from "../../../../src/input/agentPrompt";
 import { fireInput, INPUT_DELIVERY_UNKNOWN } from "../../../../src/input/fireInput";
 import { InputBar } from "../../../../src/input/InputBar";
-import { lineText, textScreen } from "../../../../src/input/secretPrompt";
 import { terminalInputFacts, terminalIsCurrent } from "../../../../src/input/terminalFacts";
 import { returnHadShift, useHardwareKeyboard } from "../../../../src/input/useHardwareKeyboard";
 import { useInputWaiting } from "../../../../src/input/useInputWaiting";

@@ -1,12 +1,8 @@
+import { lineText, type PromptScreen, textAsksForSecret } from "@shellbell/protocol";
 import type { MobileStreamSnapshot } from "../net/mobile-screen-stream";
 import { VtReplayLog } from "../terminal/vt-replay-log";
 import type { VtStatus } from "../terminal/XtermView";
-import {
-  cursorRowAsksForSecret,
-  lineText,
-  type PromptScreen,
-  textAsksForSecret,
-} from "./secretPrompt";
+import { cursorRowAsksForSecret } from "./secretPrompt";
 
 /** Whether the rows on screen are the terminal's own now, not kept from before it paused. */
 export function terminalIsCurrent(stream: MobileStreamSnapshot | undefined): boolean {

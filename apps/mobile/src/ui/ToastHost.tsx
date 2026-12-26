@@ -37,6 +37,7 @@ export function ToastHost({
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       <Toast
         text={text}
+        about={about?.sessionId}
         onDone={onDone}
         onOpen={
           about === null

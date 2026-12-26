@@ -1,3 +1,4 @@
+import { textScreen } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
 import {
   agentName,
@@ -7,7 +8,6 @@ import {
   promptEvidence,
   provenQuestion,
 } from "../src/input/agentPrompt";
-import { textScreen } from "../src/input/secretPrompt";
 
 /** A screen whose cursor sits on the row marked `@` (the marker itself is not shown). */
 function screen(text: string) {

@@ -9,6 +9,8 @@ import { useSplitView } from "./split-view";
 const AUTO_HIDE_MS = 3_000;
 /** One that can be tapped takes reading, deciding and reaching for. */
 const OPENS_HIDE_MS = 6_000;
+/** With a screen reader a message waits for whatever is being said, then is read out. */
+const SPOKEN_HIDE_MS = 10_000;
 /** With a screen reader it is first heard, after whatever is being said, and then found. */
 const OPENS_SPOKEN_HIDE_MS = 25_000;
 /** Clears a screen's header row, so the toast sits just under it. */
@@ -19,15 +21,17 @@ const MAX_WIDTH = 480;
 
 interface ToastProps {
   text: string;
+  /** The session it is about: the same words about another one are a new message. */
+  about?: string | undefined;
   onDone: () => void;
   /** What a tap does; without it touches pass through to the screen under it. */
   onOpen?: (() => void) | undefined;
 }
 
-/** Auto-hides after 3 s, or 6 s when a tap opens something (25 s with a screen reader); the caller clears `conn.toast` from `onDone` (spec 12). */
+/** Auto-hides after 3 s, or 6 s when a tap opens something (10 s and 25 s with a screen reader); the caller clears `conn.toast` from `onDone` (spec 12). */
 export function Toast(props: ToastProps) {
   // A replacement message gets its own full reading time.
-  return <ToastMessage key={props.text} {...props} />;
+  return <ToastMessage key={`${props.about ?? ""} ${props.text}`} {...props} />;
 }
 
 function ToastMessage({ text, onDone, onOpen }: ToastProps) {
@@ -41,7 +45,13 @@ function ToastMessage({ text, onDone, onOpen }: ToastProps) {
   useEffect(() => {
     const timer = setTimeout(
       onDone,
-      !opens ? AUTO_HIDE_MS : spoken ? OPENS_SPOKEN_HIDE_MS : OPENS_HIDE_MS,
+      opens
+        ? spoken
+          ? OPENS_SPOKEN_HIDE_MS
+          : OPENS_HIDE_MS
+        : spoken
+          ? SPOKEN_HIDE_MS
+          : AUTO_HIDE_MS,
     );
     return () => clearTimeout(timer);
   }, [onDone, opens, spoken]);

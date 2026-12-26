@@ -1314,11 +1314,11 @@ describe("ComputerConnection", () => {
         agent.send({
           type: "question.screen",
           reqId: message.reqId,
-          screen: { cursor: { x: 0, y: 0 }, lines: [{ r: [{ t: "Proceed?" }] }] },
+          screen: { cursorY: 0, rows: ["Proceed?"] },
         });
     });
     try {
-      expect((await pair.c.readQuestion("iterm2:s")).screen?.lines).toHaveLength(1);
+      expect((await pair.c.readQuestion("iterm2:s")).screen?.rows).toEqual(["Proceed?"]);
       answers = false;
       await expect(pair.c.readQuestion("iterm2:s", 50)).rejects.toBeInstanceOf(
         DeliveryUnknownError,

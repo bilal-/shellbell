@@ -84,7 +84,8 @@ export function createSessionOpener(deps: SessionOpenerDeps) {
           return;
         }
         const listed = deps.isListed(t.computerFp);
-        if (listed) attempts += 1;
+        // A connection lost meanwhile sends a new list, which gets its own tries.
+        attempts = listed ? attempts + 1 : 0;
         if (listed ? attempts < ATTEMPTS : Date.now() < until) {
           timer = setTimeout(tryOpen, RETRY_MS);
           return;

@@ -741,3 +741,16 @@ describe("reader findings from review, each on a synthetic screen", () => {
     expect(dialog.editing).toBeUndefined();
   });
 });
+
+it("sees no question while a password is asked for", () => {
+  const menu = readFileSync(
+    join(import.meta.dirname, "fixtures/prompt-screens/claude-2.1.353-bash.txt"),
+    "utf8",
+  ).trimEnd();
+  expect(promptDialog(textScreen(menu))).not.toBeNull();
+  const asks = textScreen(`${menu}\n[sudo] password for me: `);
+  expect(promptDialog(asks)).toBeNull();
+  // Wherever a program left the cursor.
+  expect(promptDialog({ ...asks, cursor: { x: 0, y: 0 } })).toBeNull();
+  expect(promptDialog(textScreen("Save password (y/n):"))).toBeNull();
+});
