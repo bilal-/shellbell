@@ -91,6 +91,7 @@ export function InputBar({
   onSecretChange,
   onSecretSent,
   hideKeys = false,
+  returns = 0,
 }: {
   fp: string;
   sessionId: string;
@@ -135,6 +136,8 @@ export function InputBar({
    * arrows still go: each is a deliberate key, not a message.
    */
   chatInput?: boolean;
+  /** Counts the times the person came back to this screen from another. */
+  returns?: number;
   /** Secret input opened or closed: the screen may now echo what is typed there. */
   onSecretChange?: (active: boolean) => void;
   /** A secret was sent; its echo can still arrive for a moment. */
@@ -222,11 +225,19 @@ export function InputBar({
   }, [alternateScreen, liveAvailable]);
   // The bar renders nothing while a physical keyboard is attached, so the native field is gone
   // before xterm takes focus; an unsent draft stays in state for detachment.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` asks for the focus again.
   useEffect(() => {
     if (!hardwareKeyboard) return;
     setKeysOpen(false);
     terminalControls?.command({ type: "focus" });
-  }, [hardwareKeyboard, terminalControls]);
+  }, [hardwareKeyboard, terminalControls, returns]);
+  // In Chat a physical keyboard types into the draft, without a tap on it first.
+  const draftField = useRef<TextInput>(null);
+  const draftReady = hardwareKeyboard && chatInput && mode === "command" && !held;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` asks for the focus again.
+  useEffect(() => {
+    if (draftReady) draftField.current?.focus?.();
+  }, [draftReady, returns]);
 
   /** Live keystrokes, batched; everything else flushes them first so the host sees key order. */
   const sendLive = (data: string) => {
@@ -785,6 +796,7 @@ export function InputBar({
                   </View>
                 )}
                 <TextInput
+                  ref={draftField}
                   accessibilityLabel="Command draft"
                   autoFocus={focusNext.current}
                   onFocus={() => {

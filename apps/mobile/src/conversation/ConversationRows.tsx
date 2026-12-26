@@ -145,8 +145,11 @@ function useStepState(step: ConversationStep, settled: boolean): StepState {
   return stepState(step, { ...turn, settled });
 }
 
-/** A screen reader is on; read once by the view rather than by every row. */
-export const ScreenReaderContext = createContext(false);
+/**
+ * Replies carry a copy button, for a screen reader or a physical keyboard: neither can long-press.
+ * Read once by the view rather than by every row.
+ */
+export const CopyButtonContext = createContext(false);
 /**
  * The question Chat can answer with a tap, and how: its entry id and the send for a choice.
  * Only Codex's questions that don't wait are answered this way, by sending the choice.
@@ -237,7 +240,7 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
 
 function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { lineHeight, small, note } = useType();
-  const screenReader = useContext(ScreenReaderContext);
+  const copyButton = useContext(CopyButtonContext);
   const style = useContext(AgentStyleContext);
   const [copied, copy] = useCopy(entry.text);
   const colors = useContext(ChatColorsContext);
@@ -274,8 +277,8 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
           <Shortened entry={entry} />
         </Line>
       </View>
-      {/* A screen reader can't long-press a row that isn't a focus stop, so it gets a button. */}
-      {screenReader ? (
+      {/* Neither a screen reader nor a physical keyboard can long-press the row. */}
+      {copyButton ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={copied ? "Reply copied" : "Copy reply"}

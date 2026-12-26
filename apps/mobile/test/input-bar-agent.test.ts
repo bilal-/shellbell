@@ -10,9 +10,10 @@ const native = vi.hoisted(() => ({
   }),
   newReqId: vi.fn(() => "r1"),
   haptic: vi.fn(async () => {}),
+  focus: vi.fn(),
 }));
 vi.mock("react-native", async () => {
-  const { createElement } = await import("react");
+  const { createElement, useImperativeHandle } = await import("react");
   const host = (name: string) => (props: object) => createElement(name, props);
   return {
     Platform: { OS: "ios" },
@@ -23,7 +24,10 @@ vi.mock("react-native", async () => {
     Text: host("Text"),
     Pressable: host("Pressable"),
     ActivityIndicator: host("ActivityIndicator"),
-    TextInput: host("TextInput"),
+    TextInput: ({ ref, ...props }: { ref?: React.Ref<unknown>; accessibilityLabel?: string }) => {
+      useImperativeHandle(ref, () => ({ focus: () => native.focus(props.accessibilityLabel) }));
+      return createElement("TextInput", props);
+    },
     ScrollView: host("ScrollView"),
     Modal: (props: { visible: boolean }) => (props.visible ? createElement("Modal", props) : null),
   };
@@ -603,6 +607,37 @@ describe("a physical keyboard in Chat", () => {
       expect(onSubmitLine).toHaveBeenCalledOnce();
       expect(onSubmitLine.mock.calls[0]).toContain("one\ntwo");
       expect(draft().props.value).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("types into the draft without a tap: on opening, after a hold and on coming back", async () => {
+    const { root, render } = setup();
+    native.focus.mockClear();
+    try {
+      await render({ ...chat, holdReason: "Opening chat…" });
+      await render({ ...chat, holdReason: null });
+      // Without a physical keyboard the on-screen one stays down.
+      expect(native.focus).not.toHaveBeenCalled();
+      await render({ ...chat, hardwareKeyboard: true, holdReason: "Opening chat…" });
+      expect(native.focus).not.toHaveBeenCalled();
+      await render({ ...chat, hardwareKeyboard: true, holdReason: null });
+      expect(native.focus).toHaveBeenCalledExactlyOnceWith("Command draft");
+      await render({ ...chat, hardwareKeyboard: true, holdReason: null, returns: 1 });
+      expect(native.focus).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("asks the terminal for the focus again on coming back to it", async () => {
+    const { root, render, commands } = setup();
+    try {
+      await render({ hardwareKeyboard: true });
+      commands.mockClear();
+      await render({ hardwareKeyboard: true, returns: 1 });
+      expect(commands).toHaveBeenCalledExactlyOnceWith({ type: "focus" });
     } finally {
       await act(async () => root.unmount());
     }

@@ -44,6 +44,10 @@ vi.mock("../src/conversation/motion", () => {
     CheckIn: pass("CheckIn"),
   };
 });
+const keyboard = vi.hoisted(() => ({ attached: false }));
+vi.mock("../src/input/useHardwareKeyboard", () => ({
+  useHardwareKeyboard: () => keyboard.attached,
+}));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-linking", () => ({ openURL: vi.fn(async () => true) }));
 vi.mock("expo-sqlite/kv-store", () => ({
@@ -630,16 +634,16 @@ it("shows a lone tool step as a quiet line and keeps the card for two or more", 
   await act(async () => root.unmount());
 });
 
-it("copies a reply on a long press, with a copy button only for screen readers", async () => {
+it("copies a reply on a long press, with a copy button for those who can't", async () => {
   const Clipboard = await import("expo-clipboard");
-  const { Row, ScreenReaderContext } = await import("../src/conversation/ConversationRows");
+  const { Row, CopyButtonContext } = await import("../src/conversation/ConversationRows");
   const row = { kind: "assistant", key: "r", entry: snapshot().entries[0] } as never;
   const root = createRoot();
   const render = (screenReader: boolean) =>
     act(async () =>
       root.render(
         createElement(
-          ScreenReaderContext.Provider,
+          CopyButtonContext.Provider,
           { value: screenReader },
           createElement(Row, { row, live: false }),
         ),
@@ -661,6 +665,26 @@ it("copies a reply on a long press, with a copy button only for screen readers",
   expect(button.props.accessibilityLabel).toMatch(/Copy reply|Reply copied/);
   expect(button.props.style).not.toHaveProperty("opacity");
   await act(async () => root.unmount());
+});
+
+it("gives replies a copy button while a physical keyboard is attached", async () => {
+  const buttons = async (attached: boolean) => {
+    keyboard.attached = attached;
+    const root = createRoot();
+    try {
+      await act(async () =>
+        root.render(
+          createElement(ConversationView, { snapshot: snapshot(), onLoadOlder: vi.fn() }),
+        ),
+      );
+      return root.container.queryAll((n) => n.props.accessibilityLabel === "Copy reply").length;
+    } finally {
+      keyboard.attached = false;
+      await act(async () => root.unmount());
+    }
+  };
+  expect(await buttons(false)).toBe(0);
+  expect(await buttons(true)).toBeGreaterThan(0);
 });
 
 it("doesn't add a second ellipsis to a running step the computer already shortened", async () => {

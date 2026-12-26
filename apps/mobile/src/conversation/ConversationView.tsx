@@ -2,6 +2,7 @@ import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "reac
 import { FlatList, Pressable, Text, View } from "react-native";
 import { agentStyle, agentTextColor } from "../agents/registry";
 import { agentName } from "../input/agentPrompt";
+import { useHardwareKeyboard } from "../input/useHardwareKeyboard";
 import { useScreenReader } from "../input/useScreenReader";
 import type { MobileConversationSnapshot } from "../net/mobile-conversation";
 import { useUiStore } from "../store/computers";
@@ -14,12 +15,12 @@ import {
   AgentNameContext,
   AgentStyleContext,
   ChatColorsContext,
+  CopyButtonContext,
   LiveTailContext,
   OpenQuestionContext,
   Row,
   RunningActivityContext,
   RunningNow,
-  ScreenReaderContext,
   TurnContext,
   WaitingCardContext,
 } from "./ConversationRows";
@@ -157,6 +158,8 @@ function Conversation({
   const textScale = useTextScale();
   const type = useMemo(() => conversationType(fontSize, textScale), [fontSize, textScale]);
   const screenReader = useScreenReader();
+  const hardwareKeyboard = useHardwareKeyboard();
+  const copyButton = screenReader || hardwareKeyboard;
   const chrome = type.note;
   const [away, setAway] = useState(false);
   const [nearTop, setNearTop] = useState(false);
@@ -288,7 +291,7 @@ function Conversation({
               <ConversationTypeContext.Provider value={type}>
                 <AgentStyleContext.Provider value={agentStyle(agent)}>
                   <AgentNameContext.Provider value={agentName(agent) ?? "the agent"}>
-                    <ScreenReaderContext.Provider value={screenReader}>
+                    <CopyButtonContext.Provider value={copyButton}>
                       <RunningActivityContext.Provider value={activities}>
                         <View
                           testID="conversation-view"
@@ -436,7 +439,7 @@ function Conversation({
                           ) : null}
                         </View>
                       </RunningActivityContext.Provider>
-                    </ScreenReaderContext.Provider>
+                    </CopyButtonContext.Provider>
                   </AgentNameContext.Provider>
                 </AgentStyleContext.Provider>
               </ConversationTypeContext.Provider>

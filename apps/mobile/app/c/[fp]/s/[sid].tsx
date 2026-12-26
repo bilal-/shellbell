@@ -279,6 +279,9 @@ function SessionScreen() {
   const lease = useRef<FocusedViewLease | null>(null);
   /** The session is the screen on top, so a haptic is for something the owner is looking at. */
   const onScreen = useRef(false);
+  /** Times this screen came back into view, so a physical keyboard types into it again. */
+  const [returns, setReturns] = useState(0);
+  const shownBefore = useRef(false);
   /**
    * Another screen covers this one, which stays mounted. Its rows live on only in the
    * conversation cache, so they expire after two minutes and on a memory warning.
@@ -289,6 +292,8 @@ function SessionScreen() {
   useFocusEffect(
     useCallback(() => {
       onScreen.current = true;
+      if (shownBefore.current) setReturns((n) => n + 1);
+      shownBefore.current = true;
       covered.current = false;
       const claimed = connectionManager.claimView(fp ?? "", sessionId, {
         conversation: conversationWantedRef.current,
@@ -1194,6 +1199,7 @@ function SessionScreen() {
               }
               hardwareKeyboard={hardwareKeyboard}
               returnAddsLine={returnHadShift}
+              returns={returns}
               availableHeight={availableHeight}
               fp={fp ?? ""}
               sessionId={sessionId}

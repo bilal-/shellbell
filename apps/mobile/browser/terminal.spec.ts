@@ -1158,6 +1158,34 @@ for (const renderer of ["normal", "dom"] as const) {
       ),
     ).toBe(inputs.length);
   });
+  test(`${renderer}: a physical keyboard types again after a pause or a selection`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    const typing = () =>
+      page.evaluate(() => document.activeElement?.className.includes("xterm-helper-textarea"));
+    for (const raw of [false, true]) {
+      const rows = live();
+      const state = raw
+        ? { vt: true, order: [], upsert: [], cursor: null }
+        : { order: rows.map((row) => row.key), upsert: rows };
+      const keys = { ...state, hardwareKeyboard: true };
+      await frame(page, { ...keys, inputReady: false });
+      expect(await typing()).toBe(false);
+      await frame(page, keys);
+      expect(await typing()).toBe(true);
+      await command(page, { type: "select", enabled: true });
+      expect(await typing()).toBe(false);
+      await command(page, { type: "select", enabled: false });
+      expect(await typing()).toBe(true);
+      // Chat has the keyboard while it covers the terminal.
+      await frame(page, { ...keys, inputReady: false, covered: true });
+      await frame(page, { ...keys, covered: true });
+      expect(await typing()).toBe(false);
+      await frame(page, keys);
+      expect(await typing()).toBe(true);
+    }
+  });
   test(`${renderer}: pasted commands use one input event with their submit key`, async ({
     page,
   }) => {

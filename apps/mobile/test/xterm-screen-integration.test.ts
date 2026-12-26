@@ -539,6 +539,28 @@ it("keeps the renderer's own error instead of reporting it stopped responding", 
     vi.useRealTimers();
   }
 });
+it("takes a physical keyboard's keys back after a pause, but not from Chat or an open search", async () => {
+  const m = await mountTerminal({ hardwareKeyboard: true, inputReady: true });
+  const focuses = () => m.commands().filter((command) => command.type === "focus").length;
+  try {
+    await m.message({ type: "ready", document: "doc" });
+    scripts.length = 0;
+    await m.render({ inputReady: false });
+    expect(focuses()).toBe(0);
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(1);
+    await m.render({ covered: true, inputReady: false });
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(1);
+    await m.render({ covered: false });
+    expect(focuses()).toBe(2);
+    await m.render({ searchOpen: true, inputReady: false });
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(2);
+  } finally {
+    await m.close();
+  }
+});
 vi.mock("react-native-webview", () => ({
   WebView: forwardRef(function Boundary(props, ref) {
     nativeRenders.count++;

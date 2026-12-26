@@ -198,6 +198,16 @@ export function XtermView({
     },
     [displayError, inputReady],
   );
+  // The page takes a physical keyboard's keys only while its web view holds the focus, which a
+  // pause or Chat may have given away. An open search keeps it for its own field.
+  const takeKeys = useRef(() => {});
+  takeKeys.current = () => {
+    if (!searchOpen) command({ type: "focus" });
+  };
+  const typing = hardwareKeyboard && inputReady && !covered;
+  useEffect(() => {
+    if (typing) takeKeys.current();
+  }, [typing]);
   useEffect(() => controls?.bind(command), [controls, command]);
   const latestCommand = useRef(command);
   latestCommand.current = command;

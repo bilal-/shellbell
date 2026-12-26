@@ -602,6 +602,7 @@ window.shellbellCommand = (command) => {
     case "select":
       touchScrolling.cancel();
       selection.enable(command.enabled);
+      if (!command.enabled && keyboardInput()) term.focus();
       return;
     case "copy": {
       if (terminalBusy() || vtWritesPending > 0) {
@@ -752,7 +753,10 @@ window.shellbellReceive = async (next) => {
     }
   }
   const uncovered = frame?.covered === true && !next.covered;
+  const typing = keyboardInput() && !frame?.covered;
   frame = next;
+  // A pause takes a physical keyboard's focus away, so the end of one gives it back.
+  const typingAgain = !typing && keyboardInput() && !next.covered;
   revision = next.revision;
   if (vtMode) {
     if (uncovered) {
@@ -766,6 +770,7 @@ window.shellbellReceive = async (next) => {
     try {
       term.options.disableStdin = !next.inputReady;
       if (!keyboardInput() && document.activeElement === helper) helper?.blur();
+      if (typingAgain) term.focus();
       term.options.screenReaderMode = next.screenReader === true;
       layout();
       if (wasFollowing) container.scrollTop = liveScrollTarget();
@@ -852,7 +857,7 @@ window.shellbellReceive = async (next) => {
     selection.refresh();
     viewport();
     post({ type: "ack", revision });
-    if (next.hardwareKeyboard && next.inputReady && !oldOrder.length) term.focus();
+    if (typingAgain || (keyboardInput() && !oldOrder.length)) term.focus();
   } catch {
     painting = false;
     post({ type: "error" });
