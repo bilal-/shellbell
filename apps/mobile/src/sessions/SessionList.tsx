@@ -35,13 +35,14 @@ import {
 import { backendLabel } from "../util/backends";
 import { connectionNotice } from "../util/connection-state";
 import { DEVICE } from "../util/device-word";
-import { groupLabel, sessionTitle } from "../util/session-label";
+import { groupLabel } from "../util/session-label";
 import {
   filterOptions,
   matchesFilter,
   type SessionType,
   sessionTypes,
 } from "../util/session-types";
+import { terminalRows } from "../util/terminal-rows";
 import { AppsList } from "../web/AppsList";
 import { PAGES_ENABLED } from "../web/enabled";
 import { registeredApps } from "../web/page-catalog";
@@ -258,30 +259,11 @@ export function SessionList({
   );
 
   const rows = useMemo(() => {
-    const list = (conn?.sessions ?? []).filter((s) =>
-      matchesFilter(s, filter, conn?.hello?.backendCatalog),
+    const catalog = conn?.hello?.backendCatalog;
+    return terminalRows(
+      (conn?.sessions ?? []).filter((s) => matchesFilter(s, filter, catalog)),
+      (backend) => backendLabel(backend, catalog),
     );
-    type Row =
-      | { kind: "header"; key: string; backend: string; name?: string; shownIn?: string }
-      | { kind: "session"; key: string; s: (typeof list)[number] };
-    const out: Row[] = [];
-    const groupOf = (s: (typeof list)[number]) => `${s.backend}:${s.windowId}`;
-    const sizes = new Map<string, number>();
-    for (const s of list) sizes.set(groupOf(s), (sizes.get(groupOf(s)) ?? 0) + 1);
-    let lastGroup = "";
-    for (const s of list) {
-      const group = groupOf(s);
-      if (group !== lastGroup) {
-        const label = groupLabel(backendLabel(s.backend, conn?.hello?.backendCatalog), s);
-        // "HERDR · shellbell" above a lone "shellbell" row says nothing the row does not, unless
-        // it also says which app shows it.
-        if (sizes.get(group) !== 1 || label.name !== sessionTitle(s) || label.shownIn)
-          out.push({ kind: "header", key: `h:${group}`, ...label });
-        lastGroup = group;
-      }
-      out.push({ kind: "session", key: s.id, s });
-    }
-    return out;
   }, [conn?.sessions, conn?.hello?.backendCatalog, filter]);
 
   const agents = useMemo(
