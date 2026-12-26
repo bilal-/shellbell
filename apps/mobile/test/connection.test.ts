@@ -15,6 +15,7 @@ import {
   type InnerMessage,
   type InnerMessageLoose,
   isV2Hello,
+  ROUTE_MOVE_FEATURE,
   randomBytes,
   verifyPairRevocationV2,
 } from "@shellbell/protocol";
@@ -286,6 +287,97 @@ describe("a relay fault under a working direct route", () => {
       );
     } finally {
       pair.c.close();
+      pair.stop();
+    }
+  });
+});
+
+describe("a move to another network", () => {
+  const helloWith = (features: string[]) =>
+    ({
+      type: "hello",
+      agentVersion: "t",
+      backends: [],
+      computerName: "MBP",
+      accent: "emerald",
+      features,
+    }) as InnerMessage;
+
+  it("keeps a direct route that still answers, and signs in again on the new network", async () => {
+    const pair = await scriptedPair((message, link) => {
+      if (message.type === "alive") link.send({ type: "alive" });
+    });
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      const events = pair.statusEvents.length;
+      // Each sign-in starts with one.
+      const signedIn = leases().length;
+      const generation = pair.c.handshakeGeneration;
+      expect(pair.c.networkMoved()).toBe(true);
+      expect(pair.c.online).toBe(true);
+      // Longer than the route is given to answer.
+      await new Promise((resolve) => setTimeout(resolve, 2800));
+      // Notifications are held back only once the kept route has answered.
+      const since = leases().slice(signedIn);
+      expect(since.map((r) => r.msg.type === "lease" && r.msg.ttlMs).at(-1)).toBe(60_000);
+      expect(pair.c.handshakeGeneration).toBe(generation);
+      expect(pair.statusEvents.slice(events).every(({ status }) => status === "online")).toBe(true);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("replaces a route that died with the old network", async () => {
+    const pair = await scriptedPair();
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      const next = pair.reconnect();
+      expect(pair.c.networkMoved()).toBe(true);
+      await next;
+      expect(pair.c.online).toBe(true);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("lets go of a route whose computer would stay on the old network", async () => {
+    const pair = await scriptedPair();
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      expect(pair.c.networkMoved()).toBe(false);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("doesn't hold notifications back for a kept route that never answers", async () => {
+    const pair = await scriptedPair();
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      const before = leases().length;
+      expect(pair.c.networkMoved()).toBe(true);
+      await waitFor(() => leases().length > before);
+      expect(leases()[before]?.msg).toMatchObject({ type: "lease", ttlMs: 0 });
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("has nothing to keep without a direct route it can ask", async () => {
+    const pair = await scriptedPair();
+    try {
+      expect(pair.c.networkMoved()).toBe(false);
+      pair.c.close();
+      expect(pair.c.networkMoved()).toBe(false);
+    } finally {
       pair.stop();
     }
   });
@@ -1155,8 +1247,9 @@ describe("ComputerConnection", () => {
       expect(c.silentWhileAway).toBeGreaterThanOrEqual(40_000);
       // Back, and the computer answers: the same route stays.
       c.setAway(false);
-      await waitFor(() => lease() === 60_000);
+      expect(lease()).toBe(0);
       await hear();
+      await waitFor(() => lease() === 60_000);
       vi.advanceTimersByTime(7000);
       expect(c.online).toBe(true);
       expect(c.handshakeGeneration).toBe(generation);

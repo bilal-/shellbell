@@ -23,7 +23,10 @@ export const createDirectPeer = async (
   iceServers: DirectIceServer[] = directIceServers(),
 ): Promise<NativeDirectPeer> => {
   const { RTCPeerConnection, RTCSessionDescription } = await import("react-native-webrtc");
-  const peer = new RTCPeerConnection({ iceServers });
+  // Keeps looking for paths, so a route can move to Wi-Fi instead of dying with mobile data.
+  // Android only: the iOS library ignores it.
+  const config = { iceServers, continualGatheringPolicy: "gather_continually" };
+  const peer = new RTCPeerConnection(config);
   const channel = peer.createDataChannel("shellbell-v2", { ordered: true });
   channel.binaryType = "arraybuffer";
   let closed = false;

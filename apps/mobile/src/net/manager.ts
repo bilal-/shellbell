@@ -6,7 +6,7 @@ import {
   type StreamMessage,
   toBase64Url,
 } from "@shellbell/protocol";
-import { AppState, type AppStateStatus } from "react-native";
+import { AppState, type AppStateStatus, Platform } from "react-native";
 import { loadPairSecret, upgradePairProtocolFloor } from "../identity/keys";
 import { agentName } from "../input/agentPrompt";
 import type { PushToken } from "../notifications/native-token";
@@ -1290,10 +1290,18 @@ class Manager {
     if (snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot)) {
       // Fence in-flight secure-storage reads as well as obsolete transport callbacks.
       this.generation += 1;
-      this.retireActive(true);
-      this.retireConversation();
-      for (const connection of this.conns.values())
+      // Only this way round does the old network outlive the change; leaving Wi-Fi, it is gone.
+      const follows =
+        Platform.OS === "android" &&
+        !previous.disconnected &&
+        previous.type === "CELLULAR" &&
+        snapshot.type === "WIFI";
+      for (const connection of this.conns.values()) {
+        if (follows && connection.networkMoved()) continue;
+        if (this.active?.connection === connection) this.retireActive(true);
+        if (this.conversation?.connection === connection) this.retireConversation();
         connection.networkChanged(!snapshot.disconnected);
+      }
     } else if (snapshot.internet === "online" && previous.internet !== "online")
       for (const connection of this.conns.values()) connection.internetBack();
     if (!snapshot.disconnected) void this.connectAll();

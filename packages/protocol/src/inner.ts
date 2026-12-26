@@ -432,6 +432,11 @@ const screenCommon = {
 export const ALIVE_FEATURE = "alive-v1";
 /** In `hello.features`: this computer answers a phone's `alive` with its own at once. */
 export const ALIVE_ECHO_FEATURE = "alive-echo-v1";
+/**
+ * In `hello.features`: when the phone's direct route moves to another network, this computer
+ * follows it. Others keep sending on the old network until that goes away.
+ */
+export const ROUTE_MOVE_FEATURE = "route-move-v1";
 /** How often a computer sends `alive`. */
 export const ALIVE_INTERVAL_MS = 5000;
 

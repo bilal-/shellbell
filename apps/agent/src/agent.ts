@@ -29,6 +29,7 @@ import {
   promptEvidence,
   QUESTION_BYTES,
   QUESTION_ROWS,
+  ROUTE_MOVE_FEATURE,
   type RoutableEnvelope,
   randomBytes,
   type SessionInfo,
@@ -988,6 +989,8 @@ export class Agent {
         CONVERSATION_FEATURE,
         ALIVE_FEATURE,
         ALIVE_ECHO_FEATURE,
+        // With TURN off a route may use only the addresses the phone announced at its start.
+        ...(this.o.config.turn === false ? [] : [ROUTE_MOVE_FEATURE]),
         WEB_FEATURE,
       ],
       conversationEnabled: this.agentConversationsEnabled,

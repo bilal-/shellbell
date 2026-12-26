@@ -26,6 +26,7 @@ import {
   NOTIFICATION_FEATURE,
   parseCtrlLoose,
   parseInnerLoose,
+  ROUTE_MOVE_FEATURE,
   type RoutableEnvelope,
   randomBytes,
   relayWsUrl,
@@ -145,6 +146,8 @@ const QUIET_CHECK_MS = 1000;
 const RESUME_PROBE_MS = ALIVE_INTERVAL_MS + 1500;
 /** As above for a computer that answers when asked, with time for a phone's radio to wake up. */
 const RESUME_ECHO_MS = 3000;
+/** The same on a move to another network, with the app in front and the radio awake. */
+const MOVED_ECHO_MS = 1500;
 /** The relay's own answer to a ping sent as the app comes back. */
 const RESUME_RELAY_ANSWER_MS = 4000;
 /** Dialling the relay and signing in take about a second; longer than this, the path is dead. */
@@ -212,6 +215,7 @@ export class ComputerConnection {
   /** Whether this session's computer said it sends `alive`; older ones never do. */
   private sendsAlive = false;
   private echoesAlive = false;
+  private followsMoves = false;
   private heardAt = 0;
   /** While away: when the computer was last heard from, and the longest silence before that. */
   private awayHeard = { at: 0, silentMs: 0 };
@@ -336,6 +340,28 @@ export class ComputerConnection {
     }
   }
 
+  /**
+   * The phone came back to Wi-Fi with the direct route up. Mobile data stays for a while, and
+   * WebRTC moves the route across before it goes. So keep it and check that it answers, with a
+   * relay connection on the new network ready to recover it. False when there is no such route
+   * to keep.
+   */
+  networkMoved(): boolean {
+    if (this.stopped || this.networkPaused || this.status !== "online") return false;
+    if (this.activeRoute !== "direct" || !this.echoesAlive || !this.followsMoves) return false;
+    if (!this.send({ type: "alive" })) return false;
+    this.probeBy = Date.now() + MOVED_ECHO_MS;
+    this.clearTimers();
+    const socket = this.ws;
+    this.ws = null;
+    this.relayAuthed = false;
+    this.endpoint?.relayLost();
+    socket?.close(1000, "network changed");
+    if (Date.now() >= this.retryNotBefore) this.attempt = this.bootstrapFailures = 0;
+    this.open();
+    return true;
+  }
+
   /** The internet is back on the same network: the waits its absence built up no longer apply. */
   internetBack(): void {
     if (this.stopped || Date.now() < this.retryNotBefore) return;
@@ -359,9 +385,11 @@ export class ComputerConnection {
     if (this.away === away) return;
     this.away = away;
     if (away) this.awayHeard = { at: Date.now(), silentMs: 0 };
-    if (this.relayAuthed) this.sendLease();
     this.probeBy = null;
-    if (away) return;
+    if (away) {
+      if (this.relayAuthed) this.sendLease();
+      return;
+    }
     // Recovering a lost direct route needs the relay, so find out about both at once.
     if (this.relayAuthed) this.pingRelay(RESUME_RELAY_ANSWER_MS);
     if (this.status !== "online") return;
@@ -629,7 +657,9 @@ export class ComputerConnection {
     this.heardAt = Date.now();
     const { at, silentMs } = this.awayHeard;
     this.awayHeard = { at: this.heardAt, silentMs: Math.max(silentMs, this.heardAt - at) };
+    const confirmed = this.probeBy !== null;
     this.probeBy = null;
+    if (confirmed && this.relayAuthed) this.sendLease();
     this.setQuiet(false);
   }
 
@@ -727,9 +757,11 @@ export class ComputerConnection {
 
   /** A positive lease cancels and suppresses this phone's pushes, so hold one only while the
    *  phone is online and can receive in-app notices; a v2 phone is online only on direct, and
-   *  one whose app is in the background is not looking. */
+   *  one whose app is in the background is not looking. A kept route not yet heard from may be
+   *  dead, and a notice sent on it lost. */
   private sendLease(): void {
-    this.sendCtrl({ type: "lease", ttlMs: this.status === "online" && !this.away ? LEASE_MS : 0 });
+    const attentive = this.status === "online" && !this.confirming;
+    this.sendCtrl({ type: "lease", ttlMs: attentive ? LEASE_MS : 0 });
   }
 
   private sendCtrl(body: CtrlMessageLoose): void {
@@ -939,6 +971,7 @@ export class ComputerConnection {
     if (inner.type === "hello") {
       this.sendsAlive = inner.features?.includes(ALIVE_FEATURE) ?? false;
       this.echoesAlive = inner.features?.includes(ALIVE_ECHO_FEATURE) ?? false;
+      this.followsMoves = inner.features?.includes(ROUTE_MOVE_FEATURE) ?? false;
     }
     if (inner.type === "alive") return;
     if (inner.type === "hello" && this.notificationHelloGeneration !== this.generation) {
@@ -1042,6 +1075,7 @@ export class ComputerConnection {
     this.notificationHelloGeneration = -1;
     this.sendsAlive = false;
     this.echoesAlive = false;
+    this.followsMoves = false;
   }
 
   private failPending(): void {

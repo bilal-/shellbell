@@ -44,6 +44,7 @@ import {
   parseQr,
   pastedAnswer,
   promptDialog,
+  ROUTE_MOVE_FEATURE,
   type RoutableEnvelope,
   randomBytes,
   type ScreenSnapshot,
@@ -1393,7 +1394,7 @@ it("tells phones on the direct route it still answers, and says so in its hello"
   const phone = await pairAndConnect();
   try {
     expect(phone.inner.find((m) => m.type === "hello")).toMatchObject({
-      features: expect.arrayContaining([ALIVE_FEATURE, ALIVE_ECHO_FEATURE]),
+      features: expect.arrayContaining([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]),
     });
     const alive = () => phone.inner.filter((m) => m.type === "alive").length;
     const before = alive();

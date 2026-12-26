@@ -15,6 +15,7 @@ vi.mock("react-native", () => {
   let currentState: string = "active";
   const listeners: Array<{ event: string; cb: (s: string) => void }> = [];
   return {
+    Platform: { OS: "android" },
     AppState: {
       get currentState() {
         return currentState;
@@ -75,6 +76,7 @@ interface ConnOpts {
 
 interface RecordedConnection {
   networkChanged: ReturnType<typeof vi.fn>;
+  networkMoved: ReturnType<typeof vi.fn>;
   internetBack: ReturnType<typeof vi.fn>;
   setAway: ReturnType<typeof vi.fn>;
   silentWhileAway: number | null;
@@ -99,6 +101,7 @@ vi.mock("../src/net/connection", () => ({
   ComputerConnection: vi.fn().mockImplementation(function (this: unknown, opts: ConnOpts) {
     const inst: RecordedConnection = {
       networkChanged: vi.fn(),
+      networkMoved: vi.fn(() => false),
       internetBack: vi.fn(),
       setAway: vi.fn(),
       silentWhileAway: null,
@@ -212,6 +215,28 @@ describe("ConnectionManager", () => {
       expect(conn.internetBack).toHaveBeenCalledOnce();
       // A route that lived through it is kept.
       expect(conn.networkChanged).not.toHaveBeenCalled();
+    } finally {
+      connectionManager.stop();
+    }
+  });
+
+  it("keeps a connection whose route outlives the move to another network", async () => {
+    const { networkSource, useNetworkStore } = await import("../src/store/network");
+    const { networkSnapshot } = await import("../src/net/network-monitor");
+    const on = (type: string) =>
+      useNetworkStore.getState().update(networkSnapshot({ type, isInternetReachable: true }));
+    on("CELLULAR");
+    const { connectionManager, conn } = await readyManager(undefined, networkSource);
+    try {
+      conn.networkMoved.mockReturnValue(true);
+      on("WIFI");
+      expect(conn.networkMoved).toHaveBeenCalledOnce();
+      expect(conn.networkChanged).not.toHaveBeenCalled();
+      expect(created).toHaveLength(1);
+      // Leaving Wi-Fi, its route is gone: nothing to wait for.
+      on("CELLULAR");
+      expect(conn.networkMoved).toHaveBeenCalledOnce();
+      expect(conn.networkChanged).toHaveBeenCalledExactlyOnceWith(true);
     } finally {
       connectionManager.stop();
     }
