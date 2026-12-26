@@ -1370,6 +1370,52 @@ describe("a prompt Claude Code dropped on Esc", () => {
     };
   }
 
+  it("doesn't hide a prompt whose reply is among the bytes not read yet", async () => {
+    const c = await cancelled(
+      encode(message("root", null, "Question"), reply("a0", "root", "Answer")),
+    );
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    // Written while the phone was away, the agent idle again by now: more than one read of it.
+    await appendFile(
+      c.f.path,
+      encode(typed("A", "a0", "Fix it"), request(sent)) +
+        encode({ type: "progress", padding: "x".repeat(1000) }).repeat(100) +
+        encode(reply("a1", "A", "Fixed")),
+    );
+    c.report(true, sent + 3000);
+    c.advance(3000 + AGENT_IDLE_SETTLE_MS * 2);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    let texts = await c.texts();
+    for (let i = 0; i < 5 && texts.length < 4; i++) texts = await c.texts();
+    expect(texts).toEqual(["Question", "Answer", "Fix it", "Fixed"]);
+  });
+
+  it("joins a prompt to the reply before it when that reply alone fills the window", async () => {
+    const f = await fixture();
+    const follower = f.create()!;
+    await snapshot(follower);
+    const block = (i: number) => ({
+      type: "assistant",
+      uuid: `b${i}`,
+      parentUuid: i ? `b${i - 1}` : "root",
+      sessionId: session,
+      message: {
+        role: "assistant",
+        id: "one-reply",
+        content: [{ type: "text", text: `${i} ${"x".repeat(4000)}` }],
+      },
+    });
+    await appendFile(f.path, encode(...Array.from({ length: 120 }, (_, i) => block(i))));
+    let before = await snapshot(follower);
+    for (let i = 0; i < 40 && !before.caughtUp; i++) before = await snapshot(follower);
+    const newest = before.snapshot.entries.at(-1)!.id;
+    expect(before.snapshot.entries.at(-1)?.text).toMatch(/^119 /);
+    await appendFile(f.path, encode(message("next", "b119", "Thanks")));
+    const after = await snapshot(follower);
+    expect(after.snapshot.entries.at(-1)?.text).toBe("Thanks");
+    expect(after.snapshot.entries.map((entry) => entry.id)).toContain(newest);
+  });
+
   it("hides it once the agent turns idle and stays so, with no file change, until a reply", async () => {
     const c = await cancelled();
     c.report(false, sent - 10);

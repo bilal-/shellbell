@@ -1210,6 +1210,29 @@ describe("owned Conversation source", () => {
     expect(shown.map((item) => texts.get(item))).toEqual(["Reply 0", "ran", "reply"]);
   });
 
+  it("reads straight on through a burst that shows nothing new, then rests", async () => {
+    const f = fixture(3);
+    await f.step();
+    f.acknowledge();
+    await f.step();
+    const poll = (caughtUp: boolean) =>
+      vi.mocked(f.follower.poll).mockImplementation(async () => ({
+        status: "snapshot",
+        snapshot: f.state.snapshot,
+        discontinuity: 0,
+        caughtUp,
+      }));
+    poll(false);
+    await f.step();
+    await f.step();
+    // Such as the middle of an image: more is there to read, so no second's pause.
+    expect(f.source.needsWork).toBe(true);
+    poll(true);
+    await f.step();
+    await f.step();
+    expect(f.source.needsWork).toBe(false);
+  });
+
   it("describes a reordered loaded range as changed rather than skipped", async () => {
     const f = fixture(100);
     await f.step();

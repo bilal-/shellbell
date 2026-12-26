@@ -207,7 +207,12 @@ export class TranscriptHistory {
     for (let i = prefix.length - 1; i >= 0; i--) {
       const entry = prefix[i]!;
       const size = Buffer.byteLength(JSON.stringify(entry));
-      if (entries.length >= CONVERSATION_LIMITS.entriesPerBatch || bytes + size > PAGE_BYTES) break;
+      if (
+        entries.length >= CONVERSATION_LIMITS.entriesPerBatch ||
+        // One row alone goes to the wire's own limit, which counts it more exactly.
+        (entries.length > 0 && bytes + size > PAGE_BYTES)
+      )
+        break;
       entries.push(Object.freeze({ entry, anchor: this.document.anchor(entry.id) }));
       bytes += size;
     }
@@ -217,14 +222,11 @@ export class TranscriptHistory {
     const cut = entries.findIndex((item) => item.anchor);
     if (cut > 0) entries.splice(0, cut);
     // One reply can be longer than a page, and only its first row is a cut. The next page then
-    // projects the same records again and ends before this page's first row. An earlier cut
-    // proves this window holds every row from there on. Without one the page ends paging.
-    const inside = cut < 0 && this.cutBefore(prefix, prefix.length - entries.length);
-    if (inside && entries[0]) {
-      const { entry } = entries[0];
-      const anchor = Object.freeze({ ...this.anchor, before: entry.id });
-      entries[0] = Object.freeze({ entry, anchor });
-    }
+    // projects the same records again and ends before this page's first row. An earlier cut, or
+    // the start of the file, proves this window holds every row from there on.
+    const rest = prefix.length - entries.length;
+    const inside =
+      cut < 0 && rest > 0 && (snapshot.history === "complete" || this.cutBefore(prefix, rest));
     const mainHistory =
       snapshot.history === "complete" && entries.length < prefix.length
         ? "unloaded"
@@ -233,6 +235,14 @@ export class TranscriptHistory {
       const wider = this.widen();
       if (wider) return wider;
     }
+    // Without that proof in the widest window, such as after a reply the owner interrupted, the
+    // rows it does hold still beat ending here. Every row gets the place: the wire may trim some.
+    if (cut < 0 && rest > 0)
+      for (const [i, { entry }] of entries.entries())
+        entries[i] = Object.freeze({
+          entry,
+          anchor: Object.freeze({ ...this.anchor, before: entry.id }),
+        });
     const history = snapshot.entries.some((entry) => entry.id === "unlinked-side")
       ? "unlinked"
       : mainHistory;

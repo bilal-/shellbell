@@ -1162,7 +1162,11 @@ export class TranscriptDocument {
       const first = entries.findIndex(
         (entry) => entry.id !== "unlinked-side" && this.cut(entry, branch) !== null,
       );
-      if (first > 0)
+      // Once the window has been shown, a cut newer than all of that is no place to start: the
+      // phone would have nothing to join the rest to. One reply can fill the window like this.
+      const shown = this.coveredThrough > this.base;
+      const later = first > 0 && (ends.get(entries[first]!.id) ?? Infinity) > this.coveredThrough;
+      if (first > 0 && !(shown && later))
         entries = entries.filter((entry, index) => index >= first || entry.id === "unlinked-side");
     }
     if (state === "ready") {

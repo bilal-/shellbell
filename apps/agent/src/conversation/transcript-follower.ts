@@ -602,6 +602,8 @@ class Follower implements TranscriptFollower {
     }
     return (
       !!state?.idle &&
+      // A reply may still be among the bytes not read yet.
+      this.decoder?.offset === this.file.size &&
       Number.isFinite(state.since) &&
       state.since > sent &&
       this.now() - state.since >= AGENT_IDLE_SETTLE_MS

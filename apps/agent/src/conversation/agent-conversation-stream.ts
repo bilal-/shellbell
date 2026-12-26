@@ -651,8 +651,10 @@ export class AgentConversationStream {
       }
       return;
     }
-    if (this.branch?.kind === "claude") {
-      const previous = this.branch.nodes.at(-1);
+    // Before the phone has confirmed its first page, that page's branch is the one to hold to.
+    const held = this.branch ?? this.pending?.branch;
+    if (held?.kind === "claude") {
+      const previous = held.nodes.at(-1);
       if (
         snapshot.branch.kind !== "claude" ||
         !previous ||
@@ -668,7 +670,7 @@ export class AgentConversationStream {
         this.invalidate(evicted ? "skipped" : "changed");
         return;
       }
-      const prior = new Map(this.branch.nodes.map((node) => [node.id, node.start] as const));
+      const prior = new Map(held.nodes.map((node) => [node.id, node.start] as const));
       if (
         snapshot.branch.nodes.some(
           (node) =>
@@ -747,7 +749,8 @@ export class AgentConversationStream {
       this.options.wake();
     } else {
       this.authorizedUntil = 0;
-      this.due = this.options.now() + CONVERSATION_IDLE_CHECK_MS;
+      // Mid-burst, what was just read may show nothing new, such as an image: read straight on.
+      this.due = this.options.now() + (result.caughtUp ? CONVERSATION_IDLE_CHECK_MS : 0);
     }
   }
 

@@ -755,7 +755,11 @@ export class MobileConversation {
   /** Asks for the next older page while kept rows above the generation's own remain. */
   private restoreOlder(): void {
     if (!this.older?.confirmed || this.pendingHistory) return;
-    if (!this.requestOlder() && !this.pendingHistory) this.older = null;
+    if (this.requestOlder() || this.pendingHistory) return;
+    // At the very beginning, kept rows from before it aren't this chat's any more. Short of it,
+    // those already joined stay: only what a gap separates can't be shown.
+    if (this.history === "complete") this.older = null;
+    else this.dropGap();
   }
 
   /** Kept rows are all there is to show: no generation has sent its first page yet. */

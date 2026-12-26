@@ -1262,6 +1262,20 @@ describe("older pages recover by themselves", () => {
     expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([id(3)]);
   });
 
+  it("keeps joined rows when the computer can go back no further, unless that is the beginning", () => {
+    const chat = id("chat");
+    for (const [history, count] of [
+      ["unloaded", 9],
+      ["complete", 3],
+    ] as const) {
+      const f = fixture({ entries: Array.from({ length: 9 }, (_, i) => row(i + 1)), chat });
+      const fresh = (n: number) => row(1000 + n, `Message ${n}`);
+      f.receive(initial([fresh(7), fresh(8), fresh(9)], { olderCursor: null, history }));
+      f.receive({ type: "conversation.status", subscriptionId: SUB, state: "ready", chat });
+      expect(f.view.snapshot.entries).toHaveLength(count);
+    }
+  });
+
   it("stops refreshing when the same older page is lost every time", () => {
     const chat = id("chat");
     const f = fixture({ entries: Array.from({ length: 9 }, (_, i) => row(i + 1)), chat });
