@@ -46,6 +46,7 @@ import {
   type TemporaryView,
 } from "../../../../src/conversation/chat-mode";
 import {
+  CHAT_NOTICE_MS,
   chatComposerHold,
   chatNoneText,
   chatSwitchNotice,
@@ -493,16 +494,25 @@ function SessionScreen() {
   } | null>(null);
   // A different chat replaces the old rows; the notice says why the screen changed.
   const seenChat = useRef<{ id: string; agent?: string } | null>(null);
-  const [switchNotice, setSwitchNotice] = useState<string | null>(null);
+  const [switchNotice, setSwitchNotice] = useState<{ text: string } | null>(null);
   const chatAgent = chat?.agent;
   useEffect(() => {
     if (chatId === undefined) return;
     const seen = seenChat.current;
     if (seen && seen.id !== chatId)
-      setSwitchNotice(chatSwitchNotice(seen, chatAgent ? { agent: chatAgent } : {}));
+      setSwitchNotice({
+        text: chatSwitchNotice(seen, chatAgent ? { agent: chatAgent } : {}),
+      });
     seenChat.current = { id: chatId, ...(chatAgent && { agent: chatAgent }) };
   }, [chatId, chatAgent]);
   const notice = chatOffered && conversationState !== "disabled" ? switchNotice : null;
+  // It goes once it has been on screen long enough to read, not while the terminal hides it.
+  const noticeShown = showConversation ? notice : null;
+  useEffect(() => {
+    if (!noticeShown) return;
+    const timer = setTimeout(() => setSwitchNotice(null), CHAT_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [noticeShown]);
   useEffect(() => {
     if (showConversation) terminalControls.command({ type: "blur" });
   }, [showConversation, terminalControls]);
@@ -1047,7 +1057,7 @@ function SessionScreen() {
               style={{ position: "absolute", inset: 0, backgroundColor: tokens.bg }}
             >
               <View style={{ flex: 1 }}>
-                {showConversation && notice ? <ChatNotice text={notice} /> : null}
+                {noticeShown ? <ChatNotice text={noticeShown.text} /> : null}
                 {shows === "unavailable-banner" ? (
                   <ChatUnavailableBanner
                     text={

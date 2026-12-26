@@ -1873,6 +1873,31 @@ describe("lean session header", () => {
       }
     });
 
+    it("takes the notice of a replaced chat away again, a while after each", async () => {
+      vi.useFakeTimers();
+      const { m, update } = await mountWith({ state: "found", id: "c1", agent: "claude" });
+      const notices = () =>
+        m.root.container.queryAll((n) => n.props.testID === "chat-notice").length;
+      const replaced = (id: string) =>
+        update({
+          sessions: [sessionWith({ state: "found", id, agent: "claude" }, { kind: "claude" })],
+        });
+      try {
+        await replaced("c2");
+        await act(async () => vi.advanceTimersByTime(6_000));
+        expect(notices()).toBe(1);
+        // Another in the meantime says the same, for its own time.
+        await replaced("c3");
+        await act(async () => vi.advanceTimersByTime(6_000));
+        expect(notices()).toBe(1);
+        await act(async () => vi.advanceTimersByTime(4_000));
+        expect(notices()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+        await m.close();
+      }
+    });
+
     it("keeps no other chat's rows under the banner when a new chat can't be read", async () => {
       const { conversationCache } = await import("../src/net/conversation-cache");
       conversationCache.keep("f1", "tmux:a", {

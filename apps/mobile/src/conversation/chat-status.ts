@@ -27,6 +27,9 @@ export function chatNoneText(
   }
 }
 
+/** How long the notice below stays on screen. */
+export const CHAT_NOTICE_MS = 10_000;
+
 /** The notice when the session's chat is replaced: another agent, or a new conversation. */
 export function chatSwitchNotice(
   before: { agent?: string } | null,
