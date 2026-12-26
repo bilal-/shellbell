@@ -630,6 +630,46 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it("dials again at once when signing in to the computer fails on a socket that never closes", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class HalfOpenSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+      override send(data: ArrayBuffer | Uint8Array | string): void {
+        if (data === "ping") this.onmessage?.({ data: "pong" });
+      }
+      // A dead path: the close handshake gets no answer.
+      override close(): void {
+        this.closed = true;
+        this.readyState = 2;
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: HalfOpenSocket });
+    try {
+      c.connect();
+      sockets[0]!.triggerOpen();
+      sockets[0]!.triggerCtrl({
+        type: "auth-ok",
+        role: "phone",
+        agentOnline: true,
+        computerName: null,
+        serverTime: Date.now(),
+        minFrameMs: 125,
+      });
+      for (let second = 0; second < 40 && !sockets[0]!.closed; second++)
+        await vi.advanceTimersByTimeAsync(1_000);
+      expect(sockets[0]!.closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([4413, 4429])("network handoff respects the relay cooldown after %s", async (code) => {
     vi.useFakeTimers();
     const sockets: FakeSocket[] = [];

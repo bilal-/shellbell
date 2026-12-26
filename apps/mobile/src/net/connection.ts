@@ -883,7 +883,11 @@ export class ComputerConnection {
           this.resetSession();
           this.setStatus("handshake", { lostReqIds: lost });
           if (stage === "recovery" && this.relayAuthed) this.endpoint?.begin();
-          else if (stage === "bootstrap") this.ws?.close(4000, "v2 bootstrap failed");
+          else if (stage === "bootstrap") {
+            const sock = this.ws;
+            // The endpoint reports this from inside its own poll, which must finish first.
+            if (sock) queueMicrotask(() => this.dropRelay(sock, "v2 bootstrap failed"));
+          }
         },
       });
     if (this.activeRoute === "direct") return;
@@ -1014,11 +1018,16 @@ export class ComputerConnection {
   private armSignIn(sock: WsLike): void {
     if (this.signInTimer) clearTimeout(this.signInTimer);
     this.signInTimer = setTimeout(() => {
-      if (this.ws !== sock) return;
-      this.ws = null;
-      sock.close(4000, "sign-in timeout");
-      this.onDown(1006);
+      this.dropRelay(sock, "sign-in timeout");
     }, SIGN_IN_MS);
+  }
+
+  /** Leaves a relay socket at once: on a dead path its own close event can take minutes. */
+  private dropRelay(sock: WsLike, reason: string): void {
+    if (this.ws !== sock) return;
+    this.ws = null;
+    sock.close(4000, reason);
+    this.onDown(1006);
   }
 
   /** False when the relay's socket isn't open. */
@@ -1046,9 +1055,7 @@ export class ComputerConnection {
       if (this.ws !== sock) return;
       // Fired late, the phone was asleep: an answer may be waiting, so the next ping decides.
       if (Date.now() - due > 3 * QUIET_CHECK_MS) return;
-      this.ws = null;
-      sock.close(4000, "relay not answering");
-      this.onDown(1006);
+      this.dropRelay(sock, "relay not answering");
     }, answerMs);
   }
 
