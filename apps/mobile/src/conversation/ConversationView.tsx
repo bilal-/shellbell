@@ -318,7 +318,7 @@ function Conversation({
     snapshot.historyStatus === "loading"
       ? "Loading earlier messages…"
       : snapshot.historyStatus === "limit" || snapshot.notice === "evicted"
-        ? "Earlier messages were removed to keep this view within its memory limit."
+        ? "Earlier messages are left out to keep this view within its memory limit."
         : snapshot.historyStatus === "unavailable"
           ? "Earlier messages aren’t available right now."
           : snapshot.history === "complete"

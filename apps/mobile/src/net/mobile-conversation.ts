@@ -31,6 +31,8 @@ export interface MobileConversationOptions {
 export interface CarriedConversation {
   readonly entries: readonly Readonly<ConversationWireEntry>[];
   readonly chat: string;
+  /** What was known to lie above them; rows kept elsewhere don't say, and more may. */
+  readonly history?: MobileConversationSnapshot["history"];
 }
 /** Waits before an older page that failed is asked for again without the owner's help. */
 const HISTORY_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
@@ -97,6 +99,13 @@ type HistoryRequest = {
   obsolete: boolean;
 };
 
+/** What the chat shows once the computer cleared it: a reason not named here brings a new page. */
+function stateAfterClear(reason: string): MobileConversationSnapshot["state"] {
+  return reason === "disabled" || reason === "ended" || reason === "unavailable"
+    ? reason
+    : "checking";
+}
+
 /** Memory-only, one route/session. A clear acknowledgement gates the next generation. */
 export class MobileConversation {
   private readonly options: MobileConversationOptions;
@@ -133,7 +142,7 @@ export class MobileConversation {
    * (recovery or a changed-source clear), and the chat they showed: kept until the next first page
    * says whether it carries on from them.
    */
-  private held: { entries: readonly Entry[]; chat: string } | null = null;
+  private held: CarriedConversation | null = null;
   /**
    * Rows of `held` above the new generation's first page. Shown above it once the generation's
    * ready status names the same chat, while older pages load them again, one page at a time.
@@ -143,6 +152,7 @@ export class MobileConversation {
   private older: {
     entries: readonly Entry[];
     chat: string;
+    history?: MobileConversationSnapshot["history"];
     confirmed: boolean;
     gap?: number;
   } | null = null;
@@ -175,7 +185,7 @@ export class MobileConversation {
     )
       throw new TypeError("Invalid conversation view");
     const carried = options.carried;
-    if (carried?.entries.length) this.held = { entries: carried.entries, chat: carried.chat };
+    if (carried?.entries.length) this.held = { ...carried };
   }
 
   /** The rows on screen for the subscription that replaces this one, if they name their chat. */
@@ -183,7 +193,7 @@ export class MobileConversation {
     if (this.closed || this.state === "disabled" || this.state === "ended") return null;
     const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
     const entries = withoutGap(this.view());
-    return entries.length && chat ? { entries, chat } : null;
+    return entries.length && chat ? { entries, chat, history: this.above() } : null;
   }
 
   get snapshot(): Readonly<MobileConversationSnapshot> {
@@ -193,8 +203,16 @@ export class MobileConversation {
       state: holding ? "ready" : this.state,
       entries: this.view(),
       heldChat: holding ? this.held!.chat : this.unconfirmedGap() ? this.older!.chat : null,
-      history: this.history,
-      historyStatus: this.historyStatus,
+      history: this.above(),
+      // With no room for another page nothing more loads, whether or not one was asked for.
+      historyStatus:
+        this.historyStatus === "idle" &&
+        this.cursor &&
+        !this.hasHistoryRoom() &&
+        !this.unconfirmedGap() &&
+        this.above() !== "complete"
+          ? "limit"
+          : this.historyStatus,
       caughtUp: this.caughtUp,
       notice: this.notice,
       reason: holding ? null : this.reason,
@@ -269,14 +287,7 @@ export class MobileConversation {
           this.refreshRetry = null;
           this.lastClear = value.clearId;
           this.pendingClear = { id: value.clearId };
-          this.state =
-            value.reason === "disabled"
-              ? "disabled"
-              : value.reason === "ended"
-                ? "ended"
-                : value.reason === "unavailable"
-                  ? "unavailable"
-                  : "checking";
+          this.state = stateAfterClear(value.reason);
           // Kept rows show where some are missing, and those load by themselves.
           this.notice = value.reason === "skipped" && !this.held ? "skipped" : null;
           this.reason = value.reason === "unavailable" ? "source" : null;
@@ -292,14 +303,7 @@ export class MobileConversation {
           this.barrier = false;
           this.recovering = false;
           this.refreshRetry = null;
-          this.state =
-            value.reason === "disabled"
-              ? "disabled"
-              : value.reason === "ended"
-                ? "ended"
-                : value.reason === "unavailable"
-                  ? "unavailable"
-                  : "checking";
+          this.state = stateAfterClear(value.reason);
         }
         return true;
       }
@@ -665,7 +669,10 @@ export class MobileConversation {
                   .map((entry, index) => [kept[kept.length - overlap + index], entry] as const),
               ),
             }
-          : null;
+          : same
+            ? null
+            : // One of them changed or moved while away: they meet around it.
+              this.join(this.older, 0, page.length);
     }
     if (first > 0) this.older = null;
     this.generation = batch.generation;
@@ -705,26 +712,30 @@ export class MobileConversation {
   /**
    * The kept rows above this generation's own, which take the ids of kept rows they show again.
    * Null when none are, or when they don't meet within `pages` more pages.
+   * `again` is how many of the first rows are a page loaded again.
    */
-  private join(
-    kept: { entries: readonly Entry[]; chat: string },
-    pages: number,
-  ): MobileConversation["older"] {
+  private join(kept: CarriedConversation, pages: number, again = 0): MobileConversation["older"] {
     const line = lineUp(kept.entries, this.entries);
-    if (!line)
-      return pages > 0
-        ? { entries: kept.entries, chat: kept.chat, confirmed: true, gap: pages }
-        : null;
+    if (!line) return pages > 0 ? { ...kept, confirmed: true, gap: pages } : null;
     this.entries.forEach((entry, index) => {
       const before = line.rowOf(index);
       if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
     });
     if (!line.above) return null;
+    const left = kept.entries.slice(0, line.above);
+    // Of a page loaded `again`, a row that moved down into it is shown there, not twice. Only of
+    // that page: a new message can repeat an old one word for word.
+    this.entries.slice(0, again).forEach((entry, index) => {
+      const before = line.rowOf(index);
+      if (before && sameRow(before, entry)) return;
+      const moved = left.findLastIndex((row) => sameRow(row, entry));
+      if (moved >= 0) left.splice(moved, 1);
+    });
     const above = rekeyed(
-      kept.entries.slice(0, line.above),
+      left,
       this.entries.map((entry, index) => [line.rowOf(index), entry] as const),
     );
-    return { entries: above, chat: kept.chat, confirmed: true };
+    return { entries: above, chat: kept.chat, history: kept.history, confirmed: true };
   }
 
   /** Kept rows with a gap below them, of a chat this generation has not yet named as its own. */
@@ -736,7 +747,7 @@ export class MobileConversation {
   private hold(): void {
     const entries = withoutGap(this.view());
     const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
-    if (entries.length && chat) this.held = { entries, chat };
+    if (entries.length && chat) this.held = { entries, chat, history: this.above() };
   }
 
   /** The generation's ready status names its chat: kept rows show only above the same one. */
@@ -762,6 +773,12 @@ export class MobileConversation {
     // those already joined stay: only what a gap separates can't be shown.
     if (this.history === "complete") this.older = null;
     else this.dropGap();
+  }
+
+  /** What lies above the first row on screen, as far as anybody has said. */
+  private above(): MobileConversationSnapshot["history"] {
+    const kept = this.holding() ? this.held : this.older?.entries.length ? this.older : null;
+    return kept ? (kept.history ?? "unloaded") : this.history;
   }
 
   /** Kept rows are all there is to show: no generation has sent its first page yet. */

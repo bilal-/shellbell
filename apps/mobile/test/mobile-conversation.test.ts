@@ -590,6 +590,15 @@ describe("memory-only phone conversation", () => {
     expect(f.frames.some((message) => message.type === "conversation.history.get")).toBe(false);
   });
 
+  it("says so when memory is full, rather than that there is more to load", () => {
+    const f = fixture();
+    let next = 0;
+    for (let batch = 0; batch < 31; batch++) {
+      const entries = Array.from({ length: 64 }, () => row(next++));
+      f.receive(batch === 0 ? initial(entries) : patch(batch, id(next - 65), entries));
+    }
+    expect(f.view.snapshot).toMatchObject({ canRequestOlder: false, historyStatus: "limit" });
+  });
   it("owns immutable presentation values and clears before a reentrant close observer", () => {
     const f = fixture();
     const batch = initial();
@@ -1100,6 +1109,109 @@ describe("recovery keeps loaded rows", () => {
     expect(texts(f)).toEqual(["Message 5", "Message 6"]);
   });
 
+  it("doesn't call the oldest kept row the beginning while it waits for a first page", () => {
+    const f = loaded();
+    f.clear("recovery");
+    expect(f.view.snapshot).toMatchObject({ state: "ready", history: "unloaded" });
+    const carried = f.view.carry()!;
+    expect(fixture({ ...carried, entries: [...carried.entries] }).view.snapshot.history).toBe(
+      "unloaded",
+    );
+    // It is, once the computer has said so.
+    const whole = fixture();
+    whole.receive(initial([row(1), row(2)], { olderCursor: null, history: "complete" }));
+    whole.receive(ready());
+    whole.clear("recovery");
+    expect(whole.view.snapshot).toMatchObject({ state: "ready", history: "complete" });
+  });
+  it("keeps the rows being read when one between them changed while away", () => {
+    const f = fixture({ entries: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => row(n)), chat: CHAT });
+    f.receive(initial([again(7), again(8), again(9)], { generation: NEXT }));
+    f.receive(ready());
+    const request = f.frames.at(-1)!;
+    if (request.type !== "conversation.history.get") throw new Error("missing request");
+    f.receive({
+      type: "conversation.batch",
+      subscriptionId: SUB,
+      generation: NEXT,
+      batchId: id("page"),
+      baseRevision: 1,
+      revision: 2,
+      operation: "prepend",
+      requestId: request.requestId,
+      anchor: id(107),
+      entries: [again(3), again(4), row(105, "Changed"), again(6)],
+      olderCursor: id("cursor2"),
+      history: "unloaded",
+    });
+    expect(texts(f)).toEqual(
+      ["1", "2", "3", "4", "", "6", "7", "8", "9"].map((n) => (n ? `Message ${n}` : "Changed")),
+    );
+    expect(f.view.snapshot.entries.slice(0, 4).map((entry) => entry.id)).toEqual(
+      [1, 2, 3, 4].map((n) => id(n)),
+    );
+  });
+  it("says of the rows on screen what lies above them, not of another page", () => {
+    const partial = fixture({ entries: [row(5), row(6)], chat: CHAT });
+    // Another chat's only page, before the computer names it.
+    partial.receive(initial([again(1)], { olderCursor: null, history: "complete" }));
+    expect(partial.view.snapshot).toMatchObject({ heldChat: CHAT, history: "unloaded" });
+    expect(partial.view.carry()!.history).toBe("unloaded");
+    // The whole chat, kept through one reconnect and then another before it loaded again.
+    const whole = new MobileConversation({
+      subscriptionId: SUB,
+      sessionId: "herdr:pane",
+      carried: { entries: [1, 2, 3, 4].map((n) => row(n)), chat: CHAT, history: "complete" },
+      now: () => 0,
+      newRequestId: () => id("request"),
+      send: () => true,
+    });
+    whole.start();
+    const batch = initial([again(3), again(4)], { generation: NEXT });
+    whole.receive(batch, encodeCbor(batch).byteLength);
+    whole.receive(ready(), 100);
+    expect(whole.snapshot.entries).toHaveLength(4);
+    expect(whole.snapshot.history).toBe("complete");
+    expect(whole.carry()!.history).toBe("complete");
+  });
+  it("keeps an old message that a new one repeats", () => {
+    const f = fixture({
+      entries: [row(1), row(2, "continue"), row(3), row(4), row(5)],
+      chat: CHAT,
+    });
+    f.receive(initial([again(4), again(5), row(106, "continue")], { generation: NEXT }));
+    f.receive(ready());
+    expect(texts(f)).toEqual([
+      "Message 1",
+      "continue",
+      "Message 3",
+      "Message 4",
+      "Message 5",
+      "continue",
+    ]);
+  });
+  it("shows no row twice when one moved into a page loaded again", () => {
+    const f = fixture({ entries: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => row(n)), chat: CHAT });
+    f.receive(initial([again(7), again(8), again(9)], { generation: NEXT }));
+    f.receive(ready());
+    const request = f.frames.at(-1)!;
+    if (request.type !== "conversation.history.get") throw new Error("missing request");
+    f.receive({
+      type: "conversation.batch",
+      subscriptionId: SUB,
+      generation: NEXT,
+      batchId: id("page"),
+      baseRevision: 1,
+      revision: 2,
+      operation: "prepend",
+      requestId: request.requestId,
+      anchor: id(107),
+      entries: [again(4), again(5), again(3), again(6)],
+      olderCursor: id("cursor2"),
+      history: "unloaded",
+    });
+    expect(texts(f)).toEqual([1, 2, 4, 5, 3, 6, 7, 8, 9].map((n) => `Message ${n}`));
+  });
   it("keeps showing loaded rows through a recovery, read-only", () => {
     const f = loaded();
     f.view.refresh();
