@@ -16,6 +16,7 @@ import { connectionManager } from "../net/manager";
 import { NOT_SENT_TOAST } from "../net/toasts";
 import { useCloseWhenHidden } from "../security/screen-hidden";
 import { pendingInputHooks, useConnectionsStore } from "../store/connections";
+import { draftKey, useDrafts } from "../store/drafts";
 import type { TerminalControls } from "../terminal/controls";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
@@ -169,6 +170,7 @@ export function InputBar({
   const submitting = sendingAs !== null;
   const submission = useRef(false);
   const mounted = useRef(true);
+  const tookOver = useRef(false);
   const retry = useRef<{
     line: string;
     reqId: string;
@@ -176,7 +178,12 @@ export function InputBar({
     /** The draft has changed since: the same words typed again are a new line to run. */
     edited?: boolean;
   } | null>(null);
-  const [text, setText] = useState("");
+  /** What was left unsent here before, perhaps with its delivery still unconfirmed. */
+  const [left] = useState(() => useDrafts.getState().entries[draftKey(fp, sessionId)]);
+  if (left?.sentAs && !tookOver.current)
+    retry.current = { line: left.text, reqId: left.sentAs, secret: false };
+  tookOver.current = true;
+  const [text, setText] = useState(left?.text ?? "");
   const [histIdx, setHistIdx] = useState(-1);
   const [inputHeight, setInputHeight] = useState(INPUT_MIN_HEIGHT);
   const [keysOpen, setKeysOpen] = useState(false);
@@ -325,6 +332,8 @@ export function InputBar({
   const receiptsNow = useRef(receipts);
   receiptsNow.current = receipts;
   const settledLate = (sent: NonNullable<typeof retry.current>, accepted: boolean) => {
+    // Also for the screen opened since, which shows the same draft.
+    if (!sent.secret) useDrafts.getState().settle(fp, sessionId, sent.reqId, accepted);
     if (!mounted.current) return;
     // Something else may have been sent since, or the password changed: the fields are not its own.
     const latestSend = retry.current === sent;
@@ -370,6 +379,8 @@ export function InputBar({
       retry.current = { line, reqId: c.newReqId(), secret };
     const attempt = retry.current;
     const { reqId } = attempt;
+    if (!secret && latest.current === line)
+      useDrafts.getState().keep(fp, sessionId, { text: line, sentAs: reqId });
     submission.current = true;
     setSendingAs(secret ? "secret" : "line");
     try {
@@ -392,6 +403,7 @@ export function InputBar({
       if (outcome === INPUT_NOT_SENT) return false;
       retry.current = null;
       const accepted = delivered(outcome);
+      if (!secret) useDrafts.getState().settle(fp, sessionId, reqId, accepted);
       // `onSubmitLine` reports its own refusals; a direct line's refusal is said here.
       if (!accepted && !onSubmitLine && typeof outcome === "object" && outcome !== null)
         toast(
@@ -472,7 +484,27 @@ export function InputBar({
     latest.current = text;
     const sent = retry.current;
     if (sent && !sent.secret && text !== sent.line) sent.edited = true;
-  }, [text]);
+    const drafts = useDrafts.getState();
+    // Unchanged, it keeps the request that may have sent it.
+    if (drafts.entries[draftKey(fp, sessionId)]?.text !== text)
+      drafts.keep(fp, sessionId, { text });
+  }, [text, fp, sessionId]);
+  // Sent from this session's screen before it was left, and answered only now.
+  useEffect(
+    () =>
+      useDrafts.subscribe(({ entries }, { entries: before }) => {
+        const key = draftKey(fp, sessionId);
+        const was = before[key];
+        if (!was?.sentAs || entries[key]?.sentAs || retry.current?.reqId !== was.sentAs) return;
+        if (submission.current) return;
+        retry.current = null;
+        if (!entries[key] && latest.current === was.text) {
+          latest.current = "";
+          setText("");
+        }
+      }),
+    [fp, sessionId],
+  );
   const selection = useRef<{ start: number; end: number } | null>(null);
   /** Where the caret goes with a line added here; the field has it back once it has moved. */
   const [caret, setCaret] = useState<{ start: number; end: number } | undefined>();

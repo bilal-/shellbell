@@ -76,6 +76,7 @@ import { InputBar } from "../src/input/InputBar";
 import { SENDING_SHOWN_MS } from "../src/input/SendButton";
 import { setScreenHidden } from "../src/security/screen-hidden";
 import { useConnectionsStore } from "../src/store/connections";
+import { useDrafts } from "../src/store/drafts";
 import { TerminalControls } from "../src/terminal/controls";
 import { NavigationViewport } from "../src/ui/NavigationViewport";
 
@@ -260,6 +261,7 @@ describe("mounted compact input", () => {
     native.request.mockClear();
     native.connectionStatus = "online";
     useConnectionsStore.setState({ byComputer: {} });
+    useDrafts.setState({ entries: {} });
   });
 
   it("keeps unsent line drafts through network loss and only sends after explicit submission", async () => {
@@ -1275,6 +1277,7 @@ describe("input size admission", () => {
     native.clipboard = "pasted";
     native.connectionStatus = "online";
     useConnectionsStore.setState({ byComputer: {} });
+    useDrafts.setState({ entries: {} });
   });
   it.each(["x".repeat(60_000), "界".repeat(20_000), "x".repeat(65_537)])(
     "keeps oversized clipboard text for review and rejects submission before sending Enter (%#)",

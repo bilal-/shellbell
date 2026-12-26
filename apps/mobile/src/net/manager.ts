@@ -20,6 +20,7 @@ import { useChosenModes } from "../store/chosen-modes";
 import { useComputersStore } from "../store/computers";
 import type { Status } from "../store/connections";
 import { useConnectionsStore } from "../store/connections";
+import { useDrafts } from "../store/drafts";
 import type { VtSource } from "../terminal/vt-bridge";
 import { VtReplayLog } from "../terminal/vt-replay-log";
 import type { VtRenderError } from "../terminal/vt-wire";
@@ -75,7 +76,12 @@ export interface ManagerDeps {
   pushToken: (computerFp: string) => Promise<PushTokenInfo | null>;
   /** Spec 10.8 foreground path. Injected by `_layout.tsx` so this module stays native-free:
    *  importing `src/notifications` here would pull `expo-notifications` into `manager.test.ts`. */
-  onForegroundEvent?: (computerFp: string, sessionTitle: string, kind: string) => void;
+  onForegroundEvent?: (
+    computerFp: string,
+    sessionTitle: string,
+    kind: string,
+    sessionId: string,
+  ) => void;
   /** Spec 2026-09-20 §5: the on-device title store (`kvTitleStorage`), injected by `_layout.tsx`
    *  for the same reason as `onForegroundEvent` above — `sessionTitles.ts` itself stays free of
    *  Expo imports so node tests can import it, and its real backend lives in `src/notifications`,
@@ -1604,6 +1610,7 @@ class Manager {
         // Only a complete list shows a session left, so only it forgets that session's view.
         if (m.complete !== false) {
           useChosenModes.getState().pruneSessions(fp, m.list);
+          useDrafts.getState().pruneSessions(fp, m.list);
           conversationCache.keepListed(
             fp,
             m.list.map((session) => session.id),
@@ -1644,10 +1651,12 @@ class Manager {
       }
       case "event": {
         const session = store.read(fp).sessions.find((s) => s.id === m.sessionId);
-        // An agent's session is named by the agent ("Claude"), others by project or title.
+        // An agent's session is named by the agent and its project, as several can run at once
+        // ("Claude · api"), others by project or title.
+        const agent = session?.agent && agentName(session.agent.kind);
         const title = session
-          ? session.agent
-            ? (agentName(session.agent.kind) ?? sessionTitle(session))
+          ? agent
+            ? [agent, session.project].filter(Boolean).join(" · ")
             : sessionTitle(session)
           : "Session";
         // Spec §6: if you are looking at it, it is not waiting for you.
@@ -1663,7 +1672,8 @@ class Manager {
             : { unread: { ...c.unread, [m.sessionId]: (c.unread[m.sessionId] ?? 0) + 1 } }),
         }));
         // Away, the relay's push says it.
-        if (!onScreen && this.foreground) this.deps?.onForegroundEvent?.(fp, title, m.kind);
+        if (!onScreen && this.foreground)
+          this.deps?.onForegroundEvent?.(fp, title, m.kind, m.sessionId);
         return;
       }
       case "ack":

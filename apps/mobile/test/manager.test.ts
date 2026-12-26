@@ -446,7 +446,7 @@ describe("ConnectionManager", () => {
           type: "sessions",
           list: [
             { id: "herdr:a", title: "claude", agent: { kind: "claude" } },
-            { id: "herdr:b", title: "codex", agent: { kind: "codex" } },
+            { id: "herdr:b", title: "codex", project: "api", agent: { kind: "codex" } },
             { id: "tmux:c", title: "zsh", project: "notes" },
           ],
         });
@@ -456,13 +456,18 @@ describe("ConnectionManager", () => {
         expect(onForegroundEvent).not.toHaveBeenCalled();
         expect(useConnectionsStore.getState().read("f1").unread["herdr:a"] ?? 0).toBe(0);
         live.opts.onInner(event("herdr:b"));
-        expect(onForegroundEvent).toHaveBeenLastCalledWith("f1", "Codex", "blocked");
+        expect(onForegroundEvent).toHaveBeenLastCalledWith(
+          "f1",
+          "Codex · api",
+          "blocked",
+          "herdr:b",
+        );
         live.opts.onInner(event("tmux:c"));
-        expect(onForegroundEvent).toHaveBeenLastCalledWith("f1", "notes", "blocked");
+        expect(onForegroundEvent).toHaveBeenLastCalledWith("f1", "notes", "blocked", "tmux:c");
         lease.release();
         // Once you've left it, it toasts like any other.
         live.opts.onInner(event("herdr:a"));
-        expect(onForegroundEvent).toHaveBeenLastCalledWith("f1", "Claude", "blocked");
+        expect(onForegroundEvent).toHaveBeenLastCalledWith("f1", "Claude", "blocked", "herdr:a");
       } finally {
         connectionManager.stop();
       }

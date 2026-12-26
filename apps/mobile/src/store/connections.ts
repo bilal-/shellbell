@@ -67,6 +67,8 @@ export interface ComputerConn {
   pendingInputs: Record<string, { at: number; sessionId: string }>;
   history: string[];
   toast?: string;
+  /** The session `toast` is about, which a tap on it opens; only while that text still shows. */
+  toastSession?: { text: string; sessionId: string };
 }
 
 const empty = (): ComputerConn => ({

@@ -1092,8 +1092,12 @@ closes when the screen shows none, and the turn's own state behind it shows. A
 question never seen, such as a dialog too tall for the pane, stays open. Questions
 Shellbell can't read off the screen, such as an MCP form, are never closed that way.
 Without a live, proven file, the terminal's reports pass through unchanged; in tmux
-and iTerm2, which report no agent state, the hook is the only source and the state
-returns to unknown when it goes.
+and iTerm2, which report no agent state, the hook is the only source of work and finished
+turns, and the state returns to unknown when it goes. While no hook speaks there, such as
+before agent setup, [`screen-questions.ts`](../../apps/agent/src/screen-questions.ts)
+reads Claude's screen on its changes, at most once a second, and says only that a whole
+dialog on it waits for an answer. It never says working or finished, so the quiet-screen
+ring still covers the end of a turn.
 
 Antigravity says whether it still works through hooks too, once agent setup added
 Shellbell's named `shellbell` hook to `~/.gemini/config/hooks.json` (`agy-hook.ts`;

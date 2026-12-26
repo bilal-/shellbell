@@ -54,6 +54,7 @@ import { InputBar } from "../src/input/InputBar";
 import { LIVE_BATCH_MS, LIVE_IDLE_RESET_MS } from "../src/input/liveKeys";
 import type { SubmitOptions } from "../src/input/useTerminalSend";
 import { useConnectionsStore } from "../src/store/connections";
+import { useDrafts } from "../src/store/drafts";
 import { TerminalControls } from "../src/terminal/controls";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -94,6 +95,7 @@ const field = (root: Root, label: string) =>
 const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
 
 beforeEach(() => {
+  useDrafts.setState({ entries: {} });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   native.log.length = 0;
   native.request.mockClear();
@@ -707,6 +709,7 @@ describe("a send that arrives after it was given up on", () => {
       await act(async () => field(root, "Command draft")!.props.onChangeText("one"));
       await act(async () => pressable(root, "Send")[0]!.props.onPress());
       const first = onSubmitLine.mock.calls[0]![2]!;
+      native.newReqId.mockReset().mockReturnValue("next");
       await act(async () => field(root, "Command draft")!.props.onChangeText("two"));
       await act(async () => pressable(root, "Send")[0]!.props.onPress());
       await act(async () => first.onLateOutcome?.(true));
@@ -715,8 +718,85 @@ describe("a send that arrives after it was given up on", () => {
       await arrive();
       expect(field(root, "Command draft")!.props.value).toBe("");
     } finally {
+      native.newReqId.mockReset().mockReturnValue("r1");
       await act(async () => root.unmount());
     }
+  });
+});
+
+describe("a draft left behind", () => {
+  const type = (root: Root, text: string) =>
+    act(async () => field(root, "Command draft")!.props.onChangeText(text));
+  const leave = (root: Root) => act(async () => root.unmount());
+
+  it("is still there on coming back, for its own session only", async () => {
+    const a = setup();
+    await a.render();
+    await type(a.root, "half a tho");
+    await leave(a.root);
+    const b = setup();
+    await b.render({ sessionId: "tmux:b" });
+    expect(field(b.root, "Command draft")!.props.value).toBe("");
+    await leave(b.root);
+    const again = setup();
+    await again.render();
+    expect(field(again.root, "Command draft")!.props.value).toBe("half a tho");
+    await type(again.root, "");
+    await leave(again.root);
+    expect(useDrafts.getState().entries).toEqual({});
+  });
+
+  it("must not run twice when it was sent, left unconfirmed, and sent again", async () => {
+    const onSubmitLine = vi.fn(async () => "delivery-unknown" as const);
+    const a = setup();
+    await a.render({ onSubmitLine });
+    await type(a.root, "make deploy");
+    await act(async () => pressable(a.root, "Send")[0]!.props.onPress());
+    await leave(a.root);
+    native.newReqId.mockReset().mockReturnValue("next");
+    try {
+      const b = setup();
+      await b.render({ onSubmitLine });
+      await act(async () => pressable(b.root, "Send")[0]!.props.onPress());
+      const ids = () => (onSubmitLine.mock.calls as unknown[][]).map((call) => call[1]);
+      expect(ids()).toEqual(["r1", "r1"]);
+      // Changed and typed again, it is a new line to run.
+      await type(b.root, "make");
+      await type(b.root, "make deploy");
+      await act(async () => pressable(b.root, "Send")[0]!.props.onPress());
+      expect(ids()).toEqual(["r1", "r1", "next"]);
+      await leave(b.root);
+    } finally {
+      native.newReqId.mockReset().mockReturnValue("r1");
+    }
+  });
+
+  it("goes from the screen opened since, once the computer says it arrived", async () => {
+    let arrive: (accepted: boolean) => void = () => {};
+    const onSubmitLine = vi.fn(async (_line: string, _id: string, options?: SubmitOptions) => {
+      arrive = (accepted) => options?.onLateOutcome?.(accepted);
+      return "delivery-unknown" as const;
+    });
+    const a = setup();
+    await a.render({ onSubmitLine });
+    await type(a.root, "make deploy");
+    await act(async () => pressable(a.root, "Send")[0]!.props.onPress());
+    await leave(a.root);
+    const b = setup();
+    await b.render({ onSubmitLine });
+    expect(field(b.root, "Command draft")!.props.value).toBe("make deploy");
+    await act(async () => arrive(true));
+    expect(field(b.root, "Command draft")!.props.value).toBe("");
+    await leave(b.root);
+  });
+
+  it("must not keep a password", async () => {
+    const a = setup();
+    await a.render({ secretPrompt: true });
+    await act(async () => pressable(a.root, "Type password securely")[0]!.props.onPress());
+    await act(async () => field(a.root, "Secret input")!.props.onChangeText("hunter2"));
+    await leave(a.root);
+    expect(JSON.stringify(useDrafts.getState().entries)).not.toContain("hunter2");
   });
 });
 

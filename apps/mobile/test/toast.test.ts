@@ -1,10 +1,18 @@
 import { act, createElement } from "react";
 import { createRoot } from "test-renderer";
 import { expect, it, vi } from "vitest";
+import { useConnectionsStore } from "../src/store/connections";
 import { Toast } from "../src/ui/Toast";
+import { ToastHost } from "../src/ui/ToastHost";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-vi.mock("react-native", () => ({ Platform: { OS: "android" }, View: "View", Text: "Text" }));
+vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  View: "View",
+  Text: "Text",
+  Pressable: "Pressable",
+  StyleSheet: { absoluteFill: {} },
+}));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 30, bottom: 20, left: 0, right: 0 }),
 }));
@@ -36,9 +44,39 @@ it("shows at the top, below the header, never over the composer or keyboard", as
   await act(async () =>
     root.render(createElement(Toast, { text: "Claude rang in another session", onDone() {} })),
   );
-  const box = root.container.queryAll((n) => n.type === "View")[0]!;
+  const box = root.container.queryAll((n) => n.type === "Pressable")[0]!;
   expect(box.props.style).not.toHaveProperty("bottom");
   // Below the status bar and the screen's header row.
   expect(box.props.style.top).toBeGreaterThan(30);
   await act(async () => root.unmount());
+});
+
+it("opens the session a banner is about, and stays out of the way of any other message", async () => {
+  vi.useFakeTimers();
+  const root = createRoot();
+  const onOpen = vi.fn();
+  const patch = (next: object) =>
+    act(async () => useConnectionsStore.getState().patch("f1", () => next));
+  const box = () => root.container.queryAll((n) => n.type === "Pressable")[0];
+  try {
+    await act(async () => root.render(createElement(ToastHost, { onOpen })));
+    const text = "Claude · api: Needs your answer";
+    await patch({ toast: text, toastSession: { text, sessionId: "tmux:%2" } });
+    expect(box()!.props.accessibilityRole).toBe("button");
+    // Longer than a plain message, as it takes reaching for.
+    await act(async () => vi.advanceTimersByTime(5000));
+    await act(async () => box()!.props.onPress());
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("f1", "tmux:%2");
+    expect(box()).toBeUndefined();
+    // Another message in its place must not open that session.
+    await patch({ toast: text, toastSession: { text, sessionId: "tmux:%2" } });
+    await patch({ toast: "Not sent" });
+    expect(box()!.props.pointerEvents).toBe("none");
+    expect(box()!.props.disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(box()).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
 });

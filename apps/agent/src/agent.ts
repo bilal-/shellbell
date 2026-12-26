@@ -72,6 +72,7 @@ import { Notifier } from "./notifier.js";
 import { isPairedRequest, PairedRequestLedger } from "./paired-requests.js";
 import { type PairingCloseReason, PairingManager } from "./pairing.js";
 import { ScreenAgentStates, type ScreenStateTrace } from "./screen-agent-states.js";
+import { ScreenQuestions } from "./screen-questions.js";
 import { V2PhoneLink } from "./v2-phone-link.js";
 import { PageHost } from "./web/page-host.js";
 
@@ -182,6 +183,7 @@ export class Agent {
   private readonly dialogs: DialogWatch;
   /** Agent states read off the screen for terminals that report none (tmux, iTerm2). */
   private readonly screenStates: ScreenAgentStates;
+  private readonly screenQuestions: ScreenQuestions;
   /** Tells the dialog watch when an agent's transcript says a question may be on screen. */
   private readonly questions: QuestionWatch;
   /** Claude Code's own word on its state, from its hooks, ahead of the terminal's screen reads. */
@@ -386,6 +388,15 @@ export class Agent {
       defers: (id, agent) => agent === "agy" && !!this.agyHooks?.speaks(id),
       dialogShown: (id) => this.safe("screen-states", () => this.dialogs.onHookChanged(id)),
     });
+    this.screenQuestions = new ScreenQuestions({
+      applies: (id) => {
+        const name = o.registry.nameOf(id);
+        return name === "tmux" || name === "iterm2";
+      },
+      defers: (id) => this.claudeHooks?.hookState(id) != null,
+      read: (id) => this.screenWithin(id, SCREEN_STATE_MS),
+      deliver: (e) => this.safe("screen-questions", () => this.agentState(e)),
+    });
     this.agyHooks = o.agyStateDir
       ? new AgyHookStates({
           dir: o.agyStateDir,
@@ -428,6 +439,7 @@ export class Agent {
               )
                 return;
               this.agentState(e);
+              this.screenQuestions.onHookState(e.sessionId, e.state);
             }),
         })
       : null;
@@ -592,6 +604,7 @@ export class Agent {
     this.relay.stop();
     this.dialogs.stop();
     this.screenStates.stop();
+    this.screenQuestions.stop();
     this.questions.stop();
     this.claudeHooks?.stop();
     this.agyHooks?.stop();
@@ -1313,6 +1326,7 @@ export class Agent {
       // A pane Antigravity's hook speaks for keeps its state through the terminal's `unknown`.
       else if (!(event.state === "unknown" && this.agyHooks?.speaks(event.sessionId)))
         this.agentState(event);
+      this.screenQuestions.onTerminalState(event.sessionId, event.state);
       return;
     }
     this.events.onBackendEvent(e);
@@ -1321,6 +1335,7 @@ export class Agent {
     switch (e.type) {
       case "screen-changed":
         this.screenStates.onScreenChanged(e.sessionId);
+        this.screenQuestions.onScreenChanged(e.sessionId);
         this.dialogs.onScreenChanged(e.sessionId);
         this.claudeHooks?.onScreenChanged(e.sessionId);
         // Phones sort agents by their last activity; refresh it now and then, not per frame.
@@ -1349,6 +1364,7 @@ export class Agent {
         this.events.forget(e.sessionId);
         this.dialogs.forget(e.sessionId);
         this.screenStates.forget(e.sessionId);
+        this.screenQuestions.forget(e.sessionId);
         this.screenTraces.delete(e.sessionId);
         this.screenFailures.delete(e.sessionId);
         this.questions.forget(e.sessionId);
@@ -1632,6 +1648,7 @@ export class Agent {
       this.sessionsPublished = refresh;
       // An agent that left its pane is unknown in this very list, not the next.
       this.screenStates.onSessions(list);
+      this.screenQuestions.onSessions(list);
       // a backend can know a session's state before any event has been processed
       // (herdr's first snapshot reports `blocked` outright). The EventEngine is authoritative once
       // it has an opinion; `"unknown"` is not an opinion.

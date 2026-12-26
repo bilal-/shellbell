@@ -40,7 +40,7 @@ import { NavigationViewport } from "../src/ui/NavigationViewport";
 import { NetworkBanner } from "../src/ui/NetworkBanner";
 import { SettingsButton } from "../src/ui/SettingsButton";
 import { ToastHost } from "../src/ui/ToastHost";
-import { sidFromRoute } from "../src/util/routes";
+import { sidFromRoute, sidToRoute } from "../src/util/routes";
 import { PAGES_ENABLED } from "../src/web/enabled";
 
 void SplashScreen.preventAutoHideAsync();
@@ -66,6 +66,10 @@ const sessions = createSessionOpener({
   sessionId: sidFromRoute,
 });
 const openTarget = (t: NavTarget) => sessions.open(t);
+const openFromToast = (computerFp: string, sessionId: string) => {
+  const instance = connectionManager.sessionInstance(computerFp, sessionId);
+  openTarget({ computerFp, sessionRoute: sidToRoute(sessionId), ...(instance && { instance }) });
+};
 const cancelPendingOpen = () => sessions.cancel();
 
 export default function RootLayout() {
@@ -259,7 +263,7 @@ function AppLayout() {
               <Stack.Screen name="dev/render-spike" options={{ title: "Render spike" }} />
             </Stack>
             <NetworkBanner />
-            <ToastHost />
+            <ToastHost onOpen={openFromToast} />
           </NavigationViewport>
         </ThemeProvider>
       </GestureHandlerRootView>
