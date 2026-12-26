@@ -17,7 +17,7 @@ function closingReply(newestFirst: readonly ConversationRow[]) {
  */
 export function useReplyAnnouncement(
   newestFirst: readonly ConversationRow[],
-  { working, idle }: { working: boolean; idle: boolean },
+  { working, idle, away }: { working: boolean; idle: boolean; away: boolean },
   name: string,
 ): void {
   const reply = closingReply(newestFirst);
@@ -40,8 +40,9 @@ export function useReplyAnnouncement(
       turn.current = null;
       // Markdown's marks are noise when read aloud.
       const words = text.replace(/[*_`#]+/g, "").trim();
-      if (words) announce(`${name} replied: ${words}`);
+      // Read out whole, it would talk over what the owner has scrolled up to read.
+      if (words) announce(away ? `${name} replied, further down` : `${name} replied: ${words}`);
     }
     atRest.current = { key, text };
-  }, [working, idle, key, text, name]);
+  }, [working, idle, away, key, text, name]);
 }

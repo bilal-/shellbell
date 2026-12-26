@@ -210,7 +210,7 @@ function Conversation({
     place.built = built;
     return [...built].reverse();
   }, [snapshot.entries, place]);
-  const turn = useMemo(() => ({ working, idle }), [working, idle]);
+  const turn = useMemo(() => ({ working, idle, away }), [working, idle, away]);
   useReplyAnnouncement(rows, turn, agentName(agent) ?? "Agent");
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;

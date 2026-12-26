@@ -47,7 +47,9 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
       }
       style={{ alignItems: "flex-end", paddingHorizontal: 12, marginVertical: lineHeight / 2 }}
     >
-      <Text style={{ ...note, color: colors.you, fontWeight: "700" }}>You</Text>
+      <Text accessibilityRole="header" style={{ ...note, color: colors.you, fontWeight: "700" }}>
+        You
+      </Text>
       <View
         testID="user-message"
         style={{

@@ -31,8 +31,12 @@ const { useReplyAnnouncement } = await import("../src/conversation/useReplyAnnou
 
 const row = (kind: string, key: string, text = "") =>
   ({ kind, key, entry: { id: key, text } }) as unknown as ConversationRow;
-const Replies = (props: { rows: ConversationRow[]; working: boolean }) => {
-  useReplyAnnouncement(props.rows, { working: props.working, idle: !props.working }, "Claude");
+const Replies = (props: { rows: ConversationRow[]; working: boolean; away?: boolean }) => {
+  useReplyAnnouncement(
+    props.rows,
+    { working: props.working, idle: !props.working, away: props.away ?? false },
+    "Claude",
+  );
   return null;
 };
 
@@ -60,6 +64,18 @@ describe("announcements", () => {
     // Android reads the live region itself.
     const text = root.container.queryAll((node) => node.type === "Text")[0]!;
     expect(text.props.accessibilityLiveRegion).toBe("polite");
+    await act(async () => root.unmount());
+  });
+
+  it("only says that there is a reply to an owner reading further up", async () => {
+    const root = createRoot();
+    const old = [row("assistant", "a1", "Old answer")];
+    const show = (working: boolean, rows: ConversationRow[]) =>
+      act(async () => root.render(createElement(Replies, { working, rows, away: true })));
+    await show(false, old);
+    await show(true, old);
+    await show(false, [row("assistant", "a2", "A long new answer"), ...old]);
+    expect(native.said).toEqual(["Claude replied, further down"]);
     await act(async () => root.unmount());
   });
 
