@@ -1022,6 +1022,160 @@ describe("lean session header", () => {
     }
   });
 
+  describe("a question while the connection drops", () => {
+    const rows = readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+      ),
+      "utf8",
+    )
+      .replace(/\n$/, "")
+      .split("\n");
+    const viewOf = (lines: string[]) => ({
+      sessionId: "tmux:a",
+      snapshot: {
+        status: "live",
+        historyStatus: "ready",
+        screen: {
+          cols: 140,
+          rows: lines.length,
+          cursor: { x: 0, y: lines.length - 1 },
+          lines: lines.map((t) => ({ r: t ? [{ t }] : [] })),
+          scrollbackTotal: 0,
+          gen: 1,
+        },
+      },
+    });
+    const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+
+    async function openQuestion(request: (message: Record<string, unknown>) => Promise<unknown>) {
+      vi.useFakeTimers();
+      const connection = { status: "online", online: true, newReqId: () => "a1", request };
+      const { store } = await seedSession({
+        hello: conversationHello,
+        conversationView: conversationReady,
+        boundedView: viewOf(rows),
+      });
+      const { connectionManager } = await import("../src/net/manager");
+      vi.mocked(connectionManager.get).mockReturnValue(connection as never);
+      const m = await mountSession();
+      const byId = (id: string) => m.root.container.queryAll((n) => n.props.testID === id)[0];
+      const patch = (next: object) =>
+        act(async () => {
+          store.getState().patch("f1", () => next as never);
+        });
+      await wait(500);
+      return {
+        m,
+        byId,
+        patch,
+        store,
+        status: () => byId("waiting-status")?.children.join(""),
+        drop: async () => {
+          connection.online = false;
+          await patch({ status: "connecting", conversationView: undefined });
+        },
+        back: async (next: object) => {
+          connection.online = true;
+          await patch({ status: "online", ...next });
+        },
+        close: async () => {
+          await m.close();
+          vi.useRealTimers();
+        },
+      };
+    }
+
+    it("keeps the question and the words being typed until the computer shows it again", async () => {
+      const sent: Record<string, unknown>[] = [];
+      const q = await openQuestion(async (message) => {
+        sent.push(message);
+        return { type: "ack", reqId: message.reqId, ok: true };
+      });
+      try {
+        await act(async () => q.byId("answer-amend")!.props.onPress());
+        await act(async () => q.byId("answer-field")!.props.onChangeText("use trash instead"));
+        await q.drop();
+        expect(q.byId("answer-field")?.props.value).toBe("use trash instead");
+        expect(q.byId("answer-send")!.props.disabled).toBe(true);
+        // A short reconnect says nothing; a longer one says why nothing can be sent.
+        expect(q.status()).toBeUndefined();
+        await wait(5000);
+        expect(q.status()).toContain("Waiting for your computer");
+        // Back, with the terminal still being drawn and the chat still being opened.
+        await q.back({ boundedView: viewOf(["", ""]) });
+        await wait(1000);
+        expect(q.byId("answer-field")?.props.value).toBe("use trash instead");
+        await q.patch({ conversationView: conversationReady });
+        expect(q.byId("answer-field")?.props.value).toBe("use trash instead");
+        expect(q.byId("answer-send")!.props.disabled).toBe(true);
+        await q.patch({ boundedView: viewOf(rows) });
+        expect(q.byId("answer-send")!.props.disabled).toBe(false);
+        await act(async () => q.byId("answer-send")!.props.onPress());
+        expect(sent.at(-1)).toMatchObject({
+          type: "input.answer",
+          answer: { kind: "amend", text: "use trash instead" },
+        });
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("lets the question go when the computer no longer shows it", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      try {
+        await q.drop();
+        await q.back({ boundedView: viewOf(["done", ""]), conversationView: conversationReady });
+        await wait(1000);
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        await wait(1000);
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("lets it go when the chat never opens again", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      try {
+        await q.drop();
+        await q.back({ boundedView: viewOf(["done", ""]) });
+        await wait(9000);
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("says an answer is on its way, and takes another if the connection dropped first", async () => {
+      const { DeliveryUnknownError } = await import("../src/net/connection");
+      let fail: (error: Error) => void = () => {};
+      const q = await openQuestion(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      );
+      try {
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        expect(q.status()).toBeUndefined();
+        await wait(600);
+        expect(q.status()).toBe("Sending your answer…");
+        await wait(10_000);
+        expect(q.status()).toContain("hasn’t confirmed");
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        await q.drop();
+        await act(async () => fail(new DeliveryUnknownError()));
+        await q.back({ conversationView: conversationReady });
+        expect(q.status()).toBeUndefined();
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+      } finally {
+        await q.close();
+      }
+    });
+  });
+
   it("shows the agent working above the composer, ticking, and only with fresh evidence", async () => {
     vi.useFakeTimers();
     const screenOf = (rows: string[]) => ({

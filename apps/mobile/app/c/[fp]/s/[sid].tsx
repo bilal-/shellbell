@@ -1,8 +1,5 @@
 import {
   CONVERSATION_FEATURE,
-  dialogQuestion,
-  type PromptAnswer,
-  promptDialog,
   type SessionChat,
   type TerminalMouseClick,
 } from "@shellbell/protocol";
@@ -70,6 +67,7 @@ import {
   receiptPlace,
 } from "../../../../src/conversation/receipt";
 import { useChatRows } from "../../../../src/conversation/useChatRows";
+import { useQuestion } from "../../../../src/conversation/useQuestion";
 import {
   dialogMaxHeight,
   requestAbove,
@@ -112,18 +110,10 @@ import { sessionStatusLine, sessionTitle } from "../../../../src/util/session-la
 import { cursorBlinks, sessionEnded, wantsReply } from "../../../../src/util/session-state";
 import { transportPaused } from "../../../../src/util/transport-state";
 
-/**
- * Agents whose dialogs Chat answers. Claude Code's and Codex's take a digit, checked on real
- * screens; Antigravity's are answered only when they read as the same kind of numbered dialog,
- * and the computer re-reads its screen before and while typing either way.
- */
-const ANSWERING_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "agy"]);
 /** The waiting card's title row, "More options" and padding, around its dialog. */
 const CARD_CHROME_HEIGHT = 94;
 /** Kept over the waiting card for the activity bar and a sliver of the chat. */
 const ABOVE_CARD_HEIGHT = 48;
-/** How long a dialog shows before its choices take a tap. */
-const ANSWER_ARM_MS = 400;
 
 /**
  * The route's screen. Each session gets a screen of its own: when the route's computer or session
@@ -550,7 +540,7 @@ function SessionScreen() {
     [vtStatus, snapshotScreen],
   );
   /** Only Chat stops for an answer; the terminal is where it is given. */
-  const waiting =
+  const waitingSeen =
     showConversation && agentKind
       ? agentWaiting({
           sessionState: session?.state,
@@ -605,6 +595,21 @@ function SessionScreen() {
       : null;
   if (JSON.stringify(tray) !== JSON.stringify(trayMemory.current)) trayMemory.current = tray;
   const screenRunning = trayMemory.current;
+  const question = useQuestion({
+    fp: fp ?? "",
+    sessionId,
+    agent: agentKind,
+    shown: showConversation && !ended,
+    waiting: waitingSeen,
+    screen: liveScreen,
+    hidden: privateScreen,
+    chat: inputChat,
+    listedChat: chatId,
+    connected: inputReady,
+    pauseShown: dimmed,
+    toast,
+  });
+  const { waiting, dialog } = question;
   // A light tap when the agent finishes its turn or starts waiting for you, in Chat on screen.
   const waitingNow = waiting !== null;
   const turn = useRef<{ working: boolean; waiting: boolean } | null>(null);
@@ -628,65 +633,6 @@ function SessionScreen() {
     showConversation &&
     waiting !== null &&
     (cardTyping || (composerHold !== null && !facts.secret && !secretActive));
-  /**
-   * The agent's menu with its whole dialog, when Chat can answer it: Claude Code or Codex, the
-   * chat named, nothing private on screen. The computer types an answer only while this very
-   * dialog is on its screen.
-   */
-  const dialog = useMemo(
-    () =>
-      waiting && liveScreen && !privateScreen && inputChat && ANSWERING_AGENTS.has(agentKind ?? "")
-        ? promptDialog(liveScreen)
-        : null,
-    [waiting, liveScreen, privateScreen, inputChat, agentKind],
-  );
-  // The question, not the screen: the highlight moving or a box ticked while an answer is typed
-  // doesn't make it a new question to arm or answer again.
-  const dialogKey = dialog ? dialogQuestion(dialog) : null;
-  // A dialog's choices take taps a moment after it appears, so a tap meant for what was there
-  // before can't land on it.
-  const [armedKey, setArmedKey] = useState<string | null>(null);
-  // The dialog answered from here, so it takes no second answer while it is still on screen.
-  const [answeredKey, setAnsweredKey] = useState<string | null>(null);
-  useEffect(() => {
-    // Once a dialog is gone, the same one coming back is a new question: it arms again.
-    setArmedKey(null);
-    if (dialogKey === null) {
-      setAnsweredKey(null);
-      return;
-    }
-    const timer = setTimeout(() => setArmedKey(dialogKey), ANSWER_ARM_MS);
-    return () => clearTimeout(timer);
-  }, [dialogKey]);
-  const answerable = dialogKey !== null && armedKey === dialogKey && answeredKey !== dialogKey;
-  const answer = (choice: PromptAnswer) => {
-    const c = connectionManager.get(fp ?? "");
-    if (!dialog || !inputChat || !answerable) return;
-    if (!inputReady || !c?.online) {
-      toast("Not sent: your computer isn’t connected.");
-      return;
-    }
-    const key = dialogKey;
-    setAnsweredKey(key);
-    void fireInput(
-      c,
-      {
-        type: "input.answer",
-        reqId: c.newReqId(),
-        sessionId,
-        answer: choice,
-        expect: { chat: inputChat, prompt: dialog.key },
-      },
-      pendingInputHooks(fp ?? "", sessionId),
-    ).then((outcome) => {
-      const result = receiptFromOutcome("", outcome, agentKind);
-      if (result.state === "refused") {
-        toast(result.text);
-        // Nothing was typed, so the dialog, if still there, can be answered again.
-        setAnsweredKey((current) => (current === key ? null : current));
-      } else if (result.state === "unknown") toast(result.text);
-    });
-  };
   // Codex's questions that don't wait: a tapped choice is sent as the next message. Whether it
   // went, so a refused choice can be tapped again.
   const pickRef = useRef<(choice: string) => Promise<boolean>>(async () => false);
@@ -701,7 +647,7 @@ function SessionScreen() {
   const sendEscape = () => {
     // Esc on a dialog Chat can read cancels only that dialog.
     if (dialog) {
-      answer({ kind: "esc" });
+      question.answer({ kind: "esc" });
       return;
     }
     const c = connectionManager.get(fp ?? "");
@@ -1132,8 +1078,9 @@ function SessionScreen() {
                   dialog={dialog}
                   clipped={waiting.clipped === true}
                   stepAbove={requestAbove(newestEntry)}
-                  answerable={answerable}
-                  onAnswer={answer}
+                  answerable={question.answerable}
+                  status={question.status}
+                  onAnswer={question.answer}
                   onEscape={sendEscape}
                   onShowTerminal={() => choose("terminal")}
                   onTyping={setCardTyping}

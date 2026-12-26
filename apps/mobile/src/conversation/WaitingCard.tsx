@@ -123,6 +123,7 @@ export function WaitingCard({
   clipped = false,
   stepAbove = false,
   answerable = false,
+  status = null,
   onAnswer,
   onEscape,
   onShowTerminal,
@@ -142,6 +143,8 @@ export function WaitingCard({
   stepAbove?: boolean;
   /** The choices take a tap: shown a moment already, and not answered from here yet. */
   answerable?: boolean;
+  /** Why the choices take no tap just now, such as an answer still on its way. */
+  status?: string | null;
   onAnswer?: (answer: PromptAnswer) => void;
   onEscape: () => void;
   onShowTerminal: () => void;
@@ -460,6 +463,11 @@ export function WaitingCard({
           {button("Esc", "Press Esc", onEscape, escapeReady, undefined, true)}
           {button("Terminal", "Show terminal", onShowTerminal, true, undefined, true)}
         </View>
+        {status ? (
+          <Text testID="waiting-status" style={{ color: tokens.textMuted, fontSize: 12 }}>
+            {status}
+          </Text>
+        ) : null}
         {steps ? (
           <Text testID="waiting-steps" style={{ color: tokens.textMuted, fontSize: 12 }}>
             {steps.map((step, index) => (
