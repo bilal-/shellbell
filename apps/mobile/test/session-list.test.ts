@@ -232,7 +232,9 @@ it("uses the advertised adapter label in headers and pills, including catalog-on
 
 it("closes the new session sheet when the session list loses focus", async () => {
   useConnectionsStore.setState({ byComputer: {} });
-  useConnectionsStore.getState().patch("computer", () => ({ status: "online", sessions: [] }));
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "online", sessions: [], sessionsListed: true }));
   const root = createRoot();
   const render = () => act(async () => root.render(createElement(Computer)));
   const sheet = () => root.container.queryAll((node) => node.type === "NewSessionSheet")[0]!;
@@ -767,9 +769,29 @@ describe("which terminals the phone can show", () => {
     return root;
   };
 
+  it("says the list is loading, not empty, until the computer has sent one", async () => {
+    for (const view of ["terminals", "agents"] as const) {
+      ui.sessionViews = { computer: view };
+      const root = await render({});
+      const text = () =>
+        root.container.queryAll((node) => node.type === "EmptyState")[0]!.props.text;
+      try {
+        expect(text()).toBe("Loading sessions…");
+        await act(async () =>
+          useConnectionsStore.getState().patch("computer", () => ({ sessionsListed: true })),
+        );
+        expect(text()).toContain(view === "agents" ? "No agents running" : "No terminal sessions");
+      } finally {
+        await act(async () => root.unmount());
+        ui.sessionViews = { computer: "terminals" };
+      }
+    }
+  });
+
   it("names the terminals a Mac's phone can show when nothing is listed", async () => {
     const root = await render({
       sessions: [],
+      sessionsListed: true,
       hello: { terminalSetup: [{ name: "iterm2", connected: true }, absent("tmux")] } as never,
     });
     try {
@@ -784,7 +806,11 @@ describe("which terminals the phone can show", () => {
   });
 
   it("names only tmux for a Linux computer, and leaves a Mac with nothing usable to its notice", async () => {
-    let root = await render({ sessions: [], hello: { terminalSetup: [absent("tmux")] } as never });
+    let root = await render({
+      sessions: [],
+      sessionsListed: true,
+      hello: { terminalSetup: [absent("tmux")] } as never,
+    });
     try {
       expect(root.container.queryAll((node) => node.type === "EmptyState")[0]!.props.text).toBe(
         "No terminal sessions yet. Your phone shows terminals running inside tmux. Start tmux in a terminal on your computer to see it here.",
@@ -794,6 +820,7 @@ describe("which terminals the phone can show", () => {
     }
     root = await render({
       sessions: [],
+      sessionsListed: true,
       hello: { terminalSetup: [absent("iterm2"), absent("tmux"), absent("herdr")] } as never,
     });
     try {
@@ -1146,6 +1173,7 @@ describe("per-computer Apps view", () => {
     useConnectionsStore.getState().patch("computer", () => ({
       status: "online",
       sessions: [],
+      sessionsListed: true,
       hello: hello([sous]),
     }));
     const root = createRoot();
@@ -1242,9 +1270,12 @@ describe("per-computer Apps view", () => {
 
   it("hides Apps without transport support even if a saved choice and catalog remain", async () => {
     ui.sessionViews = { computer: "apps" };
-    useConnectionsStore
-      .getState()
-      .patch("computer", () => ({ status: "online", sessions: [], hello: hello([sous], []) }));
+    useConnectionsStore.getState().patch("computer", () => ({
+      status: "online",
+      sessions: [],
+      sessionsListed: true,
+      hello: hello([sous], []),
+    }));
     const root = createRoot();
     await act(async () => root.render(createElement(Computer)));
     try {
@@ -1258,12 +1289,18 @@ describe("per-computer Apps view", () => {
 
   it("does not carry one computer's app catalog into another computer", async () => {
     ui.sessionViews = { computer: "apps", other: "apps" };
-    useConnectionsStore
-      .getState()
-      .patch("computer", () => ({ status: "online", sessions: [], hello: hello([sous]) }));
-    useConnectionsStore
-      .getState()
-      .patch("other", () => ({ status: "online", sessions: [], hello: hello([]) }));
+    useConnectionsStore.getState().patch("computer", () => ({
+      status: "online",
+      sessions: [],
+      sessionsListed: true,
+      hello: hello([sous]),
+    }));
+    useConnectionsStore.getState().patch("other", () => ({
+      status: "online",
+      sessions: [],
+      sessionsListed: true,
+      hello: hello([]),
+    }));
     const root = createRoot();
     await act(async () => root.render(createElement(Computer)));
     try {
@@ -1281,7 +1318,9 @@ describe("per-computer Apps view", () => {
 
 it("beside a session, opening another one ends a New session sheet left waiting", async () => {
   useConnectionsStore.setState({ byComputer: {} });
-  useConnectionsStore.getState().patch("computer", () => ({ status: "online", sessions: [] }));
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "online", sessions: [], sessionsListed: true }));
   const root = createRoot();
   const list = (selectedId: string | null) =>
     createElement(SessionList, { fp: "computer", beside: true, selectedId, onOpen: vi.fn() });

@@ -304,6 +304,27 @@ describe("streaming patches do not re-render unrelated connection chrome", () =>
     }
   });
 
+  it("counts no sessions on a computer's card until it has sent its list", async () => {
+    const root = createRoot();
+    const label = () =>
+      root.container.queryAll(
+        (node) =>
+          node.type === "Pressable" &&
+          String(node.props.accessibilityLabel).startsWith("MacBook, "),
+      )[0]!.props.accessibilityLabel;
+    try {
+      useConnectionsStore.getState().patch("computer", () => ({ sessions: [] }));
+      await act(async () => root.render(createElement(Computers)));
+      expect(label()).toBe("MacBook, Direct");
+      await act(async () =>
+        useConnectionsStore.getState().patch("computer", () => ({ sessionsListed: true })),
+      );
+      expect(label()).toBe("MacBook, Direct, 0 sessions");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("still updates displayed transport and session count changes", async () => {
     const root = createRoot();
     try {

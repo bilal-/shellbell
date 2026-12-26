@@ -1505,7 +1505,9 @@ describe("ConnectionManager", () => {
         conn.sendForHandshake.mock.calls.filter(([, m]) => m.type === "stream.cancel").length;
       const before = subscribes();
       // The computer had more sessions than one message holds: the focused one may still exist.
+      expect(useConnectionsStore.getState().read("f1").sessionsListed).toBeUndefined();
       conn.opts.onInner({ type: "sessions", list: [], complete: false });
+      expect(useConnectionsStore.getState().read("f1").sessionsListed).toBe(true);
       expect(useConnectionsStore.getState().read("f1").sessionsComplete).toBe(false);
       expect(subscribes()).toBe(before);
       // A complete list that leaves it out ends it.

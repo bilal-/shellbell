@@ -41,6 +41,8 @@ export interface ComputerConn {
   error?: ErrorKind;
   hello?: InnerMessageLooseOf<"hello">;
   sessions: SessionInfoLoose[];
+  /** The computer has sent a list: until then, no sessions means not known yet, not none. */
+  sessionsListed?: true;
   /**
    * False when the computer's last list had to leave sessions or agents out to fit one message;
    * a session missing from it may still exist. Null for older computers, which don't say and

@@ -1595,7 +1595,11 @@ class Manager {
             ? store.read(fp).sessions.find((session) => session.id === this.desired?.sessionId)
             : undefined;
         this.sessionGenerations.set(conn, conn.handshakeGeneration);
-        store.patch(fp, () => ({ sessions: m.list, sessionsComplete: m.complete ?? null }));
+        store.patch(fp, () => ({
+          sessions: m.list,
+          sessionsListed: true,
+          sessionsComplete: m.complete ?? null,
+        }));
         // Only a complete list shows a session left, so only it forgets that session's view.
         if (m.complete !== false) {
           useChosenModes.getState().pruneSessions(fp, m.list);

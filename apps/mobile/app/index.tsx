@@ -55,18 +55,20 @@ function ComputerRow({
       return {
         label: text,
         direct: transport.tone === "direct",
-        sessions: c?.sessions.length ?? 0,
+        sessions: c?.sessions.length || c?.sessionsListed ? c.sessions.length : null,
       };
     }),
   );
   const accentKey = item.accent as keyof typeof tokens.accents;
   const accent = tokens.accents[accentKey] ?? tokens.accents.emerald;
+  /** Left out until the computer has said: a card still connecting has no "0 sessions". */
+  const count = sessions === null ? null : `${sessions} ${sessions === 1 ? "session" : "sessions"}`;
   return (
     <View style={{ paddingHorizontal: columns > 1 ? 4 : 0 }}>
       <Card accent={accent}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`${item.name}, ${label}, ${sessions} ${sessions === 1 ? "session" : "sessions"}`}
+          accessibilityLabel={[item.name, label, count].filter(Boolean).join(", ")}
           accessibilityHint="Open terminal sessions"
           onPress={onOpen}
           // The card's own padding opens the computer too.
@@ -75,9 +77,7 @@ function ComputerRow({
           <Text style={{ color: tokens.text, fontSize: 17, fontWeight: "600" }}>{item.name}</Text>
           <View style={{ flexDirection: "row", gap: 8, marginTop: 6, alignItems: "center" }}>
             <Pill color={direct ? tokens.accents.emerald : tokens.textFaint} text={label} />
-            <Text style={{ color: tokens.textMuted }}>
-              {sessions} {sessions === 1 ? "session" : "sessions"}
-            </Text>
+            {count ? <Text style={{ color: tokens.textMuted }}>{count}</Text> : null}
           </View>
         </Pressable>
         {onOpenSession ? (

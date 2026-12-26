@@ -145,6 +145,7 @@ export function SessionList({
             hello: c.hello,
             sessions: c.sessions,
             sessionsComplete: c.sessionsComplete,
+            sessionsListed: c.sessionsListed,
             status: c.status,
             error: c.error,
             offlineReason: c.offlineReason,
@@ -367,6 +368,9 @@ export function SessionList({
       </View>,
     );
   }
+  // Connected, but on a slow connection the list itself is still to come.
+  if (allSessions.length === 0 && conn?.status === "online" && !conn.sessionsListed)
+    return withStatus(<EmptyState text="Loading sessions…" />);
   if (view === "terminals" && allSessions.length === 0 && conn?.status === "online") {
     return withStatus(
       <EmptyState
