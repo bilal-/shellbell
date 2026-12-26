@@ -1398,6 +1398,64 @@ describe("older pages recover by themselves", () => {
     }
   });
 
+  /** A chat whose place was lost for the third time: only the owner asks again now. */
+  function lost(late = false) {
+    const f = fixture();
+    const chat = id("chat");
+    for (let round = 0; round < 3; round++) {
+      const generation = id(`lost${round}`);
+      f.receive(initial([row(3)], { generation, batchId: id(`l${round}`) }));
+      f.receive({ type: "conversation.status", subscriptionId: SUB, state: "ready", chat });
+      expect(f.view.requestOlder()).toBe(true);
+      if (late && round === 2) {
+        f.state.now = f.view.nextDeadline()!;
+        f.view.tick();
+      }
+      const request = gets(f).at(-1) as { requestId: string };
+      f.receive({
+        type: "conversation.history.end",
+        subscriptionId: SUB,
+        generation,
+        requestId: request.requestId,
+        reason: "changed",
+      });
+      if (round < 2) f.clear(`lost-clear${round}`);
+    }
+    return { ...f, generation: id("lost2") };
+  }
+  const refreshed = (f: { frames: ConversationMessage[] }) =>
+    f.frames.filter((frame) => frame.type === "conversation.refresh").length;
+
+  it("asks again by itself no more once the place is lost, even if that answer came late", () => {
+    const f = lost(true);
+    expect(refreshed(f)).toBe(2);
+    expect(f.view.nextDeadline()).toBeNull();
+    f.state.now += 60_000;
+    f.view.tick();
+    expect(refreshed(f)).toBe(2);
+    expect(f.view.snapshot.canRequestOlder).toBe(true);
+  });
+
+  it("offers to ask again only while the rows can be kept and there is room for more", () => {
+    const unnamed = lost();
+    unnamed.receive({ type: "conversation.status", subscriptionId: SUB, state: "checking" });
+    unnamed.receive({ type: "conversation.status", subscriptionId: SUB, state: "ready" });
+    expect(unnamed.view.snapshot).toMatchObject({ state: "ready", canRequestOlder: false });
+    expect(unnamed.view.requestOlder()).toBe(false);
+    expect(unnamed.view.snapshot.entries).toHaveLength(1);
+
+    const full = lost();
+    let last = 3;
+    for (let batch = 1; batch <= 31; batch++) {
+      const entries = Array.from({ length: 64 }, (_, i) => row(batch * 100 + i));
+      full.receive(patch(batch, id(last), entries, { generation: full.generation }));
+      last = batch * 100 + 63;
+    }
+    expect(full.view.snapshot.entries).toHaveLength(1985);
+    expect(full.view.snapshot.canRequestOlder).toBe(false);
+    expect(full.view.requestOlder()).toBe(false);
+  });
+
   it("stops refreshing when the same older page is lost every time", () => {
     const chat = id("chat");
     const f = fixture({ entries: Array.from({ length: 9 }, (_, i) => row(i + 1)), chat });

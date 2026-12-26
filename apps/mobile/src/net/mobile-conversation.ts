@@ -225,10 +225,9 @@ export class MobileConversation {
         this.state === "ready" &&
         !this.unconfirmedGap() &&
         this.retained.length > 0 &&
-        (this.placeLost ||
-          (!!this.cursor &&
-            (!this.pendingHistory || this.pendingHistory.timedOut) &&
-            this.hasHistoryRoom())),
+        this.hasHistoryRoom() &&
+        (this.canFindPlace() ||
+          (!!this.cursor && (!this.pendingHistory || this.pendingHistory.timedOut))),
     });
   }
 
@@ -354,6 +353,7 @@ export class MobileConversation {
         }
         if (value.reason === "changed") {
           this.cursor = null;
+          this.historyRetry = null;
           this.historyStatus = "unavailable";
           // The computer lost the place to continue from. A fresh generation finds it again, and
           // the rows on screen stay while it does.
@@ -361,7 +361,7 @@ export class MobileConversation {
             this.historyRefreshes++;
             this.recover(true);
           } else {
-            this.placeLost = this.chat !== null;
+            this.placeLost = true;
             this.dropGap();
           }
           return true;
@@ -384,7 +384,7 @@ export class MobileConversation {
   }
 
   requestOlder(): boolean {
-    if (this.placeLost && !this.closed && this.state === "ready") {
+    if (this.canFindPlace() && this.hasHistoryRoom()) {
       // A fresh generation finds the place again; the rows on screen stay while it does.
       this.recover(true);
       return true;
@@ -914,6 +914,11 @@ export class MobileConversation {
     this.renamed = new WeakMap();
     this.historyRetry = null;
     this.historyFailures = 0;
+  }
+
+  /** Whether asking for a fresh generation can find the lost place and keep the rows on screen. */
+  private canFindPlace(): boolean {
+    return this.placeLost && this.chat !== null && !this.closed && this.state === "ready";
   }
 
   private hasHistoryRoom(): boolean {
