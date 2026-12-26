@@ -22,7 +22,14 @@ import Animated, {
  * system's Reduce Motion on, every piece here stands still.
  */
 
-/** A dot that breathes while something is happening: 1.6 s in and out, as in the mockup. */
+/**
+ * Half breaths before a dot rests: in and out for some 6 s, ending full. Odd, as it starts small.
+ * Never endless: a question can wait for an hour, and each frame of a small dot has the phone
+ * draw the whole screen again.
+ */
+const HALF_BREATHS = 7;
+
+/** A dot that breathes when something starts, 1.6 s in and out as in the mockup, then rests. */
 export function BreathingDot({ color, size = 10 }: { color: string; size?: number }) {
   const still = useReducedMotion();
   const phase = useSharedValue(1);
@@ -35,7 +42,7 @@ export function BreathingDot({ color, size = 10 }: { color: string; size?: numbe
     phase.value = 0;
     phase.value = withRepeat(
       withTiming(1, { duration: 800, easing: Easing.inOut(Easing.ease) }),
-      -1,
+      HALF_BREATHS,
       true,
     );
     return () => cancelAnimation(phase);

@@ -40,6 +40,11 @@ it("breathes on the UI thread, and stands still with Reduce Motion on", async ()
   const root = createRoot();
   await act(async () => root.render(createElement(BreathingDot, { color: "#D97757" })));
   expect(motion.repeat).toHaveBeenCalledOnce();
+  // It rests after a few breaths, at its full size: an odd number of halves from its smallest.
+  const [, halves, reverse] = motion.repeat.mock.calls[0] as unknown as [unknown, number, boolean];
+  expect(reverse).toBe(true);
+  expect(halves).toBeGreaterThan(0);
+  expect(halves % 2).toBe(1);
   motion.repeat.mockClear();
   motion.reduced = true;
   await act(async () => root.render(createElement(BreathingDot, { color: "#D97757" })));
