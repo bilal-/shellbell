@@ -290,12 +290,14 @@ describe("authenticated stream capability", () => {
     try {
       pair.c.sendPushToken({ token: "B", platform: "android", provider: "fcm", enabled: true });
       resolveToken({ token: "A", platform: "android", provider: "fcm", enabled: true });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(
+      const tokens = () =>
         pair.controlFrames
           .filter((frame) => frame.type === "push-token")
-          .map((frame) => frame.token),
-      ).toEqual(["B"]);
+          .map((frame) => frame.token);
+      await vi.waitFor(() => expect(tokens()).toContain("B"));
+      // Time for a wrongly sent "A" to arrive as well.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(tokens()).toEqual(["B"]);
     } finally {
       pair.c.close("user");
     }
