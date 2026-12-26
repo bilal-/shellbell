@@ -521,6 +521,49 @@ it("spends no retry on a double tap that started nothing", async () => {
   }
 });
 
+it("counts the wait for a code from when the camera may run", async () => {
+  vi.useFakeTimers();
+  flow.permission = { granted: false, canAskAgain: true };
+  const root = await render();
+  try {
+    await act(async () => vi.advanceTimersByTime(60_000));
+    flow.permission = { granted: true, canAskAgain: true };
+    await act(async () => root.render(createElement(PairScreen)));
+    expect(text(root)).toContain("Point at the QR code");
+    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(text(root)).toContain("Google Play services");
+  } finally {
+    flow.permission = { granted: true, canAskAgain: true };
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it("offers another code when the computer can't be reached or is paired already", async () => {
+  const root = await render();
+  try {
+    flow.run.mockRejectedValueOnce(new PairingError("no-agent"));
+    await scan(root, qr().data);
+    await press(root, "Pair computer");
+    expect(button(root, "Try again")).toBeDefined();
+    await press(root, "Scan a different code");
+    const known = qr();
+    const { useComputersStore } = await import("../src/store/computers");
+    const { computers } = useComputersStore.getState();
+    computers.push({ fp: known.fp } as never);
+    try {
+      await scan(root, known.data);
+      expect(button(root, "Open it")).toBeDefined();
+      await press(root, "Scan a different code");
+      expect(camera(root)).toBeDefined();
+    } finally {
+      computers.pop();
+    }
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("suggests checking Google Play services when the camera reads nothing for a while", async () => {
   vi.useFakeTimers();
   const root = await render();
@@ -528,9 +571,12 @@ it("suggests checking Google Play services when the camera reads nothing for a w
     expect(text(root)).toContain("Point at the QR code");
     await act(async () => vi.advanceTimersByTime(20_000));
     expect(text(root)).toContain("Google Play services");
+    expect(text(root)).toContain("No code yet?");
     // Any code read, even a wrong one, shows the camera works.
     await scan(root, "https://example.com");
     expect(text(root)).not.toContain("Google Play services");
+    expect(text(root)).toContain("isn't a Shellbell pairing code");
+    expect(text(root)).toContain("No code yet?");
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

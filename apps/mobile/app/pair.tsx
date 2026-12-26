@@ -99,7 +99,8 @@ export default function PairScreen() {
   // Android reads codes with Google Play services' barcode model; without it, or while it
   // downloads, the camera never reads anything. Say so instead of leaving the camera silent.
   const [slowScan, setSlowScan] = useState(false);
-  const scanning = step.kind === "scanning";
+  // Setting up the computer first can take minutes; the wait starts with the camera.
+  const scanning = step.kind === "scanning" && perm?.granted === true;
   const { width, height } = useWindowDimensions();
   // Room under it for the hint, on a phone held sideways too.
   const finder = Math.min(300, width * 0.7, height * 0.45);
@@ -387,12 +388,10 @@ export default function PairScreen() {
                   ? "Not reading the code? Make sure Google Play services is installed and up to date."
                   : "Point at the QR code on your computer")}
             </Text>
-            {step.notice || slowScan ? null : (
-              <Text style={[scanLabel, { color: tokens.textMuted, marginTop: 6 }]}>
-                No code yet? On your computer choose Pair Device… in Shellbell’s menu, or run
-                shellbell pair. Get Shellbell from shellbell.dev.
-              </Text>
-            )}
+            <Text style={[scanLabel, { color: tokens.textMuted, marginTop: 6 }]}>
+              No code yet? On your computer choose Pair Device… in Shellbell’s menu, or run
+              shellbell pair. Get Shellbell from shellbell.dev.
+            </Text>
           </View>
         </View>
       </View>
@@ -416,6 +415,11 @@ export default function PairScreen() {
         <Pressable accessibilityRole="button" onPress={() => act(step)} style={primaryButton}>
           <Text style={{ color: tokens.bg, fontWeight: "600" }}>{failure.label}</Text>
         </Pressable>
+        {failure.action === "retry" || failure.action === "open" ? (
+          <Pressable accessibilityRole="button" onPress={scanAgain} style={secondaryButton}>
+            <Text style={{ color: tokens.text }}>Scan a different code</Text>
+          </Pressable>
+        ) : null}
         {failure.action === "camera" && perm?.canAskAgain === false ? (
           <Pressable
             accessibilityRole="button"
@@ -447,7 +451,7 @@ export default function PairScreen() {
         <Text style={{ color: tokens.text, fontSize: 20, fontWeight: "600" }}>
           {capture.displayName}
         </Text>
-        <Text style={cardText}>Fingerprint {capture.fpPrefix}</Text>
+        <Text style={cardText}>This computer’s fingerprint: {capture.fpPrefix}</Text>
         <Text style={cardText}>
           Pairing lets this phone read and control terminals shared by this computer. Only pair
           computers you trust.
