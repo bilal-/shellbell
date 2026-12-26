@@ -1023,14 +1023,24 @@ describe("recovery keeps loaded rows", () => {
       expect(texts(f)).toEqual([...page.map((entry) => entry.text), ...numbered(11, 12)]);
     });
 
-    it("stops saying they are loading once it has given up", () => {
+    it("keeps the rows being read when a stall holds the pages up, and joins them later", () => {
       const f = back();
       f.receive(ready());
-      for (let tries = 0; tries < 40 && texts(f).includes(BETWEEN); tries++) {
-        f.state.now += 60_000;
+      const LATE = "Messages in between haven’t loaded yet. Still trying.";
+      // Nothing comes for five minutes: past the quick retries, it says so and keeps asking.
+      for (let second = 0; second < 300; second++) {
+        f.state.now += 1000;
         f.view.tick();
       }
-      expect(texts(f)).toEqual(numbered(11, 12));
+      expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, LATE, 11, 12));
+      const asked = f.frames.filter((frame) => frame.type === "conversation.history.get").length;
+      expect(asked).toBeLessThan(20);
+      f.state.now += 60_000;
+      f.view.tick();
+      older(f, [again(8), again(9), again(10)]);
+      expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, BETWEEN, 8, 9, 10, 11, 12));
+      older(f, [again(5), again(6), again(7)]);
+      expect(texts(f)).toEqual(numbered(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
     });
 
     it("never puts them above another chat", () => {

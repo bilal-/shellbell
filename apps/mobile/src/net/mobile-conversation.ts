@@ -34,6 +34,8 @@ export interface CarriedConversation {
 }
 /** Waits before an older page that failed is asked for again without the owner's help. */
 const HISTORY_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
+/** After those, how often the messages missing in the middle of the chat are asked for again. */
+const GAP_RETRY_MS = 30_000;
 /** Fresh generations asked for when the computer lost the place older pages continue from. */
 const HISTORY_REFRESHES = 2;
 export interface MobileConversationSnapshot {
@@ -72,6 +74,11 @@ const GAP_ROW: Entry = Object.freeze({
   id: GAP_ID,
   kind: "status",
   text: "Messages in between are still loading",
+});
+/** The same place, once asking a few times brought nothing. */
+const GAP_LATE_ROW: Entry = Object.freeze({
+  ...GAP_ROW,
+  text: "Messages in between haven’t loaded yet. Still trying.",
 });
 /**
  * Rows to keep for later: with messages missing in the middle, only the newer ones, which the next
@@ -151,6 +158,7 @@ export class MobileConversation {
   private shown: {
     entries: readonly Entry[];
     older: readonly Entry[] | null;
+    gap: Entry | null;
     view: readonly Entry[];
   } | null = null;
 
@@ -456,7 +464,11 @@ export class MobileConversation {
   /** An older page didn't come: say so, and ask again shortly, a bounded number of times. */
   private failHistory(): void {
     this.historyStatus = "unavailable";
-    const wait = HISTORY_RETRY_MS[this.historyFailures];
+    // With messages missing in the middle it keeps asking, slowly: the rows above them are what
+    // the owner is reading, and a connection that stalled must not take them away.
+    const wait =
+      HISTORY_RETRY_MS[this.historyFailures] ??
+      (this.older?.gap !== undefined ? GAP_RETRY_MS : undefined);
     const now = this.time();
     if (wait === undefined || now === null) {
       this.historyRetry = null;
@@ -759,16 +771,22 @@ export class MobileConversation {
     if (this.holding()) return this.held!.entries;
     const older = this.older?.entries ?? null;
     if (older && this.unconfirmedGap()) return older;
-    const gap = this.older?.gap !== undefined;
+    const gap =
+      this.older?.gap === undefined
+        ? null
+        : this.historyFailures > HISTORY_RETRY_MS.length
+          ? GAP_LATE_ROW
+          : GAP_ROW;
     if (!older?.length && this.aliases.size === 0) return this.entries;
     const shown = this.shown;
-    if (shown?.entries === this.entries && shown.older === older) return shown.view;
+    if (shown?.entries === this.entries && shown.older === older && shown.gap === gap)
+      return shown.view;
     const view = Object.freeze([
       ...(older ?? []),
-      ...(gap ? [GAP_ROW] : []),
+      ...(gap ? [gap] : []),
       ...this.entries.map((entry) => this.alias(entry)),
     ]);
-    this.shown = { entries: this.entries, older, view };
+    this.shown = { entries: this.entries, older, gap, view };
     return view;
   }
 
