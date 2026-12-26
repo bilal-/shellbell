@@ -30,7 +30,7 @@ describe("visible terminal transport", () => {
     expect(transportPaused({ ...connection, quiet: true })).toBe(true);
     expect(transportPresentation({ ...connection, quiet: true }, UNKNOWN_NETWORK)).toMatchObject({
       label: "Computer not answering",
-      detail: "It may be asleep. What you see may be out of date.",
+      detail: "It may be asleep, or the connection is weak. What you see may be out of date.",
       tone: "offline",
     });
   });

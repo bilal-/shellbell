@@ -82,7 +82,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Computer not answering",
-      detail: "It may be asleep. What you see may be out of date.",
+      detail: "It may be asleep, or the connection is weak. What you see may be out of date.",
       tone: "offline",
       busy: false,
     };
