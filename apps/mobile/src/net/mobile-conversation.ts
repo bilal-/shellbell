@@ -638,9 +638,10 @@ export class MobileConversation {
       // it, once the generation names the same chat.
       const held = this.held;
       this.held = null;
-      this.older = held && this.join(held, false, GAP_PAGES);
+      // Nothing joins until the ready status names the chat: two chats can meet at a common row.
+      this.older = held && { ...held, confirmed: false, gap: GAP_PAGES };
     } else if (batch.operation === "prepend" && this.older?.gap !== undefined) {
-      this.older = this.join(this.older, true, this.older.gap - 1);
+      this.older = this.join(this.older, this.older.gap - 1);
     } else if (batch.operation === "prepend" && this.older) {
       // The page loaded again: those rows are the generation's own now, if they are the same.
       const kept = this.older.entries;
@@ -707,12 +708,13 @@ export class MobileConversation {
    */
   private join(
     kept: { entries: readonly Entry[]; chat: string },
-    confirmed: boolean,
     pages: number,
   ): MobileConversation["older"] {
     const line = lineUp(kept.entries, this.entries);
     if (!line)
-      return pages > 0 ? { entries: kept.entries, chat: kept.chat, confirmed, gap: pages } : null;
+      return pages > 0
+        ? { entries: kept.entries, chat: kept.chat, confirmed: true, gap: pages }
+        : null;
     this.entries.forEach((entry, index) => {
       const before = line.rowOf(index);
       if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
@@ -722,7 +724,7 @@ export class MobileConversation {
       kept.entries.slice(0, line.above),
       this.entries.map((entry, index) => [line.rowOf(index), entry] as const),
     );
-    return { entries: above, chat: kept.chat, confirmed };
+    return { entries: above, chat: kept.chat, confirmed: true };
   }
 
   /** Kept rows with a gap below them, of a chat this generation has not yet named as its own. */
@@ -748,7 +750,7 @@ export class MobileConversation {
       this.shown = null;
       return;
     }
-    this.older = { ...older, confirmed: true };
+    this.older = this.join(older, GAP_PAGES);
     this.restoreOlder();
   }
 

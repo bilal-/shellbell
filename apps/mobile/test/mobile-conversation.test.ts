@@ -1262,6 +1262,16 @@ describe("older pages recover by themselves", () => {
     expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([id(3)]);
   });
 
+  it("never puts one chat's rows above another's that begins with the same row", () => {
+    const f = fixture({ entries: [row(1), row(2), row(3, "continue")], chat: id("chat") });
+    f.receive(initial([row(1003, "continue"), row(1004)]));
+    // The first page comes before the status that names its chat.
+    expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([id(1), id(2), id(3)]);
+    const other = id("other");
+    f.receive({ type: "conversation.status", subscriptionId: SUB, state: "ready", chat: other });
+    expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([id(1003), id(1004)]);
+  });
+
   it("keeps joined rows when the computer can go back no further, unless that is the beginning", () => {
     const chat = id("chat");
     for (const [history, count] of [
