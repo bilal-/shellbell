@@ -1069,6 +1069,7 @@ describe("lean session header", () => {
       return {
         m,
         byId,
+        overlays: () => m.root.container.queryAll((n) => n.type === "StatusOverlay"),
         patch,
         store,
         status: () => byId("waiting-status")?.children.join(""),
@@ -1103,6 +1104,8 @@ describe("lean session header", () => {
         expect(q.status()).toBeUndefined();
         await wait(5000);
         expect(q.status()).toContain("once you’re connected");
+        // Chat stays readable while paused: no cover over it, and no label over the question.
+        expect(q.overlays()).toHaveLength(0);
         // Back, with the terminal still being drawn and the chat still being opened.
         await q.back({ boundedView: viewOf(["", ""]) });
         await wait(1000);

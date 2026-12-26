@@ -228,10 +228,26 @@ export function WaitingCard({
     onTyping?.(typing);
     if (typing) scroller.current?.scrollToEnd({ animated: false });
   }, [typing, onTyping]);
+  // Android leaves the keyboard up when the field it types into goes, such as with a question
+  // answered at the computer: it would cover the next one's choices.
+  const fieldGone = focused !== null && !typing;
+  useEffect(() => {
+    if (!fieldGone) return;
+    setFocused(null);
+    Keyboard.dismiss();
+  }, [fieldGone]);
+  const typingNow = useRef(typing);
+  typingNow.current = typing;
   // Gone with its field focused, the card must not leave the screen thinking it types.
   const typingCallback = useRef(onTyping);
   typingCallback.current = onTyping;
-  useEffect(() => () => typingCallback.current?.(false), []);
+  useEffect(
+    () => () => {
+      if (typingNow.current) Keyboard.dismiss();
+      typingCallback.current?.(false);
+    },
+    [],
+  );
 
   const fieldPrompt =
     field?.kind === "amend" || field?.kind === "instead"

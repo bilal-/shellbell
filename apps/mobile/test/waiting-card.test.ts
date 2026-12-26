@@ -425,11 +425,14 @@ describe("the waiting card's controls for each kind of question", () => {
       expect(scrollToEnd).toHaveBeenCalled();
       // Back removes the field without a blur; the screen still gets its composer back.
       await act(async () => card.byId("answer-field")!.props.onChangeText("x"));
+      dismissKeyboard.mockClear();
       const back = card.root.container.queryAll(
         (n) => n.props.accessibilityLabel === "Back to the choices",
       )[0]!;
       await act(async () => back.props.onPress());
       expect(typing.at(-1)).toBe(false);
+      // With no field left to type into, the keyboard goes too.
+      expect(dismissKeyboard).toHaveBeenCalledTimes(1);
       // Not typing, a layout change doesn't pull the list to its end.
       scrollToEnd.mockClear();
       await act(async () => card.byId("waiting-dialog")!.props.onLayout());
@@ -450,10 +453,15 @@ describe("the waiting card's controls for each kind of question", () => {
     expect(typing.at(-1)).toBe(true);
     await act(async () => words().props.onBlur());
     expect(typing.at(-1)).toBe(false);
+    // Blurred by the owner moving on, the keyboard is left to whatever has it now.
+    dismissKeyboard.mockClear();
     await act(async () => words().props.onFocus());
     expect(typing.at(-1)).toBe(true);
+    expect(dismissKeyboard).not.toHaveBeenCalled();
+    // Answered at the computer, the whole card goes with the field still focused.
     await act(async () => card.root.unmount());
     expect(typing.at(-1)).toBe(false);
+    expect(dismissKeyboard).toHaveBeenCalledTimes(1);
   });
 });
 

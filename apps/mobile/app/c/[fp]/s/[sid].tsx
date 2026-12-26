@@ -748,7 +748,7 @@ function SessionScreen() {
     showConversation && shows !== "start" && chatRows ? (
       <View
         testID={chatRows.from === "dimmed" ? "chat-dimmed" : undefined}
-        style={{ flex: 1, opacity: rowsFaded ? 0.5 : 1 }}
+        style={{ flex: 1, opacity: rowsFaded && staleRows ? 0.5 : rowsFaded || dimmed ? 0.7 : 1 }}
       >
         <ConversationView
           key={listKey}
@@ -1106,8 +1106,9 @@ function SessionScreen() {
               ) : null}
             </FadingLayer>
           ) : null}
-          {/* Spec 12: dim the last screen; never unmount it. */}
-          {dimmed && (stream || showConversation) && !ended ? (
+          {/* Spec 12: dim the last screen; never unmount it. A chat only fades: it stays worth
+              reading, and the header, banner and waiting question say why it is paused. */}
+          {dimmed && stream && !showConversation && !ended ? (
             <StatusOverlay text={overlay} tone="muted" />
           ) : null}
         </View>
