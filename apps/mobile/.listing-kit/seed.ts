@@ -409,6 +409,7 @@ const lease = (): FocusedViewLease => ({
   revision: () => null,
   conversationRevision: () => null,
   setConversation: () => {},
+  readPlace: () => {},
   requestOlderConversation: () => false,
   refreshConversation: () => false,
   requestOlder: () => false,

@@ -61,6 +61,7 @@ import { FadingLayer } from "../../../../src/conversation/motion";
 import { offersChat } from "../../../../src/conversation/preopen";
 import { QueuedList } from "../../../../src/conversation/QueuedList";
 import { ReceiptView } from "../../../../src/conversation/ReceiptView";
+import type { ReadingPlace } from "../../../../src/conversation/reading-place";
 import {
   RECEIPT_LAND_GRACE_MS,
   RECEIPT_SENT_FADE_MS,
@@ -280,6 +281,7 @@ function SessionScreen() {
    */
   const covered = useRef(false);
   const releaseRows = useRef(() => {});
+  const placeNow = useRef<() => ReadingPlace | null>(() => null);
 
   useFocusEffect(
     useCallback(() => {
@@ -291,6 +293,7 @@ function SessionScreen() {
         conversation: conversationWantedRef.current,
       });
       claimed.setRawStream(rawWantedRef.current);
+      claimed.readPlace(() => placeNow.current());
       lease.current = claimed;
       useConnectionsStore.getState().patch(fp ?? "", (x) => ({
         unread: { ...x.unread, [sessionId]: 0 },
@@ -370,6 +373,7 @@ function SessionScreen() {
   const {
     chatRows,
     listKey,
+    place,
     liveEntries,
     streamChat,
     staleRows,
@@ -388,6 +392,7 @@ function SessionScreen() {
     shows,
     covered,
   });
+  placeNow.current = () => place.current?.value ?? null;
   releaseRows.current = () => {
     release();
     keptList.current = null;
@@ -755,6 +760,7 @@ function SessionScreen() {
           key={listKey}
           snapshot={chatRows.snapshot}
           onLoadOlder={loadOlderConversation}
+          place={place.current?.value}
           accent={accent}
           files={fileLinks}
           agent={chatRows.agent}

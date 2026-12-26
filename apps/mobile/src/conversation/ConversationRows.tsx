@@ -34,6 +34,7 @@ import { FileLink, FileLinkContext, Linked, useFileTarget, useLinks } from "./Li
 import { Markdown, useCopy } from "./MarkdownView";
 import { markdownBlocks } from "./markdown";
 import { BreathingDot, Expand, Resizes } from "./motion";
+import { useOpen } from "./reading-place";
 
 const OUTPUT_LINES = 40;
 /** The smallest tap target, in points, as on every other control in the app. */
@@ -292,10 +293,19 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   );
 }
 
-function Output({ text: output, shortened }: { text: string; shortened: boolean }) {
+function Output({
+  id,
+  text: output,
+  shortened,
+}: {
+  /** Names it among the chat's cards, to stay as the owner left it. */
+  id: string;
+  text: string;
+  shortened: boolean;
+}) {
   const { muted, small } = useType();
   const lines = output.split("\n");
-  const [all, setAll] = useState(lines.length <= OUTPUT_LINES);
+  const [all, setAll] = useOpen(`all:${id}`, lines.length <= OUTPUT_LINES);
   return (
     <Line marker="⎿" color={tokens.textFaint}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -321,10 +331,18 @@ function Output({ text: output, shortened }: { text: string; shortened: boolean 
  * An edit's diff, with added and removed lines on green and red; the `+` and `-` stay. A long
  * diff shows its first lines and a control for the rest.
  */
-function Diff({ text: diff, shortened = false }: { text: string; shortened?: boolean }) {
+function Diff({
+  id,
+  text: diff,
+  shortened = false,
+}: {
+  id: string;
+  text: string;
+  shortened?: boolean;
+}) {
   const { muted, mono, small } = useType();
   const all = diff.split("\n");
-  const [open, setOpen] = useState(all.length <= OUTPUT_LINES * 2);
+  const [open, setOpen] = useOpen(`all:${id}`, all.length <= OUTPUT_LINES * 2);
   const lines = open ? all : all.slice(0, OUTPUT_LINES * 2);
   return (
     <View>
@@ -563,7 +581,7 @@ function Step({
   quiet?: boolean;
 }) {
   const { text, muted, gutter, lineHeight } = useType();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useOpen(`step:${step.key}`);
   const running = state === "running";
   const now = useNow(running || state === "background");
   const time = running || state === "background" ? elapsed(step, now) : null;
@@ -626,7 +644,7 @@ function Step({
             },
           })}
         disabled={!more && !openFile}
-        onPress={() => (more ? setOpen((value) => !value) : openFile?.())}
+        onPress={() => (more ? setOpen(!open) : openFile?.())}
         hitSlop={tapSlop(Math.max(lineHeight, STEP_TARGET))}
         style={{ minHeight: Math.max(lineHeight, STEP_TARGET), justifyContent: "center" }}
       >
@@ -656,16 +674,24 @@ function Step({
           <View style={{ paddingLeft: gutter }}>
             {details && !(detailsDiff && outputDiff) ? (
               detailsDiff ? (
-                <Diff text={details} shortened={!!step.call?.truncated} />
+                <Diff id={`call:${step.key}`} text={details} shortened={!!step.call?.truncated} />
               ) : (
-                <Output text={details} shortened={!!step.call?.truncated} />
+                <Output id={`call:${step.key}`} text={details} shortened={!!step.call?.truncated} />
               )
             ) : null}
             {output && !foreign ? (
               outputDiff ? (
-                <Diff text={output} shortened={!!step.result?.truncated} />
+                <Diff
+                  id={`result:${step.key}`}
+                  text={output}
+                  shortened={!!step.result?.truncated}
+                />
               ) : (
-                <Output text={output} shortened={!!step.result?.truncated} />
+                <Output
+                  id={`result:${step.key}`}
+                  text={output}
+                  shortened={!!step.result?.truncated}
+                />
               )
             ) : null}
           </View>
@@ -744,7 +770,7 @@ function SingleStep({
 function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; live: boolean }) {
   const { text, small, gutter, lineHeight } = useType();
   const style = useContext(AgentStyleContext);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useOpen(`work:${row.key}`);
   const turn = useContext(TurnContext);
   const states = row.steps.map((step) => stepState(step, { ...turn, settled: row.settled }));
   // The card reads as running while a step in it runs: the newest such, as parallel calls
@@ -780,7 +806,7 @@ function Work({ row, live }: { row: Extract<ConversationRow, { kind: "work" }>; 
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={workLabel(row, running ? { latest, time, others } : null)}
-        onPress={() => setOpen((value) => !value)}
+        onPress={() => setOpen(!open)}
         // One blank row above and below, like every other block, and still a comfortable tap.
         style={{
           minHeight: Math.max(lineHeight * 2, WORK_TARGET),
@@ -876,7 +902,7 @@ function workLabel(
 
 function Summary({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { small, lineHeight, paragraph } = useType();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useOpen(entry.id);
   return (
     <View style={{ paddingHorizontal: 12, paddingVertical: lineHeight / 2, gap: paragraph }}>
       <Pressable
@@ -884,7 +910,7 @@ function Summary({ entry }: { entry: Readonly<ConversationWireEntry> }) {
         accessibilityState={{ expanded: open }}
         accessibilityLabel="Earlier conversation was summarized"
         disabled={!entry.detail}
-        onPress={() => setOpen((value) => !value)}
+        onPress={() => setOpen(!open)}
         hitSlop={{ top: 12, bottom: 12 }}
         style={{ justifyContent: "center" }}
       >
@@ -1013,7 +1039,7 @@ function Question({ entry, answer }: { entry: Readonly<ConversationWireEntry>; a
  */
 function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { note, lineHeight } = useType();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useOpen(entry.id);
   const label = entry.failed ? `Error: ${entry.text}` : entry.text;
   const line = (
     <Text
@@ -1034,7 +1060,7 @@ function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
           accessibilityRole="button"
           accessibilityLabel={label}
           accessibilityState={{ expanded: open }}
-          onPress={() => setOpen((value) => !value)}
+          onPress={() => setOpen(!open)}
           hitSlop={tapSlop(STEP_TARGET)}
           style={{ minHeight: STEP_TARGET, justifyContent: "center" }}
         >
@@ -1047,7 +1073,7 @@ function Notice({ entry }: { entry: Readonly<ConversationWireEntry> }) {
       )}
       {open && entry.detail ? (
         <Expand>
-          <Output text={entry.detail} shortened={!!entry.truncated} />
+          <Output id={entry.id} text={entry.detail} shortened={!!entry.truncated} />
         </Expand>
       ) : null}
     </View>

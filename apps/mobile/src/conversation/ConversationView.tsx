@@ -37,6 +37,7 @@ import {
 import { ConversationTypeContext, conversationType } from "./conversation-type";
 import { FileLinkContext, type FileOpener } from "./LinkedText";
 import { RiseIn } from "./motion";
+import { newReadingPlace, OpenCardsContext, openingAt, type ReadingPlace } from "./reading-place";
 import { useReplyAnnouncement } from "./useReplyAnnouncement";
 
 /** How long after arriving a row still rises in when its cell first mounts. */
@@ -93,6 +94,8 @@ export const ConversationView = memo(function ConversationView({
 interface ConversationViewProps {
   snapshot: Readonly<MobileConversationSnapshot>;
   onLoadOlder: () => void;
+  /** Where the owner was in this chat; kept up to date here. */
+  place?: ReadingPlace;
   /** The agent is running, so a step still without a result shows as running. */
   working?: boolean;
   /** The agent is idle, its turn over: a step still without a result never got one. */
@@ -122,6 +125,7 @@ interface ConversationViewProps {
 function Conversation({
   snapshot,
   onLoadOlder,
+  place: keptPlace,
   working = false,
   idle = false,
   screenBackground = null,
@@ -161,7 +165,19 @@ function Conversation({
   const hardwareKeyboard = useHardwareKeyboard();
   const copyButton = screenReader || hardwareKeyboard;
   const chrome = type.note;
-  const [away, setAway] = useState(false);
+  const [place] = useState(() => keptPlace ?? newReadingPlace());
+  // Built from the rows it had before, so its work rows are the ones the owner left open.
+  const [opening] = useState(() =>
+    openingAt(place, conversationRows(snapshot.entries, place.built).length),
+  );
+  const [startAt] = useState(() => opening && { x: 0, y: opening.offset });
+  const [trackDepth] = useState(
+    () =>
+      ({ viewableItems }: { viewableItems: readonly { index: number | null }[] }) => {
+        place.depth = Math.max(0, ...viewableItems.map(({ index }) => (index ?? -1) + 1));
+      },
+  );
+  const [away, setAway] = useState((opening?.offset ?? 0) > AWAY_PX);
   const [nearTop, setNearTop] = useState(false);
   // Set while the list animates to the latest row after a tap on the button. Scroll events
   // from that animation still report it part way up, and Android can drop the last one at the
@@ -178,7 +194,7 @@ function Conversation({
     [],
   );
   // Sizes for deciding whether the oldest row is near the screen, including before any scroll.
-  const size = useRef({ offset: 0, content: 0, layout: 0 });
+  const size = useRef({ offset: opening?.offset ?? 0, content: 0, layout: 0 });
   const measure = (next: Partial<typeof size.current>) => {
     Object.assign(size.current, next);
     const { offset, content, layout } = size.current;
@@ -187,12 +203,13 @@ function Conversation({
     if (layout) setNearTop(content - layout - offset < Math.max(600, layout * LOAD_AHEAD_SCREENS));
   };
   // Oldest first while built, so the last rows let a work row keep its key as older pages load.
-  const builtRows = useRef<ConversationRow[] | undefined>(undefined);
+  const builtRows = useRef<ConversationRow[] | undefined>(place.built);
   const rows = useMemo(() => {
     const built = conversationRows(snapshot.entries, builtRows.current);
     builtRows.current = built;
+    place.built = built;
     return [...built].reverse();
-  }, [snapshot.entries]);
+  }, [snapshot.entries, place]);
   const turn = useMemo(() => ({ working, idle }), [working, idle]);
   useReplyAnnouncement(rows, turn, agentName(agent) ?? "Agent");
   // The terminal's tail goes under the newest work, even with notices after it.
@@ -248,6 +265,8 @@ function Conversation({
   }
   /** Shows or clears the button for where the list now is; at the newest rows nothing is unseen. */
   const settle = (offset: number) => {
+    // From the end of a scroll too: reports on the way are spaced out, and miss its last stretch.
+    place.offset = offset;
     const nowAway = offset > AWAY_PX;
     if (!nowAway) {
       endJump();
@@ -260,6 +279,7 @@ function Conversation({
     jumping.current = setTimeout(endJump, JUMP_MS);
     track.unseen = 0;
     setAway(false);
+    place.offset = 0;
     list.current?.scrollToOffset({ offset: 0, animated: true });
   };
   const canLoad = snapshot.canRequestOlder && snapshot.historyStatus === "idle";
@@ -283,170 +303,179 @@ function Conversation({
                 ? "Some earlier messages could not be shown."
                 : "Earlier messages haven’t been loaded.";
   return (
-    <OpenQuestionContext.Provider value={question}>
-      <WaitingCardContext.Provider value={cardShows}>
-        <ChatColorsContext.Provider value={colors}>
-          <LiveTailContext.Provider value={liveTail}>
-            <TurnContext.Provider value={turn}>
-              <ConversationTypeContext.Provider value={type}>
-                <AgentStyleContext.Provider value={agentStyle(agent)}>
-                  <AgentNameContext.Provider value={agentName(agent) ?? "the agent"}>
-                    <CopyButtonContext.Provider value={copyButton}>
-                      <RunningActivityContext.Provider value={activities}>
-                        <View
-                          testID="conversation-view"
-                          style={{ flex: 1, backgroundColor: tokens.bg }}
-                        >
-                          {snapshot.notice === "skipped" ? (
-                            <LiveText style={{ ...chrome, padding: 12 }}>
-                              Some messages were skipped while catching up. Showing recent ones.
-                            </LiveText>
-                          ) : null}
-                          {snapshot.caughtUp === false ? (
-                            <Text
-                              accessibilityLiveRegion="polite"
-                              style={{ ...chrome, paddingHorizontal: 12, paddingVertical: 4 }}
-                            >
-                              Catching up…
-                            </Text>
-                          ) : null}
-                          <FlatList
-                            ref={list}
-                            data={rows}
-                            extraData={receipt}
-                            inverted
-                            keyExtractor={(row) => row.key}
-                            renderItem={({ item }) => {
-                              const arrived = track.at.get(item.key);
-                              return (
-                                <RiseIn
-                                  rise={arrived !== undefined && Date.now() - arrived < ARRIVAL_MS}
-                                >
-                                  <View style={COLUMN}>
-                                    <Row row={item} live={item.key === liveKey} />
-                                  </View>
-                                  {receiptUnder !== null &&
-                                  item.kind === "user" &&
-                                  item.entry.id === receiptUnder
-                                    ? receipt
-                                    : null}
-                                </RiseIn>
-                              );
-                            }}
-                            maintainVisibleContentPosition={{
-                              minIndexForVisible: 0,
-                              autoscrollToTopThreshold: 80,
-                            }}
-                            keyboardShouldPersistTaps="handled"
-                            onEndReachedThreshold={LOAD_AHEAD_SCREENS}
-                            onEndReached={() => {
-                              if (canLoad) onLoadOlder();
-                            }}
-                            onScroll={(event) => {
-                              const { contentOffset, contentSize, layoutMeasurement } =
-                                event.nativeEvent;
-                              settle(contentOffset.y);
-                              measure({
-                                offset: contentOffset.y,
-                                content: contentSize.height,
-                                layout: layoutMeasurement.height,
-                              });
-                            }}
-                            // The owner taking over the scroll ends a jump; where they stop decides.
-                            onScrollBeginDrag={endJump}
-                            onScrollEndDrag={(event) => settle(event.nativeEvent.contentOffset.y)}
-                            onMomentumScrollEnd={(event) =>
-                              settle(event.nativeEvent.contentOffset.y)
-                            }
-                            onContentSizeChange={(_width, height) => {
-                              measure({ content: height });
-                              // Rows that arrive while the owner reads the newest ones are already seen.
-                              if (size.current.offset <= AWAY_PX) settle(size.current.offset);
-                            }}
-                            onLayout={(event) =>
-                              measure({ layout: event.nativeEvent.layout.height })
-                            }
-                            scrollEventThrottle={100}
-                            ListEmptyComponent={
-                              <Text style={{ ...chrome, padding: 16 }}>
-                                {snapshot.state === "checking"
-                                  ? "Opening the chat…"
-                                  : "Waiting for messages…"}
-                              </Text>
-                            }
-                            ListFooterComponent={
-                              snapshot.entries.length > 0 ? (
-                                <View style={{ ...COLUMN, padding: 16, alignItems: "center" }}>
-                                  <Text style={{ ...chrome, textAlign: "center" }}>
-                                    {olderText}
-                                  </Text>
-                                  {snapshot.canRequestOlder ? (
-                                    <Pressable
-                                      accessibilityRole="button"
-                                      accessibilityLabel="Load earlier messages"
-                                      onPress={onLoadOlder}
-                                      style={{ minHeight: 44, justifyContent: "center" }}
-                                    >
-                                      <Text style={{ ...chrome, color: tokens.text }}>
-                                        [load earlier messages]
-                                      </Text>
-                                    </Pressable>
-                                  ) : null}
-                                </View>
-                              ) : null
-                            }
-                          />
-                          {/* At most two fifths of the chat's height: a long list scrolls inside. */}
+    <OpenCardsContext.Provider value={place.open}>
+      <OpenQuestionContext.Provider value={question}>
+        <WaitingCardContext.Provider value={cardShows}>
+          <ChatColorsContext.Provider value={colors}>
+            <LiveTailContext.Provider value={liveTail}>
+              <TurnContext.Provider value={turn}>
+                <ConversationTypeContext.Provider value={type}>
+                  <AgentStyleContext.Provider value={agentStyle(agent)}>
+                    <AgentNameContext.Provider value={agentName(agent) ?? "the agent"}>
+                      <CopyButtonContext.Provider value={copyButton}>
+                        <RunningActivityContext.Provider value={activities}>
                           <View
-                            testID="running-now-slot"
-                            style={{ ...COLUMN, maxHeight: "40%" }}
-                            onLayout={(event) => setStripHeight(event.nativeEvent.layout.height)}
+                            testID="conversation-view"
+                            style={{ flex: 1, backgroundColor: tokens.bg }}
                           >
-                            <RunningNow work={running} extra={extra} />
-                          </View>
-                          {away ? (
-                            <Pressable
-                              accessibilityRole="button"
-                              accessibilityLabel={
-                                track.unseen > 0
-                                  ? `${track.unseen} new ${track.unseen === 1 ? "message" : "messages"}, go to latest`
-                                  : "Go to latest message"
-                              }
-                              onPress={jumpToLatest}
-                              testID="latest-pill"
-                              // At the right edge, clear of the reading column's middle, and solid with
-                              // a border and shadow so it reads as a button above the rows, not part of them.
-                              style={{
-                                position: "absolute",
-                                bottom: stripHeight + 12,
-                                right: 12,
-                                backgroundColor: tokens.surface2,
-                                borderWidth: 1,
-                                borderColor: tokens.textFaint,
-                                borderRadius: 22,
-                                minWidth: 44,
-                                minHeight: 44,
-                                paddingHorizontal: track.unseen > 0 ? 14 : 0,
-                                alignItems: "center",
-                                justifyContent: "center",
-                                boxShadow: "0 2px 10px rgba(0, 0, 0, 0.9)",
-                              }}
-                            >
-                              <Text style={{ ...chrome, color: tokens.text, fontWeight: "600" }}>
-                                {track.unseen > 0 ? `↓ ${track.unseen} new` : "↓"}
+                            {snapshot.notice === "skipped" ? (
+                              <LiveText style={{ ...chrome, padding: 12 }}>
+                                Some messages were skipped while catching up. Showing recent ones.
+                              </LiveText>
+                            ) : null}
+                            {snapshot.caughtUp === false ? (
+                              <Text
+                                accessibilityLiveRegion="polite"
+                                style={{ ...chrome, paddingHorizontal: 12, paddingVertical: 4 }}
+                              >
+                                Catching up…
                               </Text>
-                            </Pressable>
-                          ) : null}
-                        </View>
-                      </RunningActivityContext.Provider>
-                    </CopyButtonContext.Provider>
-                  </AgentNameContext.Provider>
-                </AgentStyleContext.Provider>
-              </ConversationTypeContext.Provider>
-            </TurnContext.Provider>
-          </LiveTailContext.Provider>
-        </ChatColorsContext.Provider>
-      </WaitingCardContext.Provider>
-    </OpenQuestionContext.Provider>
+                            ) : null}
+                            <FlatList
+                              ref={list}
+                              data={rows}
+                              extraData={receipt}
+                              inverted
+                              keyExtractor={(row) => row.key}
+                              renderItem={({ item }) => {
+                                const arrived = track.at.get(item.key);
+                                return (
+                                  <RiseIn
+                                    rise={
+                                      arrived !== undefined && Date.now() - arrived < ARRIVAL_MS
+                                    }
+                                  >
+                                    <View style={COLUMN}>
+                                      <Row row={item} live={item.key === liveKey} />
+                                    </View>
+                                    {receiptUnder !== null &&
+                                    item.kind === "user" &&
+                                    item.entry.id === receiptUnder
+                                      ? receipt
+                                      : null}
+                                  </RiseIn>
+                                );
+                              }}
+                              maintainVisibleContentPosition={{
+                                minIndexForVisible: 0,
+                                autoscrollToTopThreshold: 80,
+                              }}
+                              keyboardShouldPersistTaps="handled"
+                              onEndReachedThreshold={LOAD_AHEAD_SCREENS}
+                              onEndReached={() => {
+                                if (canLoad) onLoadOlder();
+                              }}
+                              {...(opening && {
+                                initialNumToRender: opening.draw,
+                                contentOffset: startAt ?? undefined,
+                              })}
+                              onViewableItemsChanged={trackDepth}
+                              onScroll={(event) => {
+                                const { contentOffset, contentSize, layoutMeasurement } =
+                                  event.nativeEvent;
+                                settle(contentOffset.y);
+                                measure({
+                                  offset: contentOffset.y,
+                                  content: contentSize.height,
+                                  layout: layoutMeasurement.height,
+                                });
+                              }}
+                              // The owner taking over the scroll ends a jump; where they stop decides.
+                              onScrollBeginDrag={endJump}
+                              onScrollEndDrag={(event) => settle(event.nativeEvent.contentOffset.y)}
+                              onMomentumScrollEnd={(event) =>
+                                settle(event.nativeEvent.contentOffset.y)
+                              }
+                              onContentSizeChange={(_width, height) => {
+                                measure({ content: height });
+                                // Rows that arrive while the owner reads the newest ones are already seen.
+                                if (size.current.offset <= AWAY_PX) settle(size.current.offset);
+                              }}
+                              onLayout={(event) =>
+                                measure({ layout: event.nativeEvent.layout.height })
+                              }
+                              scrollEventThrottle={100}
+                              ListEmptyComponent={
+                                <Text style={{ ...chrome, padding: 16 }}>
+                                  {snapshot.state === "checking"
+                                    ? "Opening the chat…"
+                                    : "Waiting for messages…"}
+                                </Text>
+                              }
+                              ListFooterComponent={
+                                snapshot.entries.length > 0 ? (
+                                  <View style={{ ...COLUMN, padding: 16, alignItems: "center" }}>
+                                    <Text style={{ ...chrome, textAlign: "center" }}>
+                                      {olderText}
+                                    </Text>
+                                    {snapshot.canRequestOlder ? (
+                                      <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel="Load earlier messages"
+                                        onPress={onLoadOlder}
+                                        style={{ minHeight: 44, justifyContent: "center" }}
+                                      >
+                                        <Text style={{ ...chrome, color: tokens.text }}>
+                                          [load earlier messages]
+                                        </Text>
+                                      </Pressable>
+                                    ) : null}
+                                  </View>
+                                ) : null
+                              }
+                            />
+                            {/* At most two fifths of the chat's height: a long list scrolls inside. */}
+                            <View
+                              testID="running-now-slot"
+                              style={{ ...COLUMN, maxHeight: "40%" }}
+                              onLayout={(event) => setStripHeight(event.nativeEvent.layout.height)}
+                            >
+                              <RunningNow work={running} extra={extra} />
+                            </View>
+                            {away ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={
+                                  track.unseen > 0
+                                    ? `${track.unseen} new ${track.unseen === 1 ? "message" : "messages"}, go to latest`
+                                    : "Go to latest message"
+                                }
+                                onPress={jumpToLatest}
+                                testID="latest-pill"
+                                // At the right edge, clear of the reading column's middle, and solid with
+                                // a border and shadow so it reads as a button above the rows, not part of them.
+                                style={{
+                                  position: "absolute",
+                                  bottom: stripHeight + 12,
+                                  right: 12,
+                                  backgroundColor: tokens.surface2,
+                                  borderWidth: 1,
+                                  borderColor: tokens.textFaint,
+                                  borderRadius: 22,
+                                  minWidth: 44,
+                                  minHeight: 44,
+                                  paddingHorizontal: track.unseen > 0 ? 14 : 0,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  boxShadow: "0 2px 10px rgba(0, 0, 0, 0.9)",
+                                }}
+                              >
+                                <Text style={{ ...chrome, color: tokens.text, fontWeight: "600" }}>
+                                  {track.unseen > 0 ? `↓ ${track.unseen} new` : "↓"}
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        </RunningActivityContext.Provider>
+                      </CopyButtonContext.Provider>
+                    </AgentNameContext.Provider>
+                  </AgentStyleContext.Provider>
+                </ConversationTypeContext.Provider>
+              </TurnContext.Provider>
+            </LiveTailContext.Provider>
+          </ChatColorsContext.Provider>
+        </WaitingCardContext.Provider>
+      </OpenQuestionContext.Provider>
+    </OpenCardsContext.Provider>
   );
 }

@@ -55,6 +55,7 @@ vi.mock("expo-sqlite/kv-store", () => ({
 }));
 
 const { ConversationView } = await import("../src/conversation/ConversationView");
+const { newReadingPlace } = await import("../src/conversation/reading-place");
 
 const snapshot = (overrides: Partial<MobileConversationSnapshot> = {}) =>
   ({
@@ -2030,4 +2031,54 @@ it("opens a read step's file from its row when there is nothing to expand", asyn
   expect(row.props.accessibilityLabel).toContain("src/app.ts");
   await act(async () => row.props.onPress());
   expect(open).toHaveBeenCalledWith({ path: "src/app.ts" });
+});
+
+it("opens again where the owner was, with the same card open", async () => {
+  const id = (n: number) => String(n).padStart(22, "0");
+  const entries = Array.from({ length: 30 }, (_, i) => ({
+    id: id(i),
+    kind: i === 4 ? ("tool-call" as const) : i % 2 ? ("assistant" as const) : ("user" as const),
+    text: i === 4 ? "Bash" : `Message ${i}`,
+    ...(i === 4 && { detail: "ls -la" }),
+  }));
+  const place = newReadingPlace();
+  const mount = async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries }),
+          onLoadOlder: vi.fn(),
+          place,
+        }),
+      ),
+    );
+    const find = (type: string) => root.container.queryAll((node) => node.type === type);
+    return { root, list: () => find("FlatList")[0]!, pressables: () => find("Pressable") };
+  };
+  const card = (view: Awaited<ReturnType<typeof mount>>) =>
+    view.pressables().find((node) => node.props.accessibilityState?.expanded !== undefined)!;
+
+  const first = await mount();
+  expect(first.list().props.contentOffset).toBeUndefined();
+  await act(async () => card(first).props.onPress());
+  expect(card(first).props.accessibilityState.expanded).toBe(true);
+  await act(async () => {
+    first.list().props.onViewableItemsChanged({ viewableItems: [{ index: 12 }, { index: 19 }] });
+    first.list().props.onScroll({
+      nativeEvent: {
+        contentOffset: { y: 1800 },
+        contentSize: { height: 4000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    // The list's reports are spaced out: only the end of the scroll says where it stopped.
+    first.list().props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: 1890 } } });
+  });
+  await act(async () => first.root.unmount());
+
+  const again = await mount();
+  expect(again.list().props.contentOffset).toEqual({ x: 0, y: 1890 });
+  expect(again.list().props.initialNumToRender).toBeGreaterThanOrEqual(20);
+  expect(card(again).props.accessibilityState.expanded).toBe(true);
 });

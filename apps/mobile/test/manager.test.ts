@@ -538,6 +538,33 @@ describe("ConnectionManager", () => {
       }
     });
 
+    it("keeps where the owner was, also when another session loads before the screen lets go", async () => {
+      const { conversationCache } = await import("../src/net/conversation-cache");
+      const { newReadingPlace } = await import("../src/conversation/reading-place");
+      const { connectionManager, conn, lease } = await readyConversation();
+      try {
+        const subscription = conversationSubscriptions(conn).at(-1)!;
+        conn.opts.onInner(
+          {
+            type: "conversation.status",
+            subscriptionId: subscription.subscriptionId,
+            state: "ready",
+            chat: "c1",
+          },
+          100,
+        );
+        const place = { ...newReadingPlace(), offset: 900, depth: 12 };
+        lease.readPlace(() => place);
+        // A touch in the sidebar claims the next session first.
+        connectionManager.claimView("f1", "herdr:b");
+        lease.release();
+        expect(conversationCache.peek("f1", "herdr:a")?.place).toBe(place);
+      } finally {
+        connectionManager.stop();
+        conversationCache.clear();
+      }
+    });
+
     it("keeps the chat of rows left before the computer names it again", async () => {
       const { conversationCache } = await import("../src/net/conversation-cache");
       const { connectionManager, conn, lease } = await readyConversation();

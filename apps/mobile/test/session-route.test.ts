@@ -196,6 +196,7 @@ async function seedSession(patch: object = {}) {
     revision: () => viewRevision,
     conversationRevision: () => conversationRevision,
     setConversation: vi.fn(),
+    readPlace: vi.fn(),
     requestOlderConversation: vi.fn(),
     refreshConversation: vi.fn(),
     release: vi.fn(),
@@ -2605,6 +2606,54 @@ describe("lean session header", () => {
     }
   });
 
+  it("keeps the same list under a covering screen, until its rows expire", async () => {
+    const { conversationCache } = await import("../src/net/conversation-cache");
+    const { default: Session } = await import("../app/c/[fp]/s/[sid]");
+    const { __FocusContext } = (await import("expo-router")) as unknown as {
+      __FocusContext: import("react").Context<{
+        focused: boolean;
+        params: { fp: string; sid: string };
+      }>;
+    };
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+    });
+    const root = createRoot();
+    const render = (focused: boolean) =>
+      act(async () =>
+        root.render(
+          createElement(
+            __FocusContext.Provider,
+            { value: { focused, params: { fp: "f1", sid: sidToRoute("tmux:a") } } },
+            createElement(Session),
+          ),
+        ),
+      );
+    try {
+      await render(true);
+      const [list] = conversationViews(root);
+      expect(list).toBeDefined();
+      // A file opens over it: the connection keeps the rows and ends the stream.
+      await render(false);
+      await act(async () => {
+        conversationCache.keep("f1", "tmux:a", {
+          snapshot: conversationReady.snapshot as never,
+          chat: "chat-1",
+          agent: "codex",
+        });
+        store.getState().patch("f1", () => ({ conversationView: undefined }));
+      });
+      // The very same one, so its scroll and open cards are as they were.
+      expect(conversationViews(root)).toEqual([list]);
+      await act(async () => conversationCache.clear());
+      expect(conversationViews(root)).toHaveLength(0);
+    } finally {
+      await act(async () => root.unmount());
+      conversationCache.clear();
+    }
+  });
+
   it("shows the terminal for search from Chat, then returns to Chat", async () => {
     await seedSession({ hello: conversationHello, conversationView: conversationReady });
     const m = await mountSession();
@@ -3077,6 +3126,7 @@ describe("mounted focused session route", () => {
         revision: vi.fn(() => ({})),
         conversationRevision: vi.fn(() => ({})),
         setConversation: vi.fn(),
+        readPlace: vi.fn(),
         requestOlderConversation: vi.fn(() => false),
         refreshConversation: vi.fn(() => false),
         release: vi.fn(),
@@ -3265,6 +3315,7 @@ describe("mounted focused session route", () => {
       revision: () => ({}),
       conversationRevision: () => ({}),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(),
       refreshConversation: vi.fn(),
       release: vi.fn(),
@@ -3389,6 +3440,7 @@ describe("mounted focused session route", () => {
       revision: () => ({}),
       conversationRevision: () => ({}),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(),
       refreshConversation: vi.fn(),
       release: vi.fn(),
@@ -3490,6 +3542,7 @@ describe("mounted focused session route", () => {
       revision: vi.fn(() => ({})),
       conversationRevision: vi.fn(() => ({})),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(() => false),
       refreshConversation: vi.fn(() => false),
       release: vi.fn(),
@@ -3596,6 +3649,7 @@ describe("mounted focused session route", () => {
       revision: vi.fn(() => ({})),
       conversationRevision: vi.fn(() => ({})),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(() => false),
       refreshConversation: vi.fn(() => false),
       release: vi.fn(),

@@ -7,6 +7,7 @@ import {
   toBase64Url,
 } from "@shellbell/protocol";
 import { AppState, type AppStateStatus, Platform } from "react-native";
+import type { ReadingPlace } from "../conversation/reading-place";
 import { loadPairSecret, upgradePairProtocolFloor } from "../identity/keys";
 import { agentName } from "../input/agentPrompt";
 import type { PushToken } from "../notifications/native-token";
@@ -93,6 +94,11 @@ export interface ManagerDeps {
 
 export interface FocusedViewLease {
   release(): void;
+  /**
+   * Reads where the owner is in the chat, to keep with its rows. Asked for when they are kept,
+   * which for a session opened from the sidebar is before this screen lets go of it.
+   */
+  readPlace(read: () => ReadingPlace | null): void;
   /** Opaque active subscription/handshake identity for a rendered callback. */
   revision(): object | null;
   conversationRevision(): object | null;
@@ -132,6 +138,7 @@ interface DesiredView {
   rawUnsupported?: boolean;
   /** Rows Chat showed when its subscription ended, for the next one to carry on from. */
   carried?: CarriedConversation;
+  place?: () => ReadingPlace | null;
 }
 interface ActiveView {
   desired: DesiredView;
@@ -320,6 +327,9 @@ class Manager {
         isCurrent() && this.conversation && this.currentConversation(this.conversation)
           ? this.conversation
           : null,
+      readPlace: (read) => {
+        desired.place = read;
+      },
       setConversation: (enabled) => {
         if (!isCurrent()) return;
         desired.conversationWanted = enabled;
@@ -436,6 +446,7 @@ class Manager {
       // Rows kept from before a reconnect name theirs apart, until the stream does.
       chat: snapshot.chat ?? snapshot.heldChat ?? undefined,
       agent: session?.agent?.kind ?? session?.chat?.agent,
+      place: owner.desired.place?.() ?? undefined,
     });
   }
 

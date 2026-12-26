@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useRef, useSyncExternalStore } 
 import { conversationCache } from "../net/conversation-cache";
 import { type MobileConversationSnapshot, withoutGap } from "../net/mobile-conversation";
 import type { ChatConversationState, ChatShows } from "./chat-mode";
+import { newReadingPlace, type ReadingPlace } from "./reading-place";
 
 /** One read-only copy per kept snapshot, so the memoised conversation isn't redrawn per frame. */
 const readOnlyCopies = new WeakMap<
@@ -185,9 +186,18 @@ export function useChatRows({
       count: listChat.current.count + (listChat.current.chat === undefined ? 0 : 1),
     };
   const listKey = `${sessionId}:${listChat.current.count}`;
+  // The place goes with the rows it is a place in: a list of other rows starts its own.
+  const place = useRef<{ list: string; value: ReadingPlace } | null>(null);
+  if (!chatRows) place.current = null;
+  else if (place.current?.list !== listKey)
+    place.current = {
+      list: listKey,
+      value: (cached?.chat === chatRows.chat && cached?.place) || newReadingPlace(),
+    };
   return {
     chatRows,
     listKey,
+    place,
     liveEntries,
     streamChat,
     staleRows,

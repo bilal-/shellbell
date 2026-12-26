@@ -1,3 +1,4 @@
+import type { ReadingPlace } from "../conversation/reading-place";
 import type { MobileConversationSnapshot } from "./mobile-conversation";
 
 /** How long a left session's conversation stays in memory, so going back is instant. */
@@ -13,6 +14,8 @@ export interface KeptConversation {
   /** The chat the rows belong to (`SessionInfo.chat.id`); they never show for another one. */
   readonly chat: string | undefined;
   readonly agent: string | undefined;
+  /** Where the owner was in it. */
+  readonly place?: ReadingPlace | undefined;
 }
 
 interface Entry extends KeptConversation {
