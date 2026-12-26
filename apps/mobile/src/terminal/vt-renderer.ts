@@ -292,6 +292,9 @@ export class VtRenderer {
         )
           throw new RenderFailure("invalid-transfer");
         if (this.mode !== "live") throw new RenderFailure("checkpoint-missing");
+        // The reader can still move while the last picture is taken, so look where they are after it.
+        await this.beforeRebuild();
+        if (!active()) return;
         const buffer = this.term.buffer.active;
         const readingPosition =
           buffer.type === "normal" && buffer.viewportY < buffer.baseY
@@ -302,8 +305,6 @@ export class VtRenderer {
         this.clearReader();
         this.mode = "seed";
         this.stage = null;
-        await this.beforeRebuild();
-        if (!active()) return;
         const stitch = command.stitch ? { screen: 0 } : undefined;
         const history = await checkpointVtHistory(
           this.term,

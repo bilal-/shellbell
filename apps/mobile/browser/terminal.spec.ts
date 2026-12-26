@@ -2127,6 +2127,71 @@ for (const renderer of ["normal", "dom"] as const) {
     await expect.poll(older).toMatchObject([{ joinable: false }]);
   });
 
+  test(`${renderer}: a reconnect neither asks for older lines nor undoes the reader's scroll`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 10 };
+    const long = Array.from({ length: 60 }, (_, row) => `kept row ${row}`).join("\r\n");
+    let sequence = 0;
+    const send = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+      jump = false,
+    ) =>
+      page.evaluate(
+        async ({ message, jump }) => {
+          const done = window.shellbellVt(message);
+          if (jump) window.shellbellJumpToLive();
+          await done;
+        },
+        {
+          jump,
+          message: {
+            document,
+            sequence: ++sequence,
+            epoch,
+            data: Buffer.from(text).toString("base64"),
+            checkpoint,
+          } as TerminalVtMessage,
+        },
+      );
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older").length);
+    const following = () =>
+      page.evaluate(
+        () =>
+          window.__terminalEvents.filter((event) => event.type === "viewport").at(-1)?.following,
+      );
+    const none = { bytes: 0, rows: 0, dropped: false };
+    await send(1, "", { kind: "restore", ...size, history: none });
+    // Everything fits: there is nowhere to scroll, yet scrolling up still asks.
+    await send(1, "short", { kind: "seed", complete: true });
+    await page.locator(".xterm-screen").first().hover();
+    await page.mouse.wheel(0, -60);
+    await expect.poll(older).toBe(1);
+
+    await send(2, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await send(2, long, { kind: "seed", complete: true });
+    for (let turn = 0; turn < 40; turn++) await page.mouse.wheel(0, -60);
+    await expect.poll(older).toBe(2);
+    // A tap at the top, then a reconnect that puts the reader back there.
+    await page.locator("#terminal").dispatchEvent("pointerdown", { pointerType: "mouse" });
+    await send(3, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await send(3, long, { kind: "seed", complete: true });
+    expect(await following()).toBe(false);
+    expect(await older()).toBe(2);
+
+    await send(4, "", { kind: "capture", ...size, stitch: "reconnect" }, true);
+    await send(4, long, { kind: "seed", complete: true });
+    await expect.poll(following).toBe(true);
+  });
+
   test(`${renderer}: retained raw history stays searchable through reseed and reload`, async ({
     page,
   }) => {

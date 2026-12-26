@@ -150,6 +150,7 @@ const vtRenderer = new VtRenderer(
   () => {
     // Called only after the renderer accepts the reset/capture/restore command.
     vtRebuilding = true;
+    gesture = false;
     selection.cancelDrag();
     term.clearSelection();
     search.clearDecorations();
@@ -336,11 +337,15 @@ function liveScrollTarget() {
 }
 function scrolled() {
   viewport();
-  if (!painting && !navigating && gesture && term.buffer.active.viewportY === 0) {
-    gesture = false;
-    // Reaching the top is worth telling even where pages can't be joined: a refresh is offered.
-    post({ type: "older", joinable: !vtMode || vtRenderer.nativeHistoryValid });
-  }
+  // A rebuild puts the reader back where they were; that is not them reaching the top.
+  if (painting || navigating || vtRebuilding || !gesture || term.buffer.active.viewportY !== 0)
+    return;
+  const joinable = !vtMode || vtRenderer.nativeHistoryValid;
+  // A full-screen program is always at its top, and has no older lines to ask for.
+  if (!joinable && term.buffer.active.type !== "normal") return;
+  gesture = false;
+  // Reaching the top is worth telling even where pages can't be joined: a refresh is offered.
+  post({ type: "older", joinable });
 }
 function bindScrolling() {
   return bindTouchScroll(term, surface, container, {
@@ -1024,11 +1029,24 @@ container.addEventListener(
   },
   { passive: false },
 );
+/** A pause this long between wheel events starts a new scroll rather than coasting on. */
+const WHEEL_PAUSE_MS = 200;
+let wheeledAt = Number.NEGATIVE_INFINITY;
 surface.addEventListener(
   "wheel",
-  () => {
+  (event) => {
     // Before xterm scrolls, and even where it keeps the event to itself.
     gesture = true;
+    const fresh = event.timeStamp - wheeledAt > WHEEL_PAUSE_MS;
+    wheeledAt = event.timeStamp;
+    // Already at the oldest line nothing moves, so xterm reports no scroll.
+    if (
+      fresh &&
+      event.deltaY < 0 &&
+      term.buffer.active.type === "normal" &&
+      term.modes.mouseTrackingMode === "none"
+    )
+      scrolled();
   },
   { passive: true, capture: true },
 );
