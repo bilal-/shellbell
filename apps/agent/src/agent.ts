@@ -1090,6 +1090,19 @@ export class Agent {
       if (this.ownsHandshake(link, generation)) link.send(reply);
       return;
     }
+    if (msg.type === "question.read") {
+      const known = this.sessions.some((session) => session.id === msg.sessionId);
+      const screen = known ? await this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS) : null;
+      if (!this.ownsHandshake(link, generation)) return;
+      // Only a whole question leaves this way, never a password prompt or other output.
+      const asks = screen !== null && promptDialog(screen) !== null;
+      link.send({
+        type: "question.screen",
+        reqId: msg.reqId,
+        screen: asks ? { cursor: screen.cursor, lines: screen.lines } : null,
+      });
+      return;
+    }
     if (msg.type === "alive") {
       if (this.ownsHandshake(link, generation) && link.activeRoute === "direct")
         link.send({ type: "alive" });

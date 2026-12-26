@@ -520,6 +520,12 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
     lines: z.array(LineSchema).max(200),
     oldestAvailable: z.number().int().nonnegative(),
   }),
+  /** computer -> phone: the screen `question.read` asked for; null without a whole question on it. */
+  z.object({
+    type: z.literal("question.screen"),
+    reqId,
+    screen: z.object({ cursor: CursorSchema, lines: z.array(LineSchema).max(1000) }).nullable(),
+  }),
   EventMessageSchema,
   z.object({
     type: z.literal("ack"),
@@ -594,6 +600,8 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session.create"), reqId, in: CreateWhereSchema }),
   z.object({ type: z.literal("session.focus"), reqId, sessionId: SidSchema }),
   z.object({ type: z.literal("snapshot.get"), reqId, sessionId: SidSchema }),
+  /** phone -> computer: the question on a waiting agent's screen, for Chat. Read-only. */
+  z.object({ type: z.literal("question.read"), reqId, sessionId: SidSchema }),
   ...StreamMessageSchema.options,
   ...ConversationMessageSchema.options,
   ...WebMessageSchema.options,

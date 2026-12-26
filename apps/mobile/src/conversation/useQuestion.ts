@@ -12,6 +12,7 @@ import { pendingInputHooks } from "../store/connections";
 import { announce } from "../ui/announce";
 import { useLasting } from "../ui/useLasting";
 import { receiptFromOutcome } from "./receipt";
+import { useAskedScreen } from "./useAskedScreen";
 import type { AgentWaiting } from "./waiting";
 
 /**
@@ -53,8 +54,8 @@ export function useQuestion({
   agent,
   shown,
   waiting,
-  screen,
-  fresh,
+  screen: own,
+  fresh: ownFresh,
   hidden,
   chat,
   listedChat,
@@ -83,6 +84,20 @@ export function useQuestion({
   pauseShown: boolean;
   toast: (message: string) => void;
 }) {
+  // Until the phone's own terminal is drawn, the question comes from the computer's reading of it.
+  const asked = useAskedScreen(
+    fp,
+    sessionId,
+    shown &&
+      connected &&
+      !ownFresh &&
+      !hidden &&
+      waiting !== null &&
+      chat !== undefined &&
+      ANSWERING_AGENTS.has(agent ?? ""),
+  );
+  const screen = ownFresh ? own : (asked ?? undefined);
+  const fresh = ownFresh || asked !== null;
   const live = useMemo(
     () =>
       waiting && screen && fresh && !hidden && chat && ANSWERING_AGENTS.has(agent ?? "")

@@ -2770,6 +2770,186 @@ remains an explicit hardening task.
 }
 ```
 
+### `question.screen`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "question.screen"
+    },
+    "reqId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "screen": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "cursor": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "y": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "additionalProperties": false
+            },
+            "lines": {
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "r": {
+                    "maxItems": 2048,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "t": {
+                          "type": "string",
+                          "maxLength": 4096
+                        },
+                        "fg": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 255
+                            },
+                            {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 255
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 255
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 255
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            }
+                          ]
+                        },
+                        "bg": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 255
+                            },
+                            {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 255
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 255
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 255
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            }
+                          ]
+                        },
+                        "b": {
+                          "type": "boolean"
+                        },
+                        "i": {
+                          "type": "boolean"
+                        },
+                        "u": {
+                          "type": "boolean"
+                        },
+                        "s": {
+                          "type": "boolean"
+                        },
+                        "f": {
+                          "type": "boolean"
+                        },
+                        "n": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 4096
+                        }
+                      },
+                      "required": [
+                        "t"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "w": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "r"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "cursor",
+            "lines"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "reqId",
+    "screen"
+  ],
+  "additionalProperties": false
+}
+```
+
 ### `event`
 
 ```json
@@ -3639,6 +3819,37 @@ remains an explicit hardening task.
     "type": {
       "type": "string",
       "const": "snapshot.get"
+    },
+    "reqId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "sessionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "type",
+    "reqId",
+    "sessionId"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `question.read`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "question.read"
     },
     "reqId": {
       "type": "string",

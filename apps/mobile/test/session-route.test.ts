@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONVERSATION_FEATURE } from "@shellbell/protocol";
+import { CONVERSATION_FEATURE, promptDialog } from "@shellbell/protocol";
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
@@ -1050,9 +1050,18 @@ describe("lean session header", () => {
     });
     const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
 
-    async function openQuestion(request: (message: Record<string, unknown>) => Promise<unknown>) {
+    async function openQuestion(
+      request: (message: Record<string, unknown>) => Promise<unknown>,
+      more: object = {},
+    ) {
       vi.useFakeTimers();
-      const connection = { status: "online", online: true, newReqId: () => "a1", request };
+      const connection = {
+        status: "online",
+        online: true,
+        newReqId: () => "a1",
+        request,
+        ...more,
+      };
       const { store } = await seedSession({
         hello: conversationHello,
         conversationView: conversationReady,
@@ -1141,6 +1150,40 @@ describe("lean session header", () => {
         // A terminal that never comes is no reason to wait for ever.
         await wait(9000);
         expect(said()).toContain("Open the terminal");
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("shows and answers the question the computer reads before the terminal is drawn", async () => {
+      const sent: Record<string, unknown>[] = [];
+      const readQuestion = vi.fn(async () => ({ screen: viewOf(rows).snapshot.screen }));
+      const q = await openQuestion(
+        async (message) => {
+          sent.push(message);
+          return { type: "ack", reqId: message.reqId, ok: true };
+        },
+        { readQuestion },
+      );
+      try {
+        expect(readQuestion).not.toHaveBeenCalled();
+        const key = promptDialog(viewOf(rows).snapshot.screen)!.key;
+        const [session] = q.store.getState().read("f1").sessions;
+        const asking = [{ ...session, state: "blocked" }];
+        await q.patch({ sessions: asking, boundedView: undefined });
+        // Long after the last terminal's rows stopped counting.
+        await wait(9000);
+        expect(q.byId("waiting-elsewhere")).toBeUndefined();
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        expect(sent).toEqual([
+          expect.objectContaining({ expect: { chat: "chat-1", prompt: key } }),
+        ]);
+        // The terminal is drawn: its own word counts, and nothing more is asked.
+        await q.patch({ boundedView: viewOf(rows) });
+        await wait(100);
+        readQuestion.mockClear();
+        await wait(5000);
+        expect(readQuestion).not.toHaveBeenCalled();
       } finally {
         await q.close();
       }

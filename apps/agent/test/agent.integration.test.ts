@@ -1085,6 +1085,43 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
   }
 });
 
+it("reads a waiting agent's question for Chat, and no other screen", async () => {
+  const dialog = readFileSync(
+    join(
+      import.meta.dirname,
+      "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+    ),
+    "utf8",
+  )
+    .replace(/\n$/, "")
+    .split("\n");
+  backend.addSession("Q1", { rows: dialog.length, cols: 140, lines: dialog });
+  backend.addSession("Q2", { rows: 2, cols: 80, lines: ["$ sudo ls", "Password: hunter2"] });
+  const phone = await pairAndConnect();
+  try {
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() =>
+      phone.inner.some((m) => m.type === "sessions" && m.list.some((s) => s.id === "iterm2:Q2")),
+    );
+    const read = async (reqId: string, sessionId: string) => {
+      phone.send(phone.phone.seal({ type: "question.read", reqId, sessionId }));
+      const reply = () =>
+        phone.inner.find((m) => m.type === "question.screen" && m.reqId === reqId) as
+          | { screen: { lines: unknown[] } | null }
+          | undefined;
+      await waitFor(() => reply() !== undefined);
+      return reply()!.screen;
+    };
+    expect(promptDialog((await read("asks", "iterm2:Q1")) as never)?.key).toBe(
+      promptDialog((await backend.getScreen("Q1")) as never)!.key,
+    );
+    expect(await read("secret", "iterm2:Q2")).toBeNull();
+    expect(await read("gone", "iterm2:Q9")).toBeNull();
+  } finally {
+    phone.ws.close();
+  }
+});
+
 it("types words after Codex's No only while Codex itself still runs there", async () => {
   const session = "22222222-2222-4222-8222-222222222222";
   let running = true;

@@ -20,6 +20,7 @@ import {
   type InnerMessage,
   type InnerMessageLoose,
   type InnerMessageLooseOf,
+  type InnerMessageOf,
   isWebChargedType,
   type NativeDirectFactory,
   NOTIFICATION_FEATURE,
@@ -44,6 +45,10 @@ import { PageIcons } from "../web/page-icons";
 import { WebSession } from "../web/web-session";
 
 export type FileReply = FileMessageOf<"file.data"> | FileMessageOf<"file.error">;
+type QuestionReply = InnerMessageOf<"question.screen">;
+/** A read-only request and the replies that answer it. */
+type ReadRequest = InnerMessageOf<"file.read"> | InnerMessageOf<"question.read">;
+type ReadReply = FileReply | QuestionReply;
 
 export class DeliveryUnknownError extends Error {
   constructor() {
@@ -195,10 +200,10 @@ export class ComputerConnection {
   private minFrameMs = 125;
   private readonly pending = new Map<string, PendingRequest>();
 
-  /** File pieces asked for, by request id; a route change fails them like any request. */
-  private readonly fileReads = new Map<
+  /** Read-only requests by id; a route change fails them like any request. */
+  private readonly reads = new Map<
     string,
-    { resolve: (reply: FileReply) => void; reject: (e: Error) => void }
+    { resolve: (reply: ReadReply) => void; reject: (e: Error) => void }
   >();
 
   private readonly notificationEnrollment: NotificationEnrollment;
@@ -474,10 +479,25 @@ export class ComputerConnection {
     request: Omit<FileMessageOf<"file.read">, "type" | "reqId">,
     timeoutMs = 20_000,
   ): Promise<FileReply> {
-    const reqId = this.newReqId();
-    return new Promise<FileReply>((resolve, reject) => {
+    return this.read<FileReply>(
+      { type: "file.read", reqId: this.newReqId(), ...request },
+      timeoutMs,
+    );
+  }
+
+  /** The screen of an agent that waits, as the computer reads it. Rejects like `readFile`. */
+  readQuestion(sessionId: string, timeoutMs = 3000): Promise<QuestionReply> {
+    return this.read<QuestionReply>(
+      { type: "question.read", reqId: this.newReqId(), sessionId },
+      timeoutMs,
+    );
+  }
+
+  private read<T extends ReadReply>(request: ReadRequest, timeoutMs: number): Promise<T> {
+    const { reqId } = request;
+    return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.fileReads.delete(reqId)) reject(new DeliveryUnknownError());
+        if (this.reads.delete(reqId)) reject(new DeliveryUnknownError());
       }, timeoutMs);
       const settle =
         <T>(done: (value: T) => void) =>
@@ -485,14 +505,17 @@ export class ComputerConnection {
           clearTimeout(timer);
           done(value);
         };
-      this.fileReads.set(reqId, { resolve: settle(resolve), reject: settle(reject) });
+      this.reads.set(reqId, {
+        resolve: settle(resolve as (reply: ReadReply) => void),
+        reject: settle(reject),
+      });
       let admitted = false;
       try {
-        admitted = this.send({ type: "file.read", reqId, ...request });
+        admitted = this.send(request);
       } catch {
         // The same as not admitted.
       }
-      if (!admitted && this.fileReads.delete(reqId)) {
+      if (!admitted && this.reads.delete(reqId)) {
         clearTimeout(timer);
         reject(new DeliveryUnknownError());
       }
@@ -934,10 +957,14 @@ export class ComputerConnection {
       this.notificationEnrollment.acknowledge(inner.generation)
     )
       this.refreshPushToken();
-    if (inner.type === "file.data" || inner.type === "file.error") {
-      const read = this.fileReads.get(inner.reqId);
+    if (
+      inner.type === "file.data" ||
+      inner.type === "file.error" ||
+      inner.type === "question.screen"
+    ) {
+      const read = this.reads.get(inner.reqId);
       if (read) {
-        this.fileReads.delete(inner.reqId);
+        this.reads.delete(inner.reqId);
         read.resolve(inner);
       }
       return;
@@ -1019,8 +1046,8 @@ export class ComputerConnection {
       if (p.admitting) p.dropped = true;
       else p.reject(new DeliveryUnknownError());
     }
-    for (const [id, read] of this.fileReads) {
-      this.fileReads.delete(id);
+    for (const [id, read] of this.reads) {
+      this.reads.delete(id);
       read.reject(new DeliveryUnknownError());
     }
   }

@@ -1307,6 +1307,28 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it("reads an agent's question, and gives up when the computer doesn't say", async () => {
+    let answers = true;
+    const pair = await scriptedPair((message, agent) => {
+      if (message.type === "question.read" && answers)
+        agent.send({
+          type: "question.screen",
+          reqId: message.reqId,
+          screen: { cursor: { x: 0, y: 0 }, lines: [{ r: [{ t: "Proceed?" }] }] },
+        });
+    });
+    try {
+      expect((await pair.c.readQuestion("iterm2:s")).screen?.lines).toHaveLength(1);
+      answers = false;
+      await expect(pair.c.readQuestion("iterm2:s", 50)).rejects.toBeInstanceOf(
+        DeliveryUnknownError,
+      );
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
   it("refuses page requests under App Lock, lets cleanup through, and ends page streams with the route", async () => {
     const pair = await scriptedPair();
     const open: WebOpen = {
