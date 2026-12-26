@@ -1178,6 +1178,12 @@ describe("lean session header", () => {
         expect(sent).toEqual([
           expect.objectContaining({ expect: { chat: "chat-1", prompt: key } }),
         ]);
+        // The terminal is live but its rows are still blank: the choices stay as they are.
+        await wait(6000);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+        await q.patch({ boundedView: viewOf(rows.map(() => "")) });
+        await wait(300);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
         // The terminal is drawn: its own word counts, and nothing more is asked.
         await q.patch({ boundedView: viewOf(rows) });
         await wait(100);

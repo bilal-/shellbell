@@ -85,18 +85,23 @@ export function useQuestion({
   toast: (message: string) => void;
 }) {
   // Until the phone's own terminal is drawn, the question comes from the computer's reading of it.
+  // Live is not yet drawn: its rows can be missing or blank for a moment, and letting go of the
+  // computer's reading then would switch the choices off under the owner's finger.
+  const settled = useLasting(ownFresh, REDRAW_MS);
+  const drawn =
+    ownFresh && (settled || (own !== undefined && !hidden && promptDialog(own) !== null));
   const asked = useAskedScreen(
     fp,
     sessionId,
     shown &&
       connected &&
-      !ownFresh &&
+      !drawn &&
       !hidden &&
       waiting !== null &&
       chat !== undefined &&
       ANSWERING_AGENTS.has(agent ?? ""),
   );
-  const screen = ownFresh ? own : (asked ?? undefined);
+  const screen = asked ?? own;
   const fresh = ownFresh || asked !== null;
   const live = useMemo(
     () =>
