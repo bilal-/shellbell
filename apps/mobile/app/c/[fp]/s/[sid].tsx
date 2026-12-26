@@ -1200,6 +1200,7 @@ function SessionScreen() {
               hardwareKeyboard={hardwareKeyboard}
               returnAddsLine={returnHadShift}
               returns={returns}
+              barHidden={composerHidden}
               availableHeight={availableHeight}
               fp={fp ?? ""}
               sessionId={sessionId}

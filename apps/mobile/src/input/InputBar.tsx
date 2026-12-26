@@ -93,6 +93,7 @@ export function InputBar({
   onSecretSent,
   hideKeys = false,
   returns = 0,
+  barHidden = false,
 }: {
   fp: string;
   sessionId: string;
@@ -139,6 +140,8 @@ export function InputBar({
   chatInput?: boolean;
   /** Counts the times the person came back to this screen from another. */
   returns?: number;
+  /** Something else has the bar's place, such as the field for an answer. */
+  barHidden?: boolean;
   /** Secret input opened or closed: the screen may now echo what is typed there. */
   onSecretChange?: (active: boolean) => void;
   /** A secret was sent; its echo can still arrive for a moment. */
@@ -232,13 +235,17 @@ export function InputBar({
     setKeysOpen(false);
     if (!fieldHasKeyboard()) terminalControls?.command({ type: "focus" });
   }, [hardwareKeyboard, terminalControls, returns]);
-  // In Chat a physical keyboard types into the draft, without a tap on it first.
-  const draftField = useRef<TextInput>(null);
-  const draftReady = hardwareKeyboard && chatInput && mode === "command" && !held;
+  // A physical keyboard types into the bar's field, without a tap on it first: the draft in Chat,
+  // and Secret input wherever it is open.
+  const typedField = useRef<TextInput>(null);
+  const fieldReady =
+    hardwareKeyboard &&
+    !barHidden &&
+    (mode === "secret" || (chatInput && mode === "command" && !held));
   // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` asks for the focus again.
   useEffect(() => {
-    if (draftReady && !fieldHasKeyboard()) draftField.current?.focus();
-  }, [draftReady, returns]);
+    if (fieldReady && !fieldHasKeyboard()) typedField.current?.focus();
+  }, [fieldReady, returns]);
 
   /** Live keystrokes, batched; everything else flushes them first so the host sees key order. */
   const sendLive = (data: string) => {
@@ -660,6 +667,7 @@ export function InputBar({
               >
                 <AppIcon name="lock" size={16} color={tokens.textMuted} />
                 <TextInput
+                  ref={typedField}
                   accessibilityLabel="Secret input"
                   accessibilityHint="Hidden, sent once with Enter, and never saved"
                   autoFocus={focusNext.current}
@@ -797,7 +805,7 @@ export function InputBar({
                   </View>
                 )}
                 <TextInput
-                  ref={draftField}
+                  ref={typedField}
                   accessibilityLabel="Command draft"
                   autoFocus={focusNext.current}
                   onFocus={() => {

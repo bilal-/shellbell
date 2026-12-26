@@ -640,6 +640,36 @@ describe("a physical keyboard in Chat", () => {
     }
   });
 
+  it("types into the draft again once an answer's own field has closed", async () => {
+    const { root, render } = setup();
+    try {
+      await render({ ...chat, hardwareKeyboard: true, barHidden: true });
+      native.focus.mockClear();
+      await render({ ...chat, hardwareKeyboard: true, barHidden: true, returns: 1 });
+      expect(native.focus).not.toHaveBeenCalled();
+      await render({ ...chat, hardwareKeyboard: true, barHidden: false, returns: 1 });
+      expect(native.focus).toHaveBeenCalledExactlyOnceWith("Command draft");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("types into Secret input again on coming back to it", async () => {
+    const { root, render } = setup();
+    try {
+      await render({ ...chat, hardwareKeyboard: true, secretPrompt: true });
+      await act(async () => pressable(root, "Secret input")[0]?.props.onPress?.());
+      if (!field(root, "Secret input"))
+        await act(async () => pressable(root, "Use secret input")[0]?.props.onPress?.());
+      expect(field(root, "Secret input")).toBeDefined();
+      native.focus.mockClear();
+      await render({ ...chat, hardwareKeyboard: true, secretPrompt: true, returns: 1 });
+      expect(native.focus).toHaveBeenCalledExactlyOnceWith("Secret input");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("asks the terminal for the focus again on coming back to it", async () => {
     const { root, render, commands } = setup();
     try {
