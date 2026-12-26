@@ -1872,7 +1872,8 @@ describe("ConnectionManager", () => {
     const load = vi.mocked(loadPairSecret);
     load.mockReset();
     load.mockRejectedValue(new Error("invalid stored minimum protocol version"));
-    const { connectionManager, KEY_RETRY_MS } = await import("../src/net/manager");
+    const { connectionManager } = await import("../src/net/manager");
+    const { KEY_RETRY_MS } = await import("../src/net/key-retries");
     connectionManager.start({
       identity: {} as never,
       phoneFp: "p1",

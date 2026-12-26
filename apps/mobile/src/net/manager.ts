@@ -27,6 +27,7 @@ import { sessionTitle } from "../util/session-label";
 import type { ConnectionOptions, StatusExtra } from "./connection";
 import { ComputerConnection, type PushTokenInfo } from "./connection";
 import { conversationCache } from "./conversation-cache";
+import { KeyRetries } from "./key-retries";
 import { type CarriedConversation, MobileConversation, withoutGap } from "./mobile-conversation";
 import { MobileScreenStream, type MobileStreamError } from "./mobile-screen-stream";
 import {
@@ -50,10 +51,6 @@ export const STREAM_STALLED_MS = 4000;
 /** The computer drops a route silent for thirty seconds, as when the phone suspends the app. */
 export const ROUTE_LOST_MS = 25_000;
 const AWAY_CHECK_MS = 1000;
-/** Waits between tries at a saved key the phone won't give up yet. */
-export const KEY_RETRY_MS: readonly number[] = [300, 700, 1500, 3000, 5000, 10_000];
-/** Tries that pass as still connecting, before the computer is said to be unreadable. */
-const KEY_QUIET_MISSES = 3;
 /** Signal lost for less than this, as in a lift or between cells, leaves the connections be. */
 export const NETWORK_LOSS_MS = 1500;
 
@@ -189,11 +186,15 @@ class Manager {
   private generation = 0;
   /** Pending `closeAll("background")` while the app is briefly away; cleared on return. */
   private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Computers whose saved keys couldn't be read since the app came to the front, and how often. */
-  private readonly keyMisses = new Map<
-    string,
-    { count: number; timer: ReturnType<typeof setTimeout> | null }
-  >();
+  private readonly keyRetries = new KeyRetries(
+    (fp, quiet) =>
+      useConnectionsStore.getState().patch(fp, () => ({
+        status: quiet ? "connecting" : "error",
+        agentOnline: false,
+        error: quiet ? undefined : "storage",
+      })),
+    () => void this.connectAll(),
+  );
   /** While away: how long timers stood still, which is how long the app was suspended. */
   private away: {
     since: number;
@@ -1135,7 +1136,7 @@ class Manager {
 
   private onAppState(s: AppStateStatus): void {
     if (s === "active") {
-      this.forgetKeyMisses();
+      this.keyRetries.forgetAll();
       const away = this.away;
       const kept = this.cancelBackgroundClose();
       const suspended = away ? Math.max(away.suspendedMs, Date.now() - away.checkedAt) : 0;
@@ -1308,7 +1309,7 @@ class Manager {
           // Corrupt or temporarily unavailable secure storage is local to this
           // computer. Never interpret it as a legacy pair or strand other pairs.
           if (this.generation === gen && AppState.currentState === "active")
-            this.keyUnreadable(c.fp);
+            this.keyRetries.missed(c.fp);
           continue;
         }
         // Never create a socket for a stale generation -- but the app may be active again by the
@@ -1318,7 +1319,7 @@ class Manager {
           this.rerun = true;
           continue;
         }
-        this.forgetKeyMiss(c.fp);
+        this.keyRetries.forget(c.fp);
         if (!secret) continue;
         const current = useComputersStore.getState().computers.find((item) => item.fp === c.fp);
         if (current?.relayUrl !== c.relayUrl) {
@@ -1402,39 +1403,9 @@ class Manager {
     }
   }
 
-  /** A phone still unlocking refuses its saved keys for a moment, so try again before and after saying so. */
-  private keyUnreadable(fp: string): void {
-    const miss = this.keyMisses.get(fp) ?? { count: 0, timer: null };
-    // Another computer's try reads every key: only this one's own tries count.
-    if (miss.timer) return;
-    this.keyMisses.set(fp, miss);
-    const quiet = miss.count < KEY_QUIET_MISSES;
-    useConnectionsStore.getState().patch(fp, () => ({
-      status: quiet ? "connecting" : "error",
-      agentOnline: false,
-      error: quiet ? undefined : "storage",
-    }));
-    const wait = KEY_RETRY_MS[miss.count++];
-    if (wait === undefined) return;
-    miss.timer = setTimeout(() => {
-      miss.timer = null;
-      void this.connectAll();
-    }, wait);
-  }
-
-  private forgetKeyMiss(fp: string): void {
-    const timer = this.keyMisses.get(fp)?.timer;
-    if (timer) clearTimeout(timer);
-    this.keyMisses.delete(fp);
-  }
-
-  private forgetKeyMisses(): void {
-    for (const fp of [...this.keyMisses.keys()]) this.forgetKeyMiss(fp);
-  }
-
   private closeAll(reason: "background" | "user"): void {
     this.cancelBackgroundClose();
-    this.forgetKeyMisses();
+    this.keyRetries.forgetAll();
     this.generation++;
     this.retireConversation();
     this.retireActive(reason === "background");
