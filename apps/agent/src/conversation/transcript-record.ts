@@ -29,6 +29,9 @@ function outline(keys: readonly string[], nested: Record<string, TranscriptOutli
 }
 const ARGUMENTS = outline(ARGUMENT_FIELDS);
 const TEXT_BLOCKS: TranscriptOutline = { items: outline(["type", "text"]) };
+/** What a tool printed: a success shows how it begins, a failure how it ends. */
+const ENDS: TranscriptOutline = { ends: true };
+const OUTPUT: TranscriptOutline = { ends: true, items: outline(["type"], { text: ENDS }) };
 /** Claude Code tool inputs: the listed arguments and what its edits, plans and lists hold. */
 const CLAUDE_INPUT = outline(
   [
@@ -60,19 +63,18 @@ const GEMINI_MESSAGE = outline(["id", "type"], {
       resultDisplay: outline(["fileName"]),
       result: {
         items: outline([], {
-          functionResponse: outline([], { response: outline(["output", "error"]) }),
+          functionResponse: outline([], { response: outline([], { output: ENDS, error: ENDS }) }),
         }),
       },
     }),
   },
 });
 /** What Codex's `item_completed` records hold that the decoder reads. A patch's changes are
- * keyed by file, which an outline can't list, so an oversized one shows without them. */
+ * keyed by file. */
 const CODEX_ITEM = outline(
   [
     "type",
     "status",
-    "aggregated_output",
     "exit_code",
     "stderr",
     "server",
@@ -82,15 +84,18 @@ const CODEX_ITEM = outline(
     "path",
     "agent_path",
     "user_facing_hint",
-    "changes",
     "cwd",
   ],
   {
+    aggregated_output: ENDS,
+    changes: {
+      values: outline(["type", "move_path"], { content: ENDS, unified_diff: ENDS }),
+    },
     command: { items: LEAF },
     parsed_cmd: { items: outline(["type", "cmd", "name", "path", "query"]) },
     arguments: ARGUMENTS,
     error: outline(["message"]),
-    result: outline(["isError"], { content: TEXT_BLOCKS }),
+    result: outline(["isError"], { content: OUTPUT }),
     action: outline(["query", "url"], { queries: { items: LEAF } }),
     results: { items: outline(["title", "domain", "url"]) },
   },
@@ -150,7 +155,7 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
         content: {
           items: outline(["type", "text", "thinking", "id", "name", "tool_use_id", "is_error"], {
             input: CLAUDE_INPUT,
-            content: TEXT_BLOCKS,
+            content: OUTPUT,
           }),
         },
       }),
@@ -204,7 +209,7 @@ const OUTLINES: Readonly<Record<"claude" | "codex" | "gemini", TranscriptOutline
       {
         content: TEXT_BLOCKS,
         input: ARGUMENTS,
-        output: TEXT_BLOCKS,
+        output: OUTPUT,
         error: outline(["message"]),
         item: CODEX_ITEM,
       },

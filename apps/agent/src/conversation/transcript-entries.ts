@@ -200,7 +200,7 @@ export class Entries {
     /** Each row's ID prefix: the record's byte offset, or for Gemini its message's ID. */
     private offset: number | string,
     /** The record was too large to read whole, so some of its text was replaced. */
-    private readonly outlined = false,
+    readonly outlined = false,
   ) {}
   /** Numbers the following rows under another prefix, such as each message in a Gemini list. */
   scope(prefix: string): void {

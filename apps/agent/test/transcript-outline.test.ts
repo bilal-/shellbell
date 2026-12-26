@@ -246,6 +246,78 @@ describe("oversized transcript lines", () => {
     });
   });
 
+  it("shows how a very long output ends when it failed, and how it begins when it didn't", () => {
+    const output = `first line\n${'é\\ "quoted"\n'.repeat(40_000)}last line`;
+    const value = {
+      type: "user",
+      uuid: "u1",
+      parentUuid: "a1",
+      sessionId: session,
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t1", content: output, is_error: true },
+          { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: output }] },
+        ],
+      },
+    };
+    const [record] = decode([value]);
+    // The same as from a line that fit.
+    const [whole] = [value].map((item) =>
+      decodeTranscriptRecord("claude", { kind: "record", start: 0, end: 1, value: item }),
+    );
+    expect(record!.entries.map((entry) => entry.detail)).toEqual(
+      whole!.entries.map((entry) => entry.detail),
+    );
+    expect(record!.entries[0]!.detail).toMatch(/last line$/);
+    expect(record!.entries[1]!.detail).toMatch(/^first line\n/);
+    expect(record!.entries.every((entry) => entry.truncated)).toBe(true);
+  });
+
+  it("keeps the ends of long text whole, however it is split and escaped", () => {
+    const text = Array.from({ length: 30_000 }, (_, i) => `${i}\u0001\\"🐈\n`).join("");
+    const json = JSON.stringify({ a: text });
+    const size = Buffer.byteLength(json);
+    for (const split of [0, 1, 6, 97_000, 98_305, 98_310, 200_001, size - 3, size]) {
+      const result = read(json, { keys: { a: { ends: true } } }, split);
+      if (result?.kind !== "record") throw new Error("unread");
+      const kept = result.value.a as string;
+      expect(kept.startsWith(text.slice(0, 8192))).toBe(true);
+      expect(kept.endsWith(text.slice(-8192))).toBe(true);
+      expect(kept.length).toBeLessThan(17_000);
+    }
+  });
+
+  it("names each file of a Codex change too large to read whole", () => {
+    const diff = (lines: number) =>
+      `@@ -1,1 +1,${lines} @@\n${Array.from({ length: lines }, (_, i) => `+new ${i}`).join("\n")}`;
+    const text = `${JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "FileChange",
+          status: "completed",
+          changes: {
+            "/w/small.ts": { type: "update", unified_diff: diff(3), move_path: null },
+            "/w/large.ts": { type: "update", unified_diff: diff(30_000), move_path: null },
+            "/w/new.ts": { type: "add", content: "one\ntwo\n" },
+          },
+        },
+      },
+    })}\n`;
+    const [line] = lines(text, transcriptOutline("codex"));
+    const { entries } = decodeTranscriptRecord("codex", line!);
+    expect(entries.map((entry) => entry.text)).toEqual([
+      "Edit · /w/small.ts (+3)",
+      // Only part of it was read, so no count is claimed.
+      "Edit · /w/large.ts",
+      "Add · /w/new.ts (+2)",
+    ]);
+    expect(entries[1]!.detail).toContain("+new 5\n");
+    expect(entries.map((entry) => !!entry.truncated)).toEqual([false, true, false]);
+  });
+
   it("keeps one array item past the decoder's block limit", () => {
     const result = read(
       JSON.stringify({ b: Array(100).fill(1) }),
@@ -311,8 +383,8 @@ describe("oversized transcript lines", () => {
         message: {
           role: "user",
           content: [
-            { type: "tool_result", tool_use_id: "t1", content: LARGE, is_error: true },
-            { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: LARGE }] },
+            { type: "tool_result", tool_use_id: "t1", content: "short", is_error: true },
+            { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "short" }] },
             { type: "text", text: "and also" },
           ],
         },

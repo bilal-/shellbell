@@ -27,7 +27,7 @@ import {
   transcriptText,
 } from "./transcript-entries.js";
 import type { TranscriptLine } from "./transcript-jsonl.js";
-import { TRANSCRIPT_OMITTED } from "./transcript-outline.js";
+import { TRANSCRIPT_CUT, TRANSCRIPT_OMITTED } from "./transcript-outline.js";
 
 /** Codex's rollout lines as records. */
 
@@ -238,14 +238,15 @@ function codexFileChange(item: Record<string, unknown>, entries: Entries): void 
     const content = str(change?.content) ?? "";
     let diff = str(change?.unified_diff) ?? "";
     let verb = "Edit";
-    if (type === "add") {
-      verb = "Add";
-      diff = asDiff(content, "+");
-    } else if (type === "delete") {
-      verb = "Delete";
-      diff = asDiff(content, "-");
+    if (type === "add" || type === "delete") {
+      verb = type === "add" ? "Add" : "Delete";
+      diff = content === TRANSCRIPT_OMITTED ? content : asDiff(content, type === "add" ? "+" : "-");
     }
-    const { added, removed } = diffCounts(diff);
+    // From a line too large to buffer, only part of a long change is here: no count is right.
+    const partly =
+      entries.outlined &&
+      [content, diff].some((text) => text === TRANSCRIPT_OMITTED || text.includes(TRANSCRIPT_CUT));
+    const { added, removed } = partly ? { added: 0, removed: 0 } : diffCounts(diff);
     const counts = [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ");
     const moved = str(change?.move_path);
     const shown = titlePath(path, entries.cwd);
