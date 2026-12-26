@@ -445,10 +445,11 @@ export class Agent {
           dialogShown: async (id) => {
             const screen = await this.screenWithin(id, DIALOG_SCREEN_MS);
             if (screen === null) return null;
-            // One too tall to read whole still shows its choices and hint.
-            if (promptDialog(screen) || menuWaiting(screen)) return "dialog";
+            // The box first: what is above it, such as a command's output, can look like a menu.
             const draft = claudeDraft(screen);
-            return draft === null ? "unclear" : { draft };
+            if (draft !== null) return { draft };
+            // One too tall to read whole still shows its choices and hint.
+            return promptDialog(screen) || menuWaiting(screen) ? "dialog" : "unclear";
           },
           // And the other way round.
           deliver: (e) =>

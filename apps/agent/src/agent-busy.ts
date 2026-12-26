@@ -256,7 +256,8 @@ function codexStatus(rows: readonly string[], at: number, prompt: number): boole
 }
 
 const CLAUDE_RULE = /^─{12,}/;
-const CLAUDE_INPUT = /^\u276f(?:\s|$)/u;
+/** Its prompt mark, or that of its shell and memory modes. */
+const CLAUDE_INPUT = /^[\u276f!#](?:\s|$)/u;
 
 /**
  * What is typed in Claude Code's input box, or null when the box isn't on the screen. Claude

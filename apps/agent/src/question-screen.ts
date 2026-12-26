@@ -73,11 +73,11 @@ export class QuestionScreen {
   constructor(private readonly o: QuestionScreenOptions) {}
 
   /**
-   * Reads the screen to see whether an open question is still on it. A question once seen there is
-   * gone when it no longer shows. One never seen may be a dialog Shellbell can't read, such as one
-   * too tall for its pane, so its absence proves nothing: only Claude's input box, back in its
-   * place and staying, does. The same while the terminal still reports it (`reported`): it may
-   * see one Shellbell can't. One closed is still looked for now and then, to open it again.
+   * Reads the screen to see whether an open question is still on it. Only Claude's input box,
+   * back in its place, shows one gone: at once for a question seen there, and after staying a
+   * while for one never seen, such as one Shellbell can't read. That the terminal still reports it
+   * (`reported`) is no sighting: it may see one Shellbell can't. A closed question is still looked
+   * for now and then, to open it again.
    */
   look(sessionId: string, hook: ClaudeHookRecord, reported: boolean): void {
     const dialogShown = this.o.dialogShown;
@@ -91,12 +91,12 @@ export class QuestionScreen {
       ? 0
       : same.shown === null
         ? RETRY_MS
-        : typeof same.shown === "object" && !same.seen
-          ? INPUT_BOX_MS
-          : gone
-            ? now - gone.at < NEXT_QUESTION_MS
-              ? SCREEN_GAP_MS
-              : DIALOG_CHECK_MS
+        : gone
+          ? now - gone.at < NEXT_QUESTION_MS
+            ? SCREEN_GAP_MS
+            : DIALOG_CHECK_MS
+          : typeof same.shown === "object" && !same.seen
+            ? INPUT_BOX_MS
             : same.changed || now - (this.answeredAt.get(sessionId) ?? -ANSWERED_MS) < ANSWERED_MS
               ? same.seen
                 ? SCREEN_GAP_MS
@@ -131,15 +131,13 @@ export class QuestionScreen {
       }
       // Answered from a phone while this read was under way.
       if (this.wasSeen(sessionId, hook)) check.seen = true;
-      // Never seen, such as one too tall to read or answered at once: Claude's input box back in
-      // its place says so too. Not at the first sight of it, as the question may still be about to
-      // be drawn, nor while its draft changes, as Claude can hold a question back from a typist.
-      const input =
-        typeof shown === "object" &&
-        typeof same?.shown === "object" &&
-        shown?.draft !== undefined &&
-        shown.draft === same.shown?.draft;
-      if (shown !== null && shown !== "dialog" && (check.seen || input)) {
+      // Claude draws its input box only with no question up. A screen that shows neither, such as
+      // an editor, the transcript or older rows scrolled into view, closes nothing. For a question
+      // never seen the box must stay, as the question may still be about to be drawn, with its
+      // draft unchanged, as Claude can hold a question back from a typist.
+      const draft = typeof shown === "object" ? shown?.draft : undefined;
+      const before = typeof same?.shown === "object" ? same.shown?.draft : undefined;
+      if (draft !== undefined && (check.seen || draft === before)) {
         const gone = this.dismissed.get(sessionId);
         this.dismissed.set(sessionId, {
           session: hook.session,

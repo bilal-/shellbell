@@ -86,7 +86,7 @@ function harness(
     proven?: Record<string, string | null>;
     alive?: (pid: number) => boolean;
     startedAt?: (pid: number) => number | null;
-    dialog?: () => boolean | null | { draft: string };
+    dialog?: () => boolean | null | "unclear" | { draft: string };
     sessions?: string[];
     markers?: Record<string, { herdr?: string; tmuxPane?: string }>;
     /** Makes the next native lookup fail (throw) or time out (never answer). */
@@ -98,6 +98,7 @@ function harness(
   const proven: Record<string, string | null> = { [PANE]: MAIN, [OTHER_PANE]: null, ...o.proven };
   let proofs = 0;
   let reads = 0;
+  let everShown = false;
   const states = new ClaudeHookStates({
     dir,
     sessions: () => o.sessions ?? [PANE, OTHER_PANE],
@@ -119,7 +120,9 @@ function harness(
         reads++;
         const shown = o.dialog!();
         if (typeof shown !== "boolean") return shown;
-        return shown ? "dialog" : "unclear";
+        everShown ||= shown;
+        // A question that was up and is gone leaves Claude's input box in its place.
+        return shown ? "dialog" : everShown ? { draft: "" } : "unclear";
       },
     }),
     now: () => now,
@@ -1084,11 +1087,13 @@ describe("with the dialog watch and the event engine", () => {
 describe("ClaudeHookStates: a question answered while its command still runs", () => {
   it("stops waiting once a phone answered, though no read had found the question", async () => {
     // The first read comes before Claude has drawn the dialog; the phone's own read then finds it.
-    const h = harness({ dialog: () => false });
+    let shown: false | { draft: string } = false;
+    const h = harness({ dialog: () => shown });
     report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
     await h.settle();
     expect(h.states_()).toEqual(["blocked"]);
     h.advance(5000);
+    shown = { draft: "" };
     h.states.onAnswered(PANE);
     await h.settle();
     await h.settle();
@@ -1113,15 +1118,18 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
   });
 
   it("must not fire: the question after the one answered is still waiting", async () => {
-    const h = harness({ dialog: () => false });
+    let shown: false | { draft: string } = false;
+    const h = harness({ dialog: () => shown });
     report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
     await h.settle();
     h.advance(1000);
+    shown = { draft: "" };
     h.states.onAnswered(PANE);
     await h.settle();
     await h.settle();
     expect(h.states_()).toEqual(["blocked", "working"]);
     h.advance(3000);
+    shown = false;
     report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
     await h.settle();
     h.advance(60_000);
@@ -1204,7 +1212,7 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
   });
 
   it("doesn't keep reading for a later question it can't read", async () => {
-    let shown = true;
+    let shown: boolean | "unclear" = true;
     const h = harness({ dialog: () => shown });
     report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
     await h.settle();
@@ -1215,6 +1223,7 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
     await h.settle();
     expect(h.states_()).toEqual(["blocked", "working"]);
     h.advance(60_000);
+    shown = "unclear";
     report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
     await h.settle();
     const reads = h.reads();
@@ -1269,6 +1278,22 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
     await h.settle();
     await h.settle();
     expect(h.states_()).toEqual(["blocked", "working", "blocked"]);
+  });
+
+  it("must not fire: a question seen stays open under another view, though answered in part", async () => {
+    // An editor, the transcript, older rows scrolled into view, or a next step with words to type.
+    let shown: boolean | "unclear" = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    shown = "unclear";
+    h.states.onAnswered(PANE);
+    for (let i = 0; i < 60; i++) {
+      h.states.onScreenChanged(PANE);
+      h.advance(1000);
+      await h.settle();
+    }
+    expect(h.states_()).toEqual(["blocked"]);
   });
 
   it("sees a question that shows for less than a second", async () => {
