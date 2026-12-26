@@ -1433,5 +1433,13 @@ describe("older pages recover by themselves", () => {
     }
     expect(refreshes()).toBe(2);
     expect(f.view.snapshot.entries).toHaveLength(9);
+    // The owner can still ask, once per tap, and keeps the rows meanwhile.
+    expect(f.view.snapshot).toMatchObject({ historyStatus: "unavailable", canRequestOlder: true });
+    expect(f.view.requestOlder()).toBe(true);
+    expect(refreshes()).toBe(3);
+    expect(f.view.snapshot.entries).toHaveLength(9);
+    expect(f.view.snapshot.canRequestOlder).toBe(false);
+    expect(f.view.requestOlder()).toBe(false);
+    expect(refreshes()).toBe(3);
   });
 });

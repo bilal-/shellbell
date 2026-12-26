@@ -165,6 +165,8 @@ export class MobileConversation {
   private historyRetry: { deadline: number } | null = null;
   private historyFailures = 0;
   private historyRefreshes = 0;
+  /** The computer lost the place older pages continue from, and only the owner asks again. */
+  private placeLost = false;
   private shown: {
     entries: readonly Entry[];
     older: readonly Entry[] | null;
@@ -222,10 +224,11 @@ export class MobileConversation {
         !this.closed &&
         this.state === "ready" &&
         !this.unconfirmedGap() &&
-        !!this.cursor &&
         this.retained.length > 0 &&
-        (!this.pendingHistory || this.pendingHistory.timedOut) &&
-        this.hasHistoryRoom(),
+        (this.placeLost ||
+          (!!this.cursor &&
+            (!this.pendingHistory || this.pendingHistory.timedOut) &&
+            this.hasHistoryRoom())),
     });
   }
 
@@ -357,7 +360,10 @@ export class MobileConversation {
           if (this.chat && this.historyRefreshes < HISTORY_REFRESHES) {
             this.historyRefreshes++;
             this.recover(true);
-          } else this.dropGap();
+          } else {
+            this.placeLost = this.chat !== null;
+            this.dropGap();
+          }
           return true;
         }
         if (value.reason === "complete") {
@@ -378,6 +384,11 @@ export class MobileConversation {
   }
 
   requestOlder(): boolean {
+    if (this.placeLost && !this.closed && this.state === "ready") {
+      // A fresh generation finds the place again; the rows on screen stay while it does.
+      this.recover(true);
+      return true;
+    }
     if (
       this.closed ||
       !this.started ||
@@ -695,6 +706,7 @@ export class MobileConversation {
     if (first > 0) {
       this.notice = "evicted";
       this.cursor = null;
+      this.placeLost = false;
       this.history = "unloaded";
       this.historyStatus = "limit";
       if (this.pendingHistory && this.pendingHistory.anchor !== this.retained[0]?.entry.id) {
@@ -891,6 +903,7 @@ export class MobileConversation {
     this.queued = Object.freeze([]);
     this.chat = null;
     this.cursor = null;
+    this.placeLost = false;
     this.history = "complete";
     this.historyStatus = "idle";
     this.caughtUp = null;
