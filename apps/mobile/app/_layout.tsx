@@ -66,8 +66,7 @@ const sessions = createSessionOpener({
   sessionId: sidFromRoute,
 });
 const openTarget = (t: NavTarget) => sessions.open(t);
-const openFromToast = (computerFp: string, sessionId: string) => {
-  const instance = connectionManager.sessionInstance(computerFp, sessionId);
+const openFromToast = (computerFp: string, sessionId: string, instance?: string) => {
   openTarget({ computerFp, sessionRoute: sidToRoute(sessionId), ...(instance && { instance }) });
 };
 const cancelPendingOpen = () => sessions.cancel();

@@ -1087,6 +1087,7 @@ function SessionScreen() {
                   clipped={waiting.clipped === true}
                   stepAbove={requestAbove(newestEntry)}
                   answerable={question.answerable}
+                  loading={question.loading}
                   status={question.status}
                   onAnswer={question.answer}
                   onEscape={sendEscape}

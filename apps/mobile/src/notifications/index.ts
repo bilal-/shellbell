@@ -185,9 +185,12 @@ export function showForegroundEvent(
   const text = foregroundToast(computer ? `${sessionTitle} on ${computer}` : sessionTitle, kind);
   if (text === null) return;
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-  useConnectionsStore
-    .getState()
-    .patch(fp, () => ({ toast: text, toastSession: { text, sessionId } }));
+  // Which terminal it was, as another may hold the same ID by the time of a tap.
+  const instance = connectionManager.sessionInstance(fp, sessionId);
+  useConnectionsStore.getState().patch(fp, () => ({
+    toast: text,
+    toastSession: { text, sessionId, ...(instance && { instance }) },
+  }));
 }
 
 /**

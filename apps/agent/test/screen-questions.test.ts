@@ -148,6 +148,24 @@ describe("ScreenQuestions", () => {
     expect(reads).toBe(0);
   });
 
+  it("rings for the question of a Claude started again in the same pane", async () => {
+    await start();
+    await show(ASKS);
+    questions.onSessions([{ id: "tmux:%1" }]);
+    screen = TALKS;
+    await start();
+    await vi.advanceTimersByTimeAsync(5000);
+    await show(PLAN);
+    expect(rings).toEqual(["blocked", "blocked"]);
+  });
+
+  it("sees a question drawn just after a failed read without waiting for the retry", async () => {
+    await start();
+    await show(null);
+    await show(ASKS);
+    expect(engine.stateOf("tmux:%1")).toBe("blocked");
+  });
+
   it("reads a busy screen at most once a second, and tries a failed read again", async () => {
     await start();
     reads = 0;

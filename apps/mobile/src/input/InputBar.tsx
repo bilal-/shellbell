@@ -332,11 +332,12 @@ export function InputBar({
   const receiptsNow = useRef(receipts);
   receiptsNow.current = receipts;
   const settledLate = (sent: NonNullable<typeof retry.current>, accepted: boolean) => {
+    // Something else may have been sent since, or the password changed: the fields are not its own.
+    // Asked first, as settling the draft below ends the try.
+    const latestSend = retry.current === sent;
     // Also for the screen opened since, which shows the same draft.
     if (!sent.secret) useDrafts.getState().settle(fp, sessionId, sent.reqId, accepted);
     if (!mounted.current) return;
-    // Something else may have been sent since, or the password changed: the fields are not its own.
-    const latestSend = retry.current === sent;
     // Refused, so the next try is a new request rather than the same answer again.
     if (latestSend) retry.current = null;
     if (!accepted) return;
@@ -346,7 +347,7 @@ export function InputBar({
       if (latestSend) closeSentSecret();
     } else {
       rememberLine(sent.line);
-      if (latestSend && !sent.edited && latest.current === sent.line) {
+      if (latestSend && !sent.edited && (!latest.current || latest.current === sent.line)) {
         edit("");
         setHistIdx(-1);
         setInputHeight(INPUT_MIN_HEIGHT);
@@ -490,7 +491,7 @@ export function InputBar({
       drafts.keep(fp, sessionId, { text });
   }, [text, fp, sessionId]);
   // Sent from this session's screen before it was left, and answered only now.
-  useEffect(
+  useLayoutEffect(
     () =>
       useDrafts.subscribe(({ entries }, { entries: before }) => {
         const key = draftKey(fp, sessionId);

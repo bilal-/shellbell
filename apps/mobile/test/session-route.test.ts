@@ -1125,6 +1125,26 @@ describe("lean session header", () => {
       }
     });
 
+    it("says the question is loading until the terminal arrives, not to go and open it", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      const said = () => q.byId("waiting-elsewhere")?.children.join("");
+      try {
+        const [session] = q.store.getState().read("f1").sessions;
+        const asking = [{ ...session, state: "blocked" }];
+        await q.patch({ sessions: asking, boundedView: undefined, conversationView: undefined });
+        await wait(9000);
+        await q.patch({ status: "connecting" });
+        await q.patch({ status: "online" });
+        await wait(500);
+        expect(said()).toBe("Loading the question…");
+        // A terminal that never comes is no reason to wait for ever.
+        await wait(9000);
+        expect(said()).toContain("Open the terminal");
+      } finally {
+        await q.close();
+      }
+    });
+
     it("lets the question go when the computer no longer shows it", async () => {
       const q = await openQuestion(async () => ({ ok: true }));
       try {

@@ -66,12 +66,21 @@ it("opens the session a banner is about, and stays out of the way of any other m
   try {
     await act(async () => root.render(createElement(ToastHost, { onOpen })));
     const text = "Claude · api: Needs your answer";
-    await patch({ toast: text, toastSession: { text, sessionId: "tmux:%2" } });
+    await patch({ toast: text, toastSession: { text, sessionId: "tmux:%2", instance: "s1" } });
+    // Another computer's message waits its turn, not under the finger.
+    await act(async () => useConnectionsStore.getState().patch("a0", () => ({ toast: "Other" })));
+    await act(async () =>
+      useConnectionsStore.setState((s) => ({
+        byComputer: { a0: s.byComputer.a0!, f1: s.byComputer.f1! },
+      })),
+    );
     expect(box()!.props.accessibilityRole).toBe("button");
     // Longer than a plain message, as it takes reaching for.
     await act(async () => vi.advanceTimersByTime(5000));
     await act(async () => box()!.props.onPress());
-    expect(onOpen).toHaveBeenCalledExactlyOnceWith("f1", "tmux:%2");
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("f1", "tmux:%2", "s1");
+    expect(box()!.props.disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTime(3000));
     expect(box()).toBeUndefined();
     // Another message in its place must not open that session.
     await patch({ toast: text, toastSession: { text, sessionId: "tmux:%2" } });

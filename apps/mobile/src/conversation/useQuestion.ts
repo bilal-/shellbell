@@ -118,6 +118,15 @@ export function useQuestion({
     held.current = null;
   const dialog = live ?? held.current?.dialog ?? null;
 
+  // Just opened, the terminal and the chat arrive after the news that the agent waits.
+  const loading =
+    dialog === null &&
+    waiting !== null &&
+    !hidden &&
+    connected &&
+    ANSWERING_AGENTS.has(agent ?? "") &&
+    !(sure ? steady : expired);
+
   // The question, not the screen: the highlight moving or a box ticked while an answer is typed
   // doesn't make it a new question to arm or answer again.
   const key = dialog ? dialogQuestion(dialog) : null;
@@ -211,6 +220,7 @@ export function useQuestion({
         ? waiting
         : (held.current?.waiting ?? waiting),
     dialog,
+    loading,
     answerable,
     answer,
     status,

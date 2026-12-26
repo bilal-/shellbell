@@ -23,11 +23,12 @@ export interface ScreenQuestionsOptions {
 interface Tracked {
   /** The state last said for the session; null before any, or while its hooks speak. */
   said: Extract<AgentState, "blocked" | "unknown"> | null;
-  /** When a question this said was waiting went from the screen; null for none. */
-  goneAt: number | null;
+  /** Since when its screen has been read with no question on it; null before that, or with one. */
+  clearSince: number | null;
   reading: boolean;
   again: boolean;
   timer: ReturnType<typeof setTimeout> | null;
+  timerAt: number;
   retries: number;
 }
 
@@ -77,10 +78,11 @@ export class ScreenQuestions {
       if (this.sessions.has(id)) continue;
       this.sessions.set(id, {
         said: null,
-        goneAt: null,
+        clearSince: null,
         reading: false,
         again: false,
         timer: null,
+        timerAt: 0,
         retries: 0,
       });
       this.schedule(id, 0);
@@ -99,7 +101,7 @@ export class ScreenQuestions {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.said = null;
-    s.goneAt = null;
+    s.clearSince = null;
     if (state === "unknown") this.schedule(sessionId, 0);
   }
 
@@ -134,12 +136,14 @@ export class ScreenQuestions {
       s.again = true;
       return;
     }
-    if (s.timer) {
-      if (ms > 0) return;
-      clearTimeout(s.timer);
-    }
+    // A sooner read replaces a later one pending, such as the retry of a failed one.
+    const at = this.now() + ms;
+    if (s.timer && s.timerAt <= at) return;
+    if (s.timer) clearTimeout(s.timer);
+    s.timerAt = at;
     s.timer = setTimeout(() => {
       s.timer = null;
+      if (this.silent(sessionId)) return;
       void this.check(sessionId, s);
     }, ms);
     s.timer.unref?.();
@@ -160,16 +164,18 @@ export class ScreenQuestions {
     if (promptDialog(screen)) {
       // One that comes back at once is the same question redrawn, or one asked of somebody who
       // is answering right now.
-      const renew = s.goneAt !== null && now - s.goneAt >= this.goneMs;
-      s.goneAt = null;
+      const renew = s.clearSince !== null && now - s.clearSince >= this.goneMs;
+      s.clearSince = null;
       if (s.said !== "blocked") {
         s.said = "blocked";
         this.deliver(sessionId, "blocked", renew);
       }
-    } else if (s.said !== "unknown") {
-      if (s.said === "blocked") s.goneAt = now;
-      s.said = "unknown";
-      this.deliver(sessionId, "unknown");
+    } else {
+      s.clearSince ??= now;
+      if (s.said !== "unknown") {
+        s.said = "unknown";
+        this.deliver(sessionId, "unknown");
+      }
     }
     if (s.again) {
       s.again = false;

@@ -129,6 +129,7 @@ export function WaitingCard({
   clipped = false,
   stepAbove = false,
   answerable = false,
+  loading = false,
   status = null,
   onAnswer,
   onEscape,
@@ -149,6 +150,8 @@ export function WaitingCard({
   stepAbove?: boolean;
   /** The choices take a tap: shown a moment already, and not answered from here yet. */
   answerable?: boolean;
+  /** Its question is still on its way here, so where to answer it isn't known yet. */
+  loading?: boolean;
   /** Why the choices take no tap just now, such as an answer still on its way. */
   status?: string | null;
   onAnswer?: (answer: PromptAnswer) => void;
@@ -702,7 +705,7 @@ export function WaitingCard({
               </Text>
             ) : (
               <Text testID="waiting-elsewhere" style={{ color: tokens.textMuted, fontSize: 12 }}>
-                Open the terminal to read this and answer.
+                {loading ? "Loading the question…" : "Open the terminal to read this and answer."}
               </Text>
             )}
           </View>
