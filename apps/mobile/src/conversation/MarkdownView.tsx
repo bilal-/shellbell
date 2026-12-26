@@ -6,6 +6,7 @@ import { CELL, green, TABLE_ROW, useType } from "./conversation-type";
 import { FileLink, Linked, useFileTarget, WebLink } from "./LinkedText";
 import { webLink } from "./links";
 import { type MarkdownBlock, type MarkdownInline, markdownBlocks } from "./markdown";
+import { useOpen } from "./reading-place";
 import { tableLines } from "./table";
 
 const CODE_LINES = 30;
@@ -125,7 +126,7 @@ export function useCopy(text: string): [boolean, () => void] {
 function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
   const { text, small, mono, note } = useType();
   const lines = code.split("\n");
-  const [all, setAll] = useState(lines.length <= CODE_LINES);
+  const [all, setAll] = useOpen(undefined, lines.length <= CODE_LINES);
   const [copied, copy] = useCopy(code);
   return (
     <View
@@ -165,13 +166,14 @@ function CodeBlock({ text: code, open }: { text: string; open: boolean }) {
           {copied ? COPIED_ICON : COPY_ICON}
         </Text>
       </Pressable>
-      {all ? null : (
+      {lines.length <= CODE_LINES ? null : (
         <Pressable
           accessibilityRole="button"
-          onPress={() => setAll(true)}
+          accessibilityLabel={all ? "Show less" : `Show all ${lines.length} lines`}
+          onPress={() => setAll(!all, all ? "below" : "above")}
           style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 10 }}
         >
-          <Text style={small}>[show all {lines.length} lines]</Text>
+          <Text style={small}>{all ? "[show less]" : `[show all ${lines.length} lines]`}</Text>
         </Pressable>
       )}
       {open ? (

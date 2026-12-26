@@ -26,7 +26,7 @@ describe("where a chat's list opens", () => {
 
 describe("open cards", () => {
   it("stay as the owner left them when the list is made again", async () => {
-    const { open: cards } = newReadingPlace();
+    const cards = newReadingPlace();
     const seen: Record<string, boolean> = {};
     const set: Record<string, (open: boolean) => void> = {};
     const Card = ({ id, initially }: { id: string; initially?: boolean }) => {

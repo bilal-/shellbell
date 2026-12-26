@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { MobileConversationSnapshot } from "../src/net/mobile-conversation";
 
 const scrollToOffset = vi.hoisted(() => vi.fn());
+const content = vi.hoisted(() => ({ height: 0 }));
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: undefined,
@@ -18,7 +19,12 @@ vi.mock("react-native", () => ({
     data: { key: string }[];
     renderItem: (info: { item: unknown; index: number }) => unknown;
   }) => {
-    useImperativeHandle(ref, () => ({ scrollToOffset }));
+    useImperativeHandle(ref, () => ({
+      scrollToOffset,
+      getNativeScrollRef: () => ({
+        getInnerViewRef: () => ({ getBoundingClientRect: () => ({ height: content.height }) }),
+      }),
+    }));
     return createElement(
       "FlatList",
       props,
@@ -2081,4 +2087,59 @@ it("opens again where the owner was, with the same card open", async () => {
   expect(again.list().props.contentOffset).toEqual({ x: 0, y: 1890 });
   expect(again.list().props.initialNumToRender).toBeGreaterThanOrEqual(20);
   expect(card(again).props.accessibilityState.expanded).toBe(true);
+});
+
+it("keeps the title of a step in place when it opens or closes, and what is below at Show less", async () => {
+  const code = Array.from({ length: 60 }, (_, i) => `const n${i} = ${i};`).join("\n");
+  const root = createRoot();
+  await act(async () =>
+    root.render(
+      createElement(ConversationView, {
+        snapshot: snapshot({
+          entries: [
+            { id: "1".padStart(22, "0"), kind: "user", text: "Go" },
+            { id: "2".padStart(22, "0"), kind: "tool-call", text: "Bash", detail: "ls -la" },
+            {
+              id: "3".padStart(22, "0"),
+              kind: "assistant",
+              text: `Look:\n\n\`\`\`ts\n${code}\n\`\`\``,
+            },
+          ],
+        }),
+        onLoadOlder: vi.fn(),
+      }),
+    ),
+  );
+  const list = () => root.container.queryAll((node) => node.type === "FlatList")[0]!;
+  const press = async (which: (props: Record<string, unknown>) => unknown, height: number) => {
+    const node = root.container
+      .queryAll((n) => n.type === "Pressable")
+      .find((n) => which(n.props))!;
+    scrollToOffset.mockClear();
+    await act(async () => {
+      node.props.onPress();
+      // Laid out by the time the change is committed.
+      content.height = height;
+    });
+  };
+  const step = (props: Record<string, unknown>) =>
+    (props.accessibilityState as { expanded?: boolean } | undefined)?.expanded !== undefined;
+  const more = (label: string) => (props: Record<string, unknown>) =>
+    String(props.accessibilityLabel).startsWith(label);
+  content.height = 4000;
+  await act(async () => {
+    list().props.onLayout({ nativeEvent: { layout: { height: 800 } } });
+    list().props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: 500 } } });
+  });
+  await press(step, 4300);
+  expect(scrollToOffset.mock.calls).toEqual([[{ offset: 800, animated: false }]]);
+  await press(step, 4000);
+  expect(scrollToOffset.mock.calls).toEqual([[{ offset: 500, animated: false }]]);
+  await press(more("Show all"), 5000);
+  expect(scrollToOffset.mock.calls).toEqual([[{ offset: 1500, animated: false }]]);
+  // At the end of the code: the list by itself keeps the end, and what follows, in place.
+  await press(more("Show less"), 4000);
+  expect(scrollToOffset).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  content.height = 0;
 });

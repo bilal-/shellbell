@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import type { ConversationRow } from "./conversation-rows";
 
 /** Where the owner is in a chat's list, so a list made again opens at the same place. */
@@ -29,24 +29,40 @@ export function openingAt(
   return { offset: place.offset, draw: place.depth + SPARE_ROWS };
 }
 
-export const OpenCardsContext = createContext<ReadingPlace["open"] | null>(null);
+interface OpenCards {
+  readonly open: ReadingPlace["open"];
+  /**
+   * Notes how tall the chat is, before something in it opens or closes. What it returns, called
+   * once that is laid out, keeps what is above in place: the list itself keeps what is below.
+   */
+  readonly holdAbove?: () => () => void;
+}
+export const OpenCardsContext = createContext<OpenCards | null>(null);
 
 /**
  * Whether a card is open, remembered with the chat's reading place: a list drops the rows far off
- * screen, and the whole list goes when another session is opened.
+ * screen, and the whole list goes when another session is opened. What is above the change stays
+ * where it is on screen, or what is below it, for a control at its end.
  */
 export function useOpen(
   key: string | undefined,
   initially = false,
-): readonly [boolean, (open: boolean) => void] {
+): readonly [boolean, (open: boolean, keep?: "above" | "below") => void] {
   const cards = useContext(OpenCardsContext);
   const [open, setOpen] = useState(
-    () => (key === undefined ? undefined : cards?.get(key)) ?? initially,
+    () => (key === undefined ? undefined : cards?.open.get(key)) ?? initially,
   );
+  const settle = useRef<(() => void) | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once the change is laid out
+  useLayoutEffect(() => {
+    settle.current?.();
+    settle.current = null;
+  }, [open]);
   return [
     open,
-    (next) => {
-      if (key !== undefined) cards?.set(key, next);
+    (next, keep = "above") => {
+      settle.current = (keep === "above" && next !== open && cards?.holdAbove?.()) || null;
+      if (key !== undefined) cards?.open.set(key, next);
       setOpen(next);
     },
   ];

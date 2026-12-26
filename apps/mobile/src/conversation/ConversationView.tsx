@@ -274,6 +274,32 @@ function Conversation({
     } else if (jumping.current) return;
     setAway(nowAway);
   };
+  // Where the list should be once it is tall enough, when a chat too short to scroll there grows.
+  const reach = useRef<number | null>(null);
+  const holdAbove = () => {
+    const height = (): number => {
+      // React Native's own types leave this one out.
+      const scroll = list.current?.getNativeScrollRef() as
+        | { getInnerViewRef(): View | null }
+        | null
+        | undefined;
+      return scroll?.getInnerViewRef()?.getBoundingClientRect().height ?? 0;
+    };
+    const before = height();
+    const from = place.offset;
+    return () => {
+      const after = height();
+      const { layout } = size.current;
+      if (!before || !after || Math.abs(after - before) < 1) return;
+      // The offset counts from the newest row, below what changed.
+      const offset = Math.max(0, Math.min(from + after - before, after - layout));
+      reach.current = offset > before - layout ? offset : null;
+      list.current?.scrollToOffset({ offset, animated: false });
+      settle(offset);
+    };
+  };
+  // Made once, as every row reads it: all it uses stays the same between renders.
+  const [cards] = useState(() => ({ open: place.open, holdAbove }));
   const jumpToLatest = () => {
     endJump();
     jumping.current = setTimeout(endJump, JUMP_MS);
@@ -303,7 +329,7 @@ function Conversation({
                 ? "Some earlier messages could not be shown."
                 : "Earlier messages haven’t been loaded.";
   return (
-    <OpenCardsContext.Provider value={place.open}>
+    <OpenCardsContext.Provider value={cards}>
       <OpenQuestionContext.Provider value={question}>
         <WaitingCardContext.Provider value={cardShows}>
           <ChatColorsContext.Provider value={colors}>
@@ -388,6 +414,13 @@ function Conversation({
                               }
                               onContentSizeChange={(_width, height) => {
                                 measure({ content: height });
+                                if (reach.current !== null) {
+                                  list.current?.scrollToOffset({
+                                    offset: reach.current,
+                                    animated: false,
+                                  });
+                                  reach.current = null;
+                                }
                                 // Rows that arrive while the owner reads the newest ones are already seen.
                                 if (size.current.offset <= AWAY_PX) settle(size.current.offset);
                               }}

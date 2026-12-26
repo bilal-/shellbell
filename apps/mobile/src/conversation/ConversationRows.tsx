@@ -293,6 +293,32 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   );
 }
 
+/** Under long text: shows all of its lines, then only the first or last of them again. */
+function ShowAll({
+  lines,
+  shown,
+  all,
+  onPress,
+}: {
+  lines: number;
+  shown: number;
+  all: boolean;
+  onPress: () => void;
+}) {
+  const { small } = useType();
+  if (lines <= shown) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={all ? "Show less" : `Show all ${lines} lines`}
+      onPress={onPress}
+      style={{ minHeight: 44, justifyContent: "center" }}
+    >
+      <Text style={small}>{all ? "[show less]" : `… +${lines - shown} lines [show all]`}</Text>
+    </Pressable>
+  );
+}
+
 function Output({
   id,
   text: output,
@@ -313,15 +339,13 @@ function Output({
           <Linked text={all ? output : lines.slice(-OUTPUT_LINES).join("\n")} />
         </Text>
       </ScrollView>
-      {all ? null : (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setAll(true)}
-          style={{ minHeight: 44, justifyContent: "center" }}
-        >
-          <Text style={small}>… +{lines.length - OUTPUT_LINES} lines [show all]</Text>
-        </Pressable>
-      )}
+      {/* The rest comes above the last lines, which stay where they are being read. */}
+      <ShowAll
+        lines={lines.length}
+        shown={OUTPUT_LINES}
+        all={all}
+        onPress={() => setAll(!all, "below")}
+      />
       {shortened ? <Text style={small}>(shortened on your computer)</Text> : null}
     </Line>
   );
@@ -367,16 +391,12 @@ function Diff({
           })}
         </View>
       </ScrollView>
-      {open ? null : (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Show all ${all.length} lines`}
-          onPress={() => setOpen(true)}
-          style={{ minHeight: 44, justifyContent: "center" }}
-        >
-          <Text style={small}>… +{all.length - lines.length} lines [show all]</Text>
-        </Pressable>
-      )}
+      <ShowAll
+        lines={all.length}
+        shown={OUTPUT_LINES * 2}
+        all={open}
+        onPress={() => setOpen(!open, open ? "below" : "above")}
+      />
       {shortened ? <Text style={small}>(shortened on your computer)</Text> : null}
     </View>
   );
