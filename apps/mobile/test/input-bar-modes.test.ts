@@ -151,6 +151,24 @@ describe("Live keys", () => {
     }
   });
 
+  it("says so when the connection stops before typed keys leave the phone", async () => {
+    const { root, onTerminalInput, render } = setup();
+    const toast = () => useConnectionsStore.getState().read("f").toast;
+    try {
+      await render({ alternateScreen: true });
+      await act(async () => field(root, "Live keys input")!.props.onChangeText("d"));
+      await act(async () =>
+        useConnectionsStore.getState().patch("f", () => ({ status: "connecting" })),
+      );
+      expect(toast()).toBeFalsy();
+      await wait(LIVE_BATCH_MS);
+      expect(onTerminalInput).not.toHaveBeenCalled();
+      expect(toast()).toContain("Not sent");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("sends DEL for Backspace on an empty field, once per press, and Return for Enter", async () => {
     const { root, onTerminalInput, render } = setup();
     try {

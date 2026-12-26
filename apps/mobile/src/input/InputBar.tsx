@@ -6,6 +6,7 @@ import { Keyboard, Modal, Pressable, ScrollView, Text, TextInput, View } from "r
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { receiptFromOutcome, refusalText } from "../conversation/receipt";
 import { connectionManager } from "../net/manager";
+import { NOT_SENT_TOAST } from "../net/toasts";
 import { useCloseWhenHidden } from "../security/screen-hidden";
 import { pendingInputHooks, useConnectionsStore } from "../store/connections";
 import type { TerminalControls } from "../terminal/controls";
@@ -252,7 +253,11 @@ export function InputBar({
 
   /** Live keystrokes, batched; everything else flushes them first so the host sees key order. */
   const sendLive = (data: string) => {
-    if (!connected) return false;
+    if (!connected) {
+      // Typed just as the connection stopped: the field has already let these keys go.
+      toast(NOT_SENT_TOAST);
+      return false;
+    }
     return onTerminalInput
       ? onTerminalInput(data)
       : (terminalControls?.command({ type: "input", data }) ?? false);

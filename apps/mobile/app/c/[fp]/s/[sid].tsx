@@ -81,6 +81,7 @@ import { InputBar } from "../../../../src/input/InputBar";
 import { lineText, textScreen } from "../../../../src/input/secretPrompt";
 import { terminalInputFacts } from "../../../../src/input/terminalFacts";
 import { returnHadShift, useHardwareKeyboard } from "../../../../src/input/useHardwareKeyboard";
+import { useInputWaiting } from "../../../../src/input/useInputWaiting";
 import { useScreenReader } from "../../../../src/input/useScreenReader";
 import { useTerminalSend } from "../../../../src/input/useTerminalSend";
 import { connectionManager, type FocusedViewLease } from "../../../../src/net/manager";
@@ -678,19 +679,23 @@ function SessionScreen() {
 
   const backend = session ? backendLabel(session.backend, conn?.hello?.backendCatalog) : "";
   const name = session ? sessionTitle(session) : "Session";
+  const inputWaiting = useInputWaiting(fp ?? "", sessionId);
   const sourceLabel = conn?.quiet
     ? "Not answering"
-    : showConversation
-      ? shows !== "conversation"
-        ? "Chat"
-        : conversation?.snapshot.caughtUp === false
-          ? "Catching up"
-          : "Chat"
-      : stream?.output
-        ? { live: "Live", "catching-up": "Catching up", paused: "Paused", ended: "Ended" }[
-            stream.output.state
-          ]
-        : undefined;
+    : inputWaiting && !showConversation
+      ? // Chat says it on the message itself.
+        "Waiting for your computer"
+      : showConversation
+        ? shows !== "conversation"
+          ? "Chat"
+          : conversation?.snapshot.caughtUp === false
+            ? "Catching up"
+            : "Chat"
+        : stream?.output
+          ? { live: "Live", "catching-up": "Catching up", paused: "Paused", ended: "Ended" }[
+              stream.output.state
+            ]
+          : undefined;
   const statusLine =
     [
       sourceLabel,

@@ -2613,6 +2613,38 @@ describe("lean session header", () => {
     }
   });
 
+  it("says when keys sent to the terminal are held up, not while typing goes through", async () => {
+    vi.useFakeTimers();
+    const { store } = await seedSession();
+    const m = await mountSession();
+    const pending = (...ages: number[]) =>
+      act(async () => {
+        const now = Date.now();
+        store.getState().patch("f1", () => ({
+          pendingInputs: Object.fromEntries(
+            ages.map((age) => [`k${now - age}`, { at: now - age, sessionId: "tmux:a" }]),
+          ),
+        }));
+      });
+    const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+    try {
+      // Steady typing: always a key on its way, none of them old.
+      for (let i = 0; i < 5; i++) {
+        await pending(0);
+        await wait(900);
+        expect(headerWords(m.root)[1]).toBe("Codex · idle");
+      }
+      await pending(500, 0);
+      await wait(1600);
+      expect(headerWords(m.root)[1]).toBe("Waiting for your computer · Codex · idle");
+      await pending();
+      expect(headerWords(m.root)[1]).toBe("Codex · idle");
+    } finally {
+      await m.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("colours and names a route still connecting, and greys an offline computer", async () => {
     const { store } = await seedSession({
       status: "waiting-direct",
