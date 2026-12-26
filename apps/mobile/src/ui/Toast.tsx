@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Pressable, Text } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useScreenReader } from "../input/useScreenReader";
 import { tokens } from "../theme/tokens";
 import { useLiveRegion } from "./announce";
 import { useSplitView } from "./split-view";
@@ -8,6 +9,8 @@ import { useSplitView } from "./split-view";
 const AUTO_HIDE_MS = 3_000;
 /** One that can be tapped takes reading, deciding and reaching for. */
 const OPENS_HIDE_MS = 6_000;
+/** With a screen reader it is first heard, after whatever is being said, and then found. */
+const OPENS_SPOKEN_HIDE_MS = 25_000;
 /** Clears a screen's header row, so the toast sits just under it. */
 const HEADER = 64;
 const MARGIN = 20;
@@ -21,7 +24,7 @@ interface ToastProps {
   onOpen?: (() => void) | undefined;
 }
 
-/** Auto-hides after 3 s, or 6 s when a tap opens something; the caller clears `conn.toast` from `onDone` (spec 12). */
+/** Auto-hides after 3 s, or 6 s when a tap opens something (25 s with a screen reader); the caller clears `conn.toast` from `onDone` (spec 12). */
 export function Toast(props: ToastProps) {
   // A replacement message gets its own full reading time.
   return <ToastMessage key={props.text} {...props} />;
@@ -34,10 +37,14 @@ function ToastMessage({ text, onDone, onOpen }: ToastProps) {
   const width = Math.min(MAX_WIDTH, detail.width - insets.right - 2 * MARGIN);
   useLiveRegion(text);
   const opens = onOpen !== undefined;
+  const spoken = useScreenReader();
   useEffect(() => {
-    const timer = setTimeout(onDone, opens ? OPENS_HIDE_MS : AUTO_HIDE_MS);
+    const timer = setTimeout(
+      onDone,
+      !opens ? AUTO_HIDE_MS : spoken ? OPENS_SPOKEN_HIDE_MS : OPENS_HIDE_MS,
+    );
     return () => clearTimeout(timer);
-  }, [onDone, opens]);
+  }, [onDone, opens, spoken]);
 
   return (
     <Pressable

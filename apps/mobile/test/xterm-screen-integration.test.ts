@@ -279,6 +279,10 @@ const nativeRenders = vi.hoisted(() => ({ count: 0 }));
 const openURL = vi.hoisted(() => vi.fn(async (_url: string) => {}));
 const appState = vi.hoisted(() => ({ currentState: "active", listener: (_state: string) => {} }));
 vi.mock("react-native", () => ({
+  AccessibilityInfo: {
+    addEventListener: () => ({ remove() {} }),
+    isScreenReaderEnabled: async () => false,
+  },
   Platform: { OS: "android" },
   Linking: { openURL },
   Modal: "Modal",

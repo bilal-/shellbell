@@ -25,8 +25,9 @@ const CONNECT_MS = 60_000;
 /**
  * Spec 10.8: open the computer immediately, then the session once `sessions` has actually arrived
  * and contains it. A slow connection is waited for. If the list comes without the session (it ended
- * while the phone was away), stay on the sessions list and say so — a push is a hint, never an instruction. A pending session open belongs to
- * the computer screen it opened; leaving that screen retires it, so it never pulls the user back.
+ * while the phone was away), stay on the sessions list and say so — a push is a hint, never an
+ * instruction. A pending session open belongs to the computer screen it opened; leaving that
+ * screen retires it, so it never pulls the user back.
  */
 export function createSessionOpener(deps: SessionOpenerDeps) {
   let timer: ReturnType<typeof setTimeout> | null = null;

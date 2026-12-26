@@ -60,6 +60,7 @@ vi.mock("../src/input/useHardwareKeyboard", () => ({
   returnHadShift: () => false,
   useHardwareKeyboard: () => false,
 }));
+vi.mock("../src/ui/announce", () => ({ announce: vi.fn(), useLiveRegion: () => undefined }));
 vi.mock("../src/input/useScreenReader", () => ({ useScreenReader: () => false }));
 vi.mock("../src/notifications", () => ({ dismissComputerNotifications: vi.fn(async () => {}) }));
 vi.mock("../src/net/manager", () => ({
@@ -1199,6 +1200,8 @@ describe("lean session header", () => {
     });
 
     it("sends one answer for two taps at once, and never stays locked", async () => {
+      const spoken = vi.mocked((await import("../src/ui/announce")).announce);
+      spoken.mockClear();
       const request = vi.fn(async () => ({ ok: true }));
       const q = await openQuestion(request);
       try {
@@ -1209,6 +1212,7 @@ describe("lean session header", () => {
         });
         expect(request).toHaveBeenCalledOnce();
         expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        expect(spoken.mock.calls.filter(([said]) => said === "Answer sent")).toHaveLength(1);
         // The prompt ignored the key: it is still there, so it can be answered again.
         await wait(5100);
         expect(q.byId("answer-1")!.props.disabled).toBe(false);

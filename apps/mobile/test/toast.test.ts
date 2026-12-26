@@ -6,6 +6,7 @@ import { Toast } from "../src/ui/Toast";
 import { ToastHost } from "../src/ui/ToastHost";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+const reader = vi.hoisted(() => ({ on: false }));
 const window = vi.hoisted(() => ({ width: 400, height: 800, scale: 2, fontScale: 1 }));
 vi.mock("expo-sqlite/kv-store", () => ({
   default: { getItemSync: () => null, setItemSync: () => undefined },
@@ -13,6 +14,10 @@ vi.mock("expo-sqlite/kv-store", () => ({
 vi.mock("react-native", () => ({
   useWindowDimensions: () => window,
   Platform: { OS: "android" },
+  AccessibilityInfo: {
+    isScreenReaderEnabled: async () => reader.on,
+    addEventListener: () => ({ remove() {} }),
+  },
   View: "View",
   Text: "Text",
   Pressable: "Pressable",
@@ -39,6 +44,26 @@ it("gives replacement messages a full reading interval and cancels timers on unm
     await act(async () => vi.advanceTimersByTime(3000));
     expect(onDone).toHaveBeenCalledTimes(1);
   } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a banner that opens something long enough to hear and find it with a screen reader", async () => {
+  vi.useFakeTimers();
+  reader.on = true;
+  const root = createRoot();
+  const onDone = vi.fn();
+  try {
+    await act(async () =>
+      root.render(createElement(Toast, { text: "Needs your answer", onDone, onOpen() {} })),
+    );
+    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(onDone).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(6000));
+    expect(onDone).toHaveBeenCalledOnce();
+  } finally {
+    reader.on = false;
     await act(async () => root.unmount());
     vi.useRealTimers();
   }

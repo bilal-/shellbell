@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fireInput, INPUT_DELIVERY_UNKNOWN } from "../input/fireInput";
 import { connectionManager } from "../net/manager";
 import { pendingInputHooks } from "../store/connections";
+import { announce } from "../ui/announce";
 import { useLasting } from "../ui/useLasting";
 import { receiptFromOutcome } from "./receipt";
 import type { AgentWaiting } from "./waiting";
@@ -189,6 +190,8 @@ export function useQuestion({
       if (inFlight.current === key) inFlight.current = null;
       const result = receiptFromOutcome("", outcome, agent);
       if (result.state === "refused" || result.state === "unknown") toast(result.text);
+      // On screen the card gives way to the agent at work, which a screen reader can't see.
+      else if (result.state === "sent") announce("Answer sent");
       // Nothing was typed, or the connection dropped first: the question, if the computer still
       // shows it, can be answered again. The computer refuses an answer to one that has gone.
       const again = result.state === "refused" || outcome === INPUT_DELIVERY_UNKNOWN;

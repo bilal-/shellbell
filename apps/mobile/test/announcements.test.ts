@@ -16,6 +16,8 @@ vi.mock("react-native", () => ({
   },
   AccessibilityInfo: {
     announceForAccessibilityWithOptions: (text: string) => native.said.push(text),
+    addEventListener: () => ({ remove() {} }),
+    isScreenReaderEnabled: async () => false,
   },
   Pressable: "Pressable",
   View: "View",
