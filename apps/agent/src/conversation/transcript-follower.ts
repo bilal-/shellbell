@@ -204,6 +204,8 @@ class Follower implements TranscriptFollower {
   private windowStart = 0;
   private reach = TRANSCRIPT_WINDOW_BYTES;
   private currentRevision: number | null = null;
+  /** This window has given a projection, so the phone may hold rows it must join up with. */
+  private followed = false;
   /** Fixed read extent for the next projection. Appends must not keep moving this target. */
   private target: number | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -520,7 +522,11 @@ class Follower implements TranscriptFollower {
       if (read.status === "busy") return read;
       this.raw = read.bytes;
       this.consumed = 0;
-      this.target ??= read.size;
+      // A burst can push the row the phone has last out of the window. Showing it read by read
+      // keeps every step joined to the one before.
+      this.target ??= this.followed
+        ? Math.min(read.size, this.decoder!.offset + TRANSCRIPT_READ_BYTES)
+        : read.size;
     }
     for (let batch = 0; batch < BATCHES_PER_POLL && this.raw; batch++) {
       const chunk = this.raw.subarray(this.consumed);
@@ -561,6 +567,7 @@ class Follower implements TranscriptFollower {
     if ((snapshot.state === "unbound" || this.unpageable(snapshot)) && this.widen())
       return this.catchingUp();
     this.currentRevision = snapshot.state === "ready" ? snapshot.revision : null;
+    this.followed = snapshot.state === "ready";
     this.target = null;
     return {
       status: "snapshot",
@@ -653,6 +660,7 @@ class Follower implements TranscriptFollower {
     );
     this.document!.beginWindow(offset);
     this.target = this.file!.size;
+    this.followed = false;
     this.currentRevision = null;
   }
   private clearRaw(): void {

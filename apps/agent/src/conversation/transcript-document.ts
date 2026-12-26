@@ -62,6 +62,8 @@ export interface TranscriptPageAnchor {
   readonly entryId: string;
   readonly entryHash: string;
   readonly nodeId: string | null;
+  /** The page ends before this earlier row instead: the rest of one reply too long for a page. */
+  readonly before?: string;
 }
 type Stored = { record: TranscriptRecord; bytes: number };
 /**

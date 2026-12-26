@@ -646,6 +646,24 @@ describe("memory-only phone conversation", () => {
     expect(f.view.snapshot.notice).toBeNull();
   });
 
+  it("keeps the rows on screen when the computer skips ahead, and asks for those between", () => {
+    const chat = id("chat");
+    const f = fixture();
+    f.receive(initial([row(1), row(2)]));
+    const ready = { type: "conversation.status", subscriptionId: SUB, state: "ready", chat };
+    f.receive(ready);
+    f.clear("clear1", "skipped");
+    expect(f.view.snapshot.entries.map((entry) => entry.id)).toEqual([id(1), id(2)]);
+    expect(f.view.snapshot.notice).toBeNull();
+    f.receive(initial([row(8), row(9)], { generation: id("next") }));
+    f.receive(ready);
+    const shown = f.view.snapshot.entries.map((entry) => entry.id);
+    expect(shown.slice(0, 2)).toEqual([id(1), id(2)]);
+    expect(shown.slice(-2)).toEqual([id(8), id(9)]);
+    expect(shown).toHaveLength(5);
+    expect(f.frames.at(-1)?.type).toBe("conversation.history.get");
+  });
+
   it("clears the skipped notice once the new generation has caught up", () => {
     const f = fixture();
     f.receive(initial());

@@ -184,9 +184,15 @@ export class TranscriptHistory {
     return this.raw || this.decoder.offset < this.target ? { status: "reading" } : this.finish();
   }
 
+  private cutBefore(rows: readonly ConversationEntry[], end: number): boolean {
+    for (let i = end - 1; i >= 0; i--) if (this.document.anchor(rows[i]!.id)) return true;
+    return false;
+  }
+
   private finish(): TranscriptHistoryResult {
     const snapshot = this.document.snapshot(this.anchor);
-    const at = snapshot.entries.findIndex((entry) => entry.id === this.anchor.entryId);
+    const until = this.anchor.before ?? this.anchor.entryId;
+    const at = snapshot.entries.findIndex((entry) => entry.id === until);
     if (snapshot.state !== "ready" || at < 0) {
       const wider = this.widen();
       if (wider) return wider;
@@ -207,14 +213,23 @@ export class TranscriptHistory {
     }
     entries.reverse();
     // Start the page at its oldest cut, so the next page can continue from there. Rows before
-    // that cut arrive with the next page. A page with no cut stays whole and ends paging.
+    // that cut arrive with the next page.
     const cut = entries.findIndex((item) => item.anchor);
     if (cut > 0) entries.splice(0, cut);
+    // One reply can be longer than a page, and only its first row is a cut. The next page then
+    // projects the same records again and ends before this page's first row. An earlier cut
+    // proves this window holds every row from there on. Without one the page ends paging.
+    const inside = cut < 0 && this.cutBefore(prefix, prefix.length - entries.length);
+    if (inside && entries[0]) {
+      const { entry } = entries[0];
+      const anchor = Object.freeze({ ...this.anchor, before: entry.id });
+      entries[0] = Object.freeze({ entry, anchor });
+    }
     const mainHistory =
       snapshot.history === "complete" && entries.length < prefix.length
         ? "unloaded"
         : snapshot.history;
-    if (cut < 0 && mainHistory !== "complete") {
+    if (cut < 0 && !inside && mainHistory !== "complete") {
       const wider = this.widen();
       if (wider) return wider;
     }

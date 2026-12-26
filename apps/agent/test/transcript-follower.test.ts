@@ -874,7 +874,10 @@ describe("bounded newest windows and following work", () => {
       encode({ type: "progress", padding: "x".repeat(1000) }).repeat(600) +
         encode(message("newest", "root", "Newest")),
     );
-    const result = await snapshot(follower);
+    // Shown read by read, so what the phone has last is never gone before the next step joins it.
+    let result = await snapshot(follower);
+    expect(result.caughtUp).toBe(false);
+    for (let i = 0; i < 20 && !result.caughtUp; i++) result = await snapshot(follower);
     expect(result.discontinuity).toBe(0);
     expect(result.snapshot.entries.map((entry) => entry.text)).toEqual(["Question", "Newest"]);
   });

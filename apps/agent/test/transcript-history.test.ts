@@ -368,6 +368,69 @@ describe("older transcript pages", () => {
       ]);
   });
 
+  it.each([
+    ["more steps than a page has rows", 70, 50, false],
+    ["parallel steps, their results all after them", 70, 50, true],
+    ["few steps with long output", 6, 7000, true],
+  ])("pages through one reply longer than a page: %s", async (_, steps, size, parallel) => {
+    const step = (i: number, parent: string) => {
+      const value = reply(`b${i}`, parent, `x${i}`);
+      return { ...value, message: { ...value.message, id: "response-long" } };
+    };
+    const output = (i: number) => ({
+      ...result(`o${i}`, `b${i}`, `x${i}`),
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: `x${i}`, content: "s".repeat(size), is_error: true },
+        ],
+      },
+    });
+    const values: Record<string, unknown>[] = [
+      {
+        type: "user",
+        uuid: "root",
+        parentUuid: null,
+        sessionId: session,
+        message: { role: "user", content: "Question" },
+      },
+      reply("c0", "root", "t0", "Looking"),
+      result("r0", "c0", "t0"),
+    ];
+    const each = Array.from({ length: steps }, (_, i) => i);
+    if (parallel)
+      values.push(...each.map((i) => step(i, i ? `b${i - 1}` : "r0")), ...each.map(output));
+    else for (const i of each) values.push(step(i, i ? `o${i - 1}` : "r0"), output(i));
+    values.push(reply("z", `o${steps - 1}`, "tz", "Next"));
+    const bytes = Buffer.from(values.map((value) => `${JSON.stringify(value)}\n`).join(""));
+    const records = decode(values);
+    const live = new TranscriptDocument("claude", session);
+    for (let i = 0; i < records.length; i += 32) live.append(records.slice(i, i + 32));
+    const rows = live.snapshot().entries.map((entry) => entry.id);
+    const newest = records.at(-1)!.entries[0]!.id;
+    let anchor = live.anchor(newest);
+    const read = async (at: number, length: number): Promise<TranscriptRead> => ({
+      status: "data",
+      bytes: Uint8Array.from(bytes.subarray(at, at + length)),
+      offset: at,
+      size: bytes.byteLength,
+    });
+
+    const seen: string[] = [];
+    for (let more = true; more; ) {
+      expect(anchor).not.toBeNull();
+      const history = new TranscriptHistory(anchor!, session, null);
+      let page = await history.next(read);
+      while (page.status === "reading") page = await history.next(read);
+      if (page.status !== "page") throw new Error(page.status);
+      seen.unshift(...page.entries.map((item) => item.entry.id));
+      anchor = page.entries[0]!.anchor;
+      more = page.more!;
+    }
+    // Every row once, in the order the whole transcript shows them.
+    expect(seen).toEqual(rows.slice(0, rows.indexOf(newest)));
+  });
+
   it("pages back past a stretch of rowless records longer than the record budget", async () => {
     const values: Record<string, unknown>[] = [];
     let parent: string | null = null;

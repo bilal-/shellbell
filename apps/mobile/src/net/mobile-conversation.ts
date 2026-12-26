@@ -259,8 +259,9 @@ export class MobileConversation {
     switch (value.type) {
       case "conversation.clear": {
         if (value.clearId !== this.lastClear) {
-          // A changed source may be the same chat proved again: its rows are kept to reconcile.
-          if (value.reason === "changed") this.hold();
+          // A changed source may be the same chat proved again, and one that skipped ahead is:
+          // its rows are kept to reconcile.
+          if (value.reason === "changed" || value.reason === "skipped") this.hold();
           else this.held = null;
           this.discard();
           this.barrier = true;
@@ -276,7 +277,8 @@ export class MobileConversation {
                 : value.reason === "unavailable"
                   ? "unavailable"
                   : "checking";
-          this.notice = value.reason === "skipped" ? "skipped" : null;
+          // Kept rows show where some are missing, and those load by themselves.
+          this.notice = value.reason === "skipped" && !this.held ? "skipped" : null;
           this.reason = value.reason === "unavailable" ? "source" : null;
         }
         const pending = this.pendingClear;

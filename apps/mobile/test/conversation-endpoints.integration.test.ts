@@ -207,6 +207,60 @@ describe("Conversation source and phone contract", () => {
     },
   );
 
+  it.each([
+    ["300 KB", 250],
+    ["1 MB", 850],
+  ])("keeps loaded history through %s written at once", async (_, count) => {
+    const directory = await realpath(
+      await mkdtemp(join(tmpdir(), "shellbell-conversation-burst-")),
+    );
+    const root = join(directory, "claude");
+    await mkdir(root);
+    const session = "11111111-1111-4111-8111-111111111111";
+    const path = join(root, `${session}.jsonl`);
+    const text = (i: number) => `${i}: ${"x".repeat(1000)}`;
+    const lines = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, n) => {
+        const i = from + n;
+        return `${JSON.stringify({
+          type: "user",
+          uuid: `node-${i}`,
+          parentUuid: i ? `node-${i - 1}` : null,
+          sessionId: session,
+          message: { role: "user", content: text(i) },
+        })}\n`;
+      }).join("");
+    await writeFile(path, lines(0, 300));
+    const pool = new TranscriptFollowers();
+    const follower = pool.create({
+      enabled: () => true,
+      roots: { claude: [root], codex: [] },
+      identity: async () => ({ agent: "claude", path, session, owner: "isolated-burst-test" }),
+    })!;
+    const f = fixture(0, follower);
+    try {
+      for (let i = 0; i < 400 && f.phone.snapshot.entries.length < 300; i++) {
+        if (f.phone.snapshot.canRequestOlder) f.phone.requestOlder();
+        await f.step(200);
+      }
+      expect(f.phone.snapshot.entries).toHaveLength(300);
+
+      await appendFile(path, lines(300, 300 + count));
+      const newest = text(299 + count);
+      for (let i = 0; i < 600 && f.phone.snapshot.entries.at(-1)?.text !== newest; i++)
+        await f.step(200);
+      expect(f.sent.filter((message) => message.type === "conversation.clear")).toEqual([]);
+      expect(f.phone.snapshot.entries.map((entry) => entry.text)).toEqual(
+        Array.from({ length: 300 + count }, (_, i) => text(i)),
+      );
+    } finally {
+      f.close();
+      pool.close();
+      await follower.drained;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps the latest reply visible while an older group changes", async () => {
     const f = fixture();
     try {
