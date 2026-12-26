@@ -20,7 +20,7 @@ vi.mock("expo-camera", () => ({
   useCameraPermissions: () => [camera.permission, camera.request, camera.refresh],
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.1.0" } } }));
-vi.mock("expo-device", () => ({}));
+vi.mock("expo-device", () => ({ brand: "Google", deviceType: 1, DeviceType: { TABLET: 2 } }));
 vi.mock("expo-haptics", () => ({}));
 vi.mock("expo-router", () => ({ useRouter: () => ({}) }));
 vi.mock("react-native", () => ({

@@ -23,6 +23,7 @@ import { useComputersStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
 import { SplashMark } from "../ui/SplashMark";
+import { DEVICE } from "../util/device-word";
 
 const NO_METHOD: UnlockMethod = { available: false, name: "", icon: "lock", fallback: null };
 
@@ -48,7 +49,8 @@ export function AppLockGate({ children }: { children: ReactNode }) {
     try {
       const result = await authenticate("Unlock Shellbell");
       if (result === "unlocked") return useAppLock.getState().unlock();
-      if (result === "lockout") setNotice("Too many attempts. Unlock your phone, then try again.");
+      if (result === "lockout")
+        setNotice(`Too many attempts. Unlock your ${DEVICE}, then try again.`);
       else if (result === "failed") setNotice("Could not verify. Try again.");
       else if (result === "unavailable") {
         // The passcode was removed while the app was away; there is nothing left to ask for.

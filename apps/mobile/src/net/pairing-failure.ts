@@ -1,3 +1,4 @@
+import { DEVICE } from "../util/device-word";
 import { PairingError } from "./pairing";
 
 /**
@@ -28,7 +29,7 @@ const NOT_ACTIVE: PairingFailure = {
 /** After the request reached the relay, the computer may still show it; a retry would race it. */
 const MAY_BE_WAITING: PairingFailure = {
   title: "Pairing may still be waiting on your computer",
-  body: "If your computer asks to approve this phone, decline it, then scan a new code.",
+  body: `If your computer asks to approve this ${DEVICE}, decline it, then scan a new code.`,
   action: "rescan",
   label: "Scan new code",
 };
@@ -40,7 +41,7 @@ export const ALREADY_PAIRED: PairingFailure = {
 };
 export const SAVE_FAILED: PairingFailure = {
   title: "Couldn't save this computer",
-  body: "Your computer approved this phone. Saving again doesn't send a new request.",
+  body: `Your computer approved this ${DEVICE}. Saving again doesn't send a new request.`,
   action: "save",
   label: "Try saving again",
 };
@@ -76,7 +77,7 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
         ? MAY_BE_WAITING
         : retry({
             title: "Couldn't reach the relay",
-            body: "Check this phone's internet connection.",
+            body: `Check this ${DEVICE}'s internet connection.`,
             action: "retry",
             label: "Try again",
           });
@@ -90,7 +91,7 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
     case "unfinished":
       return {
         title: "Pairing didn't finish",
-        body: "Remove this phone on your computer if it's listed there, then scan a new code.",
+        body: `Remove this ${DEVICE} on your computer if it's listed there, then scan a new code.`,
         action: "rescan",
         label: "Scan new code",
       };
@@ -105,8 +106,8 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
       return { title: "Pairing wasn't approved", action: "rescan", label: "Scan again" };
     case "cancelled":
       return {
-        title: "Stopped waiting on this phone",
-        body: "Decline the request on your computer. If you already approved it, remove this phone there before pairing again.",
+        title: `Stopped waiting on this ${DEVICE}`,
+        body: `Decline the request on your computer. If you already approved it, remove this ${DEVICE} there before pairing again.`,
         action: "rescan",
         label: "Scan again",
       };

@@ -25,7 +25,12 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("expo-application", () => ({ nativeApplicationVersion: "0.1.0", nativeBuildVersion: "4" }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "99.0.0" } } }));
-vi.mock("expo-device", () => ({ deviceName: "Fold 7" }));
+vi.mock("expo-device", () => ({
+  deviceName: "Fold 7",
+  brand: "Google",
+  deviceType: 1,
+  DeviceType: { TABLET: 2 },
+}));
 vi.mock("expo-router", () => ({ Link: "Link" }));
 vi.mock("../src/ui/ShellbellMark", () => ({ ShellbellMark: "ShellbellMark" }));
 vi.mock("../src/identity/keys", () => ({

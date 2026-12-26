@@ -28,6 +28,7 @@ import {
   sessionCreationGroups,
 } from "../util/backends";
 import { announceCreated } from "../util/creation-notice";
+import { DEVICE } from "../util/device-word";
 import { AppIcon } from "./AppIcon";
 import { useFocusScope } from "./focus-scope";
 import { LiveText } from "./LiveText";
@@ -509,7 +510,7 @@ export function NewSessionSheet({
                     {sizeMode === "phone"
                       ? size && (size.cols === limits.minCols || size.rows === limits.minRows)
                         ? "Closest supported fit. Your font size or screen height may still require scrolling."
-                        : "Sized for this phone’s reading area with the keyboard closed."
+                        : `Sized for this ${DEVICE}’s reading area with the keyboard closed.`
                       : sizeMode === "custom"
                         ? "Width and height in text cells. Wider windows may need sideways scrolling."
                         : "Uses the terminal app’s window size on your computer."}

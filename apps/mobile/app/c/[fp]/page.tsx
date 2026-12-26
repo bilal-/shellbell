@@ -12,6 +12,7 @@ import { tokens } from "../../../src/theme/tokens";
 import { HeaderButton } from "../../../src/ui/HeaderButton";
 import { LiveText } from "../../../src/ui/LiveText";
 import { Toast } from "../../../src/ui/Toast";
+import { DEVICE } from "../../../src/util/device-word";
 import { WebDoor } from "../../../src/web/door";
 import { computerName, frameStays, openLocalLink } from "../../../src/web/links";
 import { nativeWebDoor } from "../../../src/web/native-door";
@@ -239,7 +240,7 @@ export default function PageScreen() {
     status !== "online" || quiet
       ? `Reconnecting to ${name}…`
       : nativeWebDoor === null
-        ? "Apps aren't available on this phone yet."
+        ? `Apps aren't available on this ${DEVICE} yet.`
         : null;
 
   return (

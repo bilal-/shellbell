@@ -28,6 +28,7 @@ import {
   newWindowLabel,
 } from "../util/backends";
 import { announceCreated } from "../util/creation-notice";
+import { DEVICE } from "../util/device-word";
 import { sidToRoute } from "../util/routes";
 import { sessionSubtitle, sessionTitle } from "../util/session-label";
 import { AppIcon } from "./AppIcon";
@@ -317,7 +318,7 @@ const SessionMenuSheet = memo(
             ? [
                 {
                   text: "Chat",
-                  detail: "The whole session, sized for your phone. Scroll back to the start.",
+                  detail: `The whole session, sized for your ${DEVICE}. Scroll back to the start.`,
                   onPress: view.conversation.onConversation,
                   checked: view.conversation.active,
                   disabled: !view.conversation.available,
@@ -332,7 +333,7 @@ const SessionMenuSheet = memo(
             : []),
           {
             text: "Reading view",
-            detail: "The terminal's text as paragraphs that fit your phone, easy to read and copy.",
+            detail: `The terminal's text as paragraphs that fit your ${DEVICE}, easy to read and copy.`,
             onPress: view.onToggleReading,
             checked: view.reading,
           },

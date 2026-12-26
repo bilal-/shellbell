@@ -1,10 +1,11 @@
 import { Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
+import { DEVICE } from "../util/device-word";
 
 const STEPS = [
   "On your computer, install Shellbell from shellbell.dev.",
   "In its menu choose Pair Device…, or run shellbell pair in a terminal. It shows a code.",
-  "Scan that code with this phone.",
+  `Scan that code with this ${DEVICE}.`,
 ];
 
 /** Where the pairing code comes from, for someone who has only installed the phone app. */

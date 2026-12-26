@@ -24,6 +24,7 @@ import { PRIVACY_URL, TERMS_URL } from "../src/store/consent";
 import { tokens } from "../src/theme/tokens";
 import { AppIcon } from "../src/ui/AppIcon";
 import { ShellbellMark } from "../src/ui/ShellbellMark";
+import { DEVICE } from "../src/util/device-word";
 import vectors from "../src/util/vectors.json";
 
 const REPO_URL = "https://github.com/bilal-/shellbell";
@@ -76,7 +77,7 @@ function AppLockSettings() {
     if (on) return void confirm("Turn on App Lock", () => useAppLock.getState().setEnabled(true));
     Alert.alert(
       "Turn off App Lock?",
-      "Anyone who can open this phone will be able to see and type into the terminals on your paired computers. You turn this off at your own risk.",
+      `Anyone who can open this ${DEVICE} will be able to see and type into the terminals on your paired computers. You turn this off at your own risk.`,
       [
         { text: "Keep On", style: "cancel" },
         {
@@ -104,14 +105,14 @@ function AppLockSettings() {
       </View>
       <Text style={styles.detail}>
         {method === null
-          ? "Checking this phone’s security…"
+          ? `Checking this ${DEVICE}’s security…`
           : !available
-            ? `Set up a ${method.name} on this phone to lock Shellbell.`
+            ? `Set up a ${method.name} on this ${DEVICE} to lock Shellbell.`
             : enabled
               ? `Ask for ${method.name} before anyone can see or type into your terminals.${
                   method.fallback ? ` Your ${method.fallback} also works.` : ""
                 }`
-              : "Off. Anyone who can open this phone can see and control your terminals."}
+              : `Off. Anyone who can open this ${DEVICE} can see and control your terminals.`}
       </Text>
 
       {on && (
@@ -278,7 +279,7 @@ export default function SettingsScreen() {
           <View style={styles.tip}>
             <Text style={styles.tipTitle}>Want wrapped text?</Text>
             <Text style={styles.detail}>
-              Tap Read in a session. Reading mode wraps text for your phone without changing the
+              Tap Read in a session. Reading mode wraps text for your {DEVICE} without changing the
               laptop’s terminal.
             </Text>
           </View>
@@ -307,7 +308,7 @@ export default function SettingsScreen() {
 
         <AppLockSettings />
 
-        <SettingsSection title="This phone">
+        <SettingsSection title={`This ${DEVICE}`}>
           <Text style={styles.text}>{Device.deviceName ?? "My phone"}</Text>
           <Text selectable style={styles.detail}>
             {fp ? `Pairing fingerprint: ${formatFingerprint(fp)}` : "Loading pairing identity…"}

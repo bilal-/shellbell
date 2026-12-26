@@ -44,7 +44,12 @@ vi.mock("expo-camera", async () => {
   };
 });
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.1.0" } } }));
-vi.mock("expo-device", () => ({ deviceName: "Demo phone" }));
+vi.mock("expo-device", () => ({
+  deviceName: "Demo phone",
+  brand: "Google",
+  deviceType: 1,
+  DeviceType: { TABLET: 2 },
+}));
 vi.mock("expo-haptics", () => ({
   notificationAsync: flow.haptic,
   selectionAsync: flow.haptic,

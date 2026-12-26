@@ -40,6 +40,7 @@ import { acceptRelay } from "../src/store/consent";
 import { FONT, tokens } from "../src/theme/tokens";
 import { useLiveRegion } from "../src/ui/announce";
 import { PairingSteps } from "../src/ui/PairingSteps";
+import { DEVICE } from "../src/util/device-word";
 import { isCustomRelay, relayTrustMessage } from "../src/util/relay-trust";
 
 const APP_VERSION = Constants.expoConfig?.version ?? "0.1.0";
@@ -453,7 +454,7 @@ export default function PairScreen() {
         </Text>
         <Text style={cardText}>This computer’s fingerprint: {capture.fpPrefix}</Text>
         <Text style={cardText}>
-          Pairing lets this phone read and control terminals shared by this computer. Only pair
+          Pairing lets this {DEVICE} read and control terminals shared by this computer. Only pair
           computers you trust.
         </Text>
         {isCustomRelay(capture.qr.r) ? (
@@ -485,15 +486,15 @@ export default function PairScreen() {
           {step.progress === "awaiting-approval" ? (
             <>
               <Text style={muted}>
-                Approve this phone on {capture.displayName}. Keep this screen open.
+                Approve this {DEVICE} on {capture.displayName}. Keep this screen open.
               </Text>
               {phoneFp ? (
                 <View
                   accessible
-                  accessibilityLabel={`This phone's fingerprint: ${phoneFp.split("").join(" ")}`}
+                  accessibilityLabel={`This ${DEVICE}'s fingerprint: ${phoneFp.split("").join(" ")}`}
                   style={[card, { alignSelf: "stretch" }]}
                 >
-                  <Text style={[muted, { fontSize: 13 }]}>This phone’s fingerprint</Text>
+                  <Text style={[muted, { fontSize: 13 }]}>This {DEVICE}’s fingerprint</Text>
                   <Text
                     selectable
                     style={{

@@ -22,6 +22,7 @@ import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
 import { Bar } from "../ui/Bar";
 import { useTextScale } from "../ui/text-scale";
+import { DEVICE } from "../util/device-word";
 import { transportPaused } from "../util/transport-state";
 import { agentName, agentPlaceholder } from "./agentPrompt";
 import {
@@ -965,7 +966,7 @@ export function InputBar({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Previous command"
-                  accessibilityHint="Fills the field from commands sent from this phone"
+                  accessibilityHint={`Fills the field from commands sent from this ${DEVICE}`}
                   onPress={browseHistory}
                   style={{ padding: 12, minHeight: 44 }}
                 >
@@ -1049,7 +1050,7 @@ export function InputBar({
                 </Pressable>
               </View>
               <Text style={{ color: tokens.textMuted, fontSize: 15 }}>
-                Keys are sent to this terminal. Your unsent command draft stays on this phone.
+                Keys are sent to this terminal. Your unsent command draft stays on this {DEVICE}.
               </Text>
               <Text style={{ color: tokens.textMuted, fontSize: 15 }}>
                 Type in the command bar and press Send to run a line. Tab sends what you typed so

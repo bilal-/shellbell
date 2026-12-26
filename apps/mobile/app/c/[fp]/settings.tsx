@@ -8,6 +8,7 @@ import { useComputersStore } from "../../../src/store/computers";
 import { useConnectionsStore } from "../../../src/store/connections";
 import { tokens } from "../../../src/theme/tokens";
 import { activeBackends, backendLabel } from "../../../src/util/backends";
+import { DEVICE } from "../../../src/util/device-word";
 
 const ACCENT_KEYS = Object.keys(tokens.accents) as (keyof typeof tokens.accents)[];
 
@@ -133,8 +134,8 @@ export default function ComputerSettings() {
           </Text>
         </Pressable>
         <Text style={{ color: tokens.textFaint, fontSize: 12 }}>
-          Removes this computer and its notification keys from this phone. If the computer is
-          unreachable, also remove this phone with `shellbell unpair` there.
+          Removes this computer and its notification keys from this {DEVICE}. If the computer is
+          unreachable, also remove this {DEVICE} with `shellbell unpair` there.
         </Text>
       </View>
     </ScrollView>

@@ -4,6 +4,7 @@ import { connectionManager } from "../net/manager";
 import { useComputersStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";
+import { DEVICE } from "../util/device-word";
 import { expoNotificationsApi, type PermissionState, registerPushTokenWhenConnected } from ".";
 
 /**
@@ -77,7 +78,7 @@ export function ComputerNotifications({ fp, enabled }: { fp: string; enabled: bo
       {enabled && blocked ? (
         <View style={{ alignItems: "flex-start" }}>
           <Text style={{ color: tokens.textMuted, fontSize: 13 }}>
-            Notifications are off for Shellbell on this phone, so this computer can’t ring you.
+            Notifications are off for Shellbell on this {DEVICE}, so this computer can’t ring you.
           </Text>
           <View style={{ marginLeft: -8 }}>
             <TextButton

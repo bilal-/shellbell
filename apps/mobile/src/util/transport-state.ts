@@ -1,6 +1,7 @@
 import type { DirectRouteStats } from "@shellbell/protocol";
 import type { NetworkSnapshot } from "../net/network-monitor";
 import type { ComputerConn } from "../store/connections";
+import { DEVICE } from "./device-word";
 
 export interface TransportPresentation {
   label: string;
@@ -133,7 +134,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Authenticating",
-      detail: "Proving to the connection service that this is your phone.",
+      detail: `Proving to the connection service that this is your ${DEVICE}.`,
     };
   if (connection?.status === "handshake")
     return {

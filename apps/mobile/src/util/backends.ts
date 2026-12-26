@@ -11,6 +11,7 @@ import {
   type SessionLaunchTarget,
   type TerminalSetup,
 } from "@shellbell/protocol";
+import { DEVICE } from "./device-word";
 
 const LABELS = BUILTIN_BACKEND_LABELS;
 
@@ -189,7 +190,7 @@ export function sessionCreationGroups(...args: Parameters<typeof sessionCreation
  */
 export function noDesktopSessionText(setup: readonly TerminalSetup[] = []): string {
   return noUsableMacTerminal(setup)
-    ? "To open new sessions from your phone, install iTerm2 on your Mac, or tmux or Herdr with Ghostty. iTerm2 is the easiest."
+    ? `To open new sessions from your ${DEVICE}, install iTerm2 on your Mac, or tmux or Herdr with Ghostty. iTerm2 is the easiest.`
     : "No terminal app on your computer can show a new session yet. Install iTerm2 or Ghostty there, or update Shellbell on your computer.";
 }
 

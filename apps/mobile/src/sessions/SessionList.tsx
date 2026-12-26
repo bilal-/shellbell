@@ -34,6 +34,7 @@ import {
 } from "../util/agents-view";
 import { backendLabel } from "../util/backends";
 import { connectionNotice } from "../util/connection-state";
+import { DEVICE } from "../util/device-word";
 import { groupLabel, sessionTitle } from "../util/session-label";
 import {
   filterOptions,
@@ -48,20 +49,20 @@ import { preopenChat } from "./preopen-chat";
 import { ViewSwitch } from "./ViewSwitch";
 
 const ERROR_COPY: Record<string, { text: string; action?: string }> = {
-  unpaired: { text: "This phone was unpaired on the computer.", action: "Re-pair" },
+  unpaired: { text: `This ${DEVICE} was unpaired on the computer.`, action: "Re-pair" },
   "re-pair": { text: "This computer's keys are out of sync.", action: "Re-pair" },
   superseded: { text: "This computer is open in another Shellbell session.", action: "Retry" },
   rejected: {
-    text: "This phone is no longer accepted. Pair it with your computer again.",
+    text: `This ${DEVICE} is no longer accepted. Pair it with your computer again.`,
     action: "Re-pair",
   },
   relay: { text: "The connection service refused to connect.", action: "Retry" },
   "upgrade-required": {
-    text: "This phone was paired by an older version of Shellbell. Pair it again to reconnect.",
+    text: `This ${DEVICE} was paired by an older version of Shellbell. Pair it again to reconnect.`,
     action: "Re-pair",
   },
   storage: {
-    text: "Shellbell could not read this computer's saved pairing. Unlock your phone, then leave Shellbell and come back.",
+    text: `Shellbell could not read this computer's saved pairing. Unlock your ${DEVICE}, then leave Shellbell and come back.`,
   },
 };
 
@@ -326,7 +327,7 @@ export function SessionList({
     }
     Alert.alert(
       "Re-pair this computer?",
-      "Shellbell will unpair it on this phone, then you can scan its QR code again.",
+      `Shellbell will unpair it on this ${DEVICE}, then you can scan its QR code again.`,
       [
         { text: "Cancel", style: "cancel" },
         {

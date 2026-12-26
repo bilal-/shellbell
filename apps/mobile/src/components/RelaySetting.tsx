@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, Switch, Text, TextInput, View } from "react-native";
 import { useComputersStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
+import { DEVICE } from "../util/device-word";
 import { parseRelaySetting } from "../util/relay-url";
 import { requestRelayConsent } from "./relay-consent";
 
@@ -55,9 +56,9 @@ export function RelaySetting({ fp, relayUrl }: { fp: string; relayUrl: string })
         />
       </View>
       <Text style={{ color: tokens.textFaint, fontSize: 12 }}>
-        Use the same relay as this computer. Saving reconnects this phone. A new relay may require
-        pairing again. Only choose a custom relay if you trust its operator and understand its
-        privacy practices.
+        Use the same relay as this computer. Saving reconnects this {DEVICE}. A new relay may
+        require pairing again. Only choose a custom relay if you trust its operator and understand
+        its privacy practices.
       </Text>
       {error ? (
         <Text accessibilityRole="alert" style={{ color: tokens.accents.rose }}>
