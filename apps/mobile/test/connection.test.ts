@@ -270,6 +270,27 @@ async function scriptedPair(
   };
 }
 
+describe("a relay fault under a working direct route", () => {
+  it("replaces the relay socket and leaves terminals online", async () => {
+    const pair = await scriptedPair();
+    try {
+      const events = pair.statusEvents.length;
+      const { options } = (
+        pair.c as unknown as { endpoint: { options: { failure(stage: string): void } } }
+      ).endpoint;
+      options.failure("bootstrap");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(pair.c.online).toBe(true);
+      expect(pair.statusEvents.slice(events).map(({ status }) => status)).not.toContain(
+        "handshake",
+      );
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+});
+
 describe("authenticated stream capability", () => {
   it("does not overwrite a rotated registration with a pending authenticated acquisition", async () => {
     let resolveToken!: (token: {
@@ -664,6 +685,49 @@ describe("ComputerConnection", () => {
       expect(sockets[0]!.closed).toBe(true);
       await vi.advanceTimersByTimeAsync(3_000);
       expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits longer each time the computer never completes the secure session", async () => {
+    vi.useFakeTimers();
+    const dials: number[] = [];
+    class SignedInSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        dials.push(Date.now());
+        setTimeout(() => {
+          this.triggerOpen();
+          this.triggerCtrl({
+            type: "auth-ok",
+            role: "phone",
+            agentOnline: true,
+            computerName: null,
+            serverTime: Date.now(),
+            minFrameMs: 125,
+          });
+        }, 1);
+      }
+      override send(data: ArrayBuffer | Uint8Array | string): void {
+        if (data === "ping") this.onmessage?.({ data: "pong" });
+      }
+    }
+    const { c } = makeConn({
+      WebSocketImpl: SignedInSocket,
+      backoffMinMs: 1000,
+      backoffMaxMs: 30_000,
+    });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(150_000);
+      const gaps = dials.slice(1).map((at, index) => at - dials[index]!);
+      // The first retry is quick; a computer that keeps failing isn't dialled in a tight loop.
+      expect(gaps[0]).toBeLessThan(17_000);
+      expect(gaps[4]! - gaps[0]!).toBeGreaterThan(5_000);
+      // Never so long that a computer that recovers is left waiting.
+      expect(Math.max(...gaps)).toBeLessThan(26_000);
     } finally {
       c.close();
       vi.useRealTimers();

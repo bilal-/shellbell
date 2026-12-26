@@ -146,6 +146,8 @@ const RESUME_RELAY_ANSWER_MS = 4000;
 export const SIGN_IN_MS = 12_000;
 /** Signed in this long, a drop is a fault of the moment: the first retry comes soon after it. */
 export const STEADY_MS = 10_000;
+/** Doublings of the wait after failed secure sessions: at most 8 s, as the relay itself answers. */
+const BOOTSTRAP_BACKOFF_STEPS = 3;
 
 /** Mirrors apps/agent/src/relay-client.ts: these mean the config will never work. */
 const PERMANENT_AUTH_FAIL: Record<string, ErrorKind | undefined> = {
@@ -182,6 +184,8 @@ export class ComputerConnection {
   private networkPaused = false;
   private retryNotBefore = 0;
   private attempt = 0;
+  /** Secure sessions that failed since the last good one: the relay answered, the computer didn't. */
+  private bootstrapFailures = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private signInTimer: ReturnType<typeof setTimeout> | null = null;
   private signedInAt = 0;
@@ -302,7 +306,7 @@ export class ComputerConnection {
     // Mirrors relay-client.ts's `start()`: a no-op while a socket already exists / is dialling.
     if (!this.stopped) return;
     this.stopped = false;
-    this.attempt = 0;
+    this.attempt = this.bootstrapFailures = 0;
     this.open();
   }
 
@@ -322,7 +326,7 @@ export class ComputerConnection {
     socket?.close(1000, "network changed");
     this.setStatus("offline", { offlineReason: "network", lostReqIds });
     if (available) {
-      if (Date.now() >= this.retryNotBefore) this.attempt = 0;
+      if (Date.now() >= this.retryNotBefore) this.attempt = this.bootstrapFailures = 0;
       this.open();
     }
   }
@@ -330,7 +334,7 @@ export class ComputerConnection {
   /** The internet is back on the same network: the waits its absence built up no longer apply. */
   internetBack(): void {
     if (this.stopped || Date.now() < this.retryNotBefore) return;
-    this.attempt = 0;
+    this.attempt = this.bootstrapFailures = 0;
     if (!this.reconnectTimer || this.ws) return;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
@@ -728,7 +732,9 @@ export class ComputerConnection {
         this.ice = new IceServerCache();
         if (m.iceServers) this.ice.update(m.iceServers, m.iceExpiresInMs ?? 0, Date.now());
         this.retryNotBefore = 0;
-        this.attempt = 0;
+        // Signing in proves the relay, not the computer: without this, a computer that never
+        // completes its part is dialled again every second for as long as the app is open.
+        this.attempt = Math.min(this.bootstrapFailures, BOOTSTRAP_BACKOFF_STEPS);
         this.minFrameMs = m.minFrameMs;
         this.notificationRelayCapable = m.features?.includes(NOTIFICATION_FEATURE) ?? false;
         this.sendLease();
@@ -855,6 +861,7 @@ export class ComputerConnection {
           this.dispatchInner(inner, frameBytes);
         },
         routeChanged: (route) => {
+          if (route) this.bootstrapFailures = 0;
           // Page streams don't survive a route change; the page reloads when it's back.
           this.closeWeb();
           const lost = this.pendingReqIds();
@@ -878,16 +885,19 @@ export class ComputerConnection {
         failure: (stage) => {
           console.info("SHELLBELL_TRANSPORT_FAILURE", stage);
           if (stage === "direct") return;
+          if (stage === "bootstrap") {
+            const sock = this.ws;
+            // The endpoint reports this from inside its own poll, which must finish first.
+            if (sock) queueMicrotask(() => this.dropRelay(sock, "v2 bootstrap failed"));
+            // Terminals don't use the relay while the direct route works.
+            if (this.activeRoute === "direct") return;
+            this.bootstrapFailures += 1;
+          }
           const lost = this.pendingReqIds();
           this.failPending();
           this.resetSession();
           this.setStatus("handshake", { lostReqIds: lost });
           if (stage === "recovery" && this.relayAuthed) this.endpoint?.begin();
-          else if (stage === "bootstrap") {
-            const sock = this.ws;
-            // The endpoint reports this from inside its own poll, which must finish first.
-            if (sock) queueMicrotask(() => this.dropRelay(sock, "v2 bootstrap failed"));
-          }
         },
       });
     if (this.activeRoute === "direct") return;
