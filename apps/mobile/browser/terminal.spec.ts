@@ -2082,6 +2082,49 @@ for (const renderer of ["normal", "dom"] as const) {
     await expect(stills).toHaveCount(0);
   });
 
+  test(`${renderer}: an update during a rebuild leaves a tall terminal where it was`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    let sequence = 0;
+    const send = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+    ) =>
+      page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: ++sequence,
+        epoch,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const size = { cols: 40, rows: 80 };
+    const none = { bytes: 0, rows: 0, dropped: false };
+    const seed = Array.from({ length: 80 }, (_, row) => `row ${row}`).join("\r\n");
+    const top = () => page.evaluate(() => window.document.querySelector("#container")!.scrollTop);
+    await send(1, "", { kind: "restore", ...size, history: none });
+    await send(1, seed, { kind: "seed", complete: true });
+    const end = await top();
+    expect(end).toBeGreaterThan(100);
+
+    await send(2, "", { kind: "restore", ...size, history: none });
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null, inputReady: false });
+    expect(await top()).toBe(end);
+    await page.setViewportSize({ width: 390, height: 640 });
+    await page.waitForTimeout(100);
+    expect(await top()).toBeGreaterThan(100);
+    await send(2, seed, { kind: "seed", complete: true });
+    const resized = await top();
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    expect(await top()).toBe(resized);
+    expect(resized).toBeGreaterThan(100);
+  });
+
   test(`${renderer}: a rebuild right behind another keeps the picture up`, async ({ page }) => {
     await open(page, renderer === "dom");
     await frame(page, { vt: true, order: [], upsert: [], cursor: null });

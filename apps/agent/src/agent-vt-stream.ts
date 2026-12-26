@@ -27,7 +27,7 @@ export interface AgentVtStreamOptions {
   source: VtSource;
   extensions?: readonly string[];
   retained?: boolean;
-  /** History lines in the first seed, fewer after an earlier one took too long. */
+  /** History lines to send at once, after an earlier seed took too long; else see `fill`. */
   historyLines?: number;
   now: () => number;
   newTransferId: () => string;
@@ -40,10 +40,12 @@ export interface AgentVtStreamOptions {
 
 /** Output held while a transfer is in flight; past it the phone is reseeded instead. */
 export const VT_BACKLOG_BYTES = 256 * 1024;
-/** History lines in the first seed; halved while a seed exceeds one screen transfer. */
+/** History lines in a full seed; halved while a seed exceeds one screen transfer. */
 export const VT_HISTORY_LINES = 2000;
-/** A slow connection still gets this much; the phone loads older lines as it scrolls. */
-export const VT_SLOW_HISTORY_LINES = 100;
+/** A first seed has this much, to show the screen soon; a slow connection may get no more. */
+export const VT_SHORT_HISTORY_LINES = 100;
+/** The fill holds up live output while it is on its way, so it is sized to take at most this. */
+export const VT_FILL_MS = 4_000;
 
 const encoder = new TextEncoder();
 
@@ -69,6 +71,12 @@ export class AgentVtStream {
   private behind = false;
   private reseedRequested = false;
   private historyLines: number;
+  /**
+   * A short first seed shows the screen soon. How long it took says how much history the
+   * connection can carry, and once the phone has drawn it one larger seed replaces it.
+   */
+  private fill: "measuring" | "ready" | "wanted" | null = null;
+  private seedLines = 0;
   /** When the seed now on its way was handed over; none once the phone has all of it. */
   private seedSentAt: number | null = null;
   private readonly extensions: string[];
@@ -116,6 +124,10 @@ export class AgentVtStream {
         })
       : null;
     if (this.history) options.source.history!.enable();
+    if (this.history && !options.retained && options.historyLines === undefined) {
+      this.fill = "measuring";
+      this.historyLines = VT_SHORT_HISTORY_LINES;
+    }
     const { source } = options;
     source.on("seed", (seed) => {
       if (!this.open) return;
@@ -127,8 +139,9 @@ export class AgentVtStream {
       const explicitRefresh = this.refreshHistory;
       // A fresh source calls its first seed "herdr-idle" whenever the agent is already idle. Only
       // an idle transition seen by this stream ends a turn; a reconnect keeps the phone's rows.
+      const fill = this.fill === "wanted" && !explicitRefresh;
       const replace =
-        explicitRefresh || (this.seeded && seed.continuation?.reason === "herdr-idle");
+        explicitRefresh || fill || (this.seeded && seed.continuation?.reason === "herdr-idle");
       const retained = this.seeded || options.retained === true;
       const native = this.history && (!retained || replace) ? seed.nativeHistory : undefined;
       const proof = native
@@ -169,7 +182,9 @@ export class AgentVtStream {
                 : replace
                   ? explicitRefresh
                     ? "refresh"
-                    : "herdr-idle"
+                    : fill
+                      ? "fill"
+                      : "herdr-idle"
                   : !this.seeded
                     ? "reconnect"
                     : this.behind
@@ -188,6 +203,8 @@ export class AgentVtStream {
           : { kind: "vt-state", ...geometry },
         bytes,
       };
+      if (this.fill === "wanted") this.fill = null;
+      this.seedLines = seed.rows + this.historyLines;
       this.status = null;
       if (extended && !this.probePending) this.nextProbeAt = this.readClock() + 2_000;
       this.backlog = [];
@@ -244,6 +261,7 @@ export class AgentVtStream {
     if (message.type === "stream.refresh") {
       if (message.history && this.history) {
         this.refreshHistory = true;
+        this.fill = null;
         // Asked for by the owner, so all of it again.
         this.historyLines = VT_HISTORY_LINES;
       }
@@ -273,6 +291,10 @@ export class AgentVtStream {
         this.close("invalid-transfer");
       else {
         this.history?.applied(message.capture, message.generation);
+        if (this.fill === "ready") {
+          this.fill = "wanted";
+          this.requestReseed();
+        }
       }
       return;
     }
@@ -289,7 +311,10 @@ export class AgentVtStream {
     }
     if (result === "invalid") this.close("invalid-transfer");
     else if (result === "advanced") {
-      if (this.sender.canOffer("vt")) this.seedSentAt = null;
+      if (this.sender.canOffer("vt") && this.seedSentAt !== null) {
+        if (this.fill === "measuring") this.measure(this.readClock() - this.seedSentAt);
+        this.seedSentAt = null;
+      }
       this.history?.acknowledge(message.through);
       this.ready();
     }
@@ -397,7 +422,20 @@ export class AgentVtStream {
   fewerHistoryLines(): number | null {
     if (this.seedSentAt === null) return null;
     if (this.readClock() - this.seedSentAt < STREAM_LIMITS.progressMs) return null;
-    return Math.max(VT_SLOW_HISTORY_LINES, Math.floor(this.historyLines / 4));
+    return Math.max(VT_SHORT_HISTORY_LINES, Math.floor(this.historyLines / 4));
+  }
+
+  /** The round trip counts as sending time, so a distant connection is judged on the safe side. */
+  private measure(elapsedMs: number): void {
+    const msPerLine = elapsedMs / this.seedLines;
+    const lines = msPerLine > 0 ? Math.floor(VT_FILL_MS / msPerLine) : VT_HISTORY_LINES;
+    // A little more history isn't worth holding up output and drawing the terminal again.
+    if (lines < 2 * this.historyLines) {
+      this.fill = null;
+      return;
+    }
+    this.historyLines = Math.min(VT_HISTORY_LINES, lines);
+    this.fill = "ready";
   }
 
   private requestReseed(): void {

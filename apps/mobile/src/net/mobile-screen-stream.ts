@@ -991,6 +991,8 @@ export class MobileScreenStream {
       const previous = this.vtLog;
       const current =
         previous instanceof VtReplayLog && this.terminal.owns(this.subscriptionId, previous);
+      const fill =
+        this.nativeHistory && current && meta.disposition === "replace" && meta.reason === "fill";
       if (current && meta.generation <= previous.generation) return;
       if ((current || this.advertisedRetained) && meta.disposition === "initial")
         throw new Error("Unexpected empty-buffer seed");
@@ -1001,14 +1003,15 @@ export class MobileScreenStream {
       if (
         meta.disposition === "replace" &&
         meta.reason !== "herdr-idle" &&
-        !(this.nativeHistory && this.nativeRefresh && meta.reason === "refresh")
+        !(this.nativeHistory && this.nativeRefresh && meta.reason === "refresh") &&
+        !fill
       )
         throw new Error("Unqualified terminal replacement");
       if (
         previous instanceof VtReplayLog &&
         (this.terminal.rendererBlocked ||
-          !previous.hasRetained ||
-          previous.isRestoring ||
+          // A fill carries every row it replaces, so it needs nothing from the old copy.
+          (!fill && (!previous.hasRetained || previous.isRestoring)) ||
           (!current && !this.advertisedRetained))
       ) {
         // Do not replace the only native copy while its renderer cannot capture it.

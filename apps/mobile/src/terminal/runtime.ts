@@ -335,6 +335,11 @@ function liveScrollTarget() {
     ),
   );
 }
+/** During a rebuild the rows say nothing about where the end is; the rebuild's own end follows. */
+function followLive() {
+  if (vtMode && vtRenderer.rebuilding) return;
+  container.scrollTop = liveScrollTarget();
+}
 function scrolled(up = true) {
   viewport();
   // A rebuild puts the reader back where they were; that is not them reaching the top.
@@ -773,7 +778,7 @@ window.shellbellReceive = async (next) => {
       if (typingAgain) term.focus();
       term.options.screenReaderMode = next.screenReader === true;
       layout();
-      if (wasFollowing) container.scrollTop = liveScrollTarget();
+      if (wasFollowing) followLive();
       painting = false;
       viewport();
       post({ type: "ack", revision });
@@ -1148,7 +1153,7 @@ new ResizeObserver(() => {
       resizeScheduled = false;
       const wasFollowing = following;
       layout();
-      if (wasFollowing) container.scrollTop = liveScrollTarget();
+      if (wasFollowing) followLive();
       selection.refresh();
       viewport();
     });

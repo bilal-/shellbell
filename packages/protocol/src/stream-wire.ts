@@ -79,6 +79,8 @@ export const StreamTransferMetaSchema = z.discriminatedUnion("kind", [
         "resize",
         "reconnect",
         "refresh",
+        /** More history behind a short first seed; it carries everything the phone shows. */
+        "fill",
         "overflow",
         "herdr-idle",
         "source-gap",

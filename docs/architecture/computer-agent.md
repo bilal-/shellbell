@@ -831,8 +831,18 @@ in first.
 rows. `vt` transfers then carry the pane's bytes, batched while a transfer is in
 flight. Window names that shells send to tmux (`ESC k name ESC \`) are removed
 first, as tmux removes them; xterm.js would print them as text. A phone more than 256 KiB behind gets a fresh `vt-state` once the screen
-lane is free rather than a replay. The first seed carries up to 2,000 history
-lines, and the service halves that until it fits one 512 KiB transfer. A resize
+lane is free rather than a replay. A seed carries up to 2,000 history lines,
+and the service halves that until it fits one 512 KiB transfer.
+
+A phone sees nothing until a whole seed has arrived, so a phone that keeps no rows and
+negotiated native history gets a short first seed: the screen and 100 lines. The time until
+its last acknowledgement says how much the connection can carry in four seconds. Once the
+phone reports that seed applied, one `replace` seed with reason `fill` brings that much
+history, or none follows when it would be less than twice what the phone has. Live output
+waits behind the fill, hence the limit. A stream that stalled on a seed starts the next one
+with fewer lines and no fill.
+
+A resize
 reseeds after layout changes settle. The seed cannot recreate state tmux does not
 report: the current colours, character sets, the active screen's saved cursor, a
 pending wrap at the right margin, or tabs written under different tab stops. The

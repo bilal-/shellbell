@@ -101,6 +101,10 @@ mapped through the kept rows or into the seed; a reader at the bottom stays ther
 Older native paging stays off after a stitch because the joined buffer carries no
 native proof. An explicit **Refresh history** still replaces every phone row.
 
+A `fill` seed replaces a short first seed and carries every row it had. The phone takes it
+without a request or a notice, and a reader who scrolled up keeps the same distance from the
+end. The page never works out where the end is during a rebuild, when its rows are empty.
+
 Reload replays history, seed, and tail instead of guessing partial parser state.
 The bridge sends one acknowledged message at a time, at most 256 KiB. Document,
 source, epoch, and operation identities fence stale replies. A reconnect preserves

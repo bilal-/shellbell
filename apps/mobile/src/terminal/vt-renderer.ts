@@ -104,6 +104,8 @@ export class VtRenderer {
   private replacing = false;
   private first: ReturnType<CheckpointTerminal["registerMarker"]>;
   private reader: ReturnType<CheckpointTerminal["registerMarker"]>;
+  /** Rows between a scrolled-up reader and the end, kept while everything is replaced. */
+  private readerFromEnd: number | null = null;
   private hidden: {
     surface: HiddenVtTerminal;
     addedRows: number;
@@ -404,12 +406,18 @@ export class VtRenderer {
           this.nativeAnchorLost = false;
           this.hiddenSeedVerified = false;
         } else if (this.hidden) throw new RenderFailure("invalid-transfer");
+        const live = this.mode === "live";
         this.clearMarker();
         this.mode = "history";
         this.replacing = false;
         this.clearReader();
-        if (!this.hidden) await this.beforeRebuild();
-        if (!active()) return;
+        if (!this.hidden) {
+          await this.beforeRebuild();
+          if (!active()) return;
+          const { active: shown } = this.term.buffer;
+          if (live && shown.type === "normal" && shown.viewportY < shown.baseY)
+            this.readerFromEnd = shown.baseY - shown.viewportY;
+        }
         this.dropped = history.dropped;
         this.stage = {
           cols: command.cols,
@@ -484,6 +492,8 @@ export class VtRenderer {
           this.mode = "live";
           if (this.reader && this.term.buffer.active.type === "normal")
             this.term.scrollToLine(this.reader.isDisposed ? 0 : this.reader.line);
+          else if (this.readerFromEnd !== null && this.term.buffer.active.type === "normal")
+            this.term.scrollToLine(Math.max(0, this.term.buffer.normal.baseY - this.readerFromEnd));
           this.clearReader();
           this.trackFirst();
         }
@@ -661,6 +671,7 @@ export class VtRenderer {
   private clearReader(): void {
     this.reader?.dispose();
     this.reader = undefined;
+    this.readerFromEnd = null;
   }
   private clearMarker(): void {
     this.seedAlternateEntry?.dispose();

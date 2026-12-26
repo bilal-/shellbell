@@ -4225,6 +4225,7 @@ remains an explicit hardening task.
                 "resize",
                 "reconnect",
                 "refresh",
+                "fill",
                 "overflow",
                 "herdr-idle",
                 "source-gap"
