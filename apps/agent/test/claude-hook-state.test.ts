@@ -218,20 +218,20 @@ describe("ClaudeHookStates", () => {
     await h.settle();
     expect(h.states.hookState(PANE)).toBe("blocked");
     // Herdr reports the multi-select question done right after: the hook still says waiting,
-    // and the screen, read once the hook has been quiet a moment, shows it still up.
+    // and the screen, read once the hook has been quiet a moment, shows it still up. Its report has the screen read once more.
     h.advance(500);
     h.backend("done");
     h.advance(5000);
     await h.settle();
-    expect(h.reads()).toBe(1);
+    expect(h.reads()).toBe(2);
     expect(h.states_()).toEqual(["working", "blocked"]);
     // While it stays up the screen is read again only now and then.
     h.advance(5000);
     await h.settle();
-    expect(h.reads()).toBe(1);
+    expect(h.reads()).toBe(2);
     h.advance(15_000);
     await h.settle();
-    expect(h.reads()).toBe(2);
+    expect(h.reads()).toBe(3);
     // Claude asked; the owner answers and Claude works again, then finishes.
     h.advance(1000);
     report(MAIN, "working", h.now());
@@ -248,15 +248,16 @@ describe("ClaudeHookStates", () => {
     h.backend("blocked");
     report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
     await h.settle();
-    // Herdr sees the dialog itself: no reads needed.
+    // Herdr sees the dialog itself, but may go on saying so: read now and then.
     h.advance(20_000);
     await h.settle();
-    expect(h.reads()).toBe(0);
+    expect(h.reads()).toBe(2);
     // The owner says no: no hook runs, Herdr reports idle, the screen shows no question.
     shown = false;
+    h.advance(1000);
     h.backend("idle");
     await h.settle();
-    expect(h.reads()).toBe(1);
+    expect(h.reads()).toBe(3);
     expect(h.states_()).toEqual(["blocked", "idle"]);
     // The next question is a new one.
     h.advance(1000);
@@ -1194,9 +1195,12 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
     }
     expect(h.states_()).toEqual(["blocked", "working", "blocked", "working"]);
     const reads = h.reads();
-    h.advance(60_000);
-    await h.settle();
-    expect(h.reads()).toBe(reads);
+    for (let i = 0; i < 60; i++) {
+      h.states.onScreenChanged(PANE);
+      h.advance(1000);
+      await h.settle();
+    }
+    expect(h.reads() - reads).toBeLessThanOrEqual(5);
   });
 
   it("doesn't keep reading for a later question it can't read", async () => {
@@ -1219,6 +1223,51 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
       await h.settle();
     }
     expect(h.reads()).toBe(reads);
+    expect(h.states_()).toEqual(["blocked", "working", "blocked"]);
+  });
+
+  it("stops waiting though Herdr goes on calling the pane blocked", async () => {
+    let shown: boolean | { draft: string } = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    h.backend("blocked");
+    await h.settle();
+    h.advance(5000);
+    shown = { draft: "" };
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+  });
+
+  it("must not fire: a question Herdr sees and Shellbell can't read stays open", async () => {
+    const h = harness({ dialog: () => false });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    h.backend("blocked");
+    await h.settle();
+    for (let i = 0; i < 30; i++) {
+      h.states.onScreenChanged(PANE);
+      h.advance(1000);
+      await h.settle();
+    }
+    expect(h.states_()).toEqual(["blocked"]);
+  });
+
+  it("waits again when a question it took for gone shows much later", async () => {
+    let shown: boolean | { draft: string } = { draft: "" };
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    await h.settle();
+    h.advance(3000);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+    h.advance(60_000);
+    await h.settle();
+    shown = true;
+    h.advance(15_000);
+    await h.settle();
+    await h.settle();
     expect(h.states_()).toEqual(["blocked", "working", "blocked"]);
   });
 

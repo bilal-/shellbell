@@ -274,7 +274,10 @@ export function claudeDraft(screen: PromptScreen): string | null {
   for (let i = rows.length - 1; i > 0; i--) {
     if (!CLAUDE_INPUT.test(rows[i]!) || !CLAUDE_RULE.test(rows[i - 1]!)) continue;
     const bottom = rows.findIndex((row, at) => at > i && CLAUDE_RULE.test(row));
-    if (bottom < 0 || rows.slice(bottom + 1).some((row) => MENU_HINT.test(row))) return null;
+    if (bottom < 0) return null;
+    // Nothing of a dialog below: no hint, which a narrow pane wraps, nor the rule it starts with.
+    const below = rows.slice(bottom + 1).map((row) => row.trim());
+    if (MENU_HINT.test(below.join(" ")) || below.some((row) => CLAUDE_RULE.test(row))) return null;
     return rows.slice(i, bottom).join("\n").slice(1).trim();
   }
   return null;

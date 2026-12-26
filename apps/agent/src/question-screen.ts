@@ -9,8 +9,9 @@ const UNSEEN_GAP_MS = 250;
 /** How long Claude's input box must stay, its draft unchanged, to prove a question gone. */
 const INPUT_BOX_MS = 3000;
 /**
- * How long the screen is still read after a question closed: Claude asks queued questions one
- * after another, and the next one is drawn only once the last is answered.
+ * How long the screen is still read closely after a question closed: Claude asks queued questions one
+ * after another, and the next one is drawn only once the last is answered. After that it is read
+ * at `DIALOG_CHECK_MS`, whatever changes on it.
  */
 const NEXT_QUESTION_MS = 10_000;
 /** How long after an answer from a phone the screen is read again without waiting for a redraw. */
@@ -75,12 +76,14 @@ export class QuestionScreen {
    * Reads the screen to see whether an open question is still on it. A question once seen there is
    * gone when it no longer shows. One never seen may be a dialog Shellbell can't read, such as one
    * too tall for its pane, so its absence proves nothing: only Claude's input box, back in its
-   * place and staying, does.
+   * place and staying, does. The same while the terminal still reports it (`reported`): it may
+   * see one Shellbell can't. One closed is still looked for now and then, to open it again.
    */
-  look(sessionId: string, hook: ClaudeHookRecord): void {
+  look(sessionId: string, hook: ClaudeHookRecord, reported: boolean): void {
     const dialogShown = this.o.dialogShown;
     if (!dialogShown || !screenRead(hook)) return;
     const now = this.o.now();
+    const gone = this.gone(sessionId, hook);
     const last = this.checks.get(sessionId);
     const same = last?.asked === hook.since ? last : undefined;
     if (same?.reading) return;
@@ -90,13 +93,15 @@ export class QuestionScreen {
         ? RETRY_MS
         : typeof same.shown === "object" && !same.seen
           ? INPUT_BOX_MS
-          : same.changed ||
-              this.gone(sessionId, hook) ||
-              now - (this.answeredAt.get(sessionId) ?? -ANSWERED_MS) < ANSWERED_MS
-            ? same.seen
+          : gone
+            ? now - gone.at < NEXT_QUESTION_MS
               ? SCREEN_GAP_MS
-              : UNSEEN_GAP_MS
-            : DIALOG_CHECK_MS;
+              : DIALOG_CHECK_MS
+            : same.changed || now - (this.answeredAt.get(sessionId) ?? -ANSWERED_MS) < ANSWERED_MS
+              ? same.seen
+                ? SCREEN_GAP_MS
+                : UNSEEN_GAP_MS
+              : DIALOG_CHECK_MS;
     const at = same?.at ?? 0;
     if (now - at < gap) {
       this.o.recheck(sessionId, at + gap - now);
@@ -106,7 +111,10 @@ export class QuestionScreen {
       asked: hook.since,
       at: now,
       shown: null as ClaudeScreen | null,
-      seen: same?.seen || this.saw.get(sessionId) === hook.since || this.wasSeen(sessionId, hook),
+      seen:
+        same?.seen ||
+        (!reported && this.saw.get(sessionId) === hook.since) ||
+        this.wasSeen(sessionId, hook),
       reading: true,
       changed: false,
     };
@@ -160,13 +168,7 @@ export class QuestionScreen {
     return seen?.session === hook.session && seen.at >= hook.since;
   }
 
-  /** After a question closed: Claude may draw the next of several queued. */
-  lookForNext(sessionId: string, hook: ClaudeHookRecord): void {
-    const gone = this.gone(sessionId, hook);
-    if (gone && this.o.now() - gone.at < NEXT_QUESTION_MS) this.look(sessionId, hook);
-  }
-
-  /** The terminal itself reports the question: it needs no reading, and counts as seen. */
+  /** The terminal itself reports the question: once it no longer does, that counts as seen. */
   onTerminalReport(sessionId: string, hook: ClaudeHookRecord): void {
     this.saw.set(sessionId, hook.since);
   }

@@ -362,6 +362,8 @@ export class ClaudeHookStates {
       ...(event.agent !== undefined && { agent: event.agent }),
       at: this.now(),
     });
+    // Whatever made it report has likely changed the screen too.
+    this.screen.onChanged(event.sessionId);
     this.resolve(event.sessionId, event);
   }
 
@@ -711,7 +713,7 @@ export class ClaudeHookStates {
       // Only questions read off the screen, and only the session's own.
       const gone = this.screen.gone(sessionId, hook);
       if (gone) {
-        this.screen.lookForNext(sessionId, hook);
+        this.screen.look(sessionId, hook, backend?.state === "blocked");
         return newer && newer.state !== "blocked" && newer.state !== hook.turn
           ? { state: newer.state, hook: false }
           : { state: hook.turn, hook: true };
@@ -721,7 +723,7 @@ export class ClaudeHookStates {
       // Herdr reporting the dialog counts as having seen it.
       if (backend?.state === "blocked" && backend.at >= hook.since)
         this.screen.onTerminalReport(sessionId, hook);
-      else this.screen.look(sessionId, hook);
+      this.screen.look(sessionId, hook, backend?.state === "blocked");
       return { state, hook: true, record: hook };
     }
     if (newer) {

@@ -538,5 +538,8 @@ describe("claudeDraft", () => {
     );
     expect(claudeDraft(screen(["● Done", RULE, "❯ "]))).toBeNull();
     expect(claudeDraft(screen([RULE, "❯ 1. Yes", RULE, " esc to cancel"]))).toBeNull();
+    // A hint wrapped in a narrow pane, and an old box above a dialog with its own rule.
+    expect(claudeDraft(screen([RULE, "❯ ", RULE, " tab to amend · esc", " to cancel"]))).toBeNull();
+    expect(claudeDraft(screen([RULE, "❯ ", RULE, "", RULE, " Bash command"]))).toBeNull();
   });
 });
