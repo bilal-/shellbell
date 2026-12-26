@@ -1,5 +1,5 @@
 import type { SessionChat } from "@shellbell/protocol";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { conversationCache } from "../net/conversation-cache";
 import { type MobileConversationSnapshot, withoutGap } from "../net/mobile-conversation";
 import type { ChatConversationState, ChatShows } from "./chat-mode";
@@ -61,7 +61,7 @@ export function useChatRows({
   chatOffered: boolean;
   conversationState: ChatConversationState | undefined;
   shows: ChatShows;
-  /** Another screen covers this one, which then holds no rows of its own. */
+  /** Another screen covers this one, which then shows only what the conversation cache keeps. */
   covered: RefObject<boolean>;
 }) {
   const chatId = chat?.state === "found" ? chat.id : undefined;
@@ -73,20 +73,25 @@ export function useChatRows({
     agent: string | undefined;
     snapshot: Readonly<MobileConversationSnapshot>;
   } | null>(null);
-  // Gone with the view, once the owner turns chat off, and while another screen covers this one.
-  // A chat known to be fresh and empty has replaced theirs.
+  // The rows kept from when this screen was left. They go two minutes later, or sooner to save
+  // memory, and the screen lets go of them with the cache.
+  const cached = useSyncExternalStore(
+    conversationCache.subscribe,
+    useCallback(() => conversationCache.peek(fp ?? "", sessionId), [fp, sessionId]),
+  );
+  // Gone with the view and once the owner turns chat off. A chat known to be fresh and empty has
+  // replaced theirs.
   const notStarted = chat?.state === "none" && chat.reason === "not-started";
-  const noRows = !chatOffered || conversationState === "disabled" || covered.current || notStarted;
-  if (noRows) lastRows.current = null;
+  const noRows = !chatOffered || conversationState === "disabled" || notStarted;
+  // Under another screen the list stays mounted on the cached rows alone, so coming back finds the
+  // same place with the same cards open.
+  if (noRows || covered.current) lastRows.current = null;
   useEffect(() => {
     if (notStarted) conversationCache.forgetSession(fp ?? "", sessionId);
   }, [notStarted, fp, sessionId]);
   // Coming back within two minutes: the rows kept in memory show at once, dimmed, until the
   // computer's first page replaces them.
-  if (!lastRows.current && !noRows) {
-    const kept = conversationCache.peek(fp ?? "", sessionId);
-    if (kept) lastRows.current = { ...kept };
-  }
+  if (!lastRows.current && !noRows && cached) lastRows.current = { ...cached };
   /** The chat the rows on screen belong to, as their own stream named it. */
   const streamChat = conversation?.snapshot.chat ?? undefined;
   /**
