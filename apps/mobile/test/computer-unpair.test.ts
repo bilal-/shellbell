@@ -18,6 +18,7 @@ const platform = vi.hoisted(() => ({
   deletePairSecret: vi.fn(),
   putRevocation: vi.fn(),
 }));
+vi.mock("../src/net/short-absence", () => ({ shortAbsence: null }));
 vi.mock("react-native", () => ({
   Alert: { alert: platform.alert },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },

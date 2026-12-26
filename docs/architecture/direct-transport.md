@@ -98,6 +98,10 @@ iOS reports network connectivity, which does not prove Internet access. See the
 A phone keeps its connections, open chat and open terminal for up to sixty seconds after the
 app leaves the screen, so a look at another app returns to the same place. It gives up its
 relay lease at once, so pushes arrive meanwhile. iOS usually suspends the app within seconds.
+Android cuts a background app's network within seconds, so on Android 12 and later the
+`shellbell-short-absence` module runs an expedited job for those sixty seconds: it does nothing
+itself and shows no notification, but the network stays while it runs. It ends on return, when the
+connections close, or when Android refuses or stops it; the route is then lost as without it.
 On return, a terminal stream is asked for again only if the app was suspended for four seconds
 or more, by when the computer may have closed it for want of acknowledgements. The computer
 drops a route that stays silent for about thirty seconds, so a phone suspended for twenty-five

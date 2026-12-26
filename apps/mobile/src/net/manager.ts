@@ -40,6 +40,7 @@ import {
   UNKNOWN_NETWORK,
 } from "./network-monitor";
 import { RetainedTerminal } from "./retained-terminal";
+import { shortAbsence } from "./short-absence";
 import { LOST_INPUT_TOAST, SESSION_GONE_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
 
 export { LOST_INPUT_TOAST };
@@ -1214,6 +1215,7 @@ class Manager {
     };
     for (const connection of this.conns.values()) connection.setAway(true);
     this.scheduleBackgroundClose(BACKGROUND_GRACE_MS);
+    shortAbsence?.begin(BACKGROUND_GRACE_MS);
   }
 
   private scheduleBackgroundClose(wait: number): void {
@@ -1240,7 +1242,10 @@ class Manager {
   }
 
   private cancelBackgroundClose(): boolean {
-    if (this.away) clearInterval(this.away.checker);
+    if (this.away) {
+      clearInterval(this.away.checker);
+      shortAbsence?.end();
+    }
     const away = this.away !== null;
     this.away = null;
     if (this.backgroundTimer) clearTimeout(this.backgroundTimer);

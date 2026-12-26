@@ -4,6 +4,7 @@ import { lookupSessionTitle, type TitleStorage } from "../src/notifications/sess
 
 // `manager.ts` pulls in `react-native` (`AppState`) and, via `store/computers.ts`,
 // `expo-sqlite/kv-store` — neither runs under vitest/node. Same seam as `manager.test.ts`.
+vi.mock("../src/net/short-absence", () => ({ shortAbsence: null }));
 vi.mock("react-native", () => ({
   AppState: {
     currentState: "active",

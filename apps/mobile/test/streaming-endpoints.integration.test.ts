@@ -29,6 +29,7 @@ import { connectionManager } from "../src/net/manager";
 import { useComputersStore } from "../src/store/computers";
 import { useConnectionsStore } from "../src/store/connections";
 
+vi.mock("../src/net/short-absence", () => ({ shortAbsence: null }));
 vi.mock("react-native", () => {
   let currentState = "active";
   const listeners: Array<(state: string) => void> = [];

@@ -41,6 +41,9 @@ vi.mock("react-native", () => {
   };
 });
 
+const shortAbsence = vi.hoisted(() => ({ begin: vi.fn(), end: vi.fn() }));
+vi.mock("../src/net/short-absence", () => ({ shortAbsence }));
+
 vi.mock("expo-sqlite/kv-store", () => ({
   default: {
     getItemSync: () => null,
@@ -1339,6 +1342,36 @@ describe("ConnectionManager", () => {
     } finally {
       connectionManager.stop();
       vi.useRealTimers();
+    }
+  });
+
+  it("asks the system for the network only while away with a connection to keep", async () => {
+    const { BACKGROUND_GRACE_MS } = await import("../src/net/manager");
+    const { connectionManager } = await readyManager();
+    shortAbsence.begin.mockClear();
+    shortAbsence.end.mockClear();
+    try {
+      vi.useFakeTimers();
+      // Control Center and the like aren't leaving.
+      await setAppState("inactive");
+      expect(shortAbsence.begin).not.toHaveBeenCalled();
+      await setAppState("background");
+      expect(shortAbsence.begin).toHaveBeenCalledExactlyOnceWith(BACKGROUND_GRACE_MS);
+      expect(shortAbsence.end).not.toHaveBeenCalled();
+      await setAppState("active");
+      expect(shortAbsence.end).toHaveBeenCalledTimes(1);
+      // Given back as soon as the connections are let go.
+      await setAppState("background");
+      vi.advanceTimersByTime(BACKGROUND_GRACE_MS);
+      expect(shortAbsence.end).toHaveBeenCalledTimes(2);
+      // Nothing left to keep.
+      await setAppState("inactive");
+      await setAppState("background");
+      expect(shortAbsence.begin).toHaveBeenCalledTimes(2);
+    } finally {
+      connectionManager.stop();
+      vi.useRealTimers();
+      await setAppState("active");
     }
   });
 
