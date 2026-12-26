@@ -28,6 +28,9 @@ const ERROR_TEXT: Record<string, string> = {
   storage: "pairing unavailable",
 };
 
+/** A lone card keeps to a reading width on a tablet, so a row's state stays near its name. */
+const ALONE = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" } as const;
+
 /** Selects only the label, tone and session count shown on one computer's card. */
 function ComputerRow({
   item,
@@ -69,7 +72,7 @@ function ComputerRow({
   // A wide card lists the agents themselves.
   const asks = waiting && !onOpenSession ? `${waiting} waiting for you` : null;
   return (
-    <View style={{ paddingHorizontal: columns > 1 ? 4 : 0 }}>
+    <View testID="computer-card" style={columns > 1 ? { paddingHorizontal: 4 } : ALONE}>
       <Card accent={accent}>
         <Pressable
           accessibilityRole="button"

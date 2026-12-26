@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import Computers from "../app/index";
 import { useComputersStore } from "../src/store/computers";
 import { useConnectionsStore } from "../src/store/connections";
+import { tokens } from "../src/theme/tokens";
 import { sidToRoute } from "../src/util/routes";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -151,6 +152,22 @@ it("must not count agents whose state nobody vouches for, nor repeat what a wide
   const phone = await home();
   expect(phone.card()).not.toContain("waiting");
   await phone.close();
+});
+
+it("keeps one computer's card to the reading width, and lets two share the screen", async () => {
+  const widths = async () => {
+    const root = createRoot();
+    await act(async () => root.render(createElement(Computers)));
+    const found = root.container
+      .queryAll((node) => node.props.testID === "computer-card")
+      .map((node) => node.props.style.maxWidth);
+    await act(async () => root.unmount());
+    return found;
+  };
+  expect(await widths()).toEqual([tokens.readingWidth]);
+  const [mac] = useComputersStore.getState().computers;
+  useComputersStore.setState({ computers: [mac!, { ...mac!, fp: "mini", name: "Mini" }] });
+  expect(await widths()).toEqual([undefined, undefined]);
 });
 
 it("tells someone with no computer yet where the pairing code comes from", async () => {
