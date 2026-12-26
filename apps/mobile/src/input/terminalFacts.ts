@@ -8,6 +8,17 @@ import {
   textAsksForSecret,
 } from "./secretPrompt";
 
+/** Whether the rows on screen are the terminal's own now, not kept from before it paused. */
+export function terminalIsCurrent(stream: MobileStreamSnapshot | undefined): boolean {
+  const log = stream?.vt?.log;
+  return (
+    stream?.status === "live" &&
+    stream.output?.state !== "paused" &&
+    stream.output?.state !== "ended" &&
+    (!(log instanceof VtReplayLog) || !log.isRestoring)
+  );
+}
+
 /** Only source-backed facts may suggest input; secret masking remains conservative. */
 export function terminalInputFacts(
   backend: string,

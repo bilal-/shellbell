@@ -29,11 +29,14 @@ const REDRAW_MS = 1500;
 const SENDING_SHOWN_MS = 500;
 /** An answer the computer hasn't confirmed by now is on a bad connection. */
 const UNCONFIRMED_MS = 10_000;
+/** A question still there this long after its answer arrived was not answered by it. */
+const ANSWER_TAKEN_MS = 5000;
 
 interface Held {
   readonly waiting: AgentWaiting;
   readonly dialog: PromptDialog;
   readonly chat: string;
+  readonly agent: string | undefined;
 }
 
 /**
@@ -50,6 +53,7 @@ export function useQuestion({
   shown,
   waiting,
   screen,
+  fresh,
   hidden,
   chat,
   listedChat,
@@ -65,12 +69,14 @@ export function useQuestion({
   /** What the session and its screen say right now. */
   waiting: AgentWaiting | null;
   screen: PromptScreen | undefined;
+  /** The screen is the terminal's own right now, not rows kept from before it paused. */
+  fresh: boolean;
   /** Something private may be on the terminal, so nothing is read from it or kept. */
   hidden: boolean;
   /** The chat input goes to; none while it is still being opened. */
   chat: string | undefined;
-  /** The chat the session list names, which can be known before `chat` is. */
-  listedChat: string | undefined;
+  /** The chat the session list names, known before `chat` is; null when it says there is none. */
+  listedChat: string | null | undefined;
   connected: boolean;
   /** The screen already says that the connection is paused. */
   pauseShown: boolean;
@@ -78,28 +84,35 @@ export function useQuestion({
 }) {
   const live = useMemo(
     () =>
-      waiting && screen && !hidden && chat && ANSWERING_AGENTS.has(agent ?? "")
+      waiting && screen && fresh && !hidden && chat && ANSWERING_AGENTS.has(agent ?? "")
         ? promptDialog(screen)
         : null,
-    [waiting, screen, hidden, chat, agent],
+    [waiting, screen, fresh, hidden, chat, agent],
   );
-  const chatKnown = chat !== undefined;
-  const [returning, setReturning] = useState(false);
+  // Whether the screen and chat can be trusted to say that the question has gone. After a pause
+  // they come back one by one, so until then, and a moment longer, the last question stays.
+  const sure = connected && fresh && chat !== undefined;
+  const showing = live !== null;
+  const [steady, setSteady] = useState(false);
+  const [expired, setExpired] = useState(false);
   useEffect(() => {
-    if (!connected) {
-      setReturning(true);
-      return;
-    }
-    const timer = setTimeout(() => setReturning(false), chatKnown ? REDRAW_MS : REOPEN_MS);
+    if (!sure) setSteady(false);
+    if (!connected || sure) setExpired(false);
+    if (!connected) return;
+    const timer = setTimeout(
+      () => (sure ? setSteady(true) : setExpired(true)),
+      sure ? (showing ? 0 : REDRAW_MS) : REOPEN_MS,
+    );
     return () => clearTimeout(timer);
-  }, [connected, chatKnown]);
+  }, [connected, sure, showing]);
   const held = useRef<Held | null>(null);
   const current = chat ?? listedChat;
-  if (live && waiting && chat) held.current = { waiting, dialog: live, chat };
+  if (live && waiting && chat) held.current = { waiting, dialog: live, chat, agent };
   else if (
     !shown ||
     hidden ||
-    (connected && !returning) ||
+    (sure ? steady : expired) ||
+    held.current?.agent !== agent ||
     (current !== undefined && current !== held.current?.chat)
   )
     held.current = null;
@@ -117,7 +130,7 @@ export function useQuestion({
     // Once a dialog is gone, the same one coming back is a new question: it arms again.
     setArmed(null);
     if (key === null) {
-      setAnswered(null);
+      setAnswered((now) => (now?.pending ? now : null));
       return;
     }
     const timer = setTimeout(() => setArmed(key), ANSWER_ARM_MS);
@@ -127,11 +140,22 @@ export function useQuestion({
   useEffect(() => {
     if (!connected) setAnswered((now) => (now?.pending ? now : null));
   }, [connected]);
+  // Esc can close only a field of the dialog, and a prompt can ignore a key: never locked for good.
+  useEffect(() => {
+    if (!answered || answered.pending) return;
+    const timer = setTimeout(
+      () => setAnswered((now) => (now === answered ? null : now)),
+      ANSWER_TAKEN_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [answered]);
   const isAnswered = key !== null && answered?.key === key;
   const answerable = live !== null && connected && armed === key && !isAnswered;
 
+  // Two taps can land before the first one's render turns the choices off.
+  const inFlight = useRef(false);
   const answer = (choice: PromptAnswer) => {
-    if (!live || !chat || !answerable || key === null) return;
+    if (!live || !chat || !answerable || key === null || inFlight.current) return;
     const c = connectionManager.get(fp);
     if (!c?.online) {
       toast("Not sent: your computer isn’t connected.");
@@ -140,6 +164,7 @@ export function useQuestion({
     const mine = { key, pending: true };
     const settle = (next: typeof mine | null) => setAnswered((now) => (now === mine ? next : now));
     setAnswered(mine);
+    inFlight.current = true;
     void fireInput(
       c,
       {
@@ -151,6 +176,7 @@ export function useQuestion({
       },
       pendingInputHooks(fp, sessionId),
     ).then((outcome) => {
+      inFlight.current = false;
       const result = receiptFromOutcome("", outcome, agent);
       if (result.state === "refused" || result.state === "unknown") toast(result.text);
       // Nothing was typed, or the connection dropped first: the question, if the computer still
@@ -163,6 +189,8 @@ export function useQuestion({
   const sending = isAnswered && answered?.pending === true;
   const sendingShown = useLasting(sending, SENDING_SHOWN_MS);
   const unconfirmed = useLasting(sending, UNCONFIRMED_MS);
+  // Between a pause and the first new screen, the choices are off with nothing else saying why.
+  const reopening = useLasting(dialog !== null && !showing);
   const status =
     dialog === null
       ? null
@@ -170,12 +198,17 @@ export function useQuestion({
         ? "Your computer hasn’t confirmed this answer yet."
         : sendingShown
           ? "Sending your answer…"
-          : pauseShown
-            ? "Waiting for your computer. You can answer once it’s back."
+          : pauseShown || reopening
+            ? "You can answer once you’re connected again."
             : null;
 
   return {
-    waiting: waiting && (live || !held.current) ? waiting : (held.current?.waiting ?? waiting),
+    // The question's words come from the screen too, so a private one shows none of them.
+    waiting: hidden
+      ? waiting && { ...waiting, question: null }
+      : live
+        ? waiting
+        : (held.current?.waiting ?? waiting),
     dialog,
     answerable,
     answer,

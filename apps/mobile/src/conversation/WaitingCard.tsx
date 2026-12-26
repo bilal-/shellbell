@@ -97,7 +97,12 @@ function withoutBidiDialog(dialog: CardDialog): CardDialog {
 
 /** The same question, wherever the terminal's highlight is or whichever boxes it ticked. */
 function questionOf(dialog: CardDialog): string {
-  return JSON.stringify([dialog.body, dialog.options.map((o) => o.label), dialog.steps]);
+  return JSON.stringify([
+    dialog.body,
+    // Words typed into a free-text row replace its label on the terminal's screen.
+    dialog.options.map((o) => (o.role === "free-text" ? null : o.label)),
+    dialog.steps,
+  ]);
 }
 
 function ticked(dialog: CardDialog): Set<string> {
@@ -358,7 +363,6 @@ export function WaitingCard({
           key={option.digit}
           testID={`answer-${option.digit}`}
           accessibilityLabel={option.label}
-          editable={answerable}
           value={words}
           onChangeText={(text) => setExtra({ id, text })}
           onFocus={() => setFocused("words")}
@@ -379,7 +383,6 @@ export function WaitingCard({
             borderWidth: 1,
             borderColor: words.trim() ? WAITING_COLOR : tokens.border,
             backgroundColor: tokens.surface2,
-            opacity: answerable ? 1 : 0.45,
           }}
         />
       );

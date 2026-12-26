@@ -296,7 +296,7 @@ describe("Send and Enter", () => {
       expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith(
         "Fix the flaky test\nthen run the suite",
         "r1",
-        { onLateDelivery: expect.any(Function) },
+        { onLateOutcome: expect.any(Function) },
       );
       expect(native.request).not.toHaveBeenCalled();
       expect(field(root, "Command draft")!.props.value).toBe("");
@@ -316,7 +316,7 @@ describe("Send and Enter", () => {
       await act(async () => draft.props.onChangeText("make test"));
       await act(async () => draft.props.onSubmitEditing());
       expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("make test", "r1", {
-        onLateDelivery: expect.any(Function),
+        onLateOutcome: expect.any(Function),
       });
     } finally {
       await act(async () => root.unmount());
@@ -639,6 +639,24 @@ describe("a physical keyboard in Chat", () => {
       expect(native.focus).toHaveBeenCalledTimes(2);
     } finally {
       native.typingIn = null;
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("leaves the keyboard to a screen that covers this one", async () => {
+    const { root, render } = setup();
+    const covered = { current: false };
+    const props = { ...chat, hardwareKeyboard: true, covered };
+    try {
+      await render({ ...props, holdReason: "Answer the question above" });
+      native.focus.mockClear();
+      covered.current = true;
+      await render({ ...props, holdReason: null });
+      expect(native.focus).not.toHaveBeenCalled();
+      covered.current = false;
+      await render({ ...props, holdReason: null, returns: 1 });
+      expect(native.focus).toHaveBeenCalledExactlyOnceWith("Command draft");
+    } finally {
       await act(async () => root.unmount());
     }
   });

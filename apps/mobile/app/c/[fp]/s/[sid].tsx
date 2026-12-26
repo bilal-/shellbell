@@ -79,7 +79,7 @@ import { agentName, blockedPrompt } from "../../../../src/input/agentPrompt";
 import { fireInput, INPUT_DELIVERY_UNKNOWN } from "../../../../src/input/fireInput";
 import { InputBar } from "../../../../src/input/InputBar";
 import { lineText, textScreen } from "../../../../src/input/secretPrompt";
-import { terminalInputFacts } from "../../../../src/input/terminalFacts";
+import { terminalInputFacts, terminalIsCurrent } from "../../../../src/input/terminalFacts";
 import { returnHadShift, useHardwareKeyboard } from "../../../../src/input/useHardwareKeyboard";
 import { useInputWaiting } from "../../../../src/input/useInputWaiting";
 import { useScreenReader } from "../../../../src/input/useScreenReader";
@@ -540,12 +540,14 @@ function SessionScreen() {
     () => vtStatus?.rows ?? snapshotScreen?.lines.map(lineText) ?? null,
     [vtStatus, snapshotScreen],
   );
+  const current = terminalIsCurrent(stream);
   /** Only Chat stops for an answer; the terminal is where it is given. */
   const waitingSeen =
     showConversation && agentKind
       ? agentWaiting({
           sessionState: session?.state,
-          prompt: liveScreen ? blockedPrompt(liveScreen) : null,
+          // Rows kept while the terminal is paused prove nothing once the connection is back.
+          prompt: liveScreen && (current || paused) ? blockedPrompt(liveScreen) : null,
           secret: facts.secret,
         })
       : null;
@@ -603,9 +605,10 @@ function SessionScreen() {
     shown: showConversation && !ended,
     waiting: waitingSeen,
     screen: liveScreen,
+    fresh: current,
     hidden: privateScreen,
     chat: inputChat,
-    listedChat: chatId,
+    listedChat: chat?.state === "none" ? null : chatId,
     connected: inputReady,
     pauseShown: dimmed,
     toast,
@@ -1152,6 +1155,7 @@ function SessionScreen() {
               hardwareKeyboard={hardwareKeyboard}
               returnAddsLine={returnHadShift}
               returns={returns}
+              covered={covered}
               barHidden={composerHidden}
               availableHeight={availableHeight}
               fp={fp ?? ""}

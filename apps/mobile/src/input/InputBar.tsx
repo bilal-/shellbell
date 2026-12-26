@@ -1,7 +1,14 @@
 import type { NamedKey } from "@shellbell/protocol";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Keyboard, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { receiptFromOutcome, refusalText } from "../conversation/receipt";
@@ -95,6 +102,7 @@ export function InputBar({
   onSecretSent,
   hideKeys = false,
   returns = 0,
+  covered,
   barHidden = false,
 }: {
   fp: string;
@@ -142,6 +150,8 @@ export function InputBar({
   chatInput?: boolean;
   /** Counts the times the person came back to this screen from another. */
   returns?: number;
+  /** Another screen is over this one, which must leave the keyboard to it. */
+  covered?: RefObject<boolean>;
   /** Something else has the bar's place, such as the field for an answer. */
   barHidden?: boolean;
   /** Secret input opened or closed: the screen may now echo what is typed there. */
@@ -159,7 +169,13 @@ export function InputBar({
   const submitting = sendingAs !== null;
   const submission = useRef(false);
   const mounted = useRef(true);
-  const retry = useRef<{ line: string; reqId: string; secret: boolean } | null>(null);
+  const retry = useRef<{
+    line: string;
+    reqId: string;
+    secret: boolean;
+    /** The draft has changed since: the same words typed again are a new line to run. */
+    edited?: boolean;
+  } | null>(null);
   const [text, setText] = useState("");
   const [histIdx, setHistIdx] = useState(-1);
   const [inputHeight, setInputHeight] = useState(INPUT_MIN_HEIGHT);
@@ -226,7 +242,8 @@ export function InputBar({
     if (alternateScreen === undefined || alternateScreen === seenAlternate.current) return;
     seenAlternate.current = alternateScreen;
     focusNext.current = fieldFocused.current;
-    // Never take a half-typed password field away.
+    // Never take a half-typed password field away; it goes back to what the program needs now.
+    beforeSecret.current = alternateScreen ? "live" : "command";
     setMode((current) => (current === "secret" ? current : alternateScreen ? "live" : "command"));
   }, [alternateScreen, liveAvailable]);
   // The bar renders nothing while a physical keyboard is attached, so the native field is gone
@@ -235,7 +252,7 @@ export function InputBar({
   useEffect(() => {
     if (!hardwareKeyboard) return;
     setKeysOpen(false);
-    if (!fieldHasKeyboard()) terminalControls?.command({ type: "focus" });
+    if (!covered?.current && !fieldHasKeyboard()) terminalControls?.command({ type: "focus" });
   }, [hardwareKeyboard, terminalControls, returns]);
   // A physical keyboard types into the bar's field, without a tap on it first: the draft in Chat,
   // and Secret input wherever it is open. Sending turns the field off, which can drop its focus.
@@ -243,12 +260,13 @@ export function InputBar({
   const fieldReady =
     hardwareKeyboard &&
     !barHidden &&
+    !keysOpen &&
     !terminalControls &&
     !submitting &&
     (mode === "secret" || (chatInput && mode === "command" && !held));
   // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` asks for the focus again, and each mode has its own field.
   useEffect(() => {
-    if (fieldReady && !fieldHasKeyboard()) typedField.current?.focus();
+    if (fieldReady && !covered?.current && !fieldHasKeyboard()) typedField.current?.focus();
   }, [fieldReady, mode, returns]);
 
   /** Live keystrokes, batched; everything else flushes them first so the host sees key order. */
@@ -303,21 +321,28 @@ export function InputBar({
    * A line given up on after 10 s got there after all. Left in the field it reads as unsent, and
    * after the smallest edit Send would run it a second time.
    */
-  const deliveredLate = (reqId: string) => {
+  // The owner may have gone from Chat to Terminal, or back, while it was on its way.
+  const receiptsNow = useRef(receipts);
+  receiptsNow.current = receipts;
+  const settledLate = (reqId: string, accepted: boolean) => {
     const sent = retry.current;
     if (!mounted.current || sent?.reqId !== reqId) return;
     retry.current = null;
+    // Refused, so the next try is a new request rather than the same answer again.
+    if (!accepted) return;
     if (sent.secret) {
+      // Its echo can still come: the screen stays private a moment longer.
+      onSecretSent?.();
       closeSentSecret();
     } else {
       rememberLine(sent.line);
-      if (latest.current === sent.line) {
+      if (!sent.edited && latest.current === sent.line) {
         edit("");
         setHistIdx(-1);
         setInputHeight(INPUT_MIN_HEIGHT);
       }
     }
-    if (!receipts) toast("Delivered after all.");
+    if (!receiptsNow.current) toast("Delivered after all.");
   };
   const sendLine = async (line: string, remember = true, secret = false): Promise<boolean> => {
     if (submission.current) return false;
@@ -340,7 +365,7 @@ export function InputBar({
       return false;
     }
     // Explicit retries keep their identity while delivery is unconfirmed.
-    if (retry.current?.line !== line || retry.current.secret !== secret)
+    if (retry.current?.line !== line || retry.current.secret !== secret || retry.current.edited)
       retry.current = { line, reqId: c.newReqId(), secret };
     const { reqId } = retry.current;
     submission.current = true;
@@ -349,7 +374,7 @@ export function InputBar({
       const outcome = onSubmitLine
         ? await onSubmitLine(line, reqId, {
             ...(secret ? { secret: true as const } : {}),
-            onLateDelivery: () => deliveredLate(reqId),
+            onLateOutcome: (accepted) => settledLate(reqId, accepted),
           })
         : terminalControls
           ? null
@@ -443,6 +468,8 @@ export function InputBar({
   const latest = useRef(text);
   useLayoutEffect(() => {
     latest.current = text;
+    const sent = retry.current;
+    if (sent && !sent.secret && text !== sent.line) sent.edited = true;
   }, [text]);
   const selection = useRef<{ start: number; end: number } | null>(null);
   /** Where the caret goes with a line added here; the field has it back once it has moved. */

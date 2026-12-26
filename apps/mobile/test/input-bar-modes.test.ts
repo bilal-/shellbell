@@ -427,7 +427,7 @@ describe("Secret input", () => {
       // Marked secret, so nothing downstream keeps its text, such as to match it in the chat.
       expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("hunter2 x", "r1", {
         secret: true,
-        onLateDelivery: expect.any(Function),
+        onLateOutcome: expect.any(Function),
       });
       expect(useConnectionsStore.getState().read("f").history).toEqual([]);
       // Back to the command bar, draft intact, and history browsing never shows the password.
@@ -453,8 +453,8 @@ describe("Secret input", () => {
       expect(field(root, "Secret input")!.props.value).toBe("half typed");
       await act(async () => pressable(root, "Cancel secret input")[0]!.props.onPress());
       expect(field(root, "Secret input")).toBeUndefined();
-      // It returns to the mode it came from.
-      expect(field(root, "Live keys input")).toBeDefined();
+      // The program has ended, so it returns to the command bar, not to Live keys at a shell.
+      expect(field(root, "Command draft")).toBeDefined();
       await act(async () => pressable(root, "Secret input")[0]!.props.onPress());
       expect(field(root, "Secret input")!.props.value).toBe("");
       expect(onSubmitLine).not.toHaveBeenCalled();
@@ -574,8 +574,8 @@ describe("send outcomes", () => {
       native.newReqId.mockReturnValueOnce("r2");
       await act(async () => pressable(root, "Send")[0]!.props.onPress());
       expect(onSubmitLine.mock.calls).toEqual([
-        ["hello", "r1", { onLateDelivery: expect.any(Function) }],
-        ["hello", "r1", { onLateDelivery: expect.any(Function) }],
+        ["hello", "r1", { onLateOutcome: expect.any(Function) }],
+        ["hello", "r1", { onLateOutcome: expect.any(Function) }],
       ]);
       // Without receipts, Terminal still says it with a toast.
       await render({ onSubmitLine, receipts: false, agent: { kind: "claude" } });
@@ -591,11 +591,57 @@ describe("a send that arrives after it was given up on", () => {
   const setupLate = () => {
     let arrive = () => {};
     const onSubmitLine = vi.fn(async (_line: string, _reqId: string, options?: SubmitOptions) => {
-      arrive = () => options?.onLateDelivery?.();
+      arrive = () => options?.onLateOutcome?.(true);
       return "delivery-unknown" as const;
     });
     return { ...setup(), onSubmitLine, arrive: () => act(async () => arrive()) };
   };
+
+  it("runs the same command again when it is typed again, and leaves the new one alone", async () => {
+    const { root, render, onSubmitLine, arrive } = setupLate();
+    const type = (text: string) =>
+      act(async () => field(root, "Command draft")!.props.onChangeText(text));
+    try {
+      await render({ onSubmitLine });
+      await type("git status");
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      const late = arrive;
+      // It ran, as the terminal shows: cleared by hand, then wanted once more.
+      await type("");
+      await type("git status");
+      await late();
+      expect(field(root, "Command draft")!.props.value).toBe("git status");
+      native.newReqId.mockReset().mockReturnValue("next");
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      expect(onSubmitLine).toHaveBeenCalledTimes(2);
+      expect(onSubmitLine.mock.calls[1]!.slice(0, 2)).toEqual(["git status", "next"]);
+    } finally {
+      native.newReqId.mockReset().mockReturnValue("r1");
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("tries again as a new request once the computer refused it late", async () => {
+    const { root, render } = setup();
+    let refuse = () => {};
+    const onSubmitLine = vi.fn(async (_line: string, _id: string, options?: SubmitOptions) => {
+      refuse = () => options?.onLateOutcome?.(false);
+      return "delivery-unknown" as const;
+    });
+    try {
+      await render({ onSubmitLine });
+      await act(async () => field(root, "Command draft")!.props.onChangeText("make"));
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      await act(async () => refuse());
+      expect(field(root, "Command draft")!.props.value).toBe("make");
+      native.newReqId.mockReset().mockReturnValue("next");
+      await act(async () => pressable(root, "Send")[0]!.props.onPress());
+      expect(onSubmitLine.mock.calls.at(-1)![1]).toBe("next");
+    } finally {
+      native.newReqId.mockReset().mockReturnValue("r1");
+      await act(async () => root.unmount());
+    }
+  });
 
   it("clears the draft, so it isn't sent a second time, and remembers it", async () => {
     const { root, render, onSubmitLine, arrive } = setupLate();

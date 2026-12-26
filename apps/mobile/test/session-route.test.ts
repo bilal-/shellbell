@@ -729,8 +729,8 @@ describe("lean session header", () => {
       vi.useFakeTimers();
       const { m, acks, connection, send } = await chatWithConnection();
       try {
-        const onLateDelivery = vi.fn();
-        const result = send("r1", { onLateDelivery });
+        const onLateOutcome = vi.fn();
+        const result = send("r1", { onLateOutcome });
         await act(async () => vi.advanceTimersByTime(10_000));
         await expect(result).resolves.toBe("delivery-unknown");
         expect(receiptText(m.root)).toBe(
@@ -740,11 +740,11 @@ describe("lean session header", () => {
         await act(async () => vi.advanceTimersByTime(60_000));
         expect(receiptText(m.root)).toContain("Not sure");
         expect(connection.request).toHaveBeenCalledOnce();
-        expect(onLateDelivery).not.toHaveBeenCalled();
+        expect(onLateOutcome).not.toHaveBeenCalled();
         await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
         expect(receiptText(m.root)).toBe("Sent to Codex ✓");
         // The composer clears the draft it had kept.
-        expect(onLateDelivery).toHaveBeenCalledOnce();
+        expect(onLateOutcome).toHaveBeenCalledExactlyOnceWith(true);
       } finally {
         await m.close();
         vi.useRealTimers();
@@ -1102,7 +1102,7 @@ describe("lean session header", () => {
         // A short reconnect says nothing; a longer one says why nothing can be sent.
         expect(q.status()).toBeUndefined();
         await wait(5000);
-        expect(q.status()).toContain("Waiting for your computer");
+        expect(q.status()).toContain("once you’re connected");
         // Back, with the terminal still being drawn and the chat still being opened.
         await q.back({ boundedView: viewOf(["", ""]) });
         await wait(1000);
@@ -1131,6 +1131,64 @@ describe("lean session header", () => {
         expect(q.byId("answer-1")!.props.disabled).toBe(true);
         await wait(1000);
         expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("goes, rather than sit over the chat, when the terminal never comes back", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      const kept = viewOf(rows);
+      try {
+        await q.drop();
+        await q.back({
+          // The rows from before the drop, kept by a terminal that can't be shown now.
+          boundedView: { ...kept, snapshot: { ...kept.snapshot, status: "closed" } },
+          conversationView: conversationReady,
+        });
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        await wait(9000);
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("goes when another agent runs there after the drop", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      try {
+        await q.drop();
+        const [session] = q.store.getState().read("f1").sessions;
+        await q.back({
+          boundedView: viewOf(["", ""]),
+          sessions: [
+            {
+              ...session,
+              agent: { kind: "gemini" },
+              chat: { state: "none", reason: "no-history" },
+            },
+          ],
+        });
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("sends one answer for two taps at once, and never stays locked", async () => {
+      const request = vi.fn(async () => ({ ok: true }));
+      const q = await openQuestion(request);
+      try {
+        const tap = q.byId("answer-1")!.props.onPress as () => void;
+        await act(async () => {
+          tap();
+          tap();
+        });
+        expect(request).toHaveBeenCalledOnce();
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        // The prompt ignored the key: it is still there, so it can be answered again.
+        await wait(5100);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
       } finally {
         await q.close();
       }

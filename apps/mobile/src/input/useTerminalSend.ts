@@ -34,8 +34,8 @@ export interface ChatOnScreen {
 export interface SubmitOptions {
   /** Typed in Secret input, so its text must not be kept anywhere after sending. */
   secret?: true;
-  /** The outcome was unknown after 10 s, and then the computer said it had arrived. */
-  onLateDelivery?: () => void;
+  /** The outcome was unknown after 10 s, and then the computer said whether it was accepted. */
+  onLateOutcome?: (accepted: boolean) => void;
 }
 
 /**
@@ -189,7 +189,7 @@ export function useTerminalSend({
     const outcome = await withDeliveryTimeout(sent, (late) => {
       const result = receiptFromOutcome(reqId, late, agent);
       report(result);
-      if (result.state === "sent") options?.onLateDelivery?.();
+      if (result.state !== "unknown") options?.onLateOutcome?.(result.state === "sent");
     });
     const result = receiptFromOutcome(reqId, outcome, agent);
     report(result);
