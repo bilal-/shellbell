@@ -4,7 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationRow } from "../src/conversation/conversation-rows";
 
 const native = vi.hoisted(() => ({ said: [] as string[], os: "ios" }));
+vi.mock("expo-sqlite/kv-store", () => ({
+  default: { getItemSync: () => null, setItemSync: () => undefined },
+}));
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 400, height: 800, scale: 2, fontScale: 1 }),
   Platform: {
     get OS() {
       return native.os;

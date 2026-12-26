@@ -90,7 +90,12 @@ async function home() {
     root.container
       .queryAll((node) => node.type === "Pressable")
       .filter((node) => node.props.accessibilityHint === "Open session");
-  return { rows, close: () => act(async () => root.unmount()) };
+  const card = () =>
+    root.container
+      .queryAll((node) => node.type === "Pressable")
+      .find((node) => node.props.accessibilityHint === "Open terminal sessions")!.props
+      .accessibilityLabel as string;
+  return { rows, card, close: () => act(async () => root.unmount()) };
 }
 
 it("lists agents waiting for you, then working, and opens one in a tap", async () => {
@@ -118,6 +123,34 @@ it("keeps a phone's home to its computers", async () => {
   const screen = await home();
   expect(screen.rows()).toHaveLength(0);
   await screen.close();
+});
+
+it("says on a phone's card how many agents wait, and never from an old list", async () => {
+  io.window = { width: 390, height: 844 };
+  const screen = await home();
+  expect(screen.card()).toContain("1 waiting for you");
+  await act(async () =>
+    useConnectionsStore.getState().patch("mac", () => ({ status: "offline" as never })),
+  );
+  expect(screen.card()).not.toContain("waiting");
+  await screen.close();
+});
+
+it("must not count agents whose state nobody vouches for, nor repeat what a wide card lists", async () => {
+  const wide = await home();
+  expect(wide.card()).not.toContain("waiting");
+  await wide.close();
+  io.window = { width: 390, height: 844 };
+  const { agent, ...rest } = session("guess", "blocked", 1);
+  useConnectionsStore.getState().patch("mac", () => ({
+    sessions: [
+      { ...rest, agent: { kind: agent.kind } },
+      { ...rest, agent: undefined },
+    ] as never,
+  }));
+  const phone = await home();
+  expect(phone.card()).not.toContain("waiting");
+  await phone.close();
 });
 
 it("tells someone with no computer yet where the pairing code comes from", async () => {

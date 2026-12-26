@@ -5,7 +5,7 @@ import { useConnectionsStore } from "../store/connections";
 import { useMinuteClock } from "../ui/minute-clock";
 import { SessionRow } from "../ui/SessionRow";
 import { useSteadyRows } from "../ui/steady-rows";
-import { agentPhase, agentRows, agentSessions } from "../util/agents-view";
+import { agentPhase, agentRows, agentSessions, reportsAgentStates } from "../util/agents-view";
 import { backendLabel } from "../util/backends";
 import { groupLabel } from "../util/session-label";
 import { preopenChat } from "./preopen-chat";
@@ -29,7 +29,7 @@ export function ActiveAgents({
       return {
         // Rows from a computer that isn't answering may be long out of date.
         sessions: c?.status === "online" ? c.sessions : undefined,
-        reportsStates: c?.sessionsComplete != null,
+        reportsStates: reportsAgentStates(c),
         hello: c?.hello,
         unread: c?.unread,
       };

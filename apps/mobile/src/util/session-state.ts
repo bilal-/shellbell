@@ -11,7 +11,7 @@ const KNOWN: Record<string, StatePill | null> = {
   running: { label: "running", tone: "active" },
   finished: { label: "finished", tone: "muted" },
   // spec 8.13/10.6: an agent is waiting for a human. First-class, not a flavour of `running`.
-  blocked: { label: "blocked", tone: "alert" },
+  blocked: { label: "waiting for you", tone: "alert" },
 };
 
 /** `null` means "render no pill". An unrecognised state renders its raw string, muted. */

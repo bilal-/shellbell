@@ -25,7 +25,13 @@ import { useSteadyRows } from "../ui/steady-rows";
 import { TerminalSetupNotice } from "../ui/TerminalSetupNotice";
 import { TransportStatus } from "../ui/TransportStatus";
 import { usePauseShown } from "../ui/usePauseShown";
-import { agentRows, agentSessions, settleOrder, waitingCount } from "../util/agents-view";
+import {
+  agentRows,
+  agentSessions,
+  reportsAgentStates,
+  settleOrder,
+  waitingCount,
+} from "../util/agents-view";
 import { backendLabel } from "../util/backends";
 import { connectionNotice } from "../util/connection-state";
 import { groupLabel, sessionTitle } from "../util/session-label";
@@ -168,7 +174,7 @@ export function SessionList({
   const catalogHello = conn?.hello?.backendCatalog;
   const allSessions = conn?.sessions ?? [];
   // Newer computers say which agents report their own state; older ones keep today's words.
-  const reportsStates = conn?.sessionsComplete != null;
+  const reportsStates = reportsAgentStates(conn);
   const allAgents = useMemo(
     () => agentSessions(conn?.sessions ?? [], reportsStates),
     [conn?.sessions, reportsStates],

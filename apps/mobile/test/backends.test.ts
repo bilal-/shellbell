@@ -157,7 +157,7 @@ describe("backend vocabulary", () => {
 
 describe("session state vocabulary", () => {
   it("gives blocked its own alert pill", () => {
-    expect(statePill("blocked")).toEqual({ label: "blocked", tone: "alert" });
+    expect(statePill("blocked")).toEqual({ label: "waiting for you", tone: "alert" });
     expect(statePill("running")?.tone).toBe("active");
     expect(statePill("unknown")).toBeNull();
     expect(statePill("compiling")).toEqual({ label: "compiling", tone: "muted" });

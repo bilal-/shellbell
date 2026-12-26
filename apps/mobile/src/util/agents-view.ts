@@ -23,6 +23,16 @@ export function agentPhase(session: SessionInfoLoose, reportsStates: boolean): A
   return PHASES[session.state] ?? "unknown";
 }
 
+/**
+ * Whether a computer says which of its agents report their own state: the same newer ones that say
+ * whether their session list is complete.
+ */
+export function reportsAgentStates(
+  conn: { sessionsComplete?: boolean | null } | undefined,
+): boolean {
+  return conn?.sessionsComplete != null;
+}
+
 /** "now", "5m", "3h" or "2d": how long ago, for a row's state. */
 export function age(ms: number): string {
   const minutes = Math.floor(ms / 60_000);

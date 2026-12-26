@@ -3,12 +3,16 @@ import { Pressable, Text } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { tokens } from "../theme/tokens";
 import { useLiveRegion } from "./announce";
+import { useSplitView } from "./split-view";
 
 const AUTO_HIDE_MS = 3_000;
 /** One that can be tapped takes reading, deciding and reaching for. */
 const OPENS_HIDE_MS = 6_000;
 /** Clears a screen's header row, so the toast sits just under it. */
 const HEADER = 64;
+const MARGIN = 20;
+/** A line of text needs no more, and a tappable one must not cover half a tablet. */
+const MAX_WIDTH = 480;
 
 interface ToastProps {
   text: string;
@@ -25,6 +29,9 @@ export function Toast(props: ToastProps) {
 
 function ToastMessage({ text, onDone, onOpen }: ToastProps) {
   const insets = useSafeAreaInsets();
+  const { split, detail } = useSplitView();
+  // Beside a session list it keeps to the session, off the list's tabs and rows.
+  const width = Math.min(MAX_WIDTH, detail.width - insets.right - 2 * MARGIN);
   useLiveRegion(text);
   const opens = onOpen !== undefined;
   useEffect(() => {
@@ -42,8 +49,7 @@ function ToastMessage({ text, onDone, onOpen }: ToastProps) {
       onPress={onOpen}
       style={{
         position: "absolute",
-        left: 20,
-        right: 20,
+        ...(split ? { right: insets.right + MARGIN, width } : { left: MARGIN, right: MARGIN }),
         // At the top: at the bottom it covered Chat's composer and what the owner was typing.
         top: insets.top + HEADER,
         backgroundColor: tokens.surface2,

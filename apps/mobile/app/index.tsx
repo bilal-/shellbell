@@ -14,6 +14,7 @@ import { EmptyState } from "../src/ui/EmptyState";
 import { PairingSteps } from "../src/ui/PairingSteps";
 import { Pill } from "../src/ui/Pill";
 import { useSplitView } from "../src/ui/split-view";
+import { reportsAgentStates, waitingCount } from "../src/util/agents-view";
 import { sidToRoute } from "../src/util/routes";
 import { transportPresentation } from "../src/util/transport-state";
 
@@ -41,7 +42,7 @@ function ComputerRow({
   onOpenSession?: (sessionId: string) => void;
 }) {
   const network = useNetworkStore((s) => s.snapshot);
-  const { label, direct, sessions } = useConnectionsStore(
+  const { label, direct, sessions, waiting } = useConnectionsStore(
     useShallow((s) => {
       const c = s.byComputer[item.fp];
       const transport = transportPresentation(c, network);
@@ -56,6 +57,8 @@ function ComputerRow({
         label: text,
         direct: transport.tone === "direct",
         sessions: c?.sessions.length || c?.sessionsListed ? c.sessions.length : null,
+        // Sessions of a computer that isn't answering may be long out of date.
+        waiting: c?.status === "online" ? waitingCount(c.sessions, reportsAgentStates(c)) : 0,
       };
     }),
   );
@@ -63,20 +66,31 @@ function ComputerRow({
   const accent = tokens.accents[accentKey] ?? tokens.accents.emerald;
   /** Left out until the computer has said: a card still connecting has no "0 sessions". */
   const count = sessions === null ? null : `${sessions} ${sessions === 1 ? "session" : "sessions"}`;
+  // A wide card lists the agents themselves.
+  const asks = waiting && !onOpenSession ? `${waiting} waiting for you` : null;
   return (
     <View style={{ paddingHorizontal: columns > 1 ? 4 : 0 }}>
       <Card accent={accent}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={[item.name, label, count].filter(Boolean).join(", ")}
+          accessibilityLabel={[item.name, label, asks, count].filter(Boolean).join(", ")}
           accessibilityHint="Open terminal sessions"
           onPress={onOpen}
           // The card's own padding opens the computer too.
           style={{ margin: -12, padding: 12 }}
         >
           <Text style={{ color: tokens.text, fontSize: 17, fontWeight: "600" }}>{item.name}</Text>
-          <View style={{ flexDirection: "row", gap: 8, marginTop: 6, alignItems: "center" }}>
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              gap: 8,
+              marginTop: 6,
+              alignItems: "center",
+            }}
+          >
             <Pill color={direct ? tokens.accents.emerald : tokens.textFaint} text={label} />
+            {asks ? <Pill tone="alert" text={asks} /> : null}
             {count ? <Text style={{ color: tokens.textMuted }}>{count}</Text> : null}
           </View>
         </Pressable>

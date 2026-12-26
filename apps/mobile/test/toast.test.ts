@@ -6,7 +6,12 @@ import { Toast } from "../src/ui/Toast";
 import { ToastHost } from "../src/ui/ToastHost";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+const window = vi.hoisted(() => ({ width: 400, height: 800, scale: 2, fontScale: 1 }));
+vi.mock("expo-sqlite/kv-store", () => ({
+  default: { getItemSync: () => null, setItemSync: () => undefined },
+}));
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => window,
   Platform: { OS: "android" },
   View: "View",
   Text: "Text",
@@ -78,5 +83,19 @@ it("opens the session a banner is about, and stays out of the way of any other m
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();
+  }
+});
+
+it("keeps to the open session beside a list, off the list's own buttons", async () => {
+  const root = createRoot();
+  const style = () => root.container.queryAll((n) => n.type === "Pressable")[0]!.props.style;
+  Object.assign(window, { width: 1280, height: 800 });
+  try {
+    await act(async () => root.render(createElement(Toast, { text: "Hello", onDone() {} })));
+    expect(style().left).toBeUndefined();
+    expect(1280 - style().right - style().width).toBeGreaterThanOrEqual(320);
+  } finally {
+    Object.assign(window, { width: 400, height: 800 });
+    await act(async () => root.unmount());
   }
 });
