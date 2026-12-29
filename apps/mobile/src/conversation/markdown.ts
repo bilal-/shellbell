@@ -106,14 +106,29 @@ function tableCells(line: string): string[] {
   // A bar inside inline code, or after a backslash, is the cell's own.
   const cells: string[] = [];
   let cell = "";
-  let closed = true;
+  /** Lengths of backtick run with none like it further on: looked for once each. */
+  const unclosed = new Set<number>();
   for (let i = 0; i < row.length; i++) {
     const c = row[i]!;
-    const end = c === "`" && closed ? row.indexOf("`", i + 1) : -1;
-    if (c === "`" && end < 0) closed = false;
-    if (end >= 0) {
-      cell += row.slice(i, end + 1);
-      i = end;
+    if (c === "`") {
+      // Code runs to the next run of as many backticks.
+      let length = 1;
+      while (row[i + length] === "`") length++;
+      let end = -1;
+      for (let j = i + length; !unclosed.has(length) && j < row.length; j++) {
+        if (row[j] !== "`") continue;
+        let run = 1;
+        while (row[j + run] === "`") run++;
+        if (run === length) {
+          end = j + run;
+          break;
+        }
+        j += run - 1;
+      }
+      if (end < 0) unclosed.add(length);
+      const to = end < 0 ? i + length : end;
+      cell += row.slice(i, to);
+      i = to - 1;
     } else if (c === "\\" && row[i + 1] === "|") {
       cell += "\\|";
       i++;
@@ -178,6 +193,58 @@ function joinLines(lines: readonly string[], wrapped: boolean): string {
     if (index < lines.length - 1) text += slash || line.endsWith("  ") ? "\n" : " ";
   });
   return text;
+}
+
+/** The list that starts at line `from`, and the first line after it. */
+function listAt(
+  lines: readonly string[],
+  from: number,
+): { block: MarkdownBlock & { kind: "list" }; next: number } {
+  let i = from;
+  // Each item's words are read once whole: a link may be wrapped over two lines.
+  const items: {
+    key: string;
+    marker: string;
+    indent: number;
+    task?: "done" | "open";
+    text: string;
+  }[] = [];
+  const ordered = /\d/.test(itemOf(lines[from]!)!.marker);
+  for (; i < lines.length; i++) {
+    const item = itemOf(lines[i]!);
+    if (item) {
+      const numbered = /\d/.test(item.marker);
+      const marker = numbered ? item.marker.replace(")", ".") : "•";
+      const task = TASK.exec(item.text);
+      items.push({
+        key: String(i),
+        marker,
+        indent: item.indent.replace(/\t/g, "  ").length,
+        ...(task && { task: task[1]!.trim() ? ("done" as const) : ("open" as const) }),
+        // A numbered task keeps its number in the text, as its box takes the marker's place.
+        text: task ? `${numbered ? `${marker} ` : ""}${task[2]!}` : item.text,
+      });
+    } else if (fenceOf(lines[i]!.trimStart())) {
+      // A code block inside an item ends the list here and is read as code below.
+      break;
+    } else if (lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
+      // A wrapped line continues the previous item.
+      items.at(-1)!.text += ` ${lines[i]!.trim()}`;
+    } else break;
+  }
+  // A list indented by four spaces throughout, from the margin, nests one level for each four.
+  const step =
+    items.some((item) => !item.indent) && items.every((item) => item.indent % 4 === 0) ? 4 : 2;
+  const block = {
+    kind: "list" as const,
+    ordered,
+    items: items.map(({ indent, text, ...item }) => ({
+      ...item,
+      depth: Math.min(3, Math.floor(indent / step)),
+      inline: markdownInline(text),
+    })),
+  };
+  return { block, next: i };
 }
 
 /**
@@ -288,52 +355,15 @@ export function markdownBlocks(
       continue;
     }
     const first = itemOf(line);
-    // Under an item's note the list goes on, whatever its next number.
-    if (first && (startsList(line, paragraph.length > 0) || paragraphInList)) {
+    // Under an item's note the list goes on, whatever its next number: back out from the note,
+    // not a number an editor wrapped to the start of one of its lines.
+    const resumes =
+      paragraphInList && !!first && first.indent.length < /^\s*/.exec(paragraph[0]!)![0].length;
+    if (first && (startsList(line, paragraph.length > 0) || resumes)) {
       endParagraph();
-      // Each item's words are read once whole: a link may be wrapped over two lines.
-      const items: {
-        key: string;
-        marker: string;
-        indent: number;
-        task?: "done" | "open";
-        text: string;
-      }[] = [];
-      const ordered = /\d/.test(first.marker);
-      for (; i < lines.length; i++) {
-        const item = itemOf(lines[i]!);
-        if (item) {
-          const numbered = /\d/.test(item.marker);
-          const marker = numbered ? item.marker.replace(")", ".") : "•";
-          const task = TASK.exec(item.text);
-          items.push({
-            key: String(i),
-            marker,
-            indent: item.indent.replace(/\t/g, "  ").length,
-            ...(task && { task: task[1]!.trim() ? ("done" as const) : ("open" as const) }),
-            // A numbered task keeps its number in the text, as its box takes the marker's place.
-            text: task ? `${numbered ? `${marker} ` : ""}${task[2]!}` : item.text,
-          });
-        } else if (fenceOf(lines[i]!.trimStart())) {
-          // A code block inside an item ends the list here and is read as code below.
-          break;
-        } else if (lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
-          // A wrapped line continues the previous item.
-          items.at(-1)!.text += ` ${lines[i]!.trim()}`;
-        } else break;
-      }
-      i--;
-      // A list indented by four spaces throughout nests one level for each four.
-      const step = items.every((item) => item.indent % 4 === 0) ? 4 : 2;
-      blocks.push({
-        kind: "list",
-        ordered,
-        items: items.map(({ indent, text, ...item }) => ({
-          ...item,
-          depth: Math.min(3, Math.floor(indent / step)),
-          inline: markdownInline(text),
-        })),
-      });
+      const list = listAt(lines, i);
+      blocks.push(list.block);
+      i = list.next - 1;
       inList = true;
       continue;
     }

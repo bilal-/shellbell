@@ -406,4 +406,63 @@ describe("a Markdown file as READMEs are written", () => {
       "rule",
     ]);
   });
+  it("holds up to a review's cases", () => {
+    // Code in double backticks keeps a table's bar too, and a lone backtick pairs with nothing.
+    expect(documentBlocks("|A|B|\n|---|---|\n|``a | b``|c|\n|`` ` ``|`x`|")[0]).toMatchObject({
+      rows: [
+        ["a | b", "c"],
+        ["`", "x"],
+      ],
+    });
+    // A list that goes on after an item's code keeps the depth its indent had.
+    const deep = documentBlocks(`- Outer\n  - Inner\n    ${F}\n    ok\n    ${F}\n    - Deep`).at(
+      -1,
+    );
+    expect(deep).toMatchObject({ kind: "list", items: [{ depth: 2 }] });
+    // Must not fire: a number that an editor wrapped to the start of a note's line.
+    expect(
+      documentBlocks("- Note:\n\n  Requires Node\n  22. Upgrade first.").map((block) => block.kind),
+    ).toEqual(["list", "paragraph"]);
+    // An empty anchor before a link doesn't take the link's words.
+    expect(inlineOf('<a id="x"/>See <a href="docs/a.md">Guide</a>')).toEqual([
+      { kind: "text", text: "See " },
+      file("Guide", "docs/a.md"),
+    ]);
+    const started = Date.now();
+    documentBlocks("<a>".repeat(20_000));
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("keeps HTML shown as code, and code after a paragraph tag left open", () => {
+    expect(documentBlocks("Example:\n\n    <div>\n      hi\n    </div>")[1]).toEqual({
+      kind: "code",
+      language: "",
+      text: "<div>\n  hi\n</div>",
+      open: false,
+    });
+    expect(
+      documentBlocks('<p align="center">\n  <img src="a.png">\n\n    npm test').map(
+        (block) => block.kind,
+      ),
+    ).toEqual(["picture", "code"]);
+  });
+
+  it("follows badges, bare names and code names to the addresses kept apart", () => {
+    const blocks = documentBlocks(
+      "[![CI][b]][u]\n\nSee [License] and [`x`][], not [other].\n\n[b]: https://img.example/ci.svg\n[u]: https://example.com\n[license]: LICENSE\n[`x`]: docs/x.md",
+    );
+    expect(blocks).toEqual([
+      { kind: "picture", alt: "CI", target: "https://img.example/ci.svg" },
+      {
+        kind: "paragraph",
+        inline: [
+          { kind: "text", text: "See " },
+          file("License", "LICENSE"),
+          { kind: "text", text: " and " },
+          file("`x`", "docs/x.md"),
+          { kind: "text", text: ", not [other]." },
+        ],
+      },
+    ]);
+  });
 });

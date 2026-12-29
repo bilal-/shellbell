@@ -25,14 +25,46 @@ const FRONT_MATTER =
 const PICTURE =
   /\[?!\[([^[\]\n]{0,500})\]\([ \t]{0,20}(?:<([^<>\n]{1,2000})>|([^\s()<>]{1,2000}))(?:[ \t][^()\n]{0,500})?\)(?:\]\([^()\n]{0,2000}\))?/g;
 const IMG_TAG = /<img\b[^<>\n]{0,4000}>/gi;
-const LINK_TAG = /<a\b([^<>\n]{0,4000})>([^\n]{1,1000}?)<\/a>/gi;
+// Its words stop at the next link's start, so a line of unclosed ones is read once.
+const LINK_TAG = /<a\b([^<>\n]{0,4000})(?<!\/)>((?:(?!<a\b)[^\n]){1,1000}?)<\/a>/gi;
 /** Tags that hold a block: what is indented between them is laid out, not code. */
-const BLOCK_TAG = /<(\/?)(?:p|div|center|details|summary|picture)\b/gi;
+const BLOCK_TAG = /<(\/?)(p|div|center|details|summary|picture)\b[^<>\n]{0,4000}?(\/?)>/gi;
 const ANY_TAG = /<[^<>\n]{1,4000}>/g;
 /** A link's address kept apart from it, `[name]: docs/a.md "Title"`, and a link that names one. */
 const DEFINITION =
   /^ {0,3}\[([^[\]\n]{1,200})\]:[ \t]{1,20}(?:<([^<>\n]{1,2000})>|(\S{1,2000}))(?:[ \t]{1,20}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|\([^()\n]{0,300}\)))?[ \t]*$/;
 const REFERENCE = /(?<!!)\[([^[\]\n]{1,500})\]\[([^[\]\n]{0,200})\]/g;
+/** The same for a picture, for the link around one as a badge has, and for a name alone. */
+const PICTURE_REFERENCE = /!\[([^[\]\n]{0,500})\]\[([^[\]\n]{0,200})\]/g;
+const AROUND_REFERENCE = /\)\]\[([^[\]\n]{1,200})\]/g;
+const NAME_ALONE = /(?<![!\]\\])\[([^[\]\n]{1,200})\](?![[(:])/g;
+
+/** `line` with each link that names an address written out with it. */
+function withAddresses(
+  line: string,
+  named: ReadonlyMap<string, string>,
+  restore: (text: string) => string,
+): string {
+  // A name may be code, which is set aside while the line is read.
+  const at = (name: string) => {
+    const target = named.get(restore(name).toLowerCase());
+    return target === undefined ? null : inLink(target);
+  };
+  const written = (all: string, link: string | null, text: string) => (link ? text + link : all);
+  return line
+    .replace(PICTURE_REFERENCE, (all, alt: string, name: string) =>
+      written(all, at(name || alt) && `(${at(name || alt)})`, `![${alt}]`),
+    )
+    .replace(REFERENCE, (all, words: string, name: string) =>
+      written(all, at(name || words) && `(${at(name || words)})`, `[${words}]`),
+    )
+    .replace(AROUND_REFERENCE, (all, name: string) =>
+      written(all, at(name) && `(${at(name)})`, ")]"),
+    )
+    .replace(NAME_ALONE, (all, words: string) =>
+      written(all, at(words) && `(${at(words)})`, `[${words}]`),
+    );
+}
 /** Tags that only lay out what is inside them. Anything else in angle brackets stays as written. */
 const LAYOUT_TAG =
   /<\/?(?:p|div|center|details|summary|a|picture|source|span|sub|sup|kbd|b|i|em|strong|h[1-6])(?:\s[^<>\n]{0,4000})?\/?>/gi;
@@ -151,8 +183,12 @@ export function documentBlocks(source: string): DocumentBlock[] {
   /** Whether what is pending began under a list, as after a picture in one. */
   let pendingInList = false;
   let paragraph = false;
-  /** How many laying-out tags are open. */
+  /** How many laying-out tags are open; a paragraph's needs no closing, and ends at a blank line. */
   let html = 0;
+  let htmlParagraphs = 0;
+  /** Whether the line before was blank, and whether code marked by its indent is being read. */
+  let blank = true;
+  let code = false;
   const flush = () => {
     if (pending.length)
       blocks.push(...markdownBlocks(pending.join("\n"), { wrapped: true, inList: pendingInList }));
@@ -175,6 +211,16 @@ export function documentBlocks(source: string): DocumentBlock[] {
       }
     }
     if (named.size && !comment && DEFINITION.test(raw)) continue;
+    if (!raw.trim()) htmlParagraphs = 0;
+    // Code marked by its indent is kept as written: it may be about the very tags read below.
+    const indented = !comment && !list && !html && !htmlParagraphs && /^(?: {4}|\t)/.test(raw);
+    if (indented && (code || (blank && !paragraph))) {
+      code = true;
+      pending.push(raw);
+      continue;
+    }
+    if (raw.trim()) code = false;
+    blank = !raw.trim();
     let line = raw;
     if (comment) {
       const end = line.indexOf("-->");
@@ -185,20 +231,22 @@ export function documentBlocks(source: string): DocumentBlock[] {
     }
     // Inline code may be about these very marks, so it is left out of all this.
     const { text, restore } = withoutCode(line);
-    line = named.size
-      ? text.replace(REFERENCE, (all, words: string, name: string) => {
-          const target = named.get((name || words).toLowerCase());
-          return target ? `[${words}](${inLink(target)})` : all;
-        })
-      : text;
+    line = named.size ? withAddresses(text, named, restore) : text;
     if (line.includes("<")) {
       const kept = withoutComments(line);
       comment = kept.open;
-      for (const [, closing] of kept.text.matchAll(BLOCK_TAG))
-        html = Math.max(0, html + (closing ? -1 : 1));
+      for (const [, closing, name, whole] of kept.text.matchAll(BLOCK_TAG)) {
+        if (whole) continue;
+        if (name!.toLowerCase() === "p")
+          htmlParagraphs = Math.max(0, htmlParagraphs + (closing ? -1 : 1));
+        else html = Math.max(0, html + (closing ? -1 : 1));
+      }
       const laidOut = withoutTags(kept.text);
       // What a tag indented is not code for that.
-      line = html || laidOut !== kept.text ? laidOut.replace(/^(?: {4,}|\t+)/, "") : laidOut;
+      line =
+        html || htmlParagraphs || laidOut !== kept.text
+          ? laidOut.replace(/^(?: {4,}|\t+)/, "")
+          : laidOut;
       // Only marks were here: a blank line, so what is around them stays apart.
       if (!line.trim()) {
         pending.push("");
@@ -206,7 +254,7 @@ export function documentBlocks(source: string): DocumentBlock[] {
         continue;
       }
     }
-    if (html && !line.includes("<") && !startsList(line, false))
+    if ((html || htmlParagraphs) && !line.includes("<") && !startsList(line, false))
       line = line.replace(/^(?: {4,}|\t+)/, "");
     if (line.trim()) list = startsList(line, paragraph) || (list && /^\s/.test(line));
     paragraph = !!line.trim() && !list;
