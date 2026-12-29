@@ -370,9 +370,19 @@ it("drops a group heading that only repeats its one row's title", async () => {
     type Node = { children: readonly (Node | string)[] };
     const flat = (node: Node): string =>
       node.children.map((c) => (typeof c === "string" ? c : flat(c))).join("");
-    const headings = root.container
-      .queryAll((n) => n.type === "Text" && n.props.style?.letterSpacing === 1)
-      .map((n) => flat(n as unknown as Node));
+    const nodes = root.container.queryAll(
+      (n) => n.type === "Text" && n.props.style?.letterSpacing === 1,
+    );
+    const headings = nodes.map((n) => flat(n as unknown as Node));
+    // A screen reader moves between them as headings, and hears words, not capitals spelt out.
+    expect(nodes.map((n) => n.props.accessibilityRole)).toEqual(nodes.map(() => "header"));
+    expect(nodes.map((n) => n.props.accessibilityLabel)).toEqual([
+      "Herdr",
+      "Herdr, writing",
+      "Herdr, books",
+      "tmux",
+      "Herdr, web, in Ghostty",
+    ]);
     expect(headings).toEqual([
       "HERDR",
       "HERDR · writing",

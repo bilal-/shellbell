@@ -455,6 +455,8 @@ export function SessionList({
               <View>
                 <Text
                   numberOfLines={1}
+                  accessibilityRole="header"
+                  accessibilityLabel={item.spoken}
                   style={{
                     color: tokens.textMuted,
                     fontSize: 12,

@@ -3,7 +3,8 @@ import { groupLabel, sessionTitle } from "./session-label";
 
 type GroupHeading = ReturnType<typeof groupLabel>;
 export type TerminalRow<S> =
-  | ({ kind: "header"; key: string } & GroupHeading)
+  /** `spoken` is the heading for a screen reader: words, without the capitals. */
+  | ({ kind: "header"; key: string; spoken: string } & GroupHeading)
   | { kind: "session"; key: string; s: S };
 
 type Listed = Pick<
@@ -23,7 +24,13 @@ export function terminalRows<S extends Listed>(
   const groupOf = (s: S) => `${s.backend}:${s.windowId}`;
   const sizes = new Map<string, number>();
   for (const s of sessions) sizes.set(groupOf(s), (sizes.get(groupOf(s)) ?? 0) + 1);
-  const sections: { id: string; heading: GroupHeading; shared: boolean; sessions: S[] }[] = [];
+  const sections: {
+    id: string;
+    heading: GroupHeading;
+    spoken: string;
+    shared: boolean;
+    sessions: S[];
+  }[] = [];
   for (const s of sessions) {
     const label = groupLabel(backendName(s.backend), s);
     const own =
@@ -37,14 +44,20 @@ export function terminalRows<S extends Listed>(
       sections.push({
         id,
         heading: own ? label : { backend: backendName(s.backend).toUpperCase() },
+        spoken: (own
+          ? [backendName(s.backend), label.name ?? `window ${s.windowNumber}`, label.shownIn]
+          : [backendName(s.backend)]
+        )
+          .filter(Boolean)
+          .join(", "),
         shared: !own,
         sessions: [s],
       });
   }
-  return sections.flatMap(({ id, heading, shared, sessions }) => [
+  return sections.flatMap(({ id, heading, spoken, shared, sessions }) => [
     ...(shared && sections.length === 1
       ? []
-      : [{ kind: "header" as const, key: `h:${id}:${sessions[0]!.id}`, ...heading }]),
+      : [{ kind: "header" as const, key: `h:${id}:${sessions[0]!.id}`, spoken, ...heading }]),
     ...sessions.map((s) => ({ kind: "session" as const, key: s.id, s })),
   ]);
 }
