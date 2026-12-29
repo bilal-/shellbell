@@ -13,6 +13,7 @@ import type { FileLoad } from "./file-load";
 import { folderOf, pathFrom } from "./file-page";
 import { type HtmlDocument, htmlPage, pageAddress, pageLink } from "./html-page";
 import { type DocumentBlock, documentBlocks } from "./markdown-document";
+import { type PictureSize, pictureBox, SVG_LIMIT, svgPage, svgSize } from "./picture";
 
 interface PageProps {
   readonly file: { readonly path: string; readonly text: string };
@@ -95,7 +96,11 @@ function DocumentPicture({
   const remote = /^(?:[a-z][\w+.-]*:|\/\/)/i.test(picture.target);
   const [uri, setUri] = useState<string | null>(null);
   const [failed, setFailed] = useState(remote);
-  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  const [size, setSize] = useState<PictureSize | null>(null);
+  /** An SVG's source: drawn by a web view, as the app's own pictures can't be. */
+  const [drawing, setDrawing] = useState<string | null>(null);
+  /** How wide the column is. A picture is never wider, and is only as tall as that makes it. */
+  const [room, setRoom] = useState(0);
   useEffect(() => {
     if (remote) return;
     let gone = false;
@@ -107,8 +112,13 @@ function DocumentPicture({
     }
     void load(pathFrom(folder, path), () => gone).then((result) => {
       if (gone) return;
-      if (result.ok && result.file.kind === "image") setUri(result.file.uri);
-      else setFailed(true);
+      if (!result.ok) return setFailed(true);
+      const found = result.file;
+      if (found.kind === "image") return setUri(found.uri);
+      const svg = !found.truncated && found.text.length <= SVG_LIMIT ? svgSize(found.text) : null;
+      if (!svg) return setFailed(true);
+      setSize(svg);
+      setDrawing(found.text);
     });
     return () => {
       gone = true;
@@ -120,24 +130,46 @@ function DocumentPicture({
         {`Picture: ${picture.alt || picture.target}`}
       </Text>
     );
-  if (!uri) return <Loading label="Loading picture" />;
+  if (!uri && !drawing) return <Loading label="Loading picture" />;
+  const box = size && room ? pictureBox(size, room) : null;
   return (
-    <Image
+    <View
+      onLayout={(event) => setRoom(event.nativeEvent.layout.width)}
+      accessible
       accessibilityRole="image"
       accessibilityLabel={picture.alt || "Picture"}
-      source={{ uri }}
-      resizeMode="contain"
-      onError={() => setFailed(true)}
-      onLoad={(event) => {
-        const { width, height } = event.nativeEvent.source;
-        if (width > 0 && height > 0) setSize({ width, height });
-      }}
-      style={
-        size
-          ? { width: "100%", maxWidth: size.width, aspectRatio: size.width / size.height }
-          : { width: "100%", height: 200 }
-      }
-    />
+    >
+      {drawing ? (
+        // Touches pass through: the document scrolls, and the drawing has nowhere to lead.
+        <View pointerEvents="none" style={box ?? { height: 0 }}>
+          <WebView
+            testID="svg-picture"
+            source={{ html: svgPage(drawing) }}
+            originWhitelist={["about:*", "data:*"]}
+            javaScriptEnabled={false}
+            incognito
+            sharedCookiesEnabled={false}
+            thirdPartyCookiesEnabled={false}
+            allowFileAccess={false}
+            setSupportMultipleWindows={false}
+            scrollEnabled={false}
+            onShouldStartLoadWithRequest={(request) => /^(?:about|data):/i.test(request.url)}
+            style={{ flex: 1, backgroundColor: "#ffffff" }}
+          />
+        </View>
+      ) : (
+        <Image
+          source={{ uri: uri! }}
+          resizeMode="contain"
+          onError={() => setFailed(true)}
+          onLoad={(event) => {
+            const { width, height } = event.nativeEvent.source;
+            if (width > 0 && height > 0) setSize({ width, height });
+          }}
+          style={box ?? { width: "100%", height: 200 }}
+        />
+      )}
+    </View>
   );
 }
 
