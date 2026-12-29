@@ -302,7 +302,7 @@ describe("reply Markdown", () => {
       ordered: true,
       items: [
         { marker: "1.", inline: [{ text: "Build" }] },
-        { marker: "2.", inline: [{ text: "Test it" }, { text: " with care" }] },
+        { marker: "2.", inline: [{ text: "Test it with care" }] },
       ],
     });
     expect(blocks[3]).toMatchObject({ items: [{ depth: 0 }, { depth: 1 }] });

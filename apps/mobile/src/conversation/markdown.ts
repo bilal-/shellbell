@@ -84,24 +84,45 @@ function itemOf(line: string): { indent: string; marker: string; text: string } 
   const task = TASK_LINE.exec(line);
   return task ? { indent: task[1]!, marker: "-", text: line.trimStart() } : null;
 }
+const INDENTED = /^(?: {4}|\t)/;
 const QUOTE = /^ {0,3}>\s?(.*)$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 // Bounded spans, and no `[` inside a link label, keep long unclosed runs such as `[[[[` linear.
 // A file link's target may hold a route's own `[fp]` or `(group)` names, closed, as a path does.
 // Right after a name or a bracket, `handlers[type](event)` is code, not a link to a file.
+// Code in double backticks may hold a single one. A link may end in a title, which isn't shown.
 const INLINE =
-  /`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})\)|(?<![\w)\]])\[([^[\]\n]{1,500})\]\(((?:file:\/\/|(?![a-zA-Z][\w+.-]*:))(?:[\w./~#:+@%-]|\[[\w.@+-]{1,255}\]|\([\w.@+-]{1,255}\)){1,2000})\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
+  /(?<!`)``(?!`)([^\n]{1,2000}?)(?<!`)``(?!`)|`([^`\n]{1,2000})`|\*\*([^*\n]{1,2000})\*\*|__([^_\n]{1,2000})__|\[([^[\]\n]{1,500})\]\((https?:\/\/[^\s)]{1,2000})(?:[ \t]{1,20}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'))?\)|(?<![\w)\]])\[([^[\]\n]{1,500})\]\(((?:file:\/\/|(?![a-zA-Z][\w+.-]*:))(?:[\w./~#:+@%-]|\[[\w.@+-]{1,255}\]|\([\w.@+-]{1,255}\)){1,2000})(?:[ \t]{1,20}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'))?\)|(?<![\w*])\*([^*\n]{1,2000})\*(?![\w*])|(?<![\w_])_([^_\n]{1,2000})_(?![\w_])/g;
 /** What one table may draw: an agent's reply is untrusted, and a sparse one could be vast. */
 export const TABLE_LIMITS = { columns: 12, rows: 100, cell: 200 } as const;
 // Each space belongs to the mark before it, so a long run of them is read once.
 const TABLE_RULE = /^\s*(?:\|\s*)?:?-+:?\s*(?:\|\s*:?-+:?\s*)*(?:\|\s*)?$/;
 /** A table's cells, as plain text: its column grid can't hold styled runs. */
 function tableCells(line: string): string[] {
-  const cells = line
+  const row = line
     .trim()
     .replace(/^\|/, "")
-    .replace(/(?<!\\)\|$/, "")
-    .split(/(?<!\\)\|/);
+    .replace(/(?<!\\)\|$/, "");
+  // A bar inside inline code, or after a backslash, is the cell's own.
+  const cells: string[] = [];
+  let cell = "";
+  let closed = true;
+  for (let i = 0; i < row.length; i++) {
+    const c = row[i]!;
+    const end = c === "`" && closed ? row.indexOf("`", i + 1) : -1;
+    if (c === "`" && end < 0) closed = false;
+    if (end >= 0) {
+      cell += row.slice(i, end + 1);
+      i = end;
+    } else if (c === "\\" && row[i + 1] === "|") {
+      cell += "\\|";
+      i++;
+    } else if (c === "|") {
+      cells.push(cell);
+      cell = "";
+    } else cell += c;
+  }
+  cells.push(cell);
   return cells.map((cell) => {
     const text = markdownInline(cell.trim().replace(/\\\|/g, "|"))
       .map((part) => part.text)
@@ -122,8 +143,11 @@ export function markdownInline(text: string): MarkdownInline[] {
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     if (match.index > last) parts.push({ kind: "text", text: text.slice(last, match.index) });
-    const [, code, bold, boldAlt, label, url, local, target, italic, italicAlt] = match;
-    if (code !== undefined) parts.push({ kind: "code", text: code });
+    const [, wide, code, bold, boldAlt, label, url, local, target, italic, italicAlt] = match;
+    // One space inside each end only keeps the marks apart.
+    if (wide !== undefined)
+      parts.push({ kind: "code", text: wide.trim() ? wide.replace(/^ (.*) $/, "$1") : wide });
+    else if (code !== undefined) parts.push({ kind: "code", text: code });
     else if (bold !== undefined || boldAlt !== undefined)
       // Bold can't contain its own marker, so this nests exactly one level.
       for (const part of markdownInline((bold ?? boldAlt)!)) {
@@ -168,6 +192,8 @@ export function markdownBlocks(
   const blocks: MarkdownBlock[] = [];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   let paragraph: string[] = [];
+  /** Whether the paragraph began under a list item, as a note after its code does. */
+  let paragraphInList = false;
   const endParagraph = () => {
     if (paragraph.length)
       blocks.push({ kind: "paragraph", inline: markdownInline(joinLines(paragraph, wrapped)) });
@@ -202,6 +228,22 @@ export function markdownBlocks(
     }
     if (!line.trim()) {
       endParagraph();
+      continue;
+    }
+    // A document's code may be marked by its indent alone, after a blank line and outside a list.
+    if (
+      wrapped &&
+      !inList &&
+      !paragraph.length &&
+      INDENTED.test(line) &&
+      (i === 0 || !lines[i - 1]!.trim())
+    ) {
+      const body: string[] = [];
+      for (; i < lines.length && (INDENTED.test(lines[i]!) || !lines[i]!.trim()); i++)
+        body.push(lines[i]!.replace(INDENTED, ""));
+      i--;
+      while (body.length && !body.at(-1)!.trim()) body.pop();
+      blocks.push({ kind: "code", language: "", text: body.join("\n"), open: false });
       continue;
     }
     if (RULE.test(line) && !paragraph.length) {
@@ -246,14 +288,16 @@ export function markdownBlocks(
       continue;
     }
     const first = itemOf(line);
-    if (first && startsList(line, paragraph.length > 0)) {
+    // Under an item's note the list goes on, whatever its next number.
+    if (first && (startsList(line, paragraph.length > 0) || paragraphInList)) {
       endParagraph();
+      // Each item's words are read once whole: a link may be wrapped over two lines.
       const items: {
         key: string;
         marker: string;
-        depth: number;
+        indent: number;
         task?: "done" | "open";
-        inline: MarkdownInline[];
+        text: string;
       }[] = [];
       const ordered = /\d/.test(first.marker);
       for (; i < lines.length; i++) {
@@ -265,22 +309,31 @@ export function markdownBlocks(
           items.push({
             key: String(i),
             marker,
-            depth: Math.min(3, Math.floor(item.indent.replace(/\t/g, "  ").length / 2)),
+            indent: item.indent.replace(/\t/g, "  ").length,
             ...(task && { task: task[1]!.trim() ? ("done" as const) : ("open" as const) }),
             // A numbered task keeps its number in the text, as its box takes the marker's place.
-            inline: markdownInline(task ? `${numbered ? `${marker} ` : ""}${task[2]!}` : item.text),
+            text: task ? `${numbered ? `${marker} ` : ""}${task[2]!}` : item.text,
           });
         } else if (fenceOf(lines[i]!.trimStart())) {
           // A code block inside an item ends the list here and is read as code below.
           break;
         } else if (lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
           // A wrapped line continues the previous item.
-          const previous = items.at(-1)!;
-          previous.inline.push(...markdownInline(` ${lines[i]!.trim()}`));
+          items.at(-1)!.text += ` ${lines[i]!.trim()}`;
         } else break;
       }
       i--;
-      blocks.push({ kind: "list", ordered, items });
+      // A list indented by four spaces throughout nests one level for each four.
+      const step = items.every((item) => item.indent % 4 === 0) ? 4 : 2;
+      blocks.push({
+        kind: "list",
+        ordered,
+        items: items.map(({ indent, text, ...item }) => ({
+          ...item,
+          depth: Math.min(3, Math.floor(indent / step)),
+          inline: markdownInline(text),
+        })),
+      });
       inList = true;
       continue;
     }
@@ -297,6 +350,7 @@ export function markdownBlocks(
       blocks.push({ kind: "quote", inline: markdownInline(joinLines(body, wrapped)) });
       continue;
     }
+    if (!paragraph.length) paragraphInList = inList;
     paragraph.push(line);
   }
   endParagraph();

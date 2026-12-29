@@ -14,15 +14,25 @@ export type DocumentBlock =
   | MarkdownBlock
   | { readonly kind: "picture"; readonly alt: string; readonly target: string };
 
-/** Settings at the top, which start with a name: `---` before anything else is only a line. */
+/**
+ * Settings at the top, which start with a name, after their own comments if any: `---` before
+ * anything else is only a line.
+ */
 const FRONT_MATTER =
-  /^---[ \t]*\n(?:[\w"'-][^\n:]{0,200}:(?=\s)[\s\S]{0,20000}?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/;
+  /^---[ \t]*\n(?:(?:#[^\n]{0,500}\n){0,20}[\w"'-][^\n:]{0,200}:(?=\s)[\s\S]{0,20000}?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/;
 // Each mark below stops at the next one like it, so a file full of unclosed ones stays quick.
-/** A picture, alone or inside a link as a badge is. */
+/** A picture, alone or inside a link as a badge is. A path with spaces is in angle brackets. */
 const PICTURE =
-  /\[?!\[([^[\]\n]{0,500})\]\([ \t]{0,20}<?([^\s()<>]{1,2000})>?(?:[ \t][^()\n]{0,500})?\)(?:\]\([^()\n]{0,2000}\))?/g;
+  /\[?!\[([^[\]\n]{0,500})\]\([ \t]{0,20}(?:<([^<>\n]{1,2000})>|([^\s()<>]{1,2000}))(?:[ \t][^()\n]{0,500})?\)(?:\]\([^()\n]{0,2000}\))?/g;
 const IMG_TAG = /<img\b[^<>\n]{0,4000}>/gi;
-const LINK_TAG = /<a\b([^<>\n]{0,4000})>([^<>\n]{1,1000})<\/a>/gi;
+const LINK_TAG = /<a\b([^<>\n]{0,4000})>([^\n]{1,1000}?)<\/a>/gi;
+/** Tags that hold a block: what is indented between them is laid out, not code. */
+const BLOCK_TAG = /<(\/?)(?:p|div|center|details|summary|picture)\b/gi;
+const ANY_TAG = /<[^<>\n]{1,4000}>/g;
+/** A link's address kept apart from it, `[name]: docs/a.md "Title"`, and a link that names one. */
+const DEFINITION =
+  /^ {0,3}\[([^[\]\n]{1,200})\]:[ \t]{1,20}(?:<([^<>\n]{1,2000})>|(\S{1,2000}))(?:[ \t]{1,20}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|\([^()\n]{0,300}\)))?[ \t]*$/;
+const REFERENCE = /(?<!!)\[([^[\]\n]{1,500})\]\[([^[\]\n]{0,200})\]/g;
 /** Tags that only lay out what is inside them. Anything else in angle brackets stays as written. */
 const LAYOUT_TAG =
   /<\/?(?:p|div|center|details|summary|a|picture|source|span|sub|sup|kbd|b|i|em|strong|h[1-6])(?:\s[^<>\n]{0,4000})?\/?>/gi;
@@ -95,9 +105,11 @@ function withoutTags(line: string): string {
       const target = attribute(tag, "src");
       return target ? `![${attribute(tag, "alt").replace(/[[\]]/g, "")}](${inLink(target)})` : "";
     })
-    .replace(LINK_TAG, (_, attributes: string, words: string) => {
+    .replace(LINK_TAG, (_, attributes: string, inside: string) => {
       const target = attribute(attributes, "href");
-      return target ? `[${words.trim()}](${inLink(target)})` : words;
+      // A picture in a link stays; other marks around its words, such as `<code>`, go.
+      const words = inside.includes("![") ? inside : inside.replace(ANY_TAG, "");
+      return target && words.trim() ? `[${words.trim()}](${inLink(target)})` : words;
     })
     .replace(LAYOUT_TAG, "");
 }
@@ -106,6 +118,23 @@ function withoutTags(line: string): string {
 const inLink = (target: string) =>
   target.trim().replace(/[\s()<>]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
+/** The addresses a document names apart from its links, outside its code. */
+function definitions(lines: readonly string[]): Map<string, string> {
+  const named = new Map<string, string>();
+  let fence: string | null = null;
+  for (const line of lines) {
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
+      continue;
+    }
+    fence = fenceOf(line.trimStart())?.marker ?? null;
+    const found = fence || line[line.length - 1] === "`" ? null : DEFINITION.exec(line);
+    if (found && !named.has(found[1]!.toLowerCase()))
+      named.set(found[1]!.toLowerCase(), (found[2] ?? found[3])!);
+  }
+  return named;
+}
+
 export function documentBlocks(source: string): DocumentBlock[] {
   const lines = source
     .replace(/^\uFEFF/, "")
@@ -113,6 +142,7 @@ export function documentBlocks(source: string): DocumentBlock[] {
     .replace(FRONT_MATTER, "")
     .split("\n");
   const blocks: DocumentBlock[] = [];
+  const named = definitions(lines);
   let pending: string[] = [];
   let fence: string | null = null;
   let comment = false;
@@ -121,6 +151,8 @@ export function documentBlocks(source: string): DocumentBlock[] {
   /** Whether what is pending began under a list, as after a picture in one. */
   let pendingInList = false;
   let paragraph = false;
+  /** How many laying-out tags are open. */
+  let html = 0;
   const flush = () => {
     if (pending.length)
       blocks.push(...markdownBlocks(pending.join("\n"), { wrapped: true, inList: pendingInList }));
@@ -142,6 +174,7 @@ export function documentBlocks(source: string): DocumentBlock[] {
         continue;
       }
     }
+    if (named.size && !comment && DEFINITION.test(raw)) continue;
     let line = raw;
     if (comment) {
       const end = line.indexOf("-->");
@@ -152,11 +185,20 @@ export function documentBlocks(source: string): DocumentBlock[] {
     }
     // Inline code may be about these very marks, so it is left out of all this.
     const { text, restore } = withoutCode(line);
-    line = text;
+    line = named.size
+      ? text.replace(REFERENCE, (all, words: string, name: string) => {
+          const target = named.get((name || words).toLowerCase());
+          return target ? `[${words}](${inLink(target)})` : all;
+        })
+      : text;
     if (line.includes("<")) {
       const kept = withoutComments(line);
       comment = kept.open;
-      line = withoutTags(kept.text);
+      for (const [, closing] of kept.text.matchAll(BLOCK_TAG))
+        html = Math.max(0, html + (closing ? -1 : 1));
+      const laidOut = withoutTags(kept.text);
+      // What a tag indented is not code for that.
+      line = html || laidOut !== kept.text ? laidOut.replace(/^(?: {4,}|\t+)/, "") : laidOut;
       // Only marks were here: a blank line, so what is around them stays apart.
       if (!line.trim()) {
         pending.push("");
@@ -164,14 +206,16 @@ export function documentBlocks(source: string): DocumentBlock[] {
         continue;
       }
     }
+    if (html && !line.includes("<") && !startsList(line, false))
+      line = line.replace(/^(?: {4,}|\t+)/, "");
     if (line.trim()) list = startsList(line, paragraph) || (list && /^\s/.test(line));
     paragraph = !!line.trim() && !list;
     line = line.replace(ANCHOR, "$1");
     const pictures = line.includes("![") ? [...line.matchAll(PICTURE)] : [];
     if (pictures.length && !line.replace(PICTURE, "").trim()) {
       flush();
-      for (const [, alt, target] of pictures)
-        blocks.push({ kind: "picture", alt: restore(alt!), target: target! });
+      for (const [, alt, spaced, target] of pictures)
+        blocks.push({ kind: "picture", alt: restore(alt!), target: (spaced ?? target)! });
     } else
       pending.push(
         // Among words, a picture is its description.

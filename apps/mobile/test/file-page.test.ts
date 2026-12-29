@@ -278,3 +278,111 @@ describe("an HTML file", () => {
     },
   );
 });
+
+describe("a Markdown file as READMEs are written", () => {
+  const F = "```";
+  const inlineOf = (source: string) =>
+    documentBlocks(source).flatMap((block) => ("inline" in block ? block.inline : []));
+  const file = (text: string, target: string) => ({ kind: "file", text, target });
+
+  it("opens a link whose words an editor wrapped inside a list item", () => {
+    const list = documentBlocks("- See the [setup\n  guide](./setup.md) first")[0];
+    if (list?.kind !== "list") throw new Error("no list");
+    expect(list.items[0]!.inline).toEqual([
+      { kind: "text", text: "See the " },
+      file("setup guide", "./setup.md"),
+      { kind: "text", text: " first" },
+    ]);
+  });
+
+  it("opens links with a title, by reference, and around other marks", () => {
+    expect(inlineOf("[Doc](./a.md \"The doc\") and [Site](https://example.com 'Home')")).toEqual([
+      file("Doc", "./a.md"),
+      { kind: "text", text: " and " },
+      { kind: "link", text: "Site", url: "https://example.com" },
+    ]);
+    expect(
+      inlineOf('[Doc][one], [Two][] and [x][none]\n\n[one]: ./a.md\n[TWO]: <docs/two.md> "Two"'),
+    ).toEqual([
+      file("Doc", "./a.md"),
+      { kind: "text", text: ", " },
+      file("Two", "docs/two.md"),
+      { kind: "text", text: " and [x][none]" },
+    ]);
+    expect(inlineOf('<a href="./a.md"><code>a.md</code></a>')).toEqual([file("a.md", "./a.md")]);
+    // Must not fire: a definition's look inside code.
+    expect(documentBlocks(`${F}\n[one]: ./a.md\n${F}`)).toMatchObject([
+      { kind: "code", text: "[one]: ./a.md" },
+    ]);
+  });
+
+  it("goes on with a numbered list after an item's code and note", () => {
+    const blocks = documentBlocks(`1. A\n   ${F}\n   x\n   ${F}\n   Note.\n2. B\n3. C`);
+    expect(blocks.map((block) => block.kind)).toEqual(["list", "code", "paragraph", "list"]);
+    expect(blocks[3]).toMatchObject({ items: [{ marker: "2." }, { marker: "3." }] });
+    // Must not fire: a year at the start of a wrapped line under an ordinary paragraph.
+    expect(documentBlocks("It shipped in\n2024. A good year.").map((block) => block.kind)).toEqual([
+      "paragraph",
+    ]);
+  });
+
+  it("nests a list indented by four spaces one level at a time", () => {
+    const depths = (source: string) => {
+      const list = documentBlocks(source)[0];
+      return list?.kind === "list" ? list.items.map((item) => item.depth) : null;
+    };
+    expect(depths("- A\n    - B\n        - C\n- D")).toEqual([0, 1, 2, 0]);
+    expect(depths("- A\n  - B\n    - C")).toEqual([0, 1, 2]);
+    expect(depths("1. A\n   - B")).toEqual([0, 1]);
+  });
+
+  it("shows code indented by four spaces as code", () => {
+    expect(documentBlocks("Run:\n\n    npm test\n\n    npm run build\n\nDone.")).toEqual([
+      { kind: "paragraph", inline: [{ kind: "text", text: "Run:" }] },
+      { kind: "code", language: "", text: "npm test\n\nnpm run build", open: false },
+      { kind: "paragraph", inline: [{ kind: "text", text: "Done." }] },
+    ]);
+    // Must not fire: words indented inside the HTML a README lays out with.
+    expect(
+      documentBlocks(
+        '<div align="center">\n    <b>Shellbell</b>\n\n    Plain words\n</div>\n\nAfter',
+      ),
+    ).toEqual([
+      { kind: "paragraph", inline: [{ kind: "text", text: "Shellbell" }] },
+      { kind: "paragraph", inline: [{ kind: "text", text: "Plain words" }] },
+      { kind: "paragraph", inline: [{ kind: "text", text: "After" }] },
+    ]);
+    // Must not fire: a paragraph's wrapped line, or a note under a list item.
+    expect(documentBlocks("One\n    two").map((block) => block.kind)).toEqual(["paragraph"]);
+    expect(documentBlocks("- A\n\n    More about A.").map((block) => block.kind)).toEqual([
+      "list",
+      "paragraph",
+    ]);
+  });
+
+  it("reads code in double backticks, and a table's code with a bar in it", () => {
+    expect(inlineOf("use ``a ` b`` here")).toEqual([
+      { kind: "text", text: "use " },
+      { kind: "code", text: "a ` b" },
+      { kind: "text", text: " here" },
+    ]);
+    expect(
+      documentBlocks("| Code | Doc |\n|---|---|\n| `a | b` | [Guide](./guide.md) |")[0],
+    ).toMatchObject({ kind: "table", rows: [["a | b", "Guide"]] });
+  });
+
+  it("finds a picture whose path has spaces, and drops settings that start with a comment", () => {
+    expect(documentBlocks("![Shot](<./my shot (1).png>)")).toEqual([
+      { kind: "picture", alt: "Shot", target: "./my shot (1).png" },
+    ]);
+    expect(documentBlocks("---\n# meta\ntitle: X\n---\n# Real").map((block) => block.kind)).toEqual(
+      ["heading"],
+    );
+    // Must not fire: a heading between two rules.
+    expect(documentBlocks("---\n# Title\n---").map((block) => block.kind)).toEqual([
+      "rule",
+      "heading",
+      "rule",
+    ]);
+  });
+});
