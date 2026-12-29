@@ -12,6 +12,14 @@ const rows = (from: number, to: number) =>
   Array.from({ length: to - from }, (_, i) => row(`Row ${from + i}`));
 
 describe("rows kept across a reconnect", () => {
+  it("says nothing when the page could carry on from two places", () => {
+    const held = ["A", "B", "C", "D"].map((text) => row(text));
+    expect(lineUp(held, [row("D"), row("C"), row("D")])).toBeNull();
+    // An older page settles it.
+    const whole = ["A", "B", "C", "D", "C", "D"].map((text) => row(text));
+    expect(lineUp(held, whole)).toMatchObject({ above: 0 });
+    expect(lineUp(held, whole.slice(2))).toMatchObject({ above: 2 });
+  });
   it("learns new keys only from a row that is the same", () => {
     const call = row("Bash", { kind: "tool-call", link: "old" });
     const result = row("Result", { kind: "tool-result", link: "old" });

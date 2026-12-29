@@ -94,6 +94,10 @@ export function lineUp(
       best = { run, first, at: 0 };
   }
   if (!best) return null;
+  // The plain case: the held rows' end is the page's start. Another place that looks as good,
+  // as when an exchange was said again while away, can't be told from it: an older page will.
+  const plain = plainOverlap(held, page);
+  if (plain !== null && (best.first !== 0 || best.at !== plain)) return null;
   const { first, at } = best;
   if (first > at)
     return { above: 0, rowOf: (index) => (index < first ? undefined : held[index - first]) };
@@ -109,6 +113,16 @@ export function lineUp(
     above,
     rowOf: (index) => held[index < first ? above + index : at + index - first],
   };
+}
+
+/** Where in `held` the longest run starts that ends the held rows and begins `page`, if any. */
+function plainOverlap(held: readonly Entry[], page: readonly Entry[]): number | null {
+  for (let at = Math.max(0, held.length - page.length); at < held.length; at++) {
+    let run = 0;
+    while (at + run < held.length && same(held[at + run]!, page[run]!)) run++;
+    if (at + run === held.length) return at;
+  }
+  return null;
 }
 
 /**

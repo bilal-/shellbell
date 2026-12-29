@@ -1190,6 +1190,38 @@ describe("recovery keeps loaded rows", () => {
       "continue",
     ]);
   });
+  it("waits for an older page when an exchange said again could line up in two places", () => {
+    const f = fixture({ entries: [1, 2, 3, 4].map((n) => row(n)), chat: CHAT });
+    // "Message 3" and "Message 4" were said again while away; the new first page is the last three.
+    const page = [again(4), row(203, "Message 3"), row(204, "Message 4")];
+    f.receive(initial(page, { generation: NEXT }));
+    f.receive(ready());
+    expect(texts(f)).toEqual([
+      ...[1, 2, 3, 4].map((n) => `Message ${n}`),
+      "Messages in between are still loading",
+      ...[4, 3, 4].map((n) => `Message ${n}`),
+    ]);
+    const request = f.frames.at(-1)!;
+    if (request.type !== "conversation.history.get") throw new Error("missing request");
+    f.receive({
+      type: "conversation.batch",
+      subscriptionId: SUB,
+      generation: NEXT,
+      batchId: id("page"),
+      baseRevision: 1,
+      revision: 2,
+      operation: "prepend",
+      requestId: request.requestId,
+      anchor: id(104),
+      entries: [again(1), again(2), again(3)],
+      olderCursor: null,
+      history: "complete",
+    });
+    expect(texts(f)).toEqual([1, 2, 3, 4, 3, 4].map((n) => `Message ${n}`));
+    expect(f.view.snapshot.entries.slice(0, 4).map((entry) => entry.id)).toEqual(
+      [1, 2, 3, 4].map((n) => id(n)),
+    );
+  });
   it("shows no row twice when one moved into a page loaded again", () => {
     const f = fixture({ entries: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => row(n)), chat: CHAT });
     f.receive(initial([again(7), again(8), again(9)], { generation: NEXT }));
@@ -1454,6 +1486,43 @@ describe("older pages recover by themselves", () => {
     expect(full.view.snapshot.entries).toHaveLength(1985);
     expect(full.view.snapshot.canRequestOlder).toBe(false);
     expect(full.view.requestOlder()).toBe(false);
+  });
+
+  it("stops refreshing when the place is lost again just above a page it could load", () => {
+    const f = fixture();
+    const chat = id("chat");
+    for (let round = 0; round < 8; round++) {
+      const generation = id(`loop${round}`);
+      const base = 1000 * (round + 1);
+      f.receive(initial([row(base + 2, "Message 2")], { generation, batchId: id(`lr${round}`) }));
+      f.receive({ type: "conversation.status", subscriptionId: SUB, state: "ready", chat });
+      const asked = () => gets(f).at(-1) as { requestId: string; generation: string } | undefined;
+      if (asked()?.generation !== generation) f.view.requestOlder();
+      f.receive({
+        ...initial([row(base + 1, "Message 1")], { generation, batchId: id(`lp${round}`) }),
+        operation: "prepend",
+        baseRevision: 1,
+        revision: 2,
+        anchor: id(base + 2),
+        requestId: asked()!.requestId,
+        olderCursor: id(`above${round}`),
+      });
+      // Near the top, the list asks for the next page by itself.
+      if (!f.view.requestOlder()) break;
+      const before = refreshed(f);
+      f.receive({
+        type: "conversation.history.end",
+        subscriptionId: SUB,
+        generation,
+        requestId: asked()!.requestId,
+        reason: "changed",
+      });
+      if (refreshed(f) === before) break;
+      f.clear(`loop-clear${round}`);
+    }
+    expect(refreshed(f)).toBe(2);
+    expect(f.view.snapshot.entries.map((entry) => entry.text)).toEqual(["Message 1", "Message 2"]);
+    expect(f.view.snapshot).toMatchObject({ historyStatus: "unavailable", canRequestOlder: true });
   });
 
   it("stops refreshing when the same older page is lost every time", () => {

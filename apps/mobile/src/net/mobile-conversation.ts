@@ -165,6 +165,8 @@ export class MobileConversation {
   private historyRetry: { deadline: number } | null = null;
   private historyFailures = 0;
   private historyRefreshes = 0;
+  /** How many rows showed when the place was last lost: loading that many again is no progress. */
+  private lostWith: number | null = null;
   /** The computer lost the place older pages continue from, and only the owner asks again. */
   private placeLost = false;
   private shown: {
@@ -357,6 +359,7 @@ export class MobileConversation {
           this.historyStatus = "unavailable";
           // The computer lost the place to continue from. A fresh generation finds it again, and
           // the rows on screen stay while it does.
+          this.lostWith = Math.max(this.lostWith ?? 0, this.view().length);
           if (this.chat && this.historyRefreshes < HISTORY_REFRESHES) {
             this.historyRefreshes++;
             this.recover(true);
@@ -701,7 +704,11 @@ export class MobileConversation {
       this.historyRetry = null;
       this.historyFailures = 0;
       // While kept rows are still loading again, a place lost each time must not refresh forever.
-      if (!this.older) this.historyRefreshes = 0;
+      // Nor may a page that only brings back what showed before the place was lost.
+      if (!this.older && (this.lostWith === null || this.view().length > this.lostWith)) {
+        this.historyRefreshes = 0;
+        this.lostWith = null;
+      }
     }
     if (first > 0) {
       this.notice = "evicted";
