@@ -1249,6 +1249,40 @@ describe("ClaudeHookStates: a question answered while its command still runs", (
     expect(h.states_()).toEqual(["blocked", "working"]);
   });
 
+  it("waits again when Herdr sees the next question come up, though Shellbell can't read it", async () => {
+    let shown: boolean | "unclear" | { draft: string } = true;
+    const h = harness({ dialog: () => shown });
+    report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });
+    h.backend("blocked");
+    await h.settle();
+    h.advance(5000);
+    shown = false;
+    h.states.onAnswered(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+    // Must not fire: Herdr only saying again what it said before the answer.
+    h.advance(2000);
+    h.backend("blocked");
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working"]);
+    // The next question, with its highlighted choice cut off by the pane's edge.
+    h.backend("working");
+    h.advance(1000);
+    shown = "unclear";
+    h.backend("blocked");
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working", "blocked"]);
+    // Answered at the computer: the input box is back.
+    h.advance(2000);
+    shown = { draft: "" };
+    h.states.onScreenChanged(PANE);
+    await h.settle();
+    await h.settle();
+    expect(h.states_()).toEqual(["blocked", "working", "blocked", "working"]);
+  });
+
   it("must not fire: a question Herdr sees and Shellbell can't read stays open", async () => {
     const h = harness({ dialog: () => false });
     report(MAIN, "blocked", h.now(), { event: "PermissionRequest" });

@@ -40,7 +40,6 @@ import {
   WEB_FEATURE,
   type WebMessage,
 } from "@shellbell/protocol";
-import { claudeDraft, menuWaiting } from "./agent-busy.js";
 import { AgyHookStates } from "./agy-hook-state.js";
 import { BACKEND_ORDER, type BackendRegistry } from "./backends/registry.js";
 import {
@@ -77,6 +76,7 @@ import { NotificationState } from "./notification-state.js";
 import { Notifier } from "./notifier.js";
 import { isPairedRequest, PairedRequestLedger } from "./paired-requests.js";
 import { type PairingCloseReason, PairingManager } from "./pairing.js";
+import { claudeScreen } from "./question-screen.js";
 import { ScreenAgentStates, type ScreenStateTrace } from "./screen-agent-states.js";
 import { ScreenQuestions } from "./screen-questions.js";
 import { V2PhoneLink } from "./v2-phone-link.js";
@@ -444,12 +444,7 @@ export class Agent {
           reference: (id, signal) => o.registry.conversationReference(id, signal),
           dialogShown: async (id) => {
             const screen = await this.screenWithin(id, DIALOG_SCREEN_MS);
-            if (screen === null) return null;
-            // The box first: what is above it, such as a command's output, can look like a menu.
-            const draft = claudeDraft(screen);
-            if (draft !== null) return { draft };
-            // One too tall to read whole still shows its choices and hint.
-            return promptDialog(screen) || menuWaiting(screen) ? "dialog" : "unclear";
+            return screen === null ? null : claudeScreen(screen);
           },
           // And the other way round.
           deliver: (e) =>

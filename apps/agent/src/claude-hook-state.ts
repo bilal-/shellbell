@@ -203,6 +203,8 @@ interface Backend {
   state: AgentState;
   agent?: string;
   at: number;
+  /** When the terminal first reported this state, however often it has said so since. */
+  since: number;
 }
 interface Proof {
   /** The Claude Code session the pane was proven to run, or null for none. */
@@ -357,10 +359,13 @@ export class ClaudeHookStates {
   /** A terminal's report of an agent's state. */
   onBackendState(event: AgentStateEvent): void {
     if (this.stopped) return;
+    const before = this.backend.get(event.sessionId);
+    const at = this.now();
     this.backend.set(event.sessionId, {
       state: event.state,
       ...(event.agent !== undefined && { agent: event.agent }),
-      at: this.now(),
+      at,
+      since: before?.state === event.state ? before.since : at,
     });
     // Whatever made it report has likely changed the screen too.
     this.screen.onChanged(event.sessionId);
@@ -711,7 +716,13 @@ export class ClaudeHookStates {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
       // The turn behind it shows, still the hook's word, unless the terminal reported since.
       // Only questions read off the screen, and only the session's own.
-      const gone = this.screen.gone(sessionId, hook);
+      let gone = this.screen.gone(sessionId, hook);
+      // The terminal saw a question come up since: the next one, which Shellbell may not be able
+      // to read. Its saying again what it said before the answer is no such thing.
+      if (gone && backend?.state === "blocked" && backend.since > gone.at) {
+        this.screen.reopen(sessionId);
+        gone = null;
+      }
       if (gone) {
         this.screen.look(sessionId, hook, backend?.state === "blocked");
         return newer && newer.state !== "blocked" && newer.state !== hook.turn

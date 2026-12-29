@@ -1,3 +1,5 @@
+import { type PromptScreen, promptDialog } from "@shellbell/protocol";
+import { claudeDraft, menuWaiting } from "./agent-busy.js";
 import type { ClaudeHookRecord } from "./claude-hook-state.js";
 
 /** Screen reads for an open question: after a change, while it stays up, after a failed read. */
@@ -19,6 +21,15 @@ const ANSWERED_MS = 10_000;
 
 /** What Claude's screen shows: a question, its input box with the draft in it, or neither for sure. */
 export type ClaudeScreen = "dialog" | "unclear" | { draft: string };
+
+/** Reads which of the three a screen of Claude's shows. */
+export function claudeScreen(screen: PromptScreen): ClaudeScreen {
+  // The box first: what is above it, such as a command's output, can look like a menu.
+  const draft = claudeDraft(screen);
+  if (draft !== null) return { draft };
+  // One too tall to read whole still shows its choices and hint.
+  return promptDialog(screen) || menuWaiting(screen) ? "dialog" : "unclear";
+}
 
 /** Whether a question is one Shellbell reads off the screen: a permission, or Claude's own. */
 function screenRead(hook: ClaudeHookRecord): boolean {
@@ -159,6 +170,11 @@ export class QuestionScreen {
     return screenRead(hook) && gone?.session === hook.session && gone.since >= hook.since
       ? gone
       : null;
+  }
+
+  /** Something else showed a question up again after the screen had shown this one gone. */
+  reopen(sessionId: string): void {
+    this.dismissed.delete(sessionId);
   }
 
   private wasSeen(sessionId: string, hook: ClaudeHookRecord): boolean {
