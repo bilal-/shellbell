@@ -59,6 +59,18 @@ function named(tag: string, text: string): { path: string; before: string; whole
   return { path: match[2] ?? match[3] ?? match[4] ?? "", before: match[1]!, whole: match[0] };
 }
 
+/** Other sizes of a picture, which a sharp screen takes over the one the page carries. */
+const SIZES = /\ssrcset\s{0,20}=\s{0,20}(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const PICTURE_TAG = /<(?:img|source)\b[^<>]{0,8000}>/gi;
+/** `tag` without the other sizes it names beside the page, as none of them is in it. */
+function withoutLocalSizes(tag: string): string {
+  const sizes = SIZES.exec(tag);
+  const named = sizes?.[1] ?? sizes?.[2] ?? sizes?.[3] ?? "";
+  return sizes && !/(?:^|[\s,])(?:[a-z][\w+.-]*:|\/\/)/i.test(named)
+    ? tag.replace(sizes[0], "")
+    : tag;
+}
+
 /** What a page may use before it is turned on: how it looks, from what was written into it. */
 const OFFLINE =
   "default-src data: blob: 'unsafe-inline'; script-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
@@ -155,14 +167,16 @@ export async function htmlPage(
   };
   await Promise.all(Array.from({ length: PAGE_LIMITS.atOnce }, worker));
   const on = options.on === true;
-  const html = file.text.replace(ANY_TAG, (text, tag?: string) => {
-    const reference = tag ? named(tag, text) : null;
-    const path = reference && localPath(folder, reference.path);
-    const data = path && loaded.get(path);
-    if (data) return text.replace(reference.whole, () => `${reference.before}"${data}"`);
-    // Until the page is turned on, such a tag is one no browser knows.
-    return on || /^(?:script|img)$/i.test(tag ?? "") ? text : `<x-${text.slice(1)}`;
-  });
+  const html = file.text
+    .replace(PICTURE_TAG, withoutLocalSizes)
+    .replace(ANY_TAG, (text, tag?: string) => {
+      const reference = tag ? named(tag, text) : null;
+      const path = reference && localPath(folder, reference.path);
+      const data = path && loaded.get(path);
+      if (data) return text.replace(reference.whole, () => `${reference.before}"${data}"`);
+      // Until the page is turned on, such a tag is one no browser knows.
+      return on || /^(?:script|img)$/i.test(tag ?? "") ? text : `<x-${text.slice(1)}`;
+    });
   return { html: withRules(html, file.text, on), active };
 }
 

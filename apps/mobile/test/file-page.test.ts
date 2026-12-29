@@ -128,6 +128,27 @@ describe("an HTML file", () => {
       asked.push(path);
       return files[path] ?? { ok: false, error: "missing" };
     };
+  it("shows the picture it carries on a sharp screen too", async () => {
+    // A sharp screen takes `srcset` over `src`, and those files aren't in the page.
+    const { html: page } = await htmlPage(
+      {
+        path: "/r/a.html",
+        text: '<picture><source srcset="c.webp, c@2x.webp 2x" type="image/webp"><img srcset="c@2x.png 2x" src="c.png" alt="C"></picture><img src="d.png" srcset="https://cdn.example/d@2x.png 2x">',
+      },
+      load({
+        "/r/c.png": {
+          ok: true,
+          file: { kind: "image", path: "/r/c.png", size: 3, uri: "data:image/png;base64,AAAA" },
+        },
+      }),
+      { on: true },
+    );
+    expect(page).toContain(
+      '<source type="image/webp"><img src="data:image/png;base64,AAAA" alt="C">',
+    );
+    // Must not fire: a picture from the web, once the page is turned on.
+    expect(page).toContain('<img src="d.png" srcset="https://cdn.example/d@2x.png 2x">');
+  });
   it("carries the styles, scripts and pictures beside it", async () => {
     const { html: page } = await htmlPage(
       {
