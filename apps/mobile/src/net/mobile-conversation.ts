@@ -162,6 +162,8 @@ export class MobileConversation {
    */
   private aliases = new Map<string, Entry>();
   private renamed = new WeakMap<Entry, Entry>();
+  /** The size of a kept row, measured once. */
+  private readonly keptSizes = new WeakMap<Entry, number>();
   private historyRetry: { deadline: number } | null = null;
   private historyFailures = 0;
   private historyRefreshes = 0;
@@ -725,6 +727,7 @@ export class MobileConversation {
     if (batch.operation === "prepend") this.restoreOlder();
     // The ready status can come before the first page it is about.
     else if (batch.operation === "reset" && this.chat !== null) this.confirmOlder();
+    this.capOlder();
     return true;
   }
 
@@ -782,6 +785,38 @@ export class MobileConversation {
     }
     this.older = this.join(older, GAP_PAGES);
     this.restoreOlder();
+    this.capOlder();
+  }
+
+  /**
+   * Kept rows count against the same limits as the generation's own: the oldest go first. Without
+   * this, each return to a busy chat would add a page to rows that were never let go.
+   */
+  private capOlder(): void {
+    const older = this.older;
+    if (!older?.entries.length) return;
+    const room = this.limits.entries - this.retained.length;
+    let bytes = this.limits.bytes - this.retainedBytes;
+    // Counted from the newest kept row up, stopping at the first that doesn't fit.
+    let first = older.entries.length;
+    while (first > 0 && older.entries.length - first < room) {
+      bytes -= this.keptBytes(older.entries[first - 1]!);
+      if (bytes < 0) break;
+      first--;
+    }
+    if (first === 0) return;
+    this.older = { ...older, entries: older.entries.slice(first), history: "unloaded" };
+  }
+
+  private keptBytes(entry: Entry): number {
+    let size = this.keptSizes.get(entry);
+    if (size === undefined) {
+      const bytes = encodeCbor(entry);
+      size = bytes.byteLength;
+      bytes.fill(0);
+      this.keptSizes.set(entry, size);
+    }
+    return size;
   }
 
   /** Asks for the next older page while kept rows above the generation's own remain. */

@@ -6,7 +6,7 @@ import {
   encodeCbor,
 } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
-import { MobileConversation } from "../src/net/mobile-conversation";
+import { type CarriedConversation, MobileConversation } from "../src/net/mobile-conversation";
 
 const id = (value: string | number) => String(value).padStart(22, "0");
 const SUB = id("subscription");
@@ -51,7 +51,7 @@ const patch = (
 });
 /** Small limits, so eviction tests stay quick; the real ones are the protocol's. */
 const LIMITS = { entries: 2000, bytes: 4_194_304 };
-function fixture(carried?: { entries: ConversationBatch["entries"]; chat: string }) {
+function fixture(carried?: CarriedConversation) {
   const frames: ConversationMessage[] = [];
   let next = 0;
   const state = { now: 0, send: (_message: ConversationMessage) => true };
@@ -1350,6 +1350,47 @@ describe("recovery keeps loaded rows", () => {
     f.receive(initial([again(3), again(4)], { generation: NEXT }));
     expect(texts(f)).toEqual([1, 2, 3, 4].map((n) => `Message ${n}`));
     expect(f.view.snapshot).toMatchObject({ chat: CHAT, heldChat: null });
+  });
+
+  it("keeps no more rows than the limit however often the owner leaves and returns", () => {
+    // A busy chat looked at briefly, again and again: each return carries on from the rows on
+    // screen and adds a page of new ones, before the older pages have loaded again.
+    let carried: CarriedConversation = { entries: [row(1)], chat: CHAT };
+    let last = 1;
+    let history: unknown;
+    for (let visit = 1; visit <= 50; visit++) {
+      const f = fixture(carried);
+      const page = Array.from({ length: 61 }, (_, index) =>
+        row(visit * 10_000 + last + index, `Message ${last + index}`),
+      );
+      last += 60;
+      f.receive(initial(page, { generation: id(`visit${visit}`) }));
+      f.receive(ready());
+      expect(f.view.snapshot.entries.length).toBeLessThanOrEqual(LIMITS.entries);
+      expect(texts(f).at(-1)).toBe(`Message ${last}`);
+      history = f.view.snapshot.history;
+      carried = f.view.carry()!;
+    }
+    // The newest rows are the ones kept, a full view of them bar the row both pages share.
+    expect(carried.entries.length).toBeGreaterThanOrEqual(LIMITS.entries - 1);
+    // Rows were let go above the first one on screen: there is more up there.
+    expect(history).toBe("unloaded");
+  });
+
+  it("counts the size of kept rows against the limit too", () => {
+    const big = (n: number, base = 0) => row(base + n, `${n} ${"x".repeat(16_000)}`);
+    const kept = Array.from({ length: 300 }, (_, index) => big(index + 1));
+    const f = fixture({ entries: kept, chat: CHAT });
+    // One big row is all a page has room for.
+    f.receive(initial([big(300, 1000), row(1301, "newest")], { generation: NEXT }));
+    f.receive(ready());
+    const shown = f.view.snapshot.entries;
+    const size = shown.reduce((total, entry) => total + encodeCbor(entry).byteLength, 0);
+    expect(size).toBeLessThanOrEqual(LIMITS.bytes);
+    expect(size).toBeGreaterThan(LIMITS.bytes - 40_000);
+    expect(shown.at(-1)?.text).toBe("newest");
+    expect(shown.length).toBeLessThan(300);
+    expect(f.view.snapshot.history).toBe("unloaded");
   });
 
   it("never carries rows once chat is off or the session ended", () => {
