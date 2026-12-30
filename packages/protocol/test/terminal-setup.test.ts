@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  linuxTerminalSetup,
   noUsableMacTerminal,
   noUsableMacTerminalText,
   parseInner,
@@ -210,5 +211,38 @@ describe("which terminals a phone can show", () => {
     expect(visibleTerminalsText([{ name: "tmux", connected: true }])).toBe(
       "Your phone shows terminals running inside tmux. Start tmux in a terminal on your computer to see it here.",
     );
+  });
+});
+
+describe("on a tablet", () => {
+  it("names what the app runs on, where the app itself is speaking", () => {
+    expect(
+      terminalSetupText({ name: "iterm2", connected: false, issue: "api-off" }, "phone", {
+        device: "iPad",
+      }).status,
+    ).toBe("Your iPad can't see iTerm2 yet.");
+    expect(noUsableMacTerminalText("phone", "iPad").fix).toContain("from your iPad,");
+    expect(visibleTerminalsText([], "iPad")).toMatch(/^Your iPad shows iTerm2 tabs/);
+    expect(visibleTerminalsText([{ name: "tmux", connected: true }], "device")).toMatch(
+      /^Your device shows terminals running inside tmux\./,
+    );
+  });
+
+  it("still says phone on the computer, which can't know", () => {
+    expect(
+      terminalSetupText({ name: "iterm2", connected: false, issue: "api-off" }, "phone").status,
+    ).toBe("Your phone can't see iTerm2 yet.");
+    expect(noUsableMacTerminalText("command-line", "iPad").fix).toContain("from your phone,");
+  });
+
+  it("tells a Linux computer from a Mac by its terminals", () => {
+    expect(linuxTerminalSetup([{ name: "tmux", connected: true }])).toBe(true);
+    expect(linuxTerminalSetup([])).toBe(false);
+    expect(
+      linuxTerminalSetup([
+        { name: "iterm2", connected: false, issue: "not-installed" },
+        { name: "tmux", connected: true },
+      ]),
+    ).toBe(false);
   });
 });

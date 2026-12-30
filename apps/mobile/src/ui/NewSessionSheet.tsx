@@ -38,7 +38,7 @@ import { useTextScale } from "./text-scale";
 export const CONNECTION_DROPPED_TEXT =
   "Connection dropped before the computer answered. Check your computer, then try again.";
 
-type SizeMode = "phone" | "custom" | "default";
+type SizeMode = "fit" | "custom" | "default";
 const launchKey = (backend: string, host?: string) => `${backend}:${host ?? "default"}`;
 const groupsFor = (
   hello: ReturnType<typeof useConnectionsStore.getState>["byComputer"][string]["hello"],
@@ -49,6 +49,7 @@ const groupsFor = (
     hello?.backendCatalog,
     hello?.sessionLaunchTargets,
     hello?.sessionLaunchIssues,
+    hello?.terminalSetup,
   );
 
 export function NewSessionSheet({
@@ -83,7 +84,7 @@ export function NewSessionSheet({
   const [sizeMode, setSizeMode] = useState<SizeMode>("default");
   /** The owner picked the app, rather than keeping the one preselected for them. */
   const [appPicked, setAppPicked] = useState(false);
-  const [phoneSize, setPhoneSize] = useState(() => newSessionSize(insets));
+  const [fitSize, setFitSize] = useState(() => newSessionSize(insets));
   const [cols, setCols] = useState("");
   const [rows, setRows] = useState("");
   const connected = conn?.status === "online" && conn.transport?.ready !== false;
@@ -93,8 +94,8 @@ export function NewSessionSheet({
     (entry) => launchKey(entry.backend, entry.host) === destination,
   );
   const size =
-    sizeMode === "phone"
-      ? phoneSize
+    sizeMode === "fit"
+      ? fitSize
       : sizeMode === "custom"
         ? customTerminalSize(cols, rows)
         : undefined;
@@ -106,7 +107,7 @@ export function NewSessionSheet({
     Boolean(launch) &&
     sizeValid &&
     !creating &&
-    !(sizeMode === "phone" && keyboardVisible);
+    !(sizeMode === "fit" && keyboardVisible);
   // The buttons scroll with the rest where they would leave the fields no room.
   const compact = window.height - keyboardHeight < 500 * textScale;
 
@@ -138,7 +139,7 @@ export function NewSessionSheet({
     if (!visible || keyboardVisible || Keyboard.isVisible()) return;
     // Capture the reading area before the custom-size keyboard opens. Rotation
     // and window changes refresh the estimate; typing cannot shrink it.
-    setPhoneSize(
+    setFitSize(
       newSessionSize(
         {
           top: insets.top,
@@ -164,8 +165,8 @@ export function NewSessionSheet({
     if (creating) return;
     Keyboard.dismiss();
     if (mode === "custom" && sizeMode !== "custom") {
-      setCols(String(size?.cols ?? phoneSize?.cols ?? 80));
-      setRows(String(size?.rows ?? phoneSize?.rows ?? 24));
+      setCols(String(size?.cols ?? fitSize?.cols ?? 80));
+      setRows(String(size?.rows ?? fitSize?.rows ?? 24));
     }
     setSizeMode(mode);
     setError(null);
@@ -198,7 +199,7 @@ export function NewSessionSheet({
       setError("Choose an available terminal app before creating a session.");
       return;
     }
-    if (!sizeValid || (sizeMode === "phone" && keyboardVisible)) return;
+    if (!sizeValid || (sizeMode === "fit" && keyboardVisible)) return;
     creationPending.current = true;
     const focused = focus.start();
     const requestContext = openContext;
@@ -435,7 +436,7 @@ export function NewSessionSheet({
                   <View style={styles.sizeChoices}>
                     {(
                       [
-                        ["phone", "Fit phone"],
+                        ["fit", `Fit ${DEVICE}`],
                         ["custom", "Custom"],
                         ["default", "Computer default"],
                       ] as const
@@ -501,13 +502,13 @@ export function NewSessionSheet({
                     <LiveText style={styles.error}>
                       {`Use ${limits.minCols}–${limits.maxCols} columns and ${limits.minRows}–${limits.maxRows} rows.`}
                     </LiveText>
-                  ) : sizeMode === "phone" ? (
+                  ) : sizeMode === "fit" ? (
                     <Text style={styles.detail}>
-                      Phone size is unavailable. Choose Custom or Computer default.
+                      {`A size that fits this ${DEVICE} is unavailable. Choose Custom or Computer default.`}
                     </Text>
                   ) : null}
                   <Text style={styles.detail}>
-                    {sizeMode === "phone"
+                    {sizeMode === "fit"
                       ? size && (size.cols === limits.minCols || size.rows === limits.minRows)
                         ? "Closest supported fit. Your font size or screen height may still require scrolling."
                         : `Sized for this ${DEVICE}’s reading area with the keyboard closed.`

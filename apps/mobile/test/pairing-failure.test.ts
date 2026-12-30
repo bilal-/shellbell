@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PairingError } from "../src/net/pairing";
-import { PAIRING_RETRIES, pairingFailure } from "../src/net/pairing-failure";
+import { CAMERA_FAILED, PAIRING_RETRIES, pairingFailure } from "../src/net/pairing-failure";
 
 describe("pairing failures", () => {
   it("offers the same code again only before the request was sent, and only twice", () => {
@@ -28,5 +28,11 @@ describe("pairing failures", () => {
       title: "Couldn't reach the relay",
       action: "retry",
     });
+  });
+
+  it("says what to try when the camera won't start, not only to try again", () => {
+    expect(CAMERA_FAILED.body).toBe(
+      "Another app may be using the camera. Close it, then try again.",
+    );
   });
 });

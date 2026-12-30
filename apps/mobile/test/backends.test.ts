@@ -6,6 +6,7 @@ import {
   creationErrorText,
   cursorIsInferred,
   newSessionLabel,
+  noDesktopSessionText,
   sessionCreationGroups,
   sessionCreationOptions,
 } from "../src/util/backends.js";
@@ -185,5 +186,37 @@ describe("session state vocabulary", () => {
     // No cached view yet: still connecting, not ended — even if the sessions list is empty.
     expect(sessionEnded([], "a", undefined)).toBe(false);
     expect(sessionEnded([{ id: "a" }], "a", undefined)).toBe(false);
+  });
+});
+
+describe("a new session on a Linux computer", () => {
+  const linux = [{ name: "tmux", connected: true }] as const;
+  const mac = [
+    { name: "iterm2", connected: false, issue: "not-installed" },
+    { name: "tmux", connected: true },
+  ] as const;
+
+  it("doesn't offer iTerm2, which a Linux computer can't have", () => {
+    const options = sessionCreationOptions([], [], undefined, [], [], linux);
+    expect(options.map((option) => option.backend)).toEqual([]);
+    expect(JSON.stringify(sessionCreationGroups([], [], undefined, [], [], linux))).not.toContain(
+      "iTerm2",
+    );
+  });
+
+  it("still offers iTerm2, with what to do, on a Mac or a computer it knows nothing about", () => {
+    for (const setup of [mac, []])
+      expect(sessionCreationOptions([], [], undefined, [], [], setup)[0]).toMatchObject({
+        backend: "iterm2",
+        available: false,
+        detail: "Open iTerm2 and enable its Python API on your computer.",
+      });
+  });
+
+  it("says how sessions do show, not to install a Mac app", () => {
+    expect(noDesktopSessionText(linux)).toBe(
+      "New sessions can't be opened from your phone on a Linux computer yet. Start tmux in a terminal there and it shows here.",
+    );
+    expect(noDesktopSessionText([])).toContain("Install iTerm2 or Ghostty there");
   });
 });

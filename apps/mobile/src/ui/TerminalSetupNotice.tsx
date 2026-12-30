@@ -7,6 +7,7 @@ import {
 } from "@shellbell/protocol";
 import { Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
+import { DEVICE } from "../util/device-word";
 
 /**
  * One line per terminal that needs a step on the computer, such as iTerm2 waiting for approval.
@@ -15,10 +16,10 @@ import { tokens } from "../theme/tokens";
  */
 export function TerminalSetupNotice({ setup }: { setup?: readonly TerminalSetup[] }) {
   const lines = noUsableMacTerminal(setup ?? [])
-    ? [{ key: "none", ...noUsableMacTerminalText("phone") }]
+    ? [{ key: "none", ...noUsableMacTerminalText("phone", DEVICE) }]
     : terminalsToSetUp(setup ?? []).map((terminal) => ({
         key: terminal.name,
-        ...terminalSetupText(terminal, "phone"),
+        ...terminalSetupText(terminal, "phone", { device: DEVICE }),
       }));
   if (lines.length === 0) return null;
   return (

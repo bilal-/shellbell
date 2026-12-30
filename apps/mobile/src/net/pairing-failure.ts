@@ -47,6 +47,7 @@ export const SAVE_FAILED: PairingFailure = {
 };
 export const CAMERA_FAILED: PairingFailure = {
   title: "The camera couldn't start",
+  body: "Another app may be using the camera. Close it, then try again.",
   action: "camera",
   label: "Try again",
 };

@@ -6,6 +6,7 @@ import {
   BuiltinBackendNameSchema,
   type Capabilities,
   compareWindowHosts,
+  linuxTerminalSetup,
   noUsableMacTerminal,
   type SessionLaunchIssue,
   type SessionLaunchTarget,
@@ -54,6 +55,7 @@ export function sessionCreationOptions(
   catalog?: readonly BackendDescriptor[],
   launchTargets: readonly SessionLaunchTarget[] = [],
   launchIssues: readonly SessionLaunchIssue[] = [],
+  setup: readonly TerminalSetup[] = [],
 ) {
   const names = [
     ...BuiltinBackendNameSchema.options,
@@ -122,7 +124,9 @@ export function sessionCreationOptions(
       available: false,
       detail: issue.reason,
     }));
-  return [native, ...hosted, ...blocked];
+  // A Linux computer has no iTerm2 to open or set up, so the row would only mislead.
+  const offered = iterm.available || iterm.advertised || !linuxTerminalSetup(setup);
+  return [...(offered ? [native] : []), ...hosted, ...blocked];
 }
 
 /** One engine per row; desktop launch destinations belong to its next step. */
@@ -186,9 +190,12 @@ export function sessionCreationGroups(...args: Parameters<typeof sessionCreation
 /**
  * Shown when nothing in the new session sheet can open on the computer. A new session needs a
  * window on the computer: an iTerm2 tab, or tmux or Herdr in Ghostty. A Mac with none of iTerm2,
- * tmux or Herdr is told what to install; on any other computer an update may be what's missing.
+ * tmux or Herdr is told what to install; a Linux computer, where no app can open one yet, is
+ * told how its sessions do show; on any other computer an update may be what's missing.
  */
 export function noDesktopSessionText(setup: readonly TerminalSetup[] = []): string {
+  if (linuxTerminalSetup(setup))
+    return `New sessions can't be opened from your ${DEVICE} on a Linux computer yet. Start tmux in a terminal there and it shows here.`;
   return noUsableMacTerminal(setup)
     ? `To open new sessions from your ${DEVICE}, install iTerm2 on your Mac, or tmux or Herdr with Ghostty. iTerm2 is the easiest.`
     : "No terminal app on your computer can show a new session yet. Install iTerm2 or Ghostty there, or update Shellbell on your computer.";

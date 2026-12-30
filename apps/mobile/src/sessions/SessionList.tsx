@@ -366,7 +366,7 @@ export function SessionList({
         text={
           noUsableMacTerminal(conn?.hello?.terminalSetup ?? [])
             ? "No terminal sessions yet."
-            : `No terminal sessions yet. ${visibleTerminalsText(conn?.hello?.terminalSetup)}`
+            : `No terminal sessions yet. ${visibleTerminalsText(conn?.hello?.terminalSetup, DEVICE)}`
         }
         action={{ label: "New session", onPress: newSession }}
       />,
@@ -446,7 +446,7 @@ export function SessionList({
         }}
         ListFooterComponent={
           <Text style={{ color: tokens.textMuted, fontSize: 13, lineHeight: 19, marginTop: 20 }}>
-            {`Missing a terminal? ${visibleTerminalsText(conn?.hello?.terminalSetup)}`}
+            {`Missing a terminal? ${visibleTerminalsText(conn?.hello?.terminalSetup, DEVICE)}`}
           </Text>
         }
         renderItem={({ item }) => {
