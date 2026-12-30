@@ -48,7 +48,7 @@ describe("visible terminal transport", () => {
     };
     expect(transportPresentation(pending, UNKNOWN_NETWORK)).toEqual({
       label: "Connecting directly",
-      detail: "Finding a direct path to your computer. Terminal paused.",
+      detail: "Paused while it finds a direct path to your computer.",
       tone: "pending",
       busy: true,
     });
@@ -68,8 +68,7 @@ describe("visible terminal transport", () => {
       ),
     ).toMatchObject({
       label: "Direct connection unavailable",
-      detail:
-        "Terminal paused. The devices could not reach each other directly. Retrying automatically.",
+      detail: "Paused. The devices could not reach each other directly. Retrying automatically.",
     });
   });
   it("explains why the terminal is paused while offline or uncommitted", () => {

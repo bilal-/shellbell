@@ -617,6 +617,7 @@ function SessionScreen() {
     chat,
     waiting: waiting !== null,
     dimmed: rowsDimmed || (chat?.state === "found" && !inputChat),
+    paused: dimmed,
     agent: agentKind,
   });
   // The card takes the answer, so a composer held shut under it would only take its room. A

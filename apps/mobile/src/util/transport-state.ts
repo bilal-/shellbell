@@ -47,7 +47,7 @@ function directRetryDetail(failure: string | null): string {
     "local-candidate": "This device could not find a network address.",
   };
   const reason = failure !== null && Object.hasOwn(reasons, failure) ? reasons[failure] : undefined;
-  return `Terminal paused. ${reason ? `${reason} ` : ""}Retrying automatically.`;
+  return `Paused. ${reason ? `${reason} ` : ""}Retrying automatically.`;
 }
 
 export function transportPresentation(
@@ -67,7 +67,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "No internet",
-      detail: "Terminal paused. Waiting for a network connection.",
+      detail: "Paused. Waiting for a network connection.",
       tone: "offline",
       busy: false,
     };
@@ -75,7 +75,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Computer offline",
-      detail: "Terminal paused. Waiting for your computer.",
+      detail: "Paused. Waiting for your computer.",
       tone: "offline",
       busy: false,
     };
@@ -92,7 +92,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Switching connection",
-      detail: "Terminal paused until both devices confirm the connection.",
+      detail: "Paused until both devices confirm the connection.",
     };
   if (connection?.status === "online" && transport?.route === "direct")
     return {
@@ -116,18 +116,18 @@ export function transportPresentation(
       return {
         ...available,
         label: "Verifying direct connection",
-        detail: "Terminal paused while the encrypted connection is verified.",
+        detail: "Paused while the encrypted connection is verified.",
       };
     if (transport?.phase === "cutover")
       return {
         ...available,
         label: "Switching to direct",
-        detail: "Terminal paused until both devices confirm the connection.",
+        detail: "Paused until both devices confirm the connection.",
       };
     return {
       ...available,
       label: "Connecting directly",
-      detail: "Finding a direct path to your computer. Terminal paused.",
+      detail: "Paused while it finds a direct path to your computer.",
     };
   }
   if (connection?.status === "auth")

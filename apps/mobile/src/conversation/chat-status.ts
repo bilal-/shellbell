@@ -49,6 +49,8 @@ export function chatComposerHold(input: {
   chat: SessionChat | undefined;
   waiting: boolean;
   dimmed: boolean;
+  /** The connection's pause banner is up: nothing is opening, it is waiting to reconnect. */
+  paused?: boolean;
   agent: string | undefined;
 }): string | null {
   if (input.shows === "terminal") return null;
@@ -58,7 +60,11 @@ export function chatComposerHold(input: {
   // A new agent's empty chat takes its first message.
   if (input.shows === "start") return null;
   const name = agentName(input.agent);
-  const opening = name ? `Opening ${name}’s chat…` : "Opening the chat…";
+  const opening = input.paused
+    ? "Waiting to reconnect…"
+    : name
+      ? `Opening ${name}’s chat…`
+      : "Opening the chat…";
   if (input.dimmed) return opening;
   if (input.chat?.state !== "found") return opening;
   return null;
