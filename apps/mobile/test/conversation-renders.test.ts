@@ -161,6 +161,8 @@ describe("work a slow phone is spared", () => {
       screenRunning: [{ match: "x", title: "x", seconds: 4 }],
     });
     expect(list().props.renderItem).toBe(renderer);
+    // The list only keeps the renderer's identity for its cells when told to.
+    expect(list().props.strictMode).toBe(true);
     // The rows didn't change, so they aren't searched again for what still runs.
     expect(counts.scanned).toBe(0);
     await act(async () => root.unmount());

@@ -43,6 +43,11 @@ import { useReplyAnnouncement } from "./useReplyAnnouncement";
 
 /** How long after arriving a row still rises in when its cell first mounts. */
 const ARRIVAL_MS = 400;
+/**
+ * Without this the list wraps the row renderer anew every time it renders, and every row's cell
+ * draws again whatever it was handed. React Native's own types leave the prop out.
+ */
+const KEEPS_RENDERER = { strictMode: true } as object;
 /** How far ahead of the top, in screen heights, older messages start loading. */
 const LOAD_AHEAD_SCREENS = 2;
 /** How far up from the newest row, in points, the list counts as scrolled away. */
@@ -385,6 +390,7 @@ function Conversation({
                               inverted
                               keyExtractor={(row) => row.key}
                               renderItem={renderItem}
+                              {...KEEPS_RENDERER}
                               maintainVisibleContentPosition={{
                                 minIndexForVisible: 0,
                                 autoscrollToTopThreshold: 80,
