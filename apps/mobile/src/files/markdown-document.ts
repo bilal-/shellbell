@@ -40,10 +40,21 @@ const AROUND_REFERENCE = /\)\]\[([^[\]\n]{1,200})\]/g;
 const NAME_ALONE = /(?<![!\]\\])\[([^[\]\n]{1,200})\](?![[(:])/g;
 
 /** A link's words an editor wrapped: where they end on the next line, after its indent or quote. */
-const WRAPPED_END = /^([ \t>]{0,40})([^[\]\n]{0,300})\](?:\[([^[\]\n]{0,200})\]|(?![[(:]))/;
+const WRAPPED_END = /^([ \t>]{0,40})([^[\]\n]{0,300})(?<!\\)\](?:\[([^[\]\n]{0,200})\]|(?![[(:]))/;
 
-/** The words of a link left open at the end of `line`, or null. */
-function openWords(line: string): string | null {
+/** A name as links and definitions share it: its case and the length of its spaces don't count. */
+const nameOf = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** Whether a line is quoted: a link's words wrap within a quote or outside one, not across. */
+const quoted = (line: string) => /^ {0,3}>/.test(line);
+
+/**
+ * The words of a link left open at the end of `line`, or null. Not in a comment, in code left
+ * open, or in a link's own address or title, where a bracket is only a bracket.
+ */
+function openWords(written: string): string | null {
+  if (written.includes("<!--") || written.includes("`")) return null;
+  const line = written.replace(DESTINATION, "]()");
   const open = line.lastIndexOf("[");
   if (open < 0 || line[open - 1] === "!" || line[open - 1] === "\\") return null;
   const words = line.slice(open + 1);
@@ -58,11 +69,7 @@ function withWrappedAddress(
   restore: (text: string) => string,
 ): string {
   return line.replace(WRAPPED_END, (all, lead: string, rest: string, name?: string) => {
-    const key = restore(name || `${opened} ${rest}`)
-      .trim()
-      .replace(/\s+/g, " ")
-      .toLowerCase();
-    const target = named.get(key);
+    const target = named.get(nameOf(restore(name || `${opened} ${rest}`)));
     return target === undefined ? all : `${lead}${rest}](${inLink(target)})`;
   });
 }
@@ -78,7 +85,7 @@ function withAddresses(
 ): string {
   // A name may be code, which is set aside while the line is read.
   const at = (name: string) => {
-    const target = named.get(restore(name).toLowerCase());
+    const target = named.get(nameOf(restore(name)));
     return target === undefined ? null : inLink(target);
   };
   const written = (all: string, link: string | null, text: string) => (link ? text + link : all);
@@ -210,8 +217,8 @@ function definitions(lines: readonly string[]): Map<string, string> {
     fence = fenceOf(line.trimStart())?.marker ?? null;
     if (!fence && line.includes("<!--")) comment = withoutComments(line).open;
     const found = fence || line[line.length - 1] === "`" ? null : DEFINITION.exec(line);
-    if (found && !named.has(found[1]!.toLowerCase()))
-      named.set(found[1]!.toLowerCase(), (found[2] ?? found[3])!);
+    if (found && !named.has(nameOf(found[1]!)))
+      named.set(nameOf(found[1]!), (found[2] ?? found[3])!);
   }
   return named;
 }
@@ -239,7 +246,7 @@ export function documentBlocks(source: string): DocumentBlock[] {
   let blank = true;
   let code = false;
   /** The words of a link the line before left open, as an editor wraps one. */
-  let opened: string | null = null;
+  let opened: { words: string; quoted: boolean } | null = null;
   const flush = () => {
     if (pending.length)
       blocks.push(...markdownBlocks(pending.join("\n"), { wrapped: true, inList: pendingInList }));
@@ -286,9 +293,11 @@ export function documentBlocks(source: string): DocumentBlock[] {
     const { text, restore } = withoutCode(line);
     line = text;
     if (named.size) {
-      if (wrapped !== null) line = withWrappedAddress(line, wrapped, named, restore);
+      // Only a line that goes on with the one before closes its link: not a new item or quote.
+      if (wrapped !== null && !startsList(raw, false) && quoted(raw) === wrapped.quoted)
+        line = withWrappedAddress(line, wrapped.words, named, restore);
       const words = openWords(line);
-      opened = words === null ? null : restore(words);
+      opened = words === null ? null : { words: restore(words), quoted: quoted(raw) };
       line = withAddresses(line, named, restore);
     }
     if (line.includes("<")) {

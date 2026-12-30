@@ -391,6 +391,24 @@ describe("a Markdown file as READMEs are written", () => {
     expect(words("A [b] and\nguide][install] c.\n\n[install]: a.md")).toEqual([
       "A [b] and guide][install] c.",
     ]);
+    // Nor: code over two lines, another item or quote, an escaped bracket, a comment, a title.
+    const D = "\n\n[id]: a.md";
+    expect(words(`Type \`[setup\nguide][id]\` here.${D}`)).toEqual([
+      "Type [setup guide][id] here.",
+    ]);
+    expect(documentBlocks(`- literal [open\n- guide][id]${D}`)).toMatchObject([
+      { items: [{ inline: [{ text: "literal [open" }] }, { inline: [{ text: "guide][id]" }] }] },
+    ]);
+    expect(words(`A [b\n> guide][id]${D}`)).toEqual(["A [b", "guide][id]"]);
+    expect(words(`A [setup\nguide\\][id] b.${D}`)).toEqual(["A [setup guide\\][id] b."]);
+    expect(words(`Intro <!-- [ignored\n--> guide][id]${D}`)).toEqual(["Intro guide][id]"]);
+    expect(words(`Seen ![a](x.png "t [") here\nguide][id]${D}`)).toEqual([
+      "Seen a here guide][id]",
+    ]);
+    // A name's spaces count once, wrapped or not.
+    expect(inlineOf("[Use\nthis][build  docs]\n\n[build docs]: a.md")).toEqual([
+      file("Use this", "a.md"),
+    ]);
     expect(words("See the [setup\n\nguide][install].\n\n[install]: a.md")).toEqual([
       "See the [setup",
       "guide][install].",
