@@ -701,6 +701,35 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it("dials again when the internet is back and the dial under way was never answered", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class RecordingSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: RecordingSocket });
+    try {
+      c.connect();
+      expect(sockets).toHaveLength(1);
+      // In a lift: the dial hangs. Out of it five seconds later, with seven of the wait left.
+      await vi.advanceTimersByTimeAsync(5000);
+      c.internetBack();
+      expect(sockets).toHaveLength(2);
+      expect(c.status).toBe("connecting");
+      // The new dial is left to finish, and the old socket's late close changes nothing.
+      c.internetBack();
+      sockets[0]!.onclose?.({ code: 1006, reason: "late" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up on a relay that never finishes signing in, and dials again", async () => {
     vi.useFakeTimers();
     const sockets: FakeSocket[] = [];

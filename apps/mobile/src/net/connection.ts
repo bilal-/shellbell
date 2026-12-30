@@ -151,6 +151,8 @@ const MOVED_ECHO_MS = 1500;
 /** The relay's own answer to a ping sent as the app comes back. */
 const RESUME_RELAY_ANSWER_MS = 4000;
 /** Dialling the relay and signing in take about a second; longer than this, the path is dead. */
+/** A dial not answered within this long is taken for stuck once the internet is back. */
+export const STUCK_DIAL_MS = 2000;
 export const SIGN_IN_MS = 12_000;
 /** Signed in this long, a drop is a fault of the moment: the first retry comes soon after it. */
 export const STEADY_MS = 10_000;
@@ -370,7 +372,17 @@ export class ComputerConnection {
   internetBack(): void {
     if (this.stopped || Date.now() < this.retryNotBefore) return;
     this.attempt = this.bootstrapFailures = 0;
-    if (!this.reconnectTimer || this.ws) return;
+    const socket = this.ws;
+    if (socket) {
+      // Dialled while the internet was away and not heard from since: on that dead path it
+      // would sit out the rest of the sign-in wait. One just dialled is left to finish.
+      if (this.relayHeard || Date.now() - this.relayHeardAt < STUCK_DIAL_MS) return;
+      this.ws = null;
+      socket.close(4000, "internet back");
+      this.open();
+      return;
+    }
+    if (!this.reconnectTimer) return;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.open();
