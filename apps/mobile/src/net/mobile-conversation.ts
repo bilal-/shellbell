@@ -800,13 +800,18 @@ export class MobileConversation {
     return kept ? (kept.history ?? "unloaded") : this.history;
   }
 
-  /** Kept rows are all there is to show: no generation has sent its first page yet. */
+  /**
+   * Kept rows are all there is to show: no generation has sent its first page yet. A ready status
+   * may come before that page; the rows stay unless it names another chat.
+   */
   private holding(): boolean {
     return (
       !!this.held &&
       this.generation === null &&
       !this.closed &&
-      (this.state === "checking" || (this.state === "unavailable" && this.recovering))
+      (this.state === "checking" ||
+        (this.state === "unavailable" && this.recovering) ||
+        (this.state === "ready" && (this.chat === null || this.chat === this.held.chat)))
     );
   }
 

@@ -1340,6 +1340,18 @@ describe("recovery keeps loaded rows", () => {
     expect(texts(f)).toEqual(["Message 3", "Message 4"]);
   });
 
+  it("keeps the rows on screen when the chat is named before its first page", () => {
+    const f = fixture({ entries: [row(1), row(2), row(3)], chat: CHAT });
+    f.receive(ready());
+    // The page is still to come: what was on screen stays, and can still be carried on.
+    expect(texts(f)).toEqual([1, 2, 3].map((n) => `Message ${n}`));
+    expect(f.view.snapshot.heldChat).toBe(CHAT);
+    expect(f.view.carry()?.entries).toHaveLength(3);
+    f.receive(initial([again(3), again(4)], { generation: NEXT }));
+    expect(texts(f)).toEqual([1, 2, 3, 4].map((n) => `Message ${n}`));
+    expect(f.view.snapshot).toMatchObject({ chat: CHAT, heldChat: null });
+  });
+
   it("never carries rows once chat is off or the session ended", () => {
     for (const reason of ["disabled", "ended"] as const) {
       const f = loaded();
