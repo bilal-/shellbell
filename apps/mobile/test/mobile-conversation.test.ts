@@ -1393,6 +1393,49 @@ describe("recovery keeps loaded rows", () => {
     expect(f.view.snapshot.history).toBe("unloaded");
   });
 
+  it("lets go of nothing when a chat that fits comes back unchanged", () => {
+    const kept = Array.from({ length: LIMITS.entries }, (_, index) => row(index + 1));
+    const f = fixture({ entries: kept, chat: CHAT });
+    // The first page repeats the newest rows, and comes before the status that names the chat.
+    const page = Array.from({ length: 64 }, (_, index) => again(LIMITS.entries - 63 + index));
+    f.receive(initial(page, { generation: NEXT }));
+    f.receive(ready());
+    expect(texts(f)).toHaveLength(LIMITS.entries);
+    expect(texts(f)[0]).toBe("Message 1");
+  });
+
+  it("stops asking for the pages in between once the last kept row is let go", () => {
+    const small = { entries: 70, bytes: LIMITS.bytes };
+    const frames: ConversationMessage[] = [];
+    let next = 0;
+    const view = new MobileConversation({
+      subscriptionId: SUB,
+      sessionId: "herdr:pane",
+      limits: small,
+      carried: { entries: [row(1), row(2)], chat: CHAT },
+      now: () => 0,
+      newRequestId: () => id(`request${++next}`),
+      send: (message) => {
+        frames.push(message);
+        return true;
+      },
+    });
+    const receive = (message: unknown) => view.receive(message, encodeCbor(message).byteLength);
+    view.start();
+    // Far below the kept rows: a gap, and a page asked for to close it.
+    receive(initial([row(50), row(51)], { generation: NEXT }));
+    receive(ready());
+    expect(view.snapshot.entries.map((entry) => entry.text)).toContain("Message 1");
+    // Live rows fill the view: the kept ones go, and with them the gap.
+    const live = Array.from({ length: 64 }, (_, index) => row(52 + index));
+    receive(patch(1, id(51), live, { generation: NEXT }));
+    receive(patch(2, id(115), [row(116), row(117), row(118), row(119)], { generation: NEXT }));
+    const shown = view.snapshot.entries.map((entry) => entry.text);
+    expect(shown).toHaveLength(70);
+    expect(shown[0]).toBe("Message 50");
+    expect((view as unknown as { older: unknown }).older).toBeNull();
+  });
+
   it("never carries rows once chat is off or the session ended", () => {
     for (const reason of ["disabled", "ended"] as const) {
       const f = loaded();

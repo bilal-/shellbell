@@ -178,8 +178,9 @@ export class MobileConversation {
     view: readonly Entry[];
   } | null = null;
 
-  constructor(options: MobileConversationOptions) {
-    this.options = { ...options };
+  constructor({ carried, ...options }: MobileConversationOptions) {
+    // The carried rows are kept only as `held`: let go of there, they must be gone.
+    this.options = options;
     this.limits = options.limits ?? {
       entries: CONVERSATION_LIMITS.retainedEntries,
       bytes: CONVERSATION_LIMITS.retainedBytes,
@@ -190,7 +191,6 @@ export class MobileConversation {
       this.time() === null
     )
       throw new TypeError("Invalid conversation view");
-    const carried = options.carried;
     if (carried?.entries.length) this.held = { ...carried };
   }
 
@@ -794,7 +794,9 @@ export class MobileConversation {
    */
   private capOlder(): void {
     const older = this.older;
-    if (!older?.entries.length) return;
+    // Not before the chat is named and its rows lined up: until then the first page's rows may
+    // be kept ones, counted twice.
+    if (!older?.confirmed || !older.entries.length) return;
     const room = this.limits.entries - this.retained.length;
     let bytes = this.limits.bytes - this.retainedBytes;
     // Counted from the newest kept row up, stopping at the first that doesn't fit.
@@ -805,7 +807,11 @@ export class MobileConversation {
       first--;
     }
     if (first === 0) return;
-    this.older = { ...older, entries: older.entries.slice(first), history: "unloaded" };
+    // With none left there is nothing for the pages in between to reach.
+    this.older =
+      first === older.entries.length
+        ? null
+        : { ...older, entries: older.entries.slice(first), history: "unloaded" };
   }
 
   private keptBytes(entry: Entry): number {
