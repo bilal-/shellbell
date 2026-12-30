@@ -124,6 +124,25 @@ describe("conversation rows", () => {
     expect(older[0]).toMatchObject({ kind: "work", title: "Read 1 file, ran 1 command" });
   });
 
+  it("hands back the same steps in a card that gains one", () => {
+    const turn = [
+      entry("user", "Fix the build"),
+      call("Read · a.ts"),
+      result(),
+      call("Read · b.ts"),
+    ];
+    const before = conversationRows(turn);
+    const after = conversationRows([...turn, result(), call("Bash · pnpm test")], before);
+    const steps = (rows: typeof before) => {
+      const row = rows[1]!;
+      return row.kind === "work" ? row.steps : [];
+    };
+    expect(steps(after)).toHaveLength(3);
+    // The step that stands as it did isn't drawn again; the one that got its result is.
+    expect(steps(after)[0]).toBe(steps(before)[0]);
+    expect(steps(after)[1]).not.toBe(steps(before)[1]);
+  });
+
   it("keeps a work row's key when an older page adds earlier steps to it", () => {
     const earlier = [call("Read · a.ts"), result()];
     const shown = [call("Bash · pnpm test"), result(), entry("assistant", "Done.")];

@@ -1,4 +1,4 @@
-import { type ReactNode, useContext } from "react";
+import { memo, type ReactNode, useContext } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 import { formatElapsed } from "./agentStatus";
@@ -14,11 +14,10 @@ import {
   type ConversationStep,
   diffCounts,
   diffLineCounts,
-  isDiff,
   JOB_OUTCOMES,
   type StepKind,
   type StepState,
-  sameChange,
+  stepDiffs,
   stepKind,
   stepOutcome,
   stepState,
@@ -305,7 +304,11 @@ const STATE_LABELS: Readonly<Record<StepState, string>> = {
   declined: ", not run, you declined",
 };
 
-function Step({
+/**
+ * One step's line. A card that runs draws itself again each second for its time; a step in it
+ * that hasn't changed, and its opened diff or output, is left as it is.
+ */
+const Step = memo(function Step({
   step,
   state,
   quiet = false,
@@ -333,16 +336,7 @@ function Step({
     : step.call
       ? stepOutcome(step.result)
       : null;
-  const detailsDiff = !!details && isDiff(details, kind);
-  const resultDiff = !!output && isDiff(output, kind);
-  // The agent's own patch, with its line numbers, stands in for the call's diff when it shows
-  // this call's change and arrived whole. A patch for another call, from parallel edits
-  // answered out of order, isn't shown here at all.
-  const patch =
-    resultDiff &&
-    (!detailsDiff ||
-      (sameChange(details!, output!) && (!step.result?.truncated || !!step.call?.truncated)));
-  const foreign = resultDiff && detailsDiff && !patch && !sameChange(details!, output!);
+  const { detailsDiff, patch, foreign } = stepDiffs(step, kind);
   const outputDiff = patch;
   const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
   // Its file opens from the row: with a tap when there is nothing to expand, and as a screen
@@ -434,7 +428,7 @@ function Step({
       ) : null}
     </View>
   );
-}
+});
 
 /**
  * A step's title: its call's, or its result's when it has no call. With the agent's own patch,

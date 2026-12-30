@@ -209,6 +209,25 @@ export function sameChange(call: string, result: string): boolean {
   );
 }
 
+/**
+ * Which of a step's details read as diffs. The agent's own `patch`, with its line numbers,
+ * stands in for the call's diff when it shows this call's change and arrived whole. A `foreign`
+ * patch is for another call, from parallel edits answered out of order, and isn't shown at all.
+ */
+export function stepDiffs(
+  step: ConversationStep,
+  kind: StepKind,
+): { detailsDiff: boolean; patch: boolean; foreign: boolean } {
+  const details = step.call?.detail;
+  const output = step.result?.detail;
+  const detailsDiff = !!details && isDiff(details, kind);
+  const resultDiff = !!output && isDiff(output, kind);
+  const same = resultDiff && detailsDiff && sameChange(details!, output!);
+  const patch =
+    resultDiff && (!detailsDiff || (same && (!step.result?.truncated || !!step.call?.truncated)));
+  return { detailsDiff, patch, foreign: resultDiff && detailsDiff && !same };
+}
+
 /** A result's own line, such as how a subagent ended; null for the plain result and error. */
 export function stepOutcome(entry: Entry | null): string | null {
   // A refusal shows as the step's own mark, not as a line under it.
@@ -507,18 +526,36 @@ function unchanged(a: ConversationRow, b: ConversationRow): boolean {
     a.settled === b.settled &&
     a.background === b.background &&
     a.steps.length === b.steps.length &&
-    a.steps.every((step, index) => {
-      const other = b.steps[index]!;
-      return (
-        step.key === other.key &&
-        step.call === other.call &&
-        step.result === other.result &&
-        step.failed === other.failed &&
-        step.declined === other.declined &&
-        step.job === other.job
-      );
-    })
+    a.steps.every((step, index) => sameStep(step, b.steps[index]!))
   );
+}
+
+/** Whether two steps show the same thing: the same call and result, in the same state. */
+function sameStep(a: ConversationStep, b: ConversationStep): boolean {
+  return (
+    a.key === b.key &&
+    a.call === b.call &&
+    a.result === b.result &&
+    a.failed === b.failed &&
+    a.declined === b.declined &&
+    a.job === b.job
+  );
+}
+
+/**
+ * `row` with each step that stands as it did in `was` being the one from before, so a card that
+ * gains a step draws only that step again.
+ */
+function keepSteps(was: ConversationRow, row: ConversationRow): ConversationRow {
+  if (was.kind !== "work" || row.kind !== "work") return row;
+  const before = new Map(was.steps.map((step) => [step.key, step]));
+  return {
+    ...row,
+    steps: row.steps.map((step) => {
+      const old = before.get(step.key);
+      return old && sameStep(old, step) ? old : step;
+    }),
+  };
 }
 
 /**
@@ -548,7 +585,8 @@ export function conversationRows(
   const rows = kept.concat(
     built.map((row) => {
       const was = before.get(row.key);
-      return was && unchanged(was, row) ? was : row;
+      if (!was) return row;
+      return unchanged(was, row) ? was : keepSteps(was, row);
     }),
   );
   // A newer plan replaces the earlier ones; one the agent cleared shows no card.

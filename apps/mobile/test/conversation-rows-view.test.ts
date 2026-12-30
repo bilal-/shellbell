@@ -22,6 +22,7 @@ vi.mock("expo-linking", () => ({ openURL: vi.fn(async () => true) }));
 
 import { Row } from "../src/conversation/ConversationRows";
 import { TurnContext } from "../src/conversation/chat-context";
+import * as rowsModule from "../src/conversation/conversation-rows";
 import { conversationRows } from "../src/conversation/conversation-rows";
 import { FileLinkContext } from "../src/conversation/LinkedText";
 import * as linksModule from "../src/conversation/links";
@@ -97,6 +98,52 @@ describe("ConversationRows single-pass parsing and shared clock", () => {
         (node) => node.type === "Text" && node.props.accessibilityRole === "link",
       );
       expect(renderedLinks).toHaveLength(2);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("leaves a finished step and its opened diff alone while the card around it ticks", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const diff = "--- a/src/one.ts\n+++ b/src/one.ts\n@@ -1 +1 @@\n-old\n+new";
+    const [workRow] = conversationRows([
+      wireEntry(1, "tool-call", "Edit · src/one.ts", { detail: diff, at: 90_000 }),
+      wireEntry(2, "tool-result", "Edited", { detail: diff }),
+      wireEntry(3, "tool-call", "Bash · pnpm test", { detail: "test", at: 95_000 }),
+    ]);
+    const root = createRoot();
+    try {
+      await act(async () =>
+        root.render(
+          createElement(
+            TurnContext.Provider,
+            { value: { working: true, idle: false } },
+            createElement(Row, { row: workRow!, live: true }),
+          ),
+        ),
+      );
+      const closed = () =>
+        root.container.queryAll(
+          (node) => node.type === "Pressable" && node.props.accessibilityState?.expanded === false,
+        );
+      // The card, then the edit inside it.
+      await act(async () => closed()[0]!.props.onPress());
+      await act(async () =>
+        closed()
+          .find((node) => String(node.props.accessibilityLabel).startsWith("Edit"))!
+          .props.onPress(),
+      );
+      const header = () =>
+        root.container.queryAll((node) => node.type === "Pressable")[0]!.props
+          .accessibilityLabel as string;
+      expect(header()).toBe("Bash · pnpm test, running, 5s");
+      const read = vi.spyOn(rowsModule, "stepDiffs");
+      await act(async () => vi.advanceTimersByTime(3000));
+      expect(header()).toBe("Bash · pnpm test, running, 8s");
+      // Only the running step was drawn again: it alone is read for its diffs.
+      expect(read.mock.calls.every(([step]) => step.call?.text === "Bash · pnpm test")).toBe(true);
+      expect(read).toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
     }
