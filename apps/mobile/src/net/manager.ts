@@ -1215,20 +1215,20 @@ class Manager {
     // Readings in between can name no network at all; Wi-Fi to nothing known to cellular still
     // left the Wi-Fi path.
     if (knownNetwork(snapshot.type)) this.networkType = snapshot.type;
+    // The routes over the old path are gone: the signal came or went, or the network is another.
+    const pathChanged =
+      snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot);
     // Under Control Center the app is still in front: what changes there counts at once.
     const state = AppState.currentState;
     if (state !== "active" && (this.away || state !== "inactive")) {
       // A path change while away leaves stale sockets; finish the grace period now.
-      if (
-        this.away &&
-        (snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot))
-      ) {
+      if (this.away && pathChanged) {
         this.endAbsence();
         this.closeAll("background");
       }
       return;
     }
-    if (snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot)) {
+    if (pathChanged) {
       // Fence in-flight secure-storage reads as well as obsolete transport callbacks.
       this.generation += 1;
       // Only this way round does the old network outlive the change; leaving Wi-Fi, it is gone.
