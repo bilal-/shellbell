@@ -115,3 +115,58 @@ it("keeps the saved relay when agreement storage fails", async () => {
     await act(async () => root.unmount());
   }
 });
+
+it("offers the unencrypted switch only once a ws:// address is typed", async () => {
+  const root = createRoot();
+  const switches = () => root.container.queryAll((node) => node.type === "Switch");
+  const type = (text: string) =>
+    act(async () =>
+      root.container.queryAll((node) => node.type === "TextInput")[0]!.props.onChangeText(text),
+    );
+  try {
+    await act(async () =>
+      root.render(
+        createElement(RelaySetting, { fp: "computer", relayUrl: "wss://relay.shellbell.dev" }),
+      ),
+    );
+    expect(switches()).toHaveLength(0);
+    await type("wss://private.example.com");
+    expect(switches()).toHaveLength(0);
+    await type(" WS://192.168.1.5:8787");
+    expect(switches()).toHaveLength(1);
+    expect(switches()[0]!.props.value).toBe(false);
+    // Back to an encrypted address: the switch goes, and what it was set to goes with it.
+    await act(async () => switches()[0]!.props.onValueChange(true));
+    await type("wss://private.example.com");
+    expect(switches()).toHaveLength(0);
+    await type("ws://192.168.1.5:8787");
+    expect(switches()[0]!.props.value).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("shows the switch, already on, for a computer saved with a ws:// address", async () => {
+  const root = createRoot();
+  try {
+    await act(async () =>
+      root.render(createElement(RelaySetting, { fp: "computer", relayUrl: "ws://10.0.0.2:8787" })),
+    );
+    const found = root.container.queryAll((node) => node.type === "Switch");
+    expect(found).toHaveLength(1);
+    expect(found[0]!.props.value).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("points at the switch only when the address is one the switch shows for", async () => {
+  const { parseRelaySetting } = await import("../src/util/relay-url");
+  expect(() => parseRelaySetting("ws://10.0.0.2:8787", false)).toThrow(
+    "This address isn't encrypted. Use wss://, or turn on the switch for local testing.",
+  );
+  expect(() => parseRelaySetting("https://relay.example.com", false)).toThrow(
+    "Use an address that starts with wss://.",
+  );
+  expect(parseRelaySetting("ws://10.0.0.2:8787", true)).toBe("ws://10.0.0.2:8787");
+});
