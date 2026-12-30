@@ -76,3 +76,54 @@ it("bounds what an agent's table can make the phone draw", async () => {
   expect(drawn.lines.join("").length).toBeLessThanOrEqual(TABLE_CHARS + 2000);
   expect(drawn.cutRows).toBeGreaterThan(0);
 });
+
+it("says a table aloud by its cells, each with its column's name, never by its box lines", async () => {
+  const { tableSpoken } = await import("../src/conversation/table");
+  const spoken = tableSpoken(
+    ["Release", "Adds"],
+    [
+      ["0.18.0", "watch"],
+      ["0.19.0", ""],
+    ],
+  );
+  expect(spoken).toBe(
+    "Table, 2 columns, 2 rows. Row 1: Release 0.18.0, Adds watch. Row 2: Release 0.19.0, Adds empty.",
+  );
+  // A long table says where it stops, so focus doesn't hold a screen reader for minutes.
+  const long = tableSpoken(
+    ["N"],
+    Array.from({ length: 40 }, (_, i) => [String(i)]),
+  );
+  expect(long).toMatch(/^Table, 1 column, 40 rows\. Row 1: N 0\./);
+  expect(long).toMatch(/Row 12: N 11\. 28 more rows\.$/);
+  // A column without a name is still read.
+  expect(tableSpoken(["", "B"], [["x", "y"]])).toBe("Table, 2 columns, 1 row. Row 1: x, B y.");
+});
+
+it("gives a drawn table one spoken form for a screen reader", async () => {
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("test-renderer");
+  const { vi } = await import("vitest");
+  vi.doMock("react-native", () => ({
+    Alert: { alert: vi.fn() },
+    Pressable: "Pressable",
+    ScrollView: "ScrollView",
+    Text: "Text",
+    View: "View",
+  }));
+  vi.doMock("../src/conversation/motion", () => ({}));
+  vi.doMock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
+  vi.doMock("expo-linking", () => ({ openURL: vi.fn(async () => true) }));
+  const { Markdown } = await import("../src/conversation/MarkdownView");
+  const root = createRoot();
+  await act(async () =>
+    root.render(createElement(Markdown, { text: "| A | B |\n|---|---|\n| 1 | 2 |" })),
+  );
+  const table = root.container.queryAll((node) =>
+    node.props.accessibilityLabel?.startsWith("Table,"),
+  );
+  expect(table).toHaveLength(1);
+  expect(table[0]!.props.accessible).toBe(true);
+  expect(table[0]!.props.accessibilityLabel).toBe("Table, 2 columns, 1 row. Row 1: A 1, B 2.");
+  await act(async () => root.unmount());
+});

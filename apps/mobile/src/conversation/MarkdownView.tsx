@@ -7,7 +7,7 @@ import { FileLink, Linked, useFileTarget, WebLink } from "./LinkedText";
 import { webLink } from "./links";
 import { type MarkdownBlock, type MarkdownInline, markdownBlocks } from "./markdown";
 import { useOpen } from "./reading-place";
-import { tableLines } from "./table";
+import { tableLines, tableSpoken } from "./table";
 
 const CODE_LINES = 30;
 
@@ -199,8 +199,12 @@ function Table({
   // phone-sized guess avoids a first frame far wider than the screen.
   const [cells, setCells] = useState(40);
   const table = useMemo(() => tableLines(header, rows, cells), [header, rows, cells]);
+  const spoken = useMemo(() => tableSpoken(header, rows), [header, rows]);
   return (
     <View
+      // Said by its cells: the drawing is box lines, which a screen reader would name one by one.
+      accessible
+      accessibilityLabel={spoken}
       onLayout={(event) =>
         setCells(Math.max(12, Math.floor(event.nativeEvent.layout.width / (mono.fontSize * CELL))))
       }

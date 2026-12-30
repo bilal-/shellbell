@@ -13,6 +13,9 @@ function runningFor(item: RunningItem, now: number): string | null {
   return item.seconds === undefined ? null : formatElapsed(item.seconds);
 }
 
+/** A line as a screen reader says it: what runs and what it does now, never its ticking time. */
+const spokenLine = (item: RunningItem) => [item.title, item.activity].filter(Boolean).join(", ");
+
 function RunningLine({ item, now }: { item: RunningItem; now: number }) {
   const { small, gutter } = useType();
   const style = useContext(AgentStyleContext);
@@ -20,7 +23,14 @@ function RunningLine({ item, now }: { item: RunningItem; now: number }) {
   // The title may take two lines and the whole width, its time kept at the right; what it does
   // now goes under it, dimmer, as the agent's own tray shows it after the model.
   return (
-    <View testID="running-item" style={{ paddingVertical: 2 }}>
+    <View
+      testID="running-item"
+      // One stop for a screen reader: what runs and what it does now, not its marker, nor its
+      // time, which changes every second.
+      accessible
+      accessibilityLabel={spokenLine(item)}
+      style={{ paddingVertical: 2 }}
+    >
       <View style={{ flexDirection: "row" }}>
         <Text style={{ ...small, width: gutter, color: style.workingColor }}>◌</Text>
         <Text
@@ -91,9 +101,7 @@ export const RunningNow = memo(function RunningNow({
       <View
         testID="background-work"
         accessible
-        accessibilityLabel={
-          only ? [`${label}: ${only.title}`, only.activity].filter(Boolean).join(", ") : label
-        }
+        accessibilityLabel={only ? `${label}: ${spokenLine(only)}` : label}
         style={{ paddingHorizontal: 12, paddingVertical: 4 }}
       >
         {only ? <RunningLine item={only} now={now} /> : unnamed}

@@ -1739,6 +1739,21 @@ describe("running and background steps", () => {
       "◌ | Schedule · cron (every 20 minutes)",
       "◌ | Schedule · cron (hourly)",
     ]);
+    // To a screen reader each line is one stop: what runs and what it does, without its marker
+    // or its ticking time.
+    expect(
+      root.container
+        .queryAll((n) => n.props.testID === "running-item")
+        .map((n) => [n.props.accessible, n.props.accessibilityLabel]),
+    ).toEqual([
+      [
+        true,
+        "Subagent · Data Integrity Red Teamer (data-integrity-red-teamer) — Audit #160…, Running command",
+      ],
+      [true, "Subagent · surveillance-funding-investigator — Draft SURV-09, Reading files"],
+      [true, "Schedule · cron (every 20 minutes)"],
+      [true, "Schedule · cron (hourly)"],
+    ]);
     // A schedule cancelled leaves the tray, and the strip with it.
     await render(screen.filter((line) => !line.includes("hourly")));
     expect(lines()).toHaveLength(3);
