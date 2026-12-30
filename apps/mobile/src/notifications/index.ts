@@ -117,6 +117,13 @@ export async function ensureChannel(api: NotificationsApi = expoNotificationsApi
   await api.ensureChannel();
 }
 
+/** Whether the system already lets Shellbell notify, so there is nothing to ask. */
+export async function notificationsAllowed(
+  api: NotificationsApi = expoNotificationsApi,
+): Promise<boolean> {
+  return (await api.getPermissions()).granted;
+}
+
 /** Spec 10.8: asked once, after the first successful pairing. `false` if already denied. */
 export async function requestPermissionOnce(
   api: NotificationsApi = expoNotificationsApi,

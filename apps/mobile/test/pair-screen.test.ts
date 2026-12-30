@@ -86,6 +86,7 @@ vi.mock("../src/net/pairing", async (original) => {
   return { ...actual, runPairing: flow.run, parsePairingQr: flow.parse };
 });
 vi.mock("../src/notifications", () => ({
+  notificationsAllowed: vi.fn(async () => false),
   registerPushTokenWhenConnected: vi.fn(),
   requestPermissionOnce: vi.fn(),
 }));
@@ -372,7 +373,8 @@ it("tries the same code again twice while the computer is offline, then asks for
 
 it("asks before the system does on the first computer, and Not now leaves the system unasked", async () => {
   const { useComputersStore } = await import("../src/store/computers");
-  const { requestPermissionOnce } = await import("../src/notifications");
+  const { notificationsAllowed, registerPushTokenWhenConnected, requestPermissionOnce } =
+    await import("../src/notifications");
   const { computers } = useComputersStore.getState();
   const others = computers.splice(0);
   const code = qr();
@@ -388,7 +390,22 @@ it("asks before the system does on the first computer, and Not now leaves the sy
     expect(flow.alert.mock.calls[0]![0]).toBe("Turn on notifications?");
     expect(requestPermissionOnce).not.toHaveBeenCalled();
     expect(flow.replace).toHaveBeenCalledWith(`/c/${code.fp}`);
+    // Already allowed, as when pairing again: there is nothing to ask, so nothing to decline.
+    flow.alert.mockClear();
+    vi.mocked(notificationsAllowed).mockResolvedValue(true);
+    vi.mocked(requestPermissionOnce).mockResolvedValue(true);
+    await act(async () => root.unmount());
+    const again = await render();
+    try {
+      await scan(again, qr().data);
+      await press(again, "Pair computer");
+      expect(flow.alert).not.toHaveBeenCalled();
+      expect(registerPushTokenWhenConnected).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => again.unmount());
+    }
   } finally {
+    vi.mocked(notificationsAllowed).mockResolvedValue(false);
     computers.push(...others);
     await act(async () => root.unmount());
   }
@@ -401,7 +418,7 @@ it("never retries once the request may still be waiting on the computer", async 
     await scan(root, qr().data);
     await press(root, "Pair computer");
     expect(text(root)).toContain("The connection dropped while waiting for your computer");
-    expect(text(root)).toContain("decline it there, then scan a new code");
+    expect(text(root)).toContain("decline it there.");
     expect(() => button(root, "Try again")).toThrow();
     expect(button(root, "Scan new code")).toBeDefined();
   } finally {

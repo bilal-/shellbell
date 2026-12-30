@@ -33,7 +33,11 @@ import {
   SAVE_FAILED,
 } from "../src/net/pairing-failure";
 import { ScanGuard } from "../src/net/scan-guard";
-import { registerPushTokenWhenConnected, requestPermissionOnce } from "../src/notifications";
+import {
+  notificationsAllowed,
+  registerPushTokenWhenConnected,
+  requestPermissionOnce,
+} from "../src/notifications";
 import { commitNewPairing, PairingConflictError } from "../src/notifications/cleanup";
 import { useComputersStore } from "../src/store/computers";
 import { acceptRelay } from "../src/store/consent";
@@ -221,21 +225,25 @@ export default function PairScreen() {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     if (isFirstComputer) {
       // Spec 10.8: one line of context before the system dialog, which is otherwise unexplained.
+      // Nothing to ask where the system already allows it, as after pairing again.
       // Not now leaves the system's question unasked, so this computer's settings can ask later.
-      const wanted = await new Promise<boolean>((resolve) => {
-        Alert.alert(
-          "Turn on notifications?",
-          "Shellbell notifies you when a command finishes or a program is waiting for you. You can change this later in the computer’s settings.",
-          [
-            { text: "Not now", style: "cancel", onPress: () => resolve(false) },
-            { text: "Continue", onPress: () => resolve(true) },
-          ],
-          // Android alerts are cancelable by default (hardware Back / outside tap dismisses
-          // without firing a button's onPress). Without onDismiss the await above would never
-          // settle, wedging the first-run flow before the permission prompt and navigation.
-          { cancelable: false, onDismiss: () => resolve(false) },
-        );
-      });
+      const allowed = await notificationsAllowed().catch(() => false);
+      const wanted =
+        allowed ||
+        (await new Promise<boolean>((resolve) => {
+          Alert.alert(
+            "Turn on notifications?",
+            "Shellbell notifies you when a command finishes or a program is waiting for you. You can change this later in the computer’s settings.",
+            [
+              { text: "Not now", style: "cancel", onPress: () => resolve(false) },
+              { text: "Continue", onPress: () => resolve(true) },
+            ],
+            // Android alerts are cancelable by default (hardware Back / outside tap dismisses
+            // without firing a button's onPress). Without onDismiss the await above would never
+            // settle, wedging the first-run flow before the permission prompt and navigation.
+            { cancelable: false, onDismiss: () => resolve(false) },
+          );
+        }));
       if (!mounted.current) return;
       if (wanted && (await requestPermissionOnce().catch(() => false))) {
         // The socket already authenticated without a token (permission came later), so register

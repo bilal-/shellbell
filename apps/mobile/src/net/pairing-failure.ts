@@ -32,7 +32,7 @@ const NOT_ACTIVE: PairingFailure = {
  */
 const stillAsking = (title: string): PairingFailure => ({
   title,
-  body: `If your computer still asks to approve this ${DEVICE}, decline it there, then scan a new code.`,
+  body: `If your computer still asks to approve this ${DEVICE}, decline it there. If it already lists this ${DEVICE}, remove it there. Then scan a new code.`,
   action: "rescan",
   label: "Scan new code",
 });
@@ -86,7 +86,7 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
       if (sent)
         return stillAsking(
           code === "timeout"
-            ? "Your computer didn't approve in time"
+            ? "No answer arrived from your computer in time"
             : "The connection dropped while waiting for your computer",
         );
       return retry({

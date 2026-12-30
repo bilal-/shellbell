@@ -32,7 +32,7 @@ describe("pairing failures", () => {
 
   it("says what ended a wait for approval, and promises a spent code nothing", () => {
     expect(pairingFailure(new PairingError("timeout", true), 0).title).toBe(
-      "Your computer didn't approve in time",
+      "No answer arrived from your computer in time",
     );
     expect(pairingFailure(new PairingError("relay", true), 0).title).toBe(
       "The connection dropped while waiting for your computer",

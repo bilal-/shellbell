@@ -1398,8 +1398,10 @@ class Manager {
 
   /** The owner asks again for a computer whose saved keys couldn't be read: a fresh run of tries. */
   readKeysAgain(fp: string): void {
+    // A press that lands late, once a try of its own got through, must not touch what came after.
+    if (this.conns.has(fp) || useConnectionsStore.getState().read(fp).error !== "storage") return;
+    // The error stays up until a try says otherwise: a key that is simply gone changes nothing.
     this.keyRetries.forget(fp);
-    useConnectionsStore.getState().patch(fp, () => ({ status: "connecting", error: undefined }));
     void this.connectAll();
   }
 

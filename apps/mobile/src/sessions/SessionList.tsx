@@ -66,7 +66,7 @@ const ERROR_COPY: Record<string, { text: string; action: ErrorAction }> = {
     text: "This computer's pairing has changed, as happens when Shellbell is set up again there. Pair it again.",
     action: "re-pair",
   },
-  superseded: { text: "This computer is open on another device.", action: "retry" },
+  superseded: { text: "A newer Shellbell connection took over from this one.", action: "retry" },
   rejected: {
     text: `This ${DEVICE} is no longer accepted. Pair it with your computer again.`,
     action: "re-pair",

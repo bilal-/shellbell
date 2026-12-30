@@ -21,7 +21,7 @@ import { transportPresentation } from "../src/util/transport-state";
 const ERROR_TEXT: Record<string, string> = {
   unpaired: "unpaired",
   "re-pair": "re-pair needed",
-  superseded: "open on another device",
+  superseded: "replaced by a newer connection",
   rejected: "pair again",
   relay: "connection refused",
   "upgrade-required": "re-pair needed",

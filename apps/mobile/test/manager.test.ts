@@ -1995,10 +1995,19 @@ describe("ConnectionManager", () => {
       load.mockResolvedValue(secret);
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       expect(created).toHaveLength(0);
+      // A key that is simply gone: the error and its button stay.
+      load.mockResolvedValue(null);
+      connectionManager.readKeysAgain(fp);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(useConnectionsStore.getState().read(fp)).toMatchObject({ error: "storage" });
+      load.mockResolvedValue(secret);
       connectionManager.readKeysAgain(fp);
       await vi.advanceTimersByTimeAsync(500);
       expect(created).toHaveLength(1);
-      expect(useConnectionsStore.getState().read(fp).error).toBeUndefined();
+      // A press that lands late leaves what the connection has said since alone.
+      useConnectionsStore.getState().patch(fp, () => ({ status: "error", error: "unpaired" }));
+      connectionManager.readKeysAgain(fp);
+      expect(useConnectionsStore.getState().read(fp)).toMatchObject({ error: "unpaired" });
     } finally {
       connectionManager.stop();
       load.mockResolvedValue(secret);
