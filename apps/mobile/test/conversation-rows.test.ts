@@ -103,6 +103,27 @@ describe("conversation rows", () => {
     ]);
   });
 
+  it("hands back the same row for what a new step in the same turn didn't change", () => {
+    // One long turn under a single prompt, as an agent working on its own runs.
+    const turn = [
+      entry("user", "Fix the build"),
+      call("Bash · pnpm test"),
+      result(),
+      entry("assistant", "Tests pass; reading the config."),
+      call("Read · a.ts"),
+    ];
+    const before = conversationRows(turn);
+    const after = conversationRows([...turn, result()], before);
+    expect(after.map((row) => row.kind)).toEqual(["user", "work", "assistant", "work"]);
+    // A list draws a row again only when it is given another one.
+    for (const at of [0, 1, 2]) expect(after[at]).toBe(before[at]);
+    // The step that got its result is a new row, and so is one a later page adds steps to.
+    expect(after[3]).not.toBe(before[3]);
+    const older = conversationRows([call("Read · b.ts"), result(), ...turn.slice(1)], before);
+    expect(older[0]).not.toBe(before[1]);
+    expect(older[0]).toMatchObject({ kind: "work", title: "Read 1 file, ran 1 command" });
+  });
+
   it("keeps a work row's key when an older page adds earlier steps to it", () => {
     const earlier = [call("Read · a.ts"), result()];
     const shown = [call("Bash · pnpm test"), result(), entry("assistant", "Done.")];

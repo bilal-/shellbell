@@ -489,6 +489,38 @@ function settledEntries(before: readonly Entry[], entries: readonly Entry[]): nu
   return cut;
 }
 
+/** Whether two rows under one key show the same thing: the same entries, in the same states. */
+function unchanged(a: ConversationRow, b: ConversationRow): boolean {
+  if (a.kind !== "work" || b.kind !== "work")
+    return (
+      a.kind === b.kind &&
+      "entry" in a &&
+      "entry" in b &&
+      a.entry === b.entry &&
+      (a.kind === "question" ? a.answer : undefined) ===
+        (b.kind === "question" ? b.answer : undefined)
+    );
+  return (
+    a.title === b.title &&
+    a.failed === b.failed &&
+    a.declined === b.declined &&
+    a.settled === b.settled &&
+    a.background === b.background &&
+    a.steps.length === b.steps.length &&
+    a.steps.every((step, index) => {
+      const other = b.steps[index]!;
+      return (
+        step.key === other.key &&
+        step.call === other.call &&
+        step.result === other.result &&
+        step.failed === other.failed &&
+        step.declined === other.declined &&
+        step.job === other.job
+      );
+    })
+  );
+}
+
 /**
  * Oldest-first rows: messages stand alone, and each stretch of tool steps between them
  * becomes one work row. A work row is keyed by its first step, which doesn't change as live
@@ -507,10 +539,17 @@ export function conversationRows(
   const kept = at > 0 ? last!.rows.slice(0, at) : [];
   const used = new Set<string>();
   for (const row of kept) if (row.kind === "work") used.add(row.key);
+  const built = kept.length
+    ? buildRows(entries.slice(cut), last!.rows.slice(at), used)
+    : buildRows(entries, last?.rows ?? previous, used);
+  // A row built again as it was is the one from before: a list draws only what it is given new.
+  const before = new Map<string, ConversationRow>();
+  for (const row of last?.rows.slice(kept.length) ?? []) before.set(row.key, row);
   const rows = kept.concat(
-    kept.length
-      ? buildRows(entries.slice(cut), last!.rows.slice(at), used)
-      : buildRows(entries, last?.rows ?? previous, used),
+    built.map((row) => {
+      const was = before.get(row.key);
+      return was && unchanged(was, row) ? was : row;
+    }),
   );
   // A newer plan replaces the earlier ones; one the agent cleared shows no card.
   const plan = rows.findLastIndex((row) => row.kind === "checklist");
