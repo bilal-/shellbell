@@ -42,6 +42,7 @@ import {
 } from "./network-monitor";
 import { RetainedTerminal } from "./retained-terminal";
 import { LOST_INPUT_TOAST, SESSION_GONE_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
+import { VIEW_RETRY_DELAYS_MS, ViewRetries, type ViewRetryOwner } from "./view-retry";
 
 export { LOST_INPUT_TOAST };
 
@@ -58,10 +59,6 @@ export const NETWORK_LOSS_MS = 1500;
 
 /** A view started from a tap that no screen claims within this long is let go. */
 export const PREOPEN_MS = 3000;
-/** Foreground resubscription backoff; subsequent attempts stay capped at thirty seconds. */
-export const VIEW_RETRY_DELAYS_MS: readonly number[] = [
-  250, 1000, 2000, 5000, 10_000, 20_000, 30_000,
-];
 /** Closes a fresh subscription can heal: the agent sends a full snapshot to every new viewer.
  *  Session-gone, screen-too-large and unsupported are answers, not delivery failures. */
 const RETRYABLE_STREAM_ERRORS: ReadonlySet<MobileStreamError> = new Set(["stalled"]);
@@ -153,13 +150,11 @@ interface ActiveView {
   missed?: boolean;
   closeLogged?: boolean;
 }
-interface ViewRetry {
-  token: object;
-  connection: ComputerConnection;
-  generation: number;
-  attempts: number;
-  timer?: ReturnType<typeof setTimeout>;
-}
+const retryOwner = (owner: ActiveView): ViewRetryOwner => ({
+  token: owner.desired.token,
+  connection: owner.connection,
+  generation: owner.generation,
+});
 
 interface ConversationOwner {
   desired: DesiredView;
@@ -231,7 +226,7 @@ class Manager {
   private active: ActiveView | null = null;
   private retained: { token: object; window: BoundedHistoryWindow } | null = null;
   /** Bounded automatic recovery budget for the focused view on one handshake generation. */
-  private viewRetry: ViewRetry | null = null;
+  private readonly viewRetry = new ViewRetries();
   private transportReady = new WeakMap<ComputerConnection, boolean>();
   private conversation: ConversationOwner | null = null;
   private preopened: {
@@ -289,7 +284,7 @@ class Manager {
     this.desired = desired;
     this.retireConversation();
     this.retireActive();
-    this.viewRetry = null;
+    this.viewRetry.forget();
     if (this.desired === desired) {
       this.retained = null;
       this.clearOtherViews(desired);
@@ -306,7 +301,7 @@ class Manager {
         this.retireConversation();
         this.retireActive();
         if (this.desired !== null) return;
-        this.viewRetry = null;
+        this.viewRetry.forget();
         this.retained = null;
         this.clearOtherViews(null);
       },
@@ -353,7 +348,7 @@ class Manager {
         }
         // A deliberate retry earns a fresh automatic budget for this view.
         const owner = this.active;
-        if (owner) this.retryFor(owner).attempts = 0;
+        if (owner) this.viewRetry.reset(retryOwner(owner));
         return this.refreshView(false);
       },
       protectHistory: (key, expectedRevision) =>
@@ -703,26 +698,6 @@ class Manager {
     );
   }
 
-  /** The retry record for this owner's view and handshake; a different one starts afresh. */
-  private retryFor(owner: ActiveView): ViewRetry {
-    const retry = this.viewRetry;
-    if (
-      retry?.token === owner.desired.token &&
-      retry.connection === owner.connection &&
-      retry.generation === owner.generation
-    )
-      return retry;
-    if (retry?.timer) clearTimeout(retry.timer);
-    const fresh = {
-      token: owner.desired.token,
-      connection: owner.connection,
-      generation: owner.generation,
-      attempts: 0,
-    };
-    this.viewRetry = fresh;
-    return fresh;
-  }
-
   private retryRemaining(owner: ActiveView): boolean {
     const log = owner.desired.terminal.log;
     return (
@@ -733,56 +708,42 @@ class Manager {
     );
   }
 
-  private clearRetryTimer(): void {
-    const retry = this.viewRetry;
-    if (retry?.timer) clearTimeout(retry.timer);
-    if (retry) retry.timer = undefined;
-  }
-
   /** Spend one attempt and resubscribe now, keeping the history window like "Retry output". */
   private retryNow(owner: ActiveView): void {
-    const retry = this.retryFor(owner);
+    const retry = retryOwner(owner);
+    // The run is this owner's from here, whether or not a try is spent.
+    if (!this.viewRetry.isFor(retry)) this.viewRetry.reset(retry);
     const log = owner.desired.terminal.log;
     if (log && (!log.hasRetained || log.isRestoring)) return;
-    retry.attempts = Math.min(retry.attempts + 1, VIEW_RETRY_DELAYS_MS.length - 1);
+    this.viewRetry.spend(retry);
     this.refreshView(false);
   }
 
   private scheduleRetry(owner: ActiveView): void {
-    const retry = this.retryFor(owner);
-    if (retry.timer) return;
-    retry.timer = setTimeout(
-      () => {
-        retry.timer = undefined;
-        if (
-          this.viewRetry === retry &&
-          this.active === owner &&
-          this.current(owner) &&
-          this.retryRemaining(owner)
-        )
-          this.retryNow(owner);
-      },
-      VIEW_RETRY_DELAYS_MS[Math.min(retry.attempts, VIEW_RETRY_DELAYS_MS.length - 1)],
-    );
+    this.viewRetry.schedule(retryOwner(owner), () => {
+      if (this.active === owner && this.current(owner) && this.retryRemaining(owner))
+        this.retryNow(owner);
+    });
   }
 
   /** The computer went silent and is heard again: a wait built up by that silence ends now. */
   private answeringAgain(conn: ComputerConnection): void {
     const owner = this.active;
-    const retry = this.viewRetry;
-    if (!retry || !conn.online || owner?.connection !== conn || !this.current(owner)) return;
-    if (this.retryFor(owner) !== retry) return;
+    if (!this.viewRetry.started || !conn.online || owner?.connection !== conn) return;
+    if (!this.current(owner)) return;
+    const retry = retryOwner(owner);
+    const waiting = this.viewRetry.isFor(retry) && this.viewRetry.waiting;
     // Also with a try under way: if that one fails, the next must not wait as if still silent.
-    retry.attempts = 0;
-    if (!retry.timer) return;
-    this.clearRetryTimer();
+    this.viewRetry.reset(retry);
+    if (!waiting) return;
+    this.viewRetry.clearTimer();
     if (this.retryRemaining(owner)) this.retryNow(owner);
   }
 
   private retireActive(retain = false): void {
     const old = this.active;
     this.active = null;
-    this.clearRetryTimer();
+    this.viewRetry.clearTimer();
     if (!old) return;
     if (old.timer) clearTimeout(old.timer);
     if (old.stream) {
@@ -820,16 +781,16 @@ class Manager {
     if (!owner.stream || !this.current(owner)) return;
     const snapshot = owner.stream.snapshot;
     if (owner.stream.awaitingMaterialization && this.retryRemaining(owner)) {
-      this.clearRetryTimer();
+      this.viewRetry.clearTimer();
       this.retryNow(owner);
       return;
     }
     if (snapshot.error === "invalid-transfer" || snapshot.error === "screen-too-large")
       owner.desired.blocked = snapshot.error;
     if (snapshot.output?.state === "live" || (!snapshot.output && snapshot.status === "live"))
-      this.retryFor(owner).attempts = 0;
+      this.viewRetry.reset(retryOwner(owner));
     const retrying = this.retryRemaining(owner);
-    if (!retrying) this.clearRetryTimer();
+    if (!retrying) this.viewRetry.clearTimer();
     useConnectionsStore.getState().patch(owner.desired.fp, (connection) => {
       const prior =
         connection.boundedView?.sessionId === owner.desired.sessionId
@@ -1014,7 +975,7 @@ class Manager {
     this.desired = null;
     this.retireConversation();
     this.retireActive();
-    this.viewRetry = null;
+    this.viewRetry.forget();
     this.retained = null;
     this.clearOtherViews(null);
     this.closeAll("user");
@@ -1131,7 +1092,7 @@ class Manager {
   private pauseTerminal(): void {
     const owner = this.active;
     if (!owner?.stream || this.desired !== owner.desired) return;
-    this.clearRetryTimer();
+    this.viewRetry.clearTimer();
     if (owner.timer) clearTimeout(owner.timer);
     owner.timer = undefined;
     owner.stream.pauseForRoute();
