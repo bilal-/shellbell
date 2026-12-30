@@ -19,11 +19,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActivityBar } from "../../../../src/conversation/ActivityBar";
 import { turnHaptic } from "../../../../src/conversation/activity";
-import {
-  readBackgroundCount,
-  readRunningTray,
-  type TrayItem,
-} from "../../../../src/conversation/agentStatus";
+import { readBackgroundCount } from "../../../../src/conversation/agentStatus";
 import { agyTail, agyTailRows } from "../../../../src/conversation/agyTail";
 import {
   ChatChecking,
@@ -71,6 +67,7 @@ import {
 } from "../../../../src/conversation/receipt";
 import { useChatRows } from "../../../../src/conversation/useChatRows";
 import { useQuestion } from "../../../../src/conversation/useQuestion";
+import { useRunningTray } from "../../../../src/conversation/useRunningTray";
 import {
   dialogMaxHeight,
   requestAbove,
@@ -604,15 +601,10 @@ function SessionScreen() {
   });
   const tail = useMemo(() => (agy ? agyTail(rawTail) : rawTail), [agy, rawTail]);
   const liveTail = showConversation && working && !privateScreen && tail.length ? tail : null;
-  // The agent's own tray of running work. Its identity holds while it reads the same, so the
-  // conversation doesn't re-render for every terminal frame.
-  const trayMemory = useRef<TrayItem[] | null>(null);
-  const tray =
-    showConversation && screenRows && !privateScreen
-      ? readRunningTray(agentKind, screenRows)
-      : null;
-  if (JSON.stringify(tray) !== JSON.stringify(trayMemory.current)) trayMemory.current = tray;
-  const screenRunning = trayMemory.current;
+  const screenRunning = useRunningTray(
+    agentKind,
+    showConversation && !privateScreen ? screenRows : null,
+  );
   const question = useQuestion({
     fp: fp ?? "",
     sessionId,
