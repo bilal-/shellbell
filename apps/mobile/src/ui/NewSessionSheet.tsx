@@ -351,7 +351,9 @@ export function NewSessionSheet({
             >
               {!engine ? (
                 <>
-                  <Text style={styles.detail}>Choose a terminal, then where to open it.</Text>
+                  {groups.length > 0 && (
+                    <Text style={styles.detail}>Choose a terminal, then where to open it.</Text>
+                  )}
                   {connected && !groups.some((entry) => entry.available) && (
                     <Text style={styles.detail}>
                       {noDesktopSessionText(conn?.hello?.terminalSetup)}

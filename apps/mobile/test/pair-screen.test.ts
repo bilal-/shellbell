@@ -413,7 +413,7 @@ it("explains a busy pairing prompt as well as a full paired-device list", async 
     await scan(root, qr().data);
     await press(root, "Pair computer");
     expect(text(root)).toContain("Decline any waiting request on your computer");
-    expect(text(root)).toContain("remove a phone you no longer use there");
+    expect(text(root)).toContain("remove a device you no longer use there");
   } finally {
     await act(async () => root.unmount());
   }

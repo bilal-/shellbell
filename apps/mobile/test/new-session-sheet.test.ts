@@ -290,6 +290,24 @@ describe("new session picker", () => {
     }
   });
 
+  it("doesn't ask a Linux computer to choose among terminals it can't open", async () => {
+    useConnectionsStore.getState().patch("computer", () => ({
+      status: "online",
+      hello: {
+        backends: [],
+        terminalSetup: [{ name: "tmux", connected: false, issue: "not-installed" }],
+      } as never,
+    }));
+    const m = await mount();
+    try {
+      expect(m.button("iTerm2")).toBeUndefined();
+      expect(m.text()).not.toContain("Choose a terminal");
+      expect(m.text()).toContain("New sessions can't be opened from your phone on a Linux");
+    } finally {
+      await m.unmount();
+    }
+  });
+
   it("asks a Mac with no usable terminal to install one, instead of an update", async () => {
     useConnectionsStore.getState().patch("computer", () => ({
       status: "online",

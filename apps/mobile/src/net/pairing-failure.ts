@@ -85,7 +85,7 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
     case "too-many":
       return {
         title: "Your computer can't take this request right now",
-        body: "Decline any waiting request on your computer, or remove a phone you no longer use there.",
+        body: "Decline any waiting request on your computer, or remove a device you no longer use there.",
         action: "rescan",
         label: "Scan again",
       };
