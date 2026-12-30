@@ -38,6 +38,8 @@ export const tokens = {
   space: [0, 4, 8, 12, 16, 24, 32],
   /** The widest a column of chat text grows on a tablet, so lines stay easy to read. */
   readingWidth: 760,
+  /** How wide a screen of settings gets: a label and its switch stay within a glance. */
+  settingsWidth: 620,
   /** What sits under the chat lines up with its messages, which are inset 12 from the column. */
   messageWidth: 736,
 } as const;

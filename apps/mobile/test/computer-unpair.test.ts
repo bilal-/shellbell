@@ -140,6 +140,14 @@ it.each([undefined, 2] as const)(
     const root = createRoot();
     try {
       await act(async () => root.render(createElement(ComputerSettings)));
+      // One column as wide as the app's own settings, centred: a tablet doesn't stretch a field
+      // and its switch to opposite edges of the screen.
+      const scroll = root.container.queryAll((node) => node.type === "ScrollView")[0]!;
+      expect(scroll.props.contentContainerStyle).toMatchObject({
+        width: "100%",
+        maxWidth: 652,
+        alignSelf: "center",
+      });
       const unpair = root.container.queryAll(
         (node) => node.type === "Text" && node.props.children === "Unpair",
       )[0]!;

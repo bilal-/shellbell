@@ -55,7 +55,13 @@ export default function ComputerSettings() {
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: tokens.bg }}
-      contentContainerStyle={{ padding: 16, gap: 24 }}
+      contentContainerStyle={{
+        padding: 16,
+        gap: 24,
+        width: "100%",
+        maxWidth: tokens.settingsWidth + 32,
+        alignSelf: "center",
+      }}
       contentInsetAdjustmentBehavior="automatic"
     >
       <View style={{ gap: 4 }}>

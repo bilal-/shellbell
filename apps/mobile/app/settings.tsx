@@ -234,8 +234,8 @@ export default function SettingsScreen() {
             />
           </View>
           <Text style={styles.detail}>
-            Automatically scales the font to fit the terminal’s columns. Keeps the laptop’s layout;
-            does not wrap text.
+            Automatically scales the font to fit the terminal’s columns. Keeps your computer’s
+            layout; does not wrap text.
           </Text>
 
           <View style={styles.divider} />
@@ -280,7 +280,7 @@ export default function SettingsScreen() {
             <Text style={styles.tipTitle}>Want wrapped text?</Text>
             <Text style={styles.detail}>
               Tap Read in a session. Reading mode wraps text for your {DEVICE} without changing the
-              laptop’s terminal.
+              terminal on your computer.
             </Text>
           </View>
         </SettingsSection>
@@ -393,7 +393,7 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: tokens.bg },
   content: { padding: tokens.space[4], paddingBottom: tokens.space[6], alignItems: "center" },
-  body: { width: "100%", maxWidth: 620, gap: tokens.space[5] },
+  body: { width: "100%", maxWidth: tokens.settingsWidth, gap: tokens.space[5] },
   brand: {
     flexDirection: "row",
     alignItems: "center",

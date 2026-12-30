@@ -97,6 +97,18 @@ it("shows the installed version and preserves the chosen font size while automat
   }
 });
 
+it("calls the computer a computer, whatever kind it is", async () => {
+  const root = createRoot();
+  await act(async () => root.render(createElement(SettingsScreen)));
+  const words = root.container
+    .queryAll((node) => node.type === "Text")
+    .flatMap((node) => node.children.filter((child) => typeof child === "string"))
+    .join(" ");
+  expect(words).toContain("Keeps your computer’s layout");
+  expect(words).not.toMatch(/laptop/i);
+  await act(async () => root.unmount());
+});
+
 it("turns App Lock off only after a warning and the phone's own authentication", async () => {
   const auth = vi.mocked(LocalAuthentication);
   auth.getEnrolledLevelAsync.mockResolvedValue(LocalAuthentication.SecurityLevel.BIOMETRIC_STRONG);
