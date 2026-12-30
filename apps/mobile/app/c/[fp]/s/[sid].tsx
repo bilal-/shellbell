@@ -47,12 +47,7 @@ import {
   chatSwitchNotice,
 } from "../../../../src/conversation/chat-status";
 import type { FileOpener } from "../../../../src/conversation/LinkedText";
-import {
-  advanceTail,
-  newTailMemory,
-  SECRET_SETTLE_MS,
-  type TailMemory,
-} from "../../../../src/conversation/liveTail";
+import { advanceTail, newTailMemory, type TailMemory } from "../../../../src/conversation/liveTail";
 import { FadingLayer } from "../../../../src/conversation/motion";
 import { offersChat } from "../../../../src/conversation/preopen";
 import { QueuedList } from "../../../../src/conversation/QueuedList";
@@ -68,6 +63,7 @@ import {
 import { useChatRows } from "../../../../src/conversation/useChatRows";
 import { useQuestion } from "../../../../src/conversation/useQuestion";
 import { useRunningTray } from "../../../../src/conversation/useRunningTray";
+import { useSecretHold } from "../../../../src/conversation/useSecretHold";
 import {
   dialogMaxHeight,
   requestAbove,
@@ -240,12 +236,6 @@ function SessionScreen() {
     useConnectionsStore.getState().patch(fp ?? "", () => ({ toast: message }));
   // Secret input lives in the composer; the screen readers here must know when it is open.
   const [secretActive, setSecretActive] = useState(false);
-  /**
-   * A secret was sent during this step: its echo may arrive at any time until the step ends, so
-   * the screen stays private until then, and for at least `SECRET_SETTLE_MS`.
-   */
-  const secretHold = useRef<{ step: string | null; at: number } | null>(null);
-  const runningStepNow = useRef<string | null>(null);
   const mouseMode = mouseSupported && !dimmed && !readingMode && mouseOn;
   useEffect(() => {
     if (dimmed || !mouseSupported) setMouseOn(false);
@@ -571,24 +561,15 @@ function SessionScreen() {
   // The step now running: the newest entry, while it is a call still waiting for its result.
   const newestEntry = conversation?.snapshot.entries.at(-1);
   const runningStep = newestEntry?.kind === "tool-call" ? newestEntry.id : null;
-  runningStepNow.current = runningStep;
-  // A secret's hold ends once its step has changed or the turn has finished, and not before
-  // 2 s. Blocked or unknown is not finished: the same step can resume and echo the secret.
   const turnFinished =
     runningStep === null && (session?.state === "finished" || session?.state === "editing");
-  const hold = secretHold.current;
-  if (
-    hold &&
-    Date.now() - hold.at >= SECRET_SETTLE_MS &&
-    (runningStep !== hold.step || turnFinished)
-  )
-    secretHold.current = null;
+  const secretHold = useSecretHold(runningStep, turnFinished);
   /**
    * Nothing read from the screen while a password prompt shows, Secret input is open, or a
    * secret sent in this step may still echo: a long secret's echo can wrap past any prompt row
    * the filters know, and arrive late.
    */
-  const privateScreen = facts.secret || secretActive || secretHold.current !== null;
+  const privateScreen = facts.secret || secretActive || secretHold.held;
   // Antigravity's spinner and key hints aren't output, and its tool rows redraw as they go.
   const agy = agentKind === "agy";
   const rawTail = advanceTail(tailMemory.current, {
@@ -1151,9 +1132,7 @@ function SessionScreen() {
               chatInput={showConversation}
               hideKeys={showConversation && waiting !== null}
               onSecretChange={setSecretActive}
-              onSecretSent={() => {
-                secretHold.current = { step: runningStepNow.current, at: Date.now() };
-              }}
+              onSecretSent={secretHold.begin}
               holdReason={composerHold}
               secretPrompt={facts.secret}
               terminalControls={
