@@ -366,6 +366,37 @@ describe("a Markdown file as READMEs are written", () => {
     ]);
   });
 
+  it("opens a link by reference whose words an editor wrapped", () => {
+    const first = { kind: "text", text: " first." };
+    expect(inlineOf("See the [setup\nguide][install] first.\n\n[install]: docs/setup.md")).toEqual([
+      { kind: "text", text: "See the " },
+      file("setup guide", "docs/setup.md"),
+      first,
+    ]);
+    // The words are the name, however the editor broke them.
+    expect(inlineOf("See the [setup\nguide] first.\n\n[Setup Guide]: docs/setup.md")).toEqual([
+      { kind: "text", text: "See the " },
+      file("setup guide", "docs/setup.md"),
+      first,
+    ]);
+    const list = documentBlocks("- See the [setup\n  guide][] first.\n\n[setup guide]: a.md")[0];
+    if (list?.kind !== "list") throw new Error("no list");
+    expect(list.items[0]!.inline[1]).toEqual(file("setup guide", "a.md"));
+    expect(inlineOf("Run [the `go`\ntool][] now.\n\n[the `go` tool]: a.md")[1]).toMatchObject({
+      kind: "file",
+      target: "a.md",
+    });
+    // Must not fire: a name nothing defines, a bracket closed on its own line, and a new paragraph.
+    expect(words("An [open\nbracket] here.\n\n[other]: a.md")).toEqual(["An [open bracket] here."]);
+    expect(words("A [b] and\nguide][install] c.\n\n[install]: a.md")).toEqual([
+      "A [b] and guide][install] c.",
+    ]);
+    expect(words("See the [setup\n\nguide][install].\n\n[install]: a.md")).toEqual([
+      "See the [setup",
+      "guide][install].",
+    ]);
+  });
+
   it("goes on with a numbered list after an item's code and note", () => {
     const blocks = documentBlocks(`1. A\n   ${F}\n   x\n   ${F}\n   Note.\n2. B\n3. C`);
     expect(blocks.map((block) => block.kind)).toEqual(["list", "code", "paragraph", "list"]);

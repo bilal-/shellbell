@@ -39,6 +39,34 @@ const PICTURE_REFERENCE = /!\[([^[\]\n]{0,500})\]\[([^[\]\n]{0,200})\]/g;
 const AROUND_REFERENCE = /\)\]\[([^[\]\n]{1,200})\]/g;
 const NAME_ALONE = /(?<![!\]\\])\[([^[\]\n]{1,200})\](?![[(:])/g;
 
+/** A link's words an editor wrapped: where they end on the next line, after its indent or quote. */
+const WRAPPED_END = /^([ \t>]{0,40})([^[\]\n]{0,300})\](?:\[([^[\]\n]{0,200})\]|(?![[(:]))/;
+
+/** The words of a link left open at the end of `line`, or null. */
+function openWords(line: string): string | null {
+  const open = line.lastIndexOf("[");
+  if (open < 0 || line[open - 1] === "!" || line[open - 1] === "\\") return null;
+  const words = line.slice(open + 1);
+  return words.includes("]") || !words.trim() || words.length > 300 ? null : words;
+}
+
+/** `line` with the link that `opened` began on the line before closed with the address it names. */
+function withWrappedAddress(
+  line: string,
+  opened: string,
+  named: ReadonlyMap<string, string>,
+  restore: (text: string) => string,
+): string {
+  return line.replace(WRAPPED_END, (all, lead: string, rest: string, name?: string) => {
+    const key = restore(name || `${opened} ${rest}`)
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+    const target = named.get(key);
+    return target === undefined ? all : `${lead}${rest}](${inLink(target)})`;
+  });
+}
+
 /** The address a link gives itself, in its brackets; one pair of brackets may be inside it. */
 const DESTINATION = /\]\(((?:[^()\n]|\([^()\n]*\)){1,2000})\)/g;
 
@@ -210,6 +238,8 @@ export function documentBlocks(source: string): DocumentBlock[] {
   /** Whether the line before was blank, and whether code marked by its indent is being read. */
   let blank = true;
   let code = false;
+  /** The words of a link the line before left open, as an editor wraps one. */
+  let opened: string | null = null;
   const flush = () => {
     if (pending.length)
       blocks.push(...markdownBlocks(pending.join("\n"), { wrapped: true, inList: pendingInList }));
@@ -217,6 +247,8 @@ export function documentBlocks(source: string): DocumentBlock[] {
     pendingInList = list;
   };
   for (const raw of lines) {
+    const wrapped = opened;
+    opened = null;
     if (fence) {
       if (closesFence(raw, fence)) fence = null;
       pending.push(raw);
@@ -252,7 +284,13 @@ export function documentBlocks(source: string): DocumentBlock[] {
     }
     // Inline code may be about these very marks, so it is left out of all this.
     const { text, restore } = withoutCode(line);
-    line = named.size ? withAddresses(text, named, restore) : text;
+    line = text;
+    if (named.size) {
+      if (wrapped !== null) line = withWrappedAddress(line, wrapped, named, restore);
+      const words = openWords(line);
+      opened = words === null ? null : restore(words);
+      line = withAddresses(line, named, restore);
+    }
     if (line.includes("<")) {
       const kept = withoutComments(line);
       comment = kept.open;
