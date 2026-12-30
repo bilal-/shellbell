@@ -221,19 +221,23 @@ export default function PairScreen() {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     if (isFirstComputer) {
       // Spec 10.8: one line of context before the system dialog, which is otherwise unexplained.
-      await new Promise<void>((resolve) => {
+      // Not now leaves the system's question unasked, so this computer's settings can ask later.
+      const wanted = await new Promise<boolean>((resolve) => {
         Alert.alert(
-          "Let Shellbell ring you?",
-          "Shellbell rings you when a command finishes or a program is waiting.",
-          [{ text: "Continue", onPress: () => resolve() }],
+          "Turn on notifications?",
+          "Shellbell notifies you when a command finishes or a program is waiting for you. You can change this later in the computer’s settings.",
+          [
+            { text: "Not now", style: "cancel", onPress: () => resolve(false) },
+            { text: "Continue", onPress: () => resolve(true) },
+          ],
           // Android alerts are cancelable by default (hardware Back / outside tap dismisses
           // without firing a button's onPress). Without onDismiss the await above would never
           // settle, wedging the first-run flow before the permission prompt and navigation.
-          { cancelable: false, onDismiss: () => resolve() },
+          { cancelable: false, onDismiss: () => resolve(false) },
         );
       });
       if (!mounted.current) return;
-      if (await requestPermissionOnce().catch(() => false)) {
+      if (wanted && (await requestPermissionOnce().catch(() => false))) {
         // The socket already authenticated without a token (permission came later), so register
         // now rather than waiting for the next foreground (review row C7/P2).
         void registerPushTokenWhenConnected(r.computerFp);

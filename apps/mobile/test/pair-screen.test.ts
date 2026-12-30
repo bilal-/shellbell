@@ -109,9 +109,18 @@ beforeEach(() => {
   flow.run.mockImplementation(
     (options: Parameters<typeof runPairing>[0]) =>
       new Promise((_resolve, reject) => {
-        options.signal?.addEventListener("abort", () => reject(new PairingError("cancelled")), {
-          once: true,
-        });
+        // As the real one: a request the computer was asked to approve has been sent.
+        let sent = false;
+        const report = options.onProgress;
+        options.onProgress = (progress) => {
+          sent ||= progress === "awaiting-approval";
+          report?.(progress);
+        };
+        options.signal?.addEventListener(
+          "abort",
+          () => reject(new PairingError("cancelled", sent)),
+          { once: true },
+        );
       }),
   );
 });
@@ -361,14 +370,38 @@ it("tries the same code again twice while the computer is offline, then asks for
   }
 });
 
+it("asks before the system does on the first computer, and Not now leaves the system unasked", async () => {
+  const { useComputersStore } = await import("../src/store/computers");
+  const { requestPermissionOnce } = await import("../src/notifications");
+  const { computers } = useComputersStore.getState();
+  const others = computers.splice(0);
+  const code = qr();
+  flow.run.mockResolvedValue(paired(code.fp));
+  flow.alert.mockImplementation((_title, _body, buttons: { text: string; onPress(): void }[]) =>
+    buttons.find((button) => button.text === "Not now")?.onPress(),
+  );
+  const root = await render();
+  try {
+    await scan(root, code.data);
+    await press(root, "Pair computer");
+    expect(flow.alert).toHaveBeenCalledTimes(1);
+    expect(flow.alert.mock.calls[0]![0]).toBe("Turn on notifications?");
+    expect(requestPermissionOnce).not.toHaveBeenCalled();
+    expect(flow.replace).toHaveBeenCalledWith(`/c/${code.fp}`);
+  } finally {
+    computers.push(...others);
+    await act(async () => root.unmount());
+  }
+});
+
 it("never retries once the request may still be waiting on the computer", async () => {
   flow.run.mockRejectedValue(new PairingError("relay", true));
   const root = await render();
   try {
     await scan(root, qr().data);
     await press(root, "Pair computer");
-    expect(text(root)).toContain("Pairing may still be waiting on your computer");
-    expect(text(root)).toContain("decline it, then scan a new code");
+    expect(text(root)).toContain("The connection dropped while waiting for your computer");
+    expect(text(root)).toContain("decline it there, then scan a new code");
     expect(() => button(root, "Try again")).toThrow();
     expect(button(root, "Scan new code")).toBeDefined();
   } finally {
@@ -426,8 +459,13 @@ it("stops at once while this phone's identity is still loading", async () => {
     await scan(root, qr().data);
     await press(root, "Pair computer");
     await press(root, "Stop");
-    expect(text(root)).toContain("Stopped waiting on this phone");
+    // Nothing reached the computer: no request to decline there, and the code still works.
+    expect(text(root)).toContain("Nothing was sent to your computer.");
+    expect(text(root)).not.toContain("Decline");
     expect(flow.run).not.toHaveBeenCalled();
+    flow.identity.mockResolvedValue({ identity: {}, fp: "phone" });
+    await press(root, "Try again");
+    expect(flow.run).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
   }

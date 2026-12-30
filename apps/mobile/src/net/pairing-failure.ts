@@ -26,13 +26,16 @@ const NOT_ACTIVE: PairingFailure = {
   action: "rescan",
   label: "Scan new code",
 };
-/** After the request reached the relay, the computer may still show it; a retry would race it. */
-const MAY_BE_WAITING: PairingFailure = {
-  title: "Pairing may still be waiting on your computer",
-  body: `If your computer asks to approve this ${DEVICE}, decline it, then scan a new code.`,
+/**
+ * After the request reached the computer it may still show it, and a retry would race it. The
+ * title says what ended the wait.
+ */
+const stillAsking = (title: string): PairingFailure => ({
+  title,
+  body: `If your computer still asks to approve this ${DEVICE}, decline it there, then scan a new code.`,
   action: "rescan",
   label: "Scan new code",
-};
+});
 
 export const ALREADY_PAIRED: PairingFailure = {
   title: "You already paired this computer",
@@ -57,8 +60,11 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
   const code = error instanceof PairingError ? error.code : "relay";
   const sent = error instanceof PairingError && error.sent;
   // A retry reuses the code; past the allowance, or once the code may be spent, scan anew.
-  const retry = (failure: PairingFailure): PairingFailure =>
-    tries < PAIRING_RETRIES ? failure : { ...failure, action: "rescan", label: "Scan new code" };
+  // `spent` is what to say then, where the usual words promise the code another go.
+  const retry = (failure: PairingFailure, spent = failure.body): PairingFailure =>
+    tries < PAIRING_RETRIES
+      ? failure
+      : { ...failure, body: spent, action: "rescan", label: "Scan new code" };
   switch (code) {
     case "bad-code":
     case "no-window":
@@ -66,22 +72,29 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
     case "bad-qr":
       return NOT_ACTIVE;
     case "no-agent":
+      return retry(
+        {
+          title: "Your computer isn't connected to Shellbell right now",
+          body: "Check that Shellbell is running on your computer. This code works again until it expires, unless the computer restarts.",
+          action: "retry",
+          label: "Try again",
+        },
+        "Check that Shellbell is running on your computer, then make a new code there and scan it.",
+      );
+    case "relay":
+    case "timeout":
+      if (sent)
+        return stillAsking(
+          code === "timeout"
+            ? "Your computer didn't approve in time"
+            : "The connection dropped while waiting for your computer",
+        );
       return retry({
-        title: "Your computer isn't connected to Shellbell right now",
-        body: "Check that Shellbell is running on your computer. This code works again until it expires, unless the computer restarts.",
+        title: "Couldn't connect to Shellbell",
+        body: `Check this ${DEVICE}'s internet connection.`,
         action: "retry",
         label: "Try again",
       });
-    case "relay":
-    case "timeout":
-      return sent
-        ? MAY_BE_WAITING
-        : retry({
-            title: "Couldn't reach the relay",
-            body: `Check this ${DEVICE}'s internet connection.`,
-            action: "retry",
-            label: "Try again",
-          });
     case "too-many":
       return {
         title: "Your computer can't take this request right now",
@@ -106,6 +119,14 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
     case "declined":
       return { title: "Pairing wasn't approved", action: "rescan", label: "Scan again" };
     case "cancelled":
+      // Stopped before anything reached the computer: nothing to undo there, and the code is unused.
+      if (!sent)
+        return retry({
+          title: "Stopped",
+          body: "Nothing was sent to your computer.",
+          action: "retry",
+          label: "Try again",
+        });
       return {
         title: `Stopped waiting on this ${DEVICE}`,
         body: `Decline the request on your computer. If you already approved it, remove this ${DEVICE} there before pairing again.`,

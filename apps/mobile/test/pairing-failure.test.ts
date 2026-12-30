@@ -25,8 +25,32 @@ describe("pairing failures", () => {
 
   it("treats an unexpected error as a relay problem before sending", () => {
     expect(pairingFailure(new Error("boom"), 0)).toMatchObject({
-      title: "Couldn't reach the relay",
+      title: "Couldn't connect to Shellbell",
       action: "retry",
+    });
+  });
+
+  it("says what ended a wait for approval, and promises a spent code nothing", () => {
+    expect(pairingFailure(new PairingError("timeout", true), 0).title).toBe(
+      "Your computer didn't approve in time",
+    );
+    expect(pairingFailure(new PairingError("relay", true), 0).title).toBe(
+      "The connection dropped while waiting for your computer",
+    );
+    const offline = (tries: number) => pairingFailure(new PairingError("no-agent"), tries).body;
+    expect(offline(0)).toContain("This code works again");
+    expect(offline(PAIRING_RETRIES)).not.toContain("This code works again");
+    expect(offline(PAIRING_RETRIES)).toContain("make a new code");
+  });
+
+  it("keeps the code when it was stopped before anything was sent", () => {
+    expect(pairingFailure(new PairingError("cancelled", false), 0)).toMatchObject({
+      title: "Stopped",
+      action: "retry",
+    });
+    expect(pairingFailure(new PairingError("cancelled", true), 0)).toMatchObject({
+      title: "Stopped waiting on this phone",
+      action: "rescan",
     });
   });
 
