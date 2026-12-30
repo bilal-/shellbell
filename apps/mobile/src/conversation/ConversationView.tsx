@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { agentStyle, agentTextColor } from "../agents/registry";
 import { agentName } from "../input/agentPrompt";
@@ -11,6 +11,7 @@ import { tokens } from "../theme/tokens";
 import { LiveText } from "../ui/LiveText";
 import { useTextScale } from "../ui/text-scale";
 import type { TrayItem } from "./agentStatus";
+import { newArrivals, noteArrivals } from "./arrivals";
 import { Row } from "./ConversationRows";
 import {
   AgentNameContext,
@@ -185,10 +186,18 @@ function Conversation({
   const copyButton = screenReader || hardwareKeyboard;
   const chrome = type.note;
   const [place] = useState(() => keptPlace ?? newReadingPlace());
-  // Built from the rows it had before, so its work rows are the ones the owner left open.
-  const [opening] = useState(() =>
-    openingAt(place, conversationRows(snapshot.entries, place.built).length),
-  );
+  // Built from the rows it had before, so its work rows are the ones the owner left open. Built
+  // once: where to open needs their count, and the list below shows these same rows.
+  const [opened] = useState(() => {
+    const built = conversationRows(snapshot.entries, place.built);
+    return {
+      entries: snapshot.entries,
+      from: place.built,
+      built,
+      at: openingAt(place, built.length),
+    };
+  });
+  const opening = opened.at;
   const [startAt] = useState(() => opening && { x: 0, y: opening.offset });
   const [trackDepth] = useState(
     () =>
@@ -224,19 +233,29 @@ function Conversation({
   // Oldest first while built, so the last rows let a work row keep its key as older pages load.
   const builtRows = useRef<ConversationRow[] | undefined>(place.built);
   const rows = useMemo(() => {
-    const built = conversationRows(snapshot.entries, builtRows.current);
+    const built =
+      snapshot.entries === opened.entries && builtRows.current === opened.from
+        ? opened.built
+        : conversationRows(snapshot.entries, builtRows.current);
     builtRows.current = built;
     place.built = built;
     return [...built].reverse();
-  }, [snapshot.entries, place]);
-  const turn = useMemo(() => ({ working, idle, away }), [working, idle, away]);
-  useReplyAnnouncement(rows, turn, agentName(agent) ?? "Agent");
+  }, [snapshot.entries, place, opened]);
+  // Every card reads the turn, so it leaves out where the list is scrolled to: crossing that
+  // line mid-scroll would draw them all again.
+  const turn = useMemo(() => ({ working, idle }), [working, idle]);
+  useReplyAnnouncement(rows, { working, idle, away }, agentName(agent) ?? "Agent");
   // The terminal's tail goes under the newest work, even with notices after it.
   const liveKey = working ? rows.find((row) => row.kind === "work")?.key : undefined;
   const cardShows = useMemo(() => cardQuestion(rows, waitingQuestion), [rows, waitingQuestion]);
+  // The agent's tray changes every second; the rows are searched only when they change.
+  const background = useMemo(
+    () => ({ running: runningWork(rows).reverse(), ended: endedWork(rows) }),
+    [rows],
+  );
   const running = useMemo(
-    () => runningNow(runningWork(rows).reverse(), screenRunning, endedWork(rows)),
-    [rows, screenRunning],
+    () => runningNow(background.running, screenRunning, background.ended),
+    [background, screenRunning],
   );
   // What each step still running in the background does now, for its inline line.
   // Keyed by its text: the tray's timers change every second, and rows re-render only when an
@@ -259,29 +278,8 @@ function Conversation({
   // The agent's own count, when its screen shows one, covers work its records don't name.
   const extra = Math.max(0, (screenBackground ?? 0) - Math.max(recorded, running.length));
   // Rows that arrive live, at the newest end, rise in; the first page and older pages don't.
-  const arrivals = useRef<{
-    rows: readonly ConversationRow[] | null;
-    seen: Set<string>;
-    at: Map<string, number>;
-    unseen: number;
-  }>({ rows: null, seen: new Set(), at: new Map(), unseen: 0 });
-  const track = arrivals.current;
-  if (track.rows !== rows) {
-    const now = Date.now();
-    for (const [key, at] of track.at) if (now - at > ARRIVAL_MS) track.at.delete(key);
-    const first = track.rows === null || track.rows.length === 0;
-    const newest = first ? -1 : rows.findIndex((row) => track.seen.has(row.key));
-    rows.forEach((row, index) => {
-      if (track.seen.has(row.key)) return;
-      track.seen.add(row.key);
-      if (first || newest < 0 || index > newest) return;
-      track.at.set(row.key, now);
-      if (away) track.unseen++;
-    });
-    // Only rows still kept: one dropped from the top that loads again comes back as older.
-    if (track.seen.size > rows.length) track.seen = new Set(rows.map((row) => row.key));
-    track.rows = rows;
-  }
+  const [track] = useState(newArrivals);
+  noteArrivals(track, rows, { now: Date.now(), away, risesFor: ARRIVAL_MS });
   /** Shows or clears the button for where the list now is; at the newest rows nothing is unseen. */
   const settle = (offset: number) => {
     // From the end of a scroll too: reports on the way are spaced out, and miss its last stretch.
@@ -327,6 +325,24 @@ function Conversation({
     place.offset = 0;
     list.current?.scrollToOffset({ offset: 0, animated: true });
   };
+  // The same function from one render to the next unless a row would draw differently, so a new
+  // terminal frame or a tick of the agent's tray doesn't draw every row's wrapper again.
+  const renderItem = useCallback(
+    ({ item }: { item: ConversationRow }) => {
+      const arrived = track.at.get(item.key);
+      return (
+        <RiseIn rise={arrived !== undefined && Date.now() - arrived < ARRIVAL_MS}>
+          <View style={COLUMN}>
+            <Row row={item} live={item.key === liveKey} />
+          </View>
+          {receiptUnder !== null && item.kind === "user" && item.entry.id === receiptUnder
+            ? receipt
+            : null}
+        </RiseIn>
+      );
+    },
+    [track, liveKey, receipt, receiptUnder],
+  );
   const canLoad = snapshot.canRequestOlder && snapshot.historyStatus === "idle";
   // The list only reports reaching the top once per content size. A cursor that arrives
   // later, or a finished page that leaves the owner at the top, must still load the next one.
@@ -368,25 +384,7 @@ function Conversation({
                               extraData={receipt}
                               inverted
                               keyExtractor={(row) => row.key}
-                              renderItem={({ item }) => {
-                                const arrived = track.at.get(item.key);
-                                return (
-                                  <RiseIn
-                                    rise={
-                                      arrived !== undefined && Date.now() - arrived < ARRIVAL_MS
-                                    }
-                                  >
-                                    <View style={COLUMN}>
-                                      <Row row={item} live={item.key === liveKey} />
-                                    </View>
-                                    {receiptUnder !== null &&
-                                    item.kind === "user" &&
-                                    item.entry.id === receiptUnder
-                                      ? receipt
-                                      : null}
-                                  </RiseIn>
-                                );
-                              }}
+                              renderItem={renderItem}
                               maintainVisibleContentPosition={{
                                 minIndexForVisible: 0,
                                 autoscrollToTopThreshold: 80,

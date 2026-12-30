@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { memo, useContext, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 import { formatElapsed } from "./agentStatus";
@@ -57,9 +57,16 @@ function RunningLine({ item, now }: { item: RunningItem; now: number }) {
  * A compact strip under the chat of what still runs in the background, as the agent's own
  * terminal tray lists it: each shell, subagent or schedule with what it is doing and how long
  * it has run. One item shows as its line; more show as a count that opens into the list.
- * `extra` is how many more the agent's screen counts than anything names.
+ * `extra` is how many more the agent's screen counts than anything names. It draws again only
+ * when what runs changes, not for each scroll report or terminal frame the chat above it takes.
  */
-export function RunningNow({ work, extra }: { work: readonly RunningItem[]; extra: number }) {
+export const RunningNow = memo(function RunningNow({
+  work,
+  extra,
+}: {
+  work: readonly RunningItem[];
+  extra: number;
+}) {
   const { small } = useType();
   const style = useContext(AgentStyleContext);
   const [open, setOpen] = useState(false);
@@ -133,4 +140,4 @@ export function RunningNow({ work, extra }: { work: readonly RunningItem[]; extr
       ) : null}
     </View>
   );
-}
+});
