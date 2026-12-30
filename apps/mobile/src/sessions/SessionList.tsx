@@ -49,22 +49,34 @@ import { registeredApps } from "../web/page-catalog";
 import { preopenChat } from "./preopen-chat";
 import { ViewSwitch } from "./ViewSwitch";
 
-const ERROR_COPY: Record<string, { text: string; action?: string }> = {
-  unpaired: { text: `This ${DEVICE} was unpaired on the computer.`, action: "Re-pair" },
-  "re-pair": { text: "This computer's keys are out of sync.", action: "Re-pair" },
-  superseded: { text: "This computer is open in another Shellbell session.", action: "Retry" },
+/** What the button under a connection error does: dial again, read the saved keys again, or pair again. */
+type ErrorAction = "retry" | "read-keys" | "re-pair";
+const ERROR_LABELS: Record<ErrorAction, string> = {
+  retry: "Retry",
+  "read-keys": "Retry",
+  "re-pair": "Re-pair",
+};
+const RELAY_ERROR = {
+  text: "The connection service refused to connect.",
+  action: "retry",
+} as const;
+const ERROR_COPY: Record<string, { text: string; action: ErrorAction }> = {
+  unpaired: { text: `This ${DEVICE} was unpaired on the computer.`, action: "re-pair" },
+  "re-pair": {
+    text: "This computer's pairing has changed, as happens when Shellbell is set up again there. Pair it again.",
+    action: "re-pair",
+  },
+  superseded: { text: "This computer is open on another device.", action: "retry" },
   rejected: {
     text: `This ${DEVICE} is no longer accepted. Pair it with your computer again.`,
-    action: "Re-pair",
+    action: "re-pair",
   },
-  relay: { text: "The connection service refused to connect.", action: "Retry" },
+  relay: RELAY_ERROR,
   "upgrade-required": {
     text: `This ${DEVICE} was paired by an older version of Shellbell. Pair it again to reconnect.`,
-    action: "Re-pair",
+    action: "re-pair",
   },
-  storage: {
-    text: `Shellbell could not read this computer's saved pairing. Unlock your ${DEVICE}, then leave Shellbell and come back.`,
-  },
+  storage: { text: "Shellbell could not read this computer's saved pairing.", action: "read-keys" },
 };
 
 /** The floating New session button; the list scrolls its last row clear of it. */
@@ -333,19 +345,16 @@ export function SessionList({
 
   const errored = conn?.status === "error" && conn.error;
   if (errored) {
-    const copy = ERROR_COPY[conn.error ?? "relay"] ?? ERROR_COPY.relay;
+    const copy = ERROR_COPY[conn.error ?? "relay"] ?? RELAY_ERROR;
+    const act: Record<ErrorAction, () => void> = {
+      retry: () => connectionManager.get(fp)?.connect(),
+      "read-keys": () => connectionManager.readKeysAgain(fp),
+      "re-pair": rePair,
+    };
     return withStatus(
       <EmptyState
-        text={copy?.text ?? "The connection failed."}
-        action={
-          copy?.action
-            ? {
-                label: copy.action,
-                onPress: () =>
-                  copy.action === "Retry" ? connectionManager.get(fp)?.connect() : rePair(),
-              }
-            : undefined
-        }
+        text={copy.text}
+        action={{ label: ERROR_LABELS[copy.action], onPress: act[copy.action] }}
       />,
     );
   }

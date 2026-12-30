@@ -18,11 +18,12 @@ vi.mock("react-native-safe-area-context", () => ({
 const actions = vi.hoisted(() => ({
   push: vi.fn(),
   connect: vi.fn(),
+  again: vi.fn(),
   focused: true,
   fp: "computer",
 }));
 vi.mock("../src/net/manager", () => ({
-  connectionManager: { get: () => ({ connect: actions.connect }) },
+  connectionManager: { get: () => ({ connect: actions.connect }), readKeysAgain: actions.again },
 }));
 vi.mock("../src/net/unpair-computer", () => ({ unpairComputer: vi.fn() }));
 vi.mock("expo-router", async () => {
@@ -113,6 +114,22 @@ vi.mock("../src/ui/StatusOverlay", () => ({
   StatusOverlay: (props: object) => createElement("StatusOverlay", props),
 }));
 vi.mock("../src/ui/Pill", () => ({ Pill: (props: object) => createElement("Pill", props) }));
+
+it("offers to read a computer's saved pairing again when that failed", async () => {
+  actions.again.mockClear();
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore.getState().patch("computer", () => ({ status: "error", error: "storage" }));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    const empty = root.container.queryAll((node) => node.type === "EmptyState")[0]!;
+    expect(empty.props.action.label).toBe("Retry");
+    await act(async () => empty.props.action.onPress());
+    expect(actions.again).toHaveBeenCalledExactlyOnceWith("computer");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it.each(["relay", "superseded"] as const)(
   "retries %s without sending the user to pairing",

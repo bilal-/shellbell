@@ -1966,6 +1966,46 @@ describe("ConnectionManager", () => {
     }
   });
 
+  it("reads the keys again when the owner asks, after it had stopped trying", async () => {
+    vi.useFakeTimers();
+    const { loadPairSecret } = await import("../src/identity/keys");
+    const secret = {
+      kPair: new Uint8Array(32),
+      computerEd25519Pub: new Uint8Array(32),
+      computerX25519Pub: new Uint8Array(32),
+    };
+    const load = vi.mocked(loadPairSecret);
+    load.mockReset();
+    load.mockRejectedValue(new Error("User interaction is not allowed"));
+    const { useConnectionsStore } = await import("../src/store/connections");
+    const { connectionManager } = await import("../src/net/manager");
+    connectionManager.start({
+      identity: {} as never,
+      phoneFp: "p1",
+      phoneName: "iPhone",
+      appVersion: "t",
+      pushToken: async () => null,
+    });
+    try {
+      // Long enough for every try it makes on its own.
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      const [fp] = load.mock.calls[0]!;
+      expect(useConnectionsStore.getState().read(fp)).toMatchObject({ error: "storage" });
+      expect(created).toHaveLength(0);
+      load.mockResolvedValue(secret);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(created).toHaveLength(0);
+      connectionManager.readKeysAgain(fp);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(created).toHaveLength(1);
+      expect(useConnectionsStore.getState().read(fp).error).toBeUndefined();
+    } finally {
+      connectionManager.stop();
+      load.mockResolvedValue(secret);
+      vi.useRealTimers();
+    }
+  });
+
   it("stops asking for a key that never comes, until the app is opened again", async () => {
     vi.useFakeTimers();
     const { loadPairSecret } = await import("../src/identity/keys");

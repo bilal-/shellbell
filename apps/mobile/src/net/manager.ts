@@ -1396,6 +1396,13 @@ class Manager {
     this.noteLostInputs(fp, lost);
   }
 
+  /** The owner asks again for a computer whose saved keys couldn't be read: a fresh run of tries. */
+  readKeysAgain(fp: string): void {
+    this.keyRetries.forget(fp);
+    useConnectionsStore.getState().patch(fp, () => ({ status: "connecting", error: undefined }));
+    void this.connectAll();
+  }
+
   /** Closes one computer's connection for `connectAll` to start again; the others stay. */
   private closeOne(fp: string, connection: ComputerConnection): void {
     if (this.conversation?.connection === connection) this.retireConversation();
