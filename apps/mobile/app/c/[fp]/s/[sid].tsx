@@ -33,7 +33,6 @@ import {
   ChatUnavailableBanner,
 } from "../../../../src/conversation/ChatPlaceholders";
 import {
-  CODEX_INTEGRATION_HINT,
   ConversationView,
   conversationUnavailable,
 } from "../../../../src/conversation/ConversationView";
@@ -732,8 +731,6 @@ function SessionScreen() {
   const showChat = () => {
     if (mode === "chat" && conversation?.snapshot.state === "unavailable")
       focusedLease?.refreshConversation(conversationRevision);
-    if (conversation?.snapshot.reason === "unbound" && session?.agent?.kind === "codex")
-      useConnectionsStore.getState().patch(fp ?? "", () => ({ toast: CODEX_INTEGRATION_HINT }));
     setReadingMode(false);
     setMouseOn(false);
     setSearchOpen(false);

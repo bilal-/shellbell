@@ -2764,10 +2764,13 @@ describe("lean session header", () => {
     try {
       // The header says it in a few words; the banner says why.
       expect(headerWords(m.root).join(" ")).toContain("Chat unavailable");
-      expect(texts(m.root)).toContain("Can’t show this Codex session’s full history yet.");
+      // On the screen as it opens, where it stays: not a message that shows for a moment.
+      expect(texts(m.root)).toContain(
+        "Can’t show this Codex session’s full history yet. Set up Codex on your computer in Shellbell’s Settings, or run “shellbell agents setup”. Then restart Codex.",
+      );
       act(() => m.button("Session actions")?.props.onPress?.());
       act(() => m.button("Chat")?.props.onPress?.());
-      expect(store.getState().byComputer.f1?.toast).toContain("shellbell agents setup");
+      expect(store.getState().byComputer.f1?.toast).toBeUndefined();
     } finally {
       await m.close();
     }

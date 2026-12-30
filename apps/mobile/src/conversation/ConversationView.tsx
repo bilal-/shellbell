@@ -58,8 +58,8 @@ const JUMP_MS = 1500;
 const COLUMN = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" } as const;
 
 /** How to let the computer tell which Codex session a terminal shows. */
-export const CODEX_INTEGRATION_HINT =
-  "For full history, set up Codex on your computer in Shellbell’s Settings, or run “shellbell agents setup”. Then restart Codex.";
+const CODEX_INTEGRATION_HINT =
+  "Set up Codex on your computer in Shellbell’s Settings, or run “shellbell agents setup”. Then restart Codex.";
 
 export function conversationUnavailable(
   snapshot: Readonly<MobileConversationSnapshot>,
@@ -68,9 +68,9 @@ export function conversationUnavailable(
   if (snapshot.state === "disabled") return "Full history is off on your computer.";
   if (snapshot.state === "checking") return "Checking which session this is…";
   if (snapshot.state !== "unavailable") return null;
-  // Codex needs Shellbell's hook on the computer; choosing Conversation says how to add it.
+  // Codex needs Shellbell's hook on the computer; the banner says how to add it, and stays.
   if (snapshot.reason === "unbound" && agent === "codex")
-    return "Can’t show this Codex session’s full history yet.";
+    return `Can’t show this Codex session’s full history yet. ${CODEX_INTEGRATION_HINT}`;
   if (snapshot.reason === "unbound") return "Can’t show this session’s full history.";
   if (snapshot.reason === "unsupported") return "Full history for this agent is coming soon.";
   if (snapshot.reason === "busy") return "Chat is waiting for the computer to catch up.";
