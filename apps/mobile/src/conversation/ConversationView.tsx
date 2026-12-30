@@ -196,10 +196,13 @@ function Conversation({
   const [opened] = useState(() => {
     const built = conversationRows(snapshot.entries, place.built);
     return {
-      entries: snapshot.entries,
-      from: place.built,
-      built,
       at: openingAt(place, built.length),
+      // Let go of once the list has taken them: a long chat sheds old entries as it runs.
+      first: { entries: snapshot.entries, from: place.built, built } as {
+        entries: typeof snapshot.entries;
+        from: typeof place.built;
+        built: ConversationRow[];
+      } | null,
     };
   });
   const opening = opened.at;
@@ -238,9 +241,11 @@ function Conversation({
   // Oldest first while built, so the last rows let a work row keep its key as older pages load.
   const builtRows = useRef<ConversationRow[] | undefined>(place.built);
   const rows = useMemo(() => {
+    const first = opened.first;
+    opened.first = null;
     const built =
-      snapshot.entries === opened.entries && builtRows.current === opened.from
-        ? opened.built
+      first && snapshot.entries === first.entries && builtRows.current === first.from
+        ? first.built
         : conversationRows(snapshot.entries, builtRows.current);
     builtRows.current = built;
     place.built = built;

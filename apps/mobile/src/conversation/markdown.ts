@@ -195,6 +195,12 @@ function joinLines(lines: readonly string[], wrapped: boolean): string {
   return text;
 }
 
+/** Whether line `at` is a list item indented under another. */
+function nestedItemAt(lines: readonly string[], at: number): boolean {
+  const line = lines[at];
+  return line !== undefined && /^\s/.test(line) && itemOf(line) !== null;
+}
+
 /** The list that starts at line `from`, and the first line after it. */
 function listAt(
   lines: readonly string[],
@@ -230,6 +236,8 @@ function listAt(
     } else if (lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
       // A wrapped line continues the previous item.
       items.at(-1)!.text += ` ${lines[i]!.trim()}`;
+    } else if (!lines[i]!.trim() && items.length && nestedItemAt(lines, i + 1)) {
+      // A blank line before a nested item leaves it in this list, as deep as its siblings.
     } else break;
   }
   // A list indented by four spaces throughout, from the margin, nests one level for each four.

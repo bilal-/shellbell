@@ -306,6 +306,35 @@ describe("a Markdown file as READMEs are written", () => {
     documentBlocks(source).flatMap((block) => ("inline" in block ? block.inline : []));
   const file = (text: string, target: string) => ({ kind: "file", text, target });
 
+  it("leaves a link's own address alone when it holds a name defined elsewhere", () => {
+    // A route folder named like a definition: the link still leads where it says.
+    expect(inlineOf("[Route](app/[id]/page.ts) and [id]\n\n[id]: docs/id.md")).toEqual([
+      file("Route", "app/[id]/page.ts"),
+      { kind: "text", text: " and " },
+      file("id", "docs/id.md"),
+    ]);
+  });
+
+  it("doesn't take an address from a definition that is commented out", () => {
+    const source = "See [doc].\n\n<!--\n[doc]: old.md\n-->\n[doc]: new.md";
+    expect(inlineOf(source)).toContainEqual(file("doc", "new.md"));
+    // Must still fire: a comment that closes on its own line hides nothing after it.
+    expect(inlineOf("See [doc].\n\n<!-- note -->\n[doc]: a.md")).toContainEqual(
+      file("doc", "a.md"),
+    );
+  });
+
+  it("keeps a nested item nested when its words are in a tag, or follow a blank line", () => {
+    const depths = (source: string) =>
+      documentBlocks(source).flatMap((block) =>
+        block.kind === "list" ? block.items.map((item) => item.depth) : [],
+      );
+    expect(depths("- Parent\n    - <b>Child</b>\n    - Sibling")).toEqual([0, 1, 1]);
+    expect(depths("- Parent\n    - A\n\n    - B")).toEqual([0, 1, 1]);
+    // Must not fire: items at the margin either side of a blank line stay two lists.
+    expect(documentBlocks("- A\n\n- B").filter((block) => block.kind === "list")).toHaveLength(2);
+  });
+
   it("opens a link whose words an editor wrapped inside a list item", () => {
     const list = documentBlocks("- See the [setup\n  guide](./setup.md) first")[0];
     if (list?.kind !== "list") throw new Error("no list");

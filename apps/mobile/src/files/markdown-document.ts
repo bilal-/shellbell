@@ -39,6 +39,9 @@ const PICTURE_REFERENCE = /!\[([^[\]\n]{0,500})\]\[([^[\]\n]{0,200})\]/g;
 const AROUND_REFERENCE = /\)\]\[([^[\]\n]{1,200})\]/g;
 const NAME_ALONE = /(?<![!\]\\])\[([^[\]\n]{1,200})\](?![[(:])/g;
 
+/** The address a link gives itself, in its brackets; one pair of brackets may be inside it. */
+const DESTINATION = /\]\(((?:[^()\n]|\([^()\n]*\)){1,2000})\)/g;
+
 /** `line` with each link that names an address written out with it. */
 function withAddresses(
   line: string,
@@ -51,19 +54,29 @@ function withAddresses(
     return target === undefined ? null : inLink(target);
   };
   const written = (all: string, link: string | null, text: string) => (link ? text + link : all);
-  return line
-    .replace(PICTURE_REFERENCE, (all, alt: string, name: string) =>
-      written(all, at(name || alt) && `(${at(name || alt)})`, `![${alt}]`),
-    )
-    .replace(REFERENCE, (all, words: string, name: string) =>
-      written(all, at(name || words) && `(${at(name || words)})`, `[${words}]`),
-    )
-    .replace(AROUND_REFERENCE, (all, name: string) =>
-      written(all, at(name) && `(${at(name)})`, ")]"),
-    )
-    .replace(NAME_ALONE, (all, words: string) =>
-      written(all, at(words) && `(${at(words)})`, `[${words}]`),
-    );
+  // A link's own address is set aside too: a folder in it may be named as a definition is.
+  const addresses: string[] = [];
+  const held = line.replace(DESTINATION, (_, address: string) => {
+    addresses.push(address);
+    return `](\u0003${addresses.length - 1}\u0004)`;
+  });
+  return (
+    held
+      .replace(PICTURE_REFERENCE, (all, alt: string, name: string) =>
+        written(all, at(name || alt) && `(${at(name || alt)})`, `![${alt}]`),
+      )
+      .replace(REFERENCE, (all, words: string, name: string) =>
+        written(all, at(name || words) && `(${at(name || words)})`, `[${words}]`),
+      )
+      .replace(AROUND_REFERENCE, (all, name: string) =>
+        written(all, at(name) && `(${at(name)})`, ")]"),
+      )
+      .replace(NAME_ALONE, (all, words: string) =>
+        written(all, at(words) && `(${at(words)})`, `[${words}]`),
+      )
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: marks no text file has.
+      .replace(/\u0003(\d+)\u0004/g, (mark, n) => addresses[Number(n)] ?? mark)
+  );
 }
 /** Tags that only lay out what is inside them. Anything else in angle brackets stays as written. */
 const LAYOUT_TAG =
@@ -154,12 +167,20 @@ const inLink = (target: string) =>
 function definitions(lines: readonly string[]): Map<string, string> {
   const named = new Map<string, string>();
   let fence: string | null = null;
+  /** Inside a comment that runs over lines, where nothing is defined. */
+  let comment = false;
   for (const line of lines) {
     if (fence) {
       if (closesFence(line, fence)) fence = null;
       continue;
     }
+    if (comment) {
+      const end = line.indexOf("-->");
+      if (end >= 0) comment = withoutComments(line.slice(end + 3)).open;
+      continue;
+    }
     fence = fenceOf(line.trimStart())?.marker ?? null;
+    if (!fence && line.includes("<!--")) comment = withoutComments(line).open;
     const found = fence || line[line.length - 1] === "`" ? null : DEFINITION.exec(line);
     if (found && !named.has(found[1]!.toLowerCase()))
       named.set(found[1]!.toLowerCase(), (found[2] ?? found[3])!);
@@ -242,9 +263,10 @@ export function documentBlocks(source: string): DocumentBlock[] {
         else html = Math.max(0, html + (closing ? -1 : 1));
       }
       const laidOut = withoutTags(kept.text);
-      // What a tag indented is not code for that.
+      // What a tag indented is not code for that. A list item keeps its indent: it says how
+      // deep the item is.
       line =
-        html || htmlParagraphs || laidOut !== kept.text
+        (html || htmlParagraphs || laidOut !== kept.text) && !startsList(laidOut, false)
           ? laidOut.replace(/^(?: {4,}|\t+)/, "")
           : laidOut;
       // Only marks were here: a blank line, so what is around them stays apart.

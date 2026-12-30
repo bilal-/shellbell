@@ -194,8 +194,14 @@ export function sessionCreationGroups(...args: Parameters<typeof sessionCreation
  * told how its sessions do show; on any other computer an update may be what's missing.
  */
 export function noDesktopSessionText(setup: readonly TerminalSetup[] = []): string {
-  if (linuxTerminalSetup(setup))
-    return `New sessions can't be opened from your ${DEVICE} on a Linux computer yet. Start tmux in a terminal there and it shows here.`;
+  if (linuxTerminalSetup(setup)) {
+    const missing = setup.some((entry) => entry.name === "tmux" && entry.issue === "not-installed");
+    return `New sessions can't be opened from your ${DEVICE} on a Linux computer yet. ${
+      missing
+        ? "Install tmux there, start it in a terminal, and it shows here."
+        : "Start tmux in a terminal there and it shows here."
+    }`;
+  }
   return noUsableMacTerminal(setup)
     ? `To open new sessions from your ${DEVICE}, install iTerm2 on your Mac, or tmux or Herdr with Ghostty. iTerm2 is the easiest.`
     : "No terminal app on your computer can show a new session yet. Install iTerm2 or Ghostty there, or update Shellbell on your computer.";

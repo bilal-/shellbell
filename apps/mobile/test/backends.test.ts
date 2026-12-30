@@ -218,5 +218,9 @@ describe("a new session on a Linux computer", () => {
       "New sessions can't be opened from your phone on a Linux computer yet. Start tmux in a terminal there and it shows here.",
     );
     expect(noDesktopSessionText([])).toContain("Install iTerm2 or Ghostty there");
+    // Without tmux there is nothing to start.
+    expect(noDesktopSessionText([{ name: "tmux", connected: false, issue: "not-installed" }])).toBe(
+      "New sessions can't be opened from your phone on a Linux computer yet. Install tmux there, start it in a terminal, and it shows here.",
+    );
   });
 });
