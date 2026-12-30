@@ -1191,6 +1191,7 @@ class Manager {
   }
 
   private onNetwork(snapshot: NetworkSnapshot): void {
+    const momentary = this.networkLoss !== null;
     if (this.networkLoss) clearTimeout(this.networkLoss);
     this.networkLoss = null;
     // The signal can go for a moment and come back on the same path with every route still good.
@@ -1198,7 +1199,13 @@ class Manager {
       // Nothing new starts meanwhile, a pairing still being read included.
       this.generation += 1;
       this.networkLoss = setTimeout(() => this.applyNetwork(snapshot), NETWORK_LOSS_MS);
-    } else this.applyNetwork(snapshot);
+      return;
+    }
+    this.applyNetwork(snapshot);
+    // Back within the moment: a connection that was already waiting to try again, or lost its
+    // socket to the gap, tries now rather than after a wait built up without a signal.
+    if (momentary && !snapshot.disconnected && AppState.currentState === "active")
+      for (const connection of this.conns.values()) connection.internetBack();
   }
 
   private applyNetwork(snapshot: NetworkSnapshot): void {

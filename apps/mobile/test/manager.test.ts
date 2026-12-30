@@ -309,6 +309,8 @@ describe("ConnectionManager", () => {
       vi.advanceTimersByTime(NETWORK_LOSS_MS * 2);
       expect(conn.networkChanged).not.toHaveBeenCalled();
       expect(created).toHaveLength(1);
+      // One that was waiting to try again tries now: the signal is back.
+      expect(conn.internetBack).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
       connectionManager.stop();
