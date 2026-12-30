@@ -225,6 +225,8 @@ export class ComputerConnection {
   private relayHeardAt = 0;
   /** Whether the relay has said anything on the present socket. */
   private relayHeard = false;
+  /** The socket dialled in place of a stuck one when the internet came back, if any. */
+  private recoveryDial: WsLike | null = null;
   private quietCheckedAt = 0;
   private quietWatch: ReturnType<typeof setInterval> | null = null;
   private quiet = false;
@@ -376,10 +378,14 @@ export class ComputerConnection {
     if (socket) {
       // Dialled while the internet was away and not heard from since: on that dead path it
       // would sit out the rest of the sign-in wait. One just dialled is left to finish.
-      if (this.relayHeard || Date.now() - this.relayHeardAt < STUCK_DIAL_MS) return;
+      // One dial in place of a stuck one, and that one is left its whole time to sign in:
+      // a signal that comes and goes would otherwise cut off every dial to a slow relay.
+      if (this.relayHeard || socket === this.recoveryDial) return;
+      if (Date.now() - this.relayHeardAt < STUCK_DIAL_MS) return;
       this.ws = null;
       socket.close(4000, "internet back");
       this.open();
+      this.recoveryDial = this.ws;
       return;
     }
     if (!this.reconnectTimer) return;
@@ -720,7 +726,12 @@ export class ComputerConnection {
     this.armSignIn(sock);
     if (this.activeRoute !== "direct") this.setStatus("connecting");
     ws.onopen = () => {
-      if (this.ws !== sock) return;
+      if (this.ws !== sock) {
+        // Android can miss a close sent before the socket was registered; one that opens after
+        // it was given up is closed here, so it doesn't sit beside its replacement.
+        sock.close(4000, "superseded");
+        return;
+      }
       if (this.activeRoute !== "direct") this.setStatus("auth");
     };
     ws.onmessage = (ev) => {

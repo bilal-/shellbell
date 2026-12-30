@@ -730,6 +730,67 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it("leaves the dial made in place of a stuck one its whole time to sign in", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class RecordingSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: RecordingSocket });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(5000);
+      c.internetBack();
+      expect(sockets).toHaveLength(2);
+      // A signal that comes and goes every few seconds, with a relay that is only slow.
+      for (let flap = 0; flap < 3; flap++) {
+        await vi.advanceTimersByTimeAsync(3000);
+        c.internetBack();
+      }
+      expect(sockets).toHaveLength(2);
+      expect(sockets[1]!.closed).toBe(false);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes a given-up socket that opens after all", async () => {
+    vi.useFakeTimers();
+    const sockets: LateSocket[] = [];
+    /** As on Android: a close sent while still connecting is lost. */
+    class LateSocket extends FakeSocket {
+      closes: (number | undefined)[] = [];
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+      override close(code?: number, reason?: string): void {
+        this.closes.push(code);
+        if (this.readyState === 1) super.close(code, reason);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: LateSocket });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(5000);
+      c.internetBack();
+      expect(sockets).toHaveLength(2);
+      expect(sockets[0]!.closed).toBe(false);
+      sockets[0]!.readyState = 1;
+      sockets[0]!.onopen?.({});
+      expect(sockets[0]!.closed).toBe(true);
+      expect(sockets[1]!.closed).toBe(false);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up on a relay that never finishes signing in, and dials again", async () => {
     vi.useFakeTimers();
     const sockets: FakeSocket[] = [];
