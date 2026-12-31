@@ -48,6 +48,7 @@ export function ScreenView({
   screenReader = false,
   covered = false,
   onStoppedCovered,
+  rawWanted = false,
   onInput,
   onPaste,
   searchOpen = false,
@@ -86,6 +87,8 @@ export function ScreenView({
   covered?: boolean;
   /** The system stopped the terminal's page while it was covered; see XtermView. */
   onStoppedCovered?: () => void;
+  /** Raw output was asked for, whether or not any has come. */
+  rawWanted?: boolean;
   onInput?: (data: string) => boolean;
   onPaste?: (text: string, submit: boolean) => boolean;
   /** Terminal search, opened from the session menu. */
@@ -492,6 +495,8 @@ export function ScreenView({
             screenReader={screenReader}
             covered={covered}
             onStoppedCovered={onStoppedCovered}
+            // Asked for and still to come: what shows meanwhile was kept from before.
+            awaitingRaw={rawWanted && !vt && !stream?.screen}
             onInput={onInput}
             onPaste={onPaste}
             mouseMode={mouseMode && !vt}

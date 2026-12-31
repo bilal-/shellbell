@@ -32,6 +32,7 @@ import {
   type PairingFailure,
   pairingFailure,
   SAVE_FAILED,
+  STORAGE_UNREADABLE,
 } from "../src/net/pairing-failure";
 import { NOT_A_PASTED_CODE, pastedPairingCode } from "../src/net/pairing-paste";
 import { ScanGuard } from "../src/net/scan-guard";
@@ -195,7 +196,19 @@ export default function PairScreen() {
     if (pasted) pastedCodes.current.add(capture.qr.p);
     else pastedCodes.current.delete(capture.qr.p);
     void Haptics.selectionAsync().catch(() => {});
-    if (useComputersStore.getState().computers.some((c) => c.fp === capture.qr.c)) {
+    // Asked of the saved list itself: one that couldn't be read must not pass for an empty one.
+    let paired: boolean;
+    try {
+      paired = useComputersStore
+        .getState()
+        .known()
+        .some((c) => c.fp === capture.qr.c);
+    } catch {
+      guard.current.end("error");
+      setStep({ kind: "failed", failure: STORAGE_UNREADABLE });
+      return;
+    }
+    if (paired) {
       guard.current.end("error");
       setStep({ kind: "failed", failure: ALREADY_PAIRED, fp: capture.qr.c });
       return;
@@ -300,7 +313,12 @@ export default function PairScreen() {
     const isFirstComputer = useComputersStore.getState().computers.length === 0;
     try {
       await commitNewPairing(r.computerFp, {
-        hasRecord: (fp) => useComputersStore.getState().computers.some((c) => c.fp === fp),
+        // Before the secret is written over: thrown, and nothing written, while it can't be read.
+        hasRecord: (fp) =>
+          useComputersStore
+            .getState()
+            .known()
+            .some((c) => c.fp === fp),
         writeSecret: () => savePairSecret(r.computerFp, r.secret),
         addRecord: () =>
           add({

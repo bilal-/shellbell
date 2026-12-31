@@ -891,6 +891,8 @@ class Manager {
       this.reconcileView();
       return;
     }
+    // A raw log kept from a view that was to become snapshots, and couldn't be told so in time.
+    if (!this.wantsRaw(desired) && desired.terminal.log) desired.terminal.clear("snapshots");
     const owner: ActiveView = { desired, connection, generation };
     this.active = owner;
     const retainedHistory =

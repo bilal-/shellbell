@@ -48,6 +48,13 @@ export const SAVE_FAILED: PairingFailure = {
   action: "save",
   label: "Try saving again",
 };
+/** Before anything is asked of the computer: nothing there to undo. */
+export const STORAGE_UNREADABLE: PairingFailure = {
+  title: `Couldn't read this ${DEVICE}'s saved computers`,
+  body: "Nothing was sent to your computer. Close Shellbell and open it again, then scan the code.",
+  action: "rescan",
+  label: "Try again",
+};
 export const CAMERA_FAILED: PairingFailure = {
   title: "The camera couldn't start",
   body: "Another app may be using the camera. Close it, then try again.",

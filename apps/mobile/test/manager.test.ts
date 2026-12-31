@@ -2820,6 +2820,36 @@ describe("ConnectionManager", () => {
       }
     });
 
+    it("lets a raw log go when its view comes back from offline as snapshots", async () => {
+      const { connectionManager, conn, lease, subscriptions, view } = await boundedView();
+      const lastSubscribe = () =>
+        conn.sendForHandshake.mock.calls
+          .filter(([, m]) => m.type === "stream.subscribe")
+          .at(-1)?.[1];
+      try {
+        const agent = await nativeFor(subscriptions()[0]!, conn);
+        agent.offer(agent.seed, "screen");
+        const log = view()!.snapshot.vt!.log as import("../src/terminal/vt-replay-log").VtReplayLog;
+        // Reading view chosen while the route was between two paths, and the connection lost
+        // before the computer could be told.
+        conn.online = false;
+        lease.setRawStream(false);
+        expect(log.isDisposed).toBe(false);
+        conn.opts.onStatus("offline");
+        conn.online = true;
+        conn.handshakeGeneration++;
+        conn.opts.onStatus("online");
+        expect(subscriptions()).toHaveLength(2);
+        expect(lastSubscribe()).not.toHaveProperty("mode");
+        // Kept, it would have stopped the snapshots from being asked for again if they stalled.
+        expect(log.isDisposed).toBe(true);
+        lease.release();
+      } finally {
+        connectionManager.stop();
+        vi.useRealTimers();
+      }
+    });
+
     it("waits for native materialization before retrying a resize storm", async () => {
       const { connectionManager, conn, lease, subscriptions, view } = await boundedView();
       try {

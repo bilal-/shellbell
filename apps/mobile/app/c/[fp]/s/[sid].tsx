@@ -82,6 +82,7 @@ import { dismissComputerNotifications } from "../../../../src/notifications";
 import { ScreenView } from "../../../../src/screen/ScreenView";
 import { useLiveScreen } from "../../../../src/screen/useLiveScreen";
 import { useTerminalStart } from "../../../../src/screen/useTerminalStart";
+import { wasCreated } from "../../../../src/sessions/created";
 import { chosenModeKey, useChosenModes } from "../../../../src/store/chosen-modes";
 import { useComputersStore } from "../../../../src/store/computers";
 import { pendingInputHooks, useConnectionsStore } from "../../../../src/store/connections";
@@ -362,7 +363,7 @@ function SessionScreen() {
   // Not before the computer has said what runs in the session: until then Chat can't be told
   // from Terminal, and a chat opened from a notification would start one for nothing.
   // The list it comes in follows the computer's hello, so what the computer offers is known too.
-  const sessionKnown = session !== undefined || listed;
+  const sessionKnown = session !== undefined || listed || wasCreated(fp ?? "", sessionId);
   // One just made isn't in the list yet and has shown nothing: it is a terminal, and is asked
   // for as one from the start.
   const terminalNow =
@@ -574,6 +575,8 @@ function SessionScreen() {
     fallbackScreen,
   );
   const current = terminalIsCurrent(stream, vtStatus);
+  /** All there is to read was kept from before the terminal, now starting, has read its screen. */
+  const keptOnly = raw && vtStatus === null && !current && !paused;
   /** Only Chat stops for an answer; the terminal is where it is given. */
   const waitingSeen =
     showConversation && agentKind
@@ -582,10 +585,7 @@ function SessionScreen() {
           // Rows kept while the terminal is paused prove nothing once the connection is back.
           // Nor do rows kept from before the terminal started, but a question in them is reason
           // to ask the computer, which the card then goes by.
-          prompt:
-            liveScreen && (current || paused || (raw && vtStatus === null))
-              ? blockedPrompt(liveScreen)
-              : null,
+          prompt: liveScreen && (current || paused || keptOnly) ? blockedPrompt(liveScreen) : null,
           secret: facts.secret,
         })
       : null;
@@ -628,6 +628,7 @@ function SessionScreen() {
     agent: agentKind,
     shown: showConversation && !ended,
     waiting: waitingSeen,
+    unsure: keptOnly && session?.state !== "blocked",
     screen: liveScreen,
     fresh: current,
     hidden: privateScreen,
@@ -1027,6 +1028,7 @@ function SessionScreen() {
                 hardwareKeyboard={hardwareKeyboard}
                 screenReader={screenReader}
                 covered={showConversation}
+                rawWanted={rawWanted}
                 onStoppedCovered={() => {
                   // Let go of until it is looked at again; Chat reads snapshots meanwhile.
                   setVtContext(null);

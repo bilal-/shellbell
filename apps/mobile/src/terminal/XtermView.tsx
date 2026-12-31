@@ -70,6 +70,8 @@ interface Props {
    * screen lets it go until the terminal is looked at.
    */
   onStoppedCovered?: () => void;
+  /** Raw output is on its way: the page will start over with it, so a search waits for it. */
+  awaitingRaw?: boolean;
   hideToolbar?: boolean;
   /** Recovery UI overlays terminal rows while search and selection controls stay accessible. */
   statusOverlay?: ReactNode;
@@ -126,6 +128,7 @@ export function XtermView({
   screenReader = false,
   covered = false,
   onStoppedCovered,
+  awaitingRaw = false,
   hideToolbar = false,
   statusOverlay,
   onInput,
@@ -199,6 +202,8 @@ export function XtermView({
         owed.current[value.type] = value;
         return true;
       }
+      // A search closed before it could run isn't run after all.
+      if (value.type === "clear-search") owed.current.search = undefined;
       if (!document.current) return false;
       if (["focus", "input", "paste"].includes(value.type) && !inputReady) return false;
       if (value.type === "focus") web.current?.requestFocus();
@@ -235,7 +240,10 @@ export function XtermView({
   /** The page whose terminal has said what is on its screen. */
   const filled = useRef<string | null>(null);
   const rawNow = useRef(false);
-  rawNow.current = vt !== null;
+  rawNow.current = vt !== null || awaitingRaw;
+  useEffect(() => {
+    if (!searchOpen) owed.current.search = undefined;
+  }, [searchOpen]);
   // xterm keeps touch selection inside the WebView; the screen decides when it is on.
   useEffect(() => {
     latestCommand.current({ type: "select", enabled: selecting });

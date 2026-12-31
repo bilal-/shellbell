@@ -1005,6 +1005,46 @@ it.each([false, true])(
   },
 );
 
+it("doesn't run a search that was closed before the page could take it", async () => {
+  const m = await mountTerminal({ searchOpen: true });
+  try {
+    scripts.length = 0;
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await act(async () => m.button("Close terminal search")!.props.onPress());
+    await m.render({ searchOpen: false });
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    expect(m.commands().filter((command) => command.type === "search")).toEqual([]);
+  } finally {
+    await m.close();
+  }
+});
+
+it("holds an early search while raw output is still to come, over rows kept from before", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    // The page will start over with the raw output: searched now, the result would be thrown away.
+    expect(searches()).toHaveLength(0);
+    // An older computer sends snapshots after all: searched once they are drawn.
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
 it("runs a search typed early once a raw terminal has its screen, not on the empty page", async () => {
   const { VtLog } = await import("../src/net/mobile-screen-stream");
   const log = new VtLog(1, 80, 24, new TextEncoder().encode("seed"));

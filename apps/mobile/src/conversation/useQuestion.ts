@@ -54,7 +54,8 @@ export function useQuestion({
   sessionId,
   agent,
   shown,
-  waiting,
+  waiting: seen,
+  unsure = false,
   screen: own,
   fresh: ownFresh,
   hidden,
@@ -71,6 +72,8 @@ export function useQuestion({
   shown: boolean;
   /** What the session and its screen say right now. */
   waiting: AgentWaiting | null;
+  /** It was seen only in rows kept from before: the computer is asked, and its word decides. */
+  unsure?: boolean;
   screen: PromptScreen | undefined;
   /** The screen is the terminal's own right now, not rows kept from before it paused. */
   fresh: boolean;
@@ -100,8 +103,9 @@ export function useQuestion({
       !hidden &&
       chat !== undefined &&
       ANSWERING_AGENTS.has(agent ?? ""),
-    waiting !== null,
+    seen !== null,
   );
+  const waiting = unsure && asked === null ? null : seen;
   // The computer saying that no question is there settles it, unless the phone's own terminal
   // reads one now: a screen kept from before the terminal started says nothing against it.
   const screen = asked ?? (readable || asked === undefined ? own : undefined);

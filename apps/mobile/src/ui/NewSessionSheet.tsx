@@ -17,6 +17,7 @@ import { DeliveryUnknownError, NotSentError } from "../net/connection";
 import { connectionManager } from "../net/manager";
 import { NOT_SENT_TOAST } from "../net/toasts";
 import { useCloseWhenHidden } from "../security/screen-hidden";
+import { noteCreated } from "../sessions/created";
 import { useConnectionsStore } from "../store/connections";
 import { customTerminalSize } from "../terminal/initial-size";
 import { newSessionSize } from "../terminal/new-session-size";
@@ -236,6 +237,7 @@ export function NewSessionSheet({
         openedIn: ack.openedIn,
       });
       // The person moved on meanwhile; the session exists and appears in its list.
+      noteCreated(fp, ack.sessionId);
       if (focused()) onCreated(ack.sessionId);
     } catch (failure) {
       if (latestContext.current !== requestContext) return;

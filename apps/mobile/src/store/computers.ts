@@ -21,6 +21,8 @@ interface ComputersState {
   computers: Computer[];
   hydrated: boolean;
   hydrate: () => void;
+  /** The saved list for certain: read again if the last read failed, and thrown if it still does. */
+  known: () => Computer[];
   add: (c: Computer) => void;
   remove: (fp: string) => void;
   update: (fp: string, patch: Partial<Computer>) => void;
@@ -58,10 +60,14 @@ export const useComputersStore = create<ComputersState>((set, get) => ({
       unread = true;
     }
   },
-  add: (c) => {
+  known: () => {
     if (unread) get().hydrate();
     if (unread) throw new Error("Saved computers can't be read right now. Try again.");
-    if (get().computers.some((existing) => existing.fp === c.fp && existing.removing))
+    return get().computers;
+  },
+  add: (c) => {
+    const saved = get().known();
+    if (saved.some((existing) => existing.fp === c.fp && existing.removing))
       throw new Error("Finish unpairing before replacing this computer");
     const list = [...get().computers.filter((x) => x.fp !== c.fp), c];
     persist(list);

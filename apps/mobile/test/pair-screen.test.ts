@@ -29,6 +29,7 @@ const flow = vi.hoisted(() => ({
   haptic: vi.fn(),
   alert: vi.fn(),
   permission: { granted: true, canAskAgain: true },
+  unreadable: false,
   refresh: vi.fn().mockResolvedValue(undefined),
   identity: vi.fn(),
   parse: vi.fn(),
@@ -93,7 +94,14 @@ vi.mock("../src/notifications", () => ({
   requestPermissionOnce: vi.fn(),
 }));
 vi.mock("../src/store/computers", () => {
-  const state = { add: flow.add, computers: [{ fp: "already-paired-other-computer" }] };
+  const state = {
+    add: flow.add,
+    computers: [{ fp: "already-paired-other-computer" }],
+    known: (): { fp: string }[] => {
+      if (flow.unreadable) throw new Error("Saved computers can't be read right now. Try again.");
+      return state.computers;
+    },
+  };
   return {
     useComputersStore: Object.assign(
       (selector: (value: typeof state) => unknown) => selector(state),
@@ -470,6 +478,22 @@ it("catches a code past its closing time before connecting", async () => {
     await press(root, "Scan new code");
     expect(camera(root)).toBeDefined();
   } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("asks nothing of the computer while this phone's saved computers can't be read", async () => {
+  const root = await render();
+  flow.unreadable = true;
+  try {
+    // It may be paired already, with a key that pairing again would write over.
+    await scan(root, qr().data);
+    expect(text(root)).toContain("saved computers");
+    expect(text(root)).toContain("Nothing was sent to your computer.");
+    expect(flow.run).not.toHaveBeenCalled();
+    expect(flow.save).not.toHaveBeenCalled();
+  } finally {
+    flow.unreadable = false;
     await act(async () => root.unmount());
   }
 });

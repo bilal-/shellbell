@@ -574,6 +574,29 @@ describe("lean session header", () => {
     }
   });
 
+  it("starts the terminal of a session it just made though a list cut short never names it", async () => {
+    await seedSession({
+      hello: conversationHello,
+      sessions: [] as never,
+      sessionsListed: true,
+      sessionsComplete: false,
+      boundedView: undefined,
+    });
+    const { noteCreated } = await import("../src/sessions/created");
+    noteCreated("f1", "tmux:a");
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: true,
+      });
+    } finally {
+      noteCreated("", "");
+      await m.close();
+    }
+  });
+
   it("asks for a session just made as a terminal from the start", async () => {
     // Made a moment ago: the computer's list, already here, doesn't name it yet.
     // Nor has it shown anything.
@@ -1439,6 +1462,8 @@ describe("lean session header", () => {
         // Answered meanwhile, says the computer: it isn't offered again from the old rows.
         expect(readQuestion).toHaveBeenCalled();
         expect(q.byId("answer-1")).toBeUndefined();
+        // Nor is a card left with only its Esc, over an agent that is working.
+        expect(q.byId("waiting-card")).toBeUndefined();
         // Still there, it says: offered, and the answer can be given.
         screen = { cursorY: rows.length - 1, rows };
         for (let i = 0; i < 3; i++) await wait(1600);
