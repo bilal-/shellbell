@@ -107,6 +107,43 @@ describe("loadFile", () => {
     expect(heard.at(-1)).toBe(content.length);
   });
 
+  it.each([
+    ["pdf", FILE_LIMITS.pdfBytes],
+    ["image", FILE_LIMITS.imageBytes],
+  ] as const)("makes no room for a %s said to be larger than one may be", async (kind, limit) => {
+    // A first piece that is in order, of a file said to be far larger than the computer sends.
+    for (const size of [limit + 1, 2 ** 40]) {
+      const read: ReadPiece = async () => ({
+        type: "file.data",
+        reqId: "r",
+        path: "/w/a",
+        kind,
+        ...(kind === "image" ? { mime: "image/png" as const } : {}),
+        size,
+        version: "v1",
+        offset: 0,
+        bytes: new Uint8Array(PIECE),
+      });
+      expect(await loadFile(read, "s", "a")).toEqual({ ok: false, error: "too-large" });
+    }
+  });
+
+  it("tells nothing of a file whose first piece comes after the viewer moved on", async () => {
+    const { read } = computer(new Uint8Array(PIECE * 3).fill(37), { kind: "pdf" });
+    const heard: number[] = [];
+    let stop = false;
+    const loading = loadFile(
+      read,
+      "s",
+      "a.pdf",
+      () => stop,
+      (loaded) => heard.push(loaded),
+    );
+    stop = true;
+    expect(await loading).toEqual({ ok: false, error: "offline" });
+    expect(heard).toEqual([]);
+  });
+
   it("says nothing of progress for a file that comes in one piece", async () => {
     const { read } = computer(new TextEncoder().encode("one\n"));
     const heard: number[] = [];

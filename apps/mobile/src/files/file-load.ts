@@ -122,6 +122,13 @@ export async function loadFile(
   return loadOnce(read, sessionId, path, cancelled, progress);
 }
 
+/** The most the computer sends of a file of each kind. */
+const MOST_BYTES = {
+  text: FILE_LIMITS.textBytes,
+  image: FILE_LIMITS.imageBytes,
+  pdf: FILE_LIMITS.pdfBytes,
+} as const;
+
 async function loadOnce(
   read: ReadPiece,
   sessionId: string,
@@ -148,9 +155,12 @@ async function loadOnce(
   } catch {
     return { ok: false, error: "offline" };
   }
-  if (!first) return { ok: false, error: "offline" };
+  // Closed, or on to another file, while this was asked for: nothing of it is kept or told.
+  if (!first || cancelled()) return { ok: false, error: "offline" };
   if (first.type === "file.error") return { ok: false, error: first.error };
   const served = fileServedBytes(first.kind, first.size);
+  // Room is made for the size the computer states: never for more than it may send.
+  if (served > MOST_BYTES[first.kind]) return { ok: false, error: "too-large" };
   if (first.offset !== 0 || first.bytes.byteLength !== Math.min(piece, served))
     return { ok: false, error: "changed" };
   const bytes = new Uint8Array(served);

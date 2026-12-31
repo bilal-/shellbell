@@ -53,6 +53,8 @@ const KEEPS_RENDERER = { strictMode: true } as object;
 const LOAD_AHEAD_SCREENS = 2;
 /** How far up from the newest row, in points, the list counts as scrolled away. */
 const AWAY_PX = 160;
+/** Within this of the newest row, in points, a jump there has arrived. */
+const AT_NEWEST_PX = 1;
 /** Each row, the strip and the list's ends share one column, centred and capped on a tablet. */
 const COLUMN = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" } as const;
 
@@ -296,7 +298,8 @@ function Conversation({
     place.offset = offset;
     const nowAway = offset > AWAY_PX;
     if (!nowAway) {
-      jump.end();
+      // A jump isn't over on coming near: one that stops a little short is still finished.
+      if (offset <= AT_NEWEST_PX) jump.end();
       track.unseen = 0;
     } else if (jump.running) return;
     setAway(nowAway);
@@ -435,7 +438,7 @@ function Conversation({
                               onMomentumScrollEnd={(event) => {
                                 const { y } = event.nativeEvent.contentOffset;
                                 // A jump's slide that came to rest short of the newest row.
-                                if (jump.running && y > AWAY_PX) jump.finish();
+                                if (jump.running && y > AT_NEWEST_PX) jump.finish();
                                 else rest(y);
                               }}
                               onContentSizeChange={(_width, height) => {

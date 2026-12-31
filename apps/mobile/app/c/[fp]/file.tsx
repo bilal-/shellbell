@@ -84,6 +84,9 @@ export default function FileScreen() {
     (page: number, pages: number) => setPdfPage(pages ? { page, pages } : null),
     [],
   );
+  /** A PDF with text the viewer can't draw. */
+  const [pdfPartial, setPdfPartial] = useState(false);
+  const onPdfPartial = useCallback(() => setPdfPartial(true), []);
   /** A PDF's bytes are in its page by now: the copy here is let go, its size kept. */
   const onPdfTaken = useCallback(
     () =>
@@ -110,6 +113,7 @@ export default function FileScreen() {
     setLoad(null);
     setPercent(null);
     setPdfPage(null);
+    setPdfPartial(false);
     const connection = connectionManager.get(fp);
     if (!connection?.online) {
       setLoad({ ok: false, error: "offline" });
@@ -202,6 +206,11 @@ export default function FileScreen() {
           {load?.ok ? ` · ${formatSize(load.file.size)}` : ""}
           {pdfPage ? ` · Page ${pdfPage.page} of ${pdfPage.pages}` : ""}
         </Text>
+        {pdfPartial ? (
+          <Text style={{ fontSize: 13, color: tokens.accents.amber, marginTop: 4 }}>
+            Some Chinese, Japanese or Korean text in this PDF can’t be shown here yet.
+          </Text>
+        ) : null}
         {text?.truncated ? (
           <Text style={{ fontSize: 13, color: tokens.accents.amber, marginTop: 4 }}>
             File too large, showing the first {TEXT_LIMIT_WORDS}.
@@ -244,7 +253,13 @@ export default function FileScreen() {
           onError={() => setLoad({ ok: false, error: "binary" })}
         />
       ) : load.file.kind === "pdf" ? (
-        <PdfPage key={load.file.path} file={load.file} onPage={onPdfPage} onTaken={onPdfTaken} />
+        <PdfPage
+          key={load.file.path}
+          file={load.file}
+          onPage={onPdfPage}
+          onTaken={onPdfTaken}
+          onPartial={onPdfPartial}
+        />
       ) : shows === "page" ? (
         <Page key={load.file.path} file={load.file} load={loadBeside} onOpen={open} />
       ) : (

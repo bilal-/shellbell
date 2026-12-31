@@ -50,6 +50,12 @@ function decode(base64: string): Uint8Array {
 class BundledData {
   async fetch({ filename }: { kind: string; filename: string }): Promise<Uint8Array> {
     const found = window.shellbellPdfAssets[filename];
+    // The tables for Chinese, Japanese and Korean text that a file names but doesn't carry are
+    // not bundled: its words in those are left out, and the app is told so it can say so.
+    if (found === undefined && filename.endsWith(".bcmap") && !partial) {
+      partial = true;
+      post({ type: "partial" });
+    }
     if (found === undefined) throw new Error(`Not bundled: ${filename}`);
     return decode(found);
   }
@@ -68,6 +74,8 @@ let file: Uint8Array | null = null;
 let doc: PDFDocumentProxy | null = null;
 const sheets: Sheet[] = [];
 let current = 0;
+/** Whether the app has been told that some of the file's text can't be drawn. */
+let partial = false;
 /** The pages to keep drawn: those on screen and a few either side. */
 let kept = { from: 0, to: DRAWN_AROUND };
 
@@ -106,8 +114,12 @@ async function draw(index: number) {
   if (!(base.width > 0 && base.height > 0 && width > 0)) return;
   if (!sheet.sized) {
     sheet.sized = true;
+    const guessed = sheet.ratio;
     sheet.ratio = base.width / base.height;
     sheet.box.style.aspectRatio = `${base.width} / ${base.height}`;
+    // A page of another shape than was allowed for moves those below it: others may be on
+    // screen now that weren't.
+    if (guessed !== sheet.ratio) lookSoon();
   }
   const wanted = (width * (window.devicePixelRatio || 1)) / base.width;
   const scale = Math.min(
@@ -140,12 +152,22 @@ function look() {
   const top = visual ? visual.pageTop : window.scrollY;
   const height = visual ? visual.height : window.innerHeight;
   const bottom = top + height;
-  // The page in view is the one under a line that goes down the screen as the file goes by: at
-  // its top edge at the start, at its bottom edge at the end. So the first page is in view at the
-  // very top and the last at the very end, however short the pages are, and each has its turn
-  // between. A pull past the top (iOS bounces) stays on the first.
+  // The page in view is the one under a line a third of the way down the screen. Near the start
+  // of the file the line rises to the screen's top edge, and near the end it sinks to the bottom
+  // edge: so the first page is in view at the very top and the last at the very end, however
+  // short the pages are, and each has its turn between with no jump. A pull past either end (iOS
+  // bounces) stays on the page there.
   const most = document.documentElement.scrollHeight - height;
-  const line = most > 0 ? top + height * Math.min(1, Math.max(0, top / most)) : 0;
+  const at = Math.min(Math.max(top, 0), most);
+  const left = most - at;
+  // A file barely taller than the screen has no room for both: there the line goes steadily down.
+  const into =
+    most < height
+      ? (height * at) / most
+      : left < (height * 2) / 3
+        ? height - left
+        : Math.min(height / 3, at);
+  const line = most > 0 ? at + into : 0;
   let nearest = 0;
   let first = -1;
   let last = -1;

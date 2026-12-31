@@ -28,8 +28,11 @@ async function mount(bytes: Uint8Array, onPage = vi.fn()) {
   inject.mockClear();
   const root = createRoot();
   const onTaken = vi.fn();
+  const onPartial = vi.fn();
   await act(async () =>
-    root.render(createElement(PdfPage, { file: { path: "/w/a.pdf", bytes }, onPage, onTaken })),
+    root.render(
+      createElement(PdfPage, { file: { path: "/w/a.pdf", bytes }, onPage, onTaken, onPartial }),
+    ),
   );
   const web = () => root.container.queryAll((node) => node.type === "WebView")[0];
   return {
@@ -37,6 +40,7 @@ async function mount(bytes: Uint8Array, onPage = vi.fn()) {
     web,
     onPage,
     onTaken,
+    onPartial,
     say: (message: object) =>
       act(async () => web()!.props.onMessage({ nativeEvent: { data: JSON.stringify(message) } })),
     sent: () => inject.mock.calls.map(([script]) => script as string),
@@ -168,9 +172,20 @@ it("says so when the viewer's process is stopped by the system", async () => {
   await page.close();
 });
 
+it("passes on that some of the file's text can't be drawn", async () => {
+  const page = await mount(new Uint8Array(10));
+  await page.say({ type: "ready" });
+  await page.say({ type: "opened", pages: 1 });
+  expect(page.onPartial).not.toHaveBeenCalled();
+  await page.say({ type: "partial" });
+  expect(page.onPartial).toHaveBeenCalledTimes(1);
+  await page.close();
+});
+
 it("takes only messages of the shapes the page sends", () => {
   expect(parsePdfPageMessage('{"type":"opened","pages":3}')).toEqual({ type: "opened", pages: 3 });
   expect(parsePdfPageMessage('{"type":"opened","pages":0}')).toBeNull();
+  expect(parsePdfPageMessage('{"type":"partial","more":1}')).toEqual({ type: "partial" });
   expect(parsePdfPageMessage('{"type":"piece","offset":-1}')).toBeNull();
   expect(parsePdfPageMessage('{"type":"page","page":"2"}')).toBeNull();
   expect(parsePdfPageMessage('{"type":"error","error":"anything else"}')).toEqual({

@@ -25,10 +25,11 @@ function firebase(id: string) {
   return file;
 }
 describe("personal mobile build configuration", () => {
-  it("takes Back itself on Android, not by way of a key the keyboard app sees first", async () => {
-    // With this off, Android turns the Back gesture into a key press that goes to the keyboard
-    // app before Shellbell. One was seen swallowing every Back after a file opened from Chat.
-    expect((await build({})).android?.predictiveBackGestureEnabled).toBe(true);
+  it("leaves Android's newer Back handling off until Android 13 to 15 are covered", async () => {
+    // Turned on, Back reaches the app's own handlers (ending a terminal selection, going back
+    // in a web page) only on Android 16: React Native registers for it there alone, and on
+    // Android 13 to 15 Back would leave the screen instead. It needs a handler of our own first.
+    expect((await build({})).android?.predictiveBackGestureEnabled).not.toBe(true);
   });
 
   it("uses the component version even when the supplied Expo base differs", () => {

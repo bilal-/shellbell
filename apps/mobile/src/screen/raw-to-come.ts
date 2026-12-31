@@ -1,7 +1,10 @@
 import type { MobileStreamSnapshot, TerminalOutput } from "../net/mobile-screen-stream";
 
-/** Pauses that end by themselves, with the output then carrying on. */
-const PASSING: ReadonlySet<TerminalOutput["reason"]> = new Set(["route", "applying", "source"]);
+/**
+ * Pauses that end by themselves, with the output then carrying on. A lost route isn't one: it
+ * lasts as long as the outage, and what was kept can be searched meanwhile.
+ */
+const PASSING: ReadonlySet<TerminalOutput["reason"]> = new Set(["applying", "source"]);
 
 /**
  * Whether the terminal's own output was asked for and is still on its way, so that what shows

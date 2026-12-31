@@ -20,6 +20,8 @@ interface PdfOptions {
   readonly box?: (index: number) => readonly [number, number];
   /** A standard font the PDF names and doesn't carry. */
   readonly font?: "Helvetica" | "Symbol";
+  /** Words in Japanese, by a table of characters the PDF names and doesn't carry. */
+  readonly japanese?: boolean;
   /** A picture on every page, low down, that claims this many pixels a side, all of them black. */
   readonly picture?: number;
   /** Locked with a password nobody has. */
@@ -41,7 +43,11 @@ function pdf(pages: number, options: PdfOptions = {}): Buffer {
         Buffer.from("\nendstream", "latin1"),
       ]),
     );
-  add(`<< /Type /Font /Subtype /Type1 /BaseFont /${options.font ?? "Helvetica"} >>`);
+  add(
+    options.japanese
+      ? "<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /UniJIS-UCS2-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /FontDescriptor << /Type /FontDescriptor /FontName /HeiseiMin-W3 /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >> >>] >>"
+      : `<< /Type /Font /Subtype /Type1 /BaseFont /${options.font ?? "Helvetica"} >>`,
+  );
   const picture = options.picture
     ? stream(
         `/Type /XObject /Subtype /Image /Width ${options.picture} /Height ${options.picture} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode`,
@@ -195,10 +201,10 @@ test("draws the pages near the one in view, and lets go of the rest", async ({ p
   expect((await drawn()).length).toBeLessThanOrEqual(6);
   await page.evaluate(() => document.querySelectorAll(".page")[19]!.scrollIntoView());
   await expect.poll(() => inked(page, 19)).toBe(true);
-  // Two thirds of the way through the file, the page counted is the one two thirds down the
-  // screen: this one or the next, never one out of sight.
-  const counted = (await viewer.events()).filter((e) => e.type === "page").at(-1);
-  expect([20, 21]).toContain(counted?.type === "page" ? counted.page : 0);
+  expect((await viewer.events()).filter((e) => e.type === "page").at(-1)).toEqual({
+    type: "page",
+    page: 20,
+  });
   const now = await drawn();
   expect(now).not.toContain(1);
   // Those on screen and two either side.
@@ -265,6 +271,62 @@ test("counts the last page at the end, however short the pages are", async ({ pa
   await expect
     .poll(async () => (await viewer.events()).filter((e) => e.type === "page").at(-1))
     .toEqual({ type: "page", page: 1 });
+});
+
+test("draws pages that come into view when those above turn out shorter than allowed for", async ({
+  page,
+}) => {
+  // The first page sets the room each is given before it is read: the rest are far shorter.
+  const viewer = await open(page, pdf(20, { box: (i) => (i === 0 ? [612, 792] : [842, 60]) }));
+  await viewer.said("opened");
+  const blank = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll(".page")).flatMap((box, i) => {
+        const at = box.getBoundingClientRect();
+        const seen = at.bottom > 0 && at.top < window.innerHeight;
+        const canvas = box.querySelector("canvas");
+        return seen && !(canvas && canvas.width > 0) ? [i + 1] : [];
+      }),
+    );
+  // Settled: nothing more is drawn without a scroll.
+  await page.waitForTimeout(1500);
+  expect(await blank()).toEqual([]);
+});
+
+test("says so when a file's text needs tables of characters it doesn't carry", async ({ page }) => {
+  const viewer = await open(page, pdf(1, { japanese: true }));
+  await viewer.said("opened");
+  await viewer.said("partial");
+  // Once, however many times the table is wanted.
+  await page.waitForTimeout(300);
+  expect((await viewer.events()).filter((e) => e.type === "partial")).toHaveLength(1);
+});
+
+test("says nothing of missing text for a file in an ordinary font", async ({ page }) => {
+  const viewer = await open(page, pdf(2));
+  await viewer.said("opened");
+  await expect.poll(() => inked(page, 0)).toBe(true);
+  expect((await viewer.events()).filter((e) => e.type === "partial")).toEqual([]);
+});
+
+test("counts the next page once it is a third of the way up the screen", async ({ page }) => {
+  const viewer = await open(page, pdf(12));
+  await viewer.said("opened");
+  const counted = async () => {
+    const last = (await viewer.events()).filter((e) => e.type === "page").at(-1);
+    return last?.type === "page" ? last.page : 1;
+  };
+  /** Scrolls so that the second page's top edge is this far down the screen, as a share of it. */
+  const second = (share: number) =>
+    page.evaluate((s) => {
+      const box = document.querySelectorAll(".page")[1] as HTMLElement;
+      window.scrollTo(0, box.offsetTop - window.innerHeight * s);
+      return new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(null), 50)));
+    }, share);
+  await second(0.5);
+  expect(await counted()).toBe(1);
+  await second(0.25);
+  await expect.poll(counted).toBe(2);
 });
 
 test("draws every page on screen when many fit, and gives each its turn in the count", async ({

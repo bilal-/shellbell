@@ -23,12 +23,15 @@ export function PdfPage({
   file,
   onPage,
   onTaken,
+  onPartial,
 }: {
   file: { readonly path: string; readonly bytes: Uint8Array };
   /** The page in view and how many there are, once the file is open. */
   onPage?: (page: number, pages: number) => void;
   /** The page holds the whole file now: these bytes are read no more, and may be let go. */
   onTaken?: () => void;
+  /** Some of its text can't be drawn. */
+  onPartial?: () => void;
 }) {
   const web = useRef<WebView>(null);
   const [state, setState] = useState<"opening" | "open" | keyof typeof PROBLEMS>("opening");
@@ -119,6 +122,8 @@ export function PdfPage({
               if (pages.current)
                 told.current?.(Math.min(message.page, pages.current), pages.current);
               return;
+            case "partial":
+              return onPartial?.();
             case "error":
               return setState(message.error);
           }

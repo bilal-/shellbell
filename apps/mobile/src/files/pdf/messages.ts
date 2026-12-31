@@ -12,6 +12,8 @@ export type PdfPageMessage =
   | { readonly type: "opened"; readonly pages: number }
   /** The page nearest the top of the screen. */
   | { readonly type: "page"; readonly page: number }
+  /** Some of the file's text needs tables the page doesn't carry, and is left out. */
+  | { readonly type: "partial" }
   /** `locked` it needs a password; `invalid` it isn't a PDF that can be read; else `failed`. */
   | { readonly type: "error"; readonly error: "locked" | "invalid" | "failed" };
 
@@ -28,6 +30,8 @@ export function parsePdfPageMessage(data: string): PdfPageMessage | null {
   switch (message.type) {
     case "ready":
       return { type: "ready" };
+    case "partial":
+      return { type: "partial" };
     case "piece":
       return whole(message.offset) && message.offset >= 0
         ? { type: "piece", offset: message.offset }

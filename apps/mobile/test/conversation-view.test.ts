@@ -1200,6 +1200,39 @@ describe("motion", () => {
     }
   });
 
+  it("finishes a jump whose slide came to rest just short of the newest row", async () => {
+    scrollToOffset.mockClear();
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: [entry(1)] }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    try {
+      await act(async () => list().props.onScroll(event(50000)));
+      await act(async () =>
+        root.container.queryAll((n) => n.props.testID === "latest-pill")[0]!.props.onPress(),
+      );
+      // Near enough for the button to stay away, yet a short last message is still out of sight.
+      await act(async () => list().props.onScroll(event(100)));
+      await act(async () => list().props.onMomentumScrollEnd(event(100)));
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("shows the button again when a jump is caught part way and held", async () => {
     const root = createRoot();
     await act(async () =>

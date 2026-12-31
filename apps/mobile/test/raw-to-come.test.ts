@@ -17,7 +17,7 @@ it("waits while the output is opening, catching up or live", () => {
   expect(rawToCome({ ...asked, stream: live({ state: "live" }) })).toBe(true);
 });
 
-it.each(["route", "applying", "source"] as const)(
+it.each(["applying", "source"] as const)(
   "waits through a pause that ends by itself: %s",
   (reason) => {
     expect(rawToCome({ ...asked, stream: live({ state: "paused", reason }) })).toBe(true);
@@ -25,6 +25,7 @@ it.each(["route", "applying", "source"] as const)(
 );
 
 it.each([
+  "route",
   "stalled",
   "invalid-transfer",
   "screen-too-large",
