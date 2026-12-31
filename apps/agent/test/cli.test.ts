@@ -553,6 +553,17 @@ describe("chooseConfirm", () => {
     expect(nativePairingConfirm).toHaveBeenCalledWith("f".repeat(26), "Phone");
     expect(askYesNo).not.toHaveBeenCalled();
   });
+  it("asks the window that opened a later code, though this one was started with --yes", async () => {
+    const pairingConfirm = vi.fn(async () => false);
+    const server = {
+      hasNativePairOwner: false,
+      hasPairClients: true,
+      pairingConfirm,
+    } as unknown as ControlServer;
+    const confirm = chooseConfirm({ server }, true, async () => true);
+    await expect(confirm("f".repeat(26), "Phone")).resolves.toBe(false);
+    expect(pairingConfirm).toHaveBeenCalledWith("f".repeat(26), "Phone");
+  });
   it("always accepts when --yes, without touching the server or the TTY prompt", async () => {
     const askYesNo = vi.fn(async () => false);
     const confirm = chooseConfirm({ server: null }, true, askYesNo);
@@ -990,6 +1001,9 @@ describe("the pairing code as text", () => {
     expect(pairCodeLines(code, false).join("\n")).not.toContain("secret");
     expect(pairCodeLines(code, false)[0]).toContain("shellbell pair --code");
     // An indent would be copied into the code wherever the window wraps the line.
-    expect(pairCodeLines(code, true)).toContain(code);
+    const [line] = pairCodeLines(code, true).filter((text) => text.startsWith("{"));
+    // No space of its own, so any the copy gains where the window wrapped it can be taken out.
+    expect(line).not.toContain(" ");
+    expect(JSON.parse(line!)).toEqual(JSON.parse(code));
   });
 });

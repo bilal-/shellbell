@@ -226,8 +226,9 @@ export function pairCodeLines(qrText: string, asText: boolean): string[] {
   return [
     "  No camera? Copy the whole line below, then choose Paste code instead in the app:",
     "",
-    // At the left edge: an indent would be copied into the code wherever the window wraps it.
-    qrText,
+    // At the left edge, and with no space in it: where the window wraps the line, the copy can
+    // gain a break and an indent, and the phone can take those out only if none is the code's own.
+    qrText.replaceAll(" ", "\\u0020"),
     "",
   ];
 }
@@ -300,8 +301,10 @@ export function chooseConfirm(
   return async (phoneFp, name) => {
     if (box.server?.hasNativePairOwner) return box.server.nativePairingConfirm(phoneFp, name);
     if (!interactive) return false;
-    if (yes) return true;
+    // Before this process's own --yes: that was said for the code it showed, not for one a
+    // later `shellbell pair` opened through it, whose own window answers for it.
     if (box.server?.hasPairClients) return box.server.pairingConfirm(phoneFp, name);
+    if (yes) return true;
     return askYesNoFn(phoneFp, name);
   };
 }

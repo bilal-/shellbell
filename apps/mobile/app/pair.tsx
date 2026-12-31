@@ -103,7 +103,7 @@ function spoken(step: Step): string | null {
 
 /** The way in for a phone that can't scan, in the words of the command that prints the code. */
 const NO_CAMERA =
-  "No camera? On your computer run shellbell pair --code, copy the code it prints, then paste it here.";
+  "No camera? On your computer choose Copy Code under the pairing code, or run shellbell pair --code and copy the line it prints. Then paste it here.";
 
 /** How long the camera can read nothing before Android suggests checking Play services. */
 const SLOW_SCAN_MS = 20_000;
@@ -116,9 +116,8 @@ export default function PairScreen() {
   /** A paste under way, and what the last one found wrong with the clipboard. */
   const [pasting, setPasting] = useState(false);
   const [pasteNote, setPasteNote] = useState<string | null>(null);
-  /** The step now on screen, for a paste that returns after the camera read a code. */
-  const shown = useRef<Step["kind"]>("scanning");
-  shown.current = step.kind;
+  /** Counts each code taken up and each return to scanning; a paste that comes back to another count is dropped. */
+  const claims = useRef(0);
   // Android reads codes with Google Play services' barcode model; without it, or while it
   // downloads, the camera never reads anything. Say so instead of leaving the camera silent.
   const [slowScan, setSlowScan] = useState(false);
@@ -169,6 +168,7 @@ export default function PairScreen() {
     attempt.current = null;
     guard.current.end("cancelled");
     guard.current.rearm();
+    claims.current++;
     setPasteNote(null);
     setStep({ kind: "scanning" });
   };
@@ -191,17 +191,18 @@ export default function PairScreen() {
   const paste = async () => {
     if (pasting) return;
     setPasting(true);
-    const from = shown.current;
+    const claim = claims.current;
     try {
       const text = pastedPairingCode(await Clipboard.getStringAsync().catch(() => ""));
       // The camera read a code, or the screen closed, while the clipboard was being read.
-      if (!mounted.current || shown.current !== from) return;
+      if (!mounted.current || claims.current !== claim) return;
       let capture: Capture | null = null;
       try {
         capture = text ? parsePairingQr(text, { allowInsecure: __DEV__ }) : null;
       } catch (cause) {
         if (cause instanceof PairingError && cause.code === "expired") {
           guard.current.end("error");
+          claims.current++;
           setPasteNote(null);
           setStep({ kind: "failed", failure: pairingFailure(cause, 0) });
           return;
@@ -215,6 +216,7 @@ export default function PairScreen() {
       // From here the camera's frames are ignored, as after a scan.
       guard.current.rearm();
       guard.current.begin(text);
+      claims.current++;
       accept(capture, true);
     } finally {
       if (mounted.current) setPasting(false);
@@ -248,6 +250,7 @@ export default function PairScreen() {
     } catch (cause) {
       guard.current.end("error");
       if (cause instanceof PairingError && cause.code === "expired") {
+        claims.current++;
         setStep({ kind: "failed", failure: pairingFailure(cause, 0) });
         return;
       }
@@ -257,6 +260,7 @@ export default function PairScreen() {
       return;
     }
     setPasteNote(null);
+    claims.current++;
     accept(capture);
   };
 
@@ -344,7 +348,11 @@ export default function PairScreen() {
       try {
         acceptRelay(capture.qr.r);
       } catch {
-        setStep({ kind: "read", capture, error: "Could not save your relay choice. Try again." });
+        // The card as it stood, a pasted code's warning with it.
+        setStep((was) => ({
+          ...(was.kind === "read" ? was : { kind: "read", capture }),
+          error: "Could not save your relay choice. Try again.",
+        }));
         return;
       }
     }

@@ -52,8 +52,9 @@ for alerts. If the pairing invitation expires, generate a fresh QR. The QR
 contains a temporary secret: do not share it or include it in a bug report.
 
 If the phone can't scan, because its camera is refused or broken or the code is on the phone's
-own screen, run `shellbell pair --code`. It prints the same code as one line of text under the
-QR. Copy the whole line, then choose **Paste code instead** on the phone's pairing screen. The
+own screen, use the code as text. In the Mac app, choose **Copy Code** under the QR. In a
+terminal, run `shellbell pair --code`, which prints the same code as one line of text under the
+QR; copy the whole line. Then choose **Paste code instead** on the phone's pairing screen. The
 text is the same temporary secret as the QR, and the request is approved on the computer in the
 same way.
 

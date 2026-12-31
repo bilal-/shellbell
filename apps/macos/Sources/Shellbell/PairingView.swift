@@ -5,6 +5,8 @@ import SwiftUI
 struct PairingView: View {
   @ObservedObject var model: ControllerModel
   let done: () -> Void
+  /// The pasteboard's count after this view put a code on it, while that code may still be there.
+  @State private var copiedAt: Int?
   var body: some View {
     VStack(spacing: 0) {
       HStack {
@@ -37,6 +39,13 @@ struct PairingView: View {
               "Code expires at \(Date(timeIntervalSince1970: $0 / 1000).formatted(date: .omitted, time: .shortened))"
             } ?? " "
           ).font(.caption).foregroundStyle(.secondary).frame(height: 18)
+          // For a phone that can't scan: the same code as text, to paste in the app.
+          if let text = model.pairing["qrText"].string, model.consent == .null {
+            Button(copiedAt == nil ? "Copy Code" : "Copied") { copy(text) }
+              .help("For a phone that can’t scan the code")
+            Text("No camera? Copy the code, then choose Paste code instead in the phone app.")
+              .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+          }
           if model.consent != .null {
           let shown = model.consent
             VStack(spacing: 10) {
@@ -59,6 +68,20 @@ struct PairingView: View {
         }.frame(maxWidth: .infinity).padding(.horizontal, 28).padding(.vertical, 16)
       }
     }
+    // A code that is replaced, used or left behind is taken back off the pasteboard.
+    .onChange(of: model.pairing["qrText"].string) { _ in forgetCopy() }
+    .onDisappear { forgetCopy() }
+  }
+  private func copy(_ text: String) {
+    let board = NSPasteboard.general
+    board.clearContents()
+    board.setString(text, forType: .string)
+    copiedAt = board.changeCount
+  }
+  /// Clears the pasteboard only while it still holds what this view put there.
+  private func forgetCopy() {
+    if let at = copiedAt, NSPasteboard.general.changeCount == at { NSPasteboard.general.clearContents() }
+    copiedAt = nil
   }
   private func qr(_ text: String) -> NSImage? {
     let filter = CIFilter.qrCodeGenerator()

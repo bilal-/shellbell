@@ -254,6 +254,19 @@ it("lets the camera's code stand when it is read while the clipboard is still be
     await act(async () => hand("not a code"));
     expect(text(root)).toContain("Pair computer");
     expect(text(root)).not.toContain("The clipboard doesn't hold");
+    // In the very same moment too: another computer's code from the clipboard doesn't take over.
+    await press(root, "Scan a different code");
+    flow.clipboard.mockReturnValue(new Promise<string>((resolve) => (hand = resolve)));
+    await press(root, "Paste code instead");
+    const other = JSON.parse(qr().data) as Record<string, unknown>;
+    await act(async () => {
+      root.container
+        .queryAll((node) => node.type === "CameraView")[0]!
+        .props.onBarcodeScanned({ data: qr().data });
+      hand(JSON.stringify({ ...other, n: "Another Computer" }));
+    });
+    expect(text(root)).toContain("Demo Computer");
+    expect(text(root)).not.toContain("Another Computer");
   } finally {
     await act(async () => root.unmount());
   }
