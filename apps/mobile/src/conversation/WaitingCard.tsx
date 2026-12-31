@@ -24,6 +24,8 @@ const ALLOW_COLOR = tokens.terminal16[2];
 /** A No, which stops what the agent asked to do. */
 const DENY_COLOR = tokens.terminal16[1];
 
+/** The most a typed answer may hold. */
+const ANSWER_CHARS = 2000;
 /** At most this tall, the dialog and its choices; the rest scrolls. */
 export const DIALOG_MAX_HEIGHT = 320;
 /** At least this tall, so one choice still shows, however little room the keyboard leaves. */
@@ -266,26 +268,30 @@ export function WaitingCard({
   );
 
   type Field = NonNullable<typeof field>;
-  const canSendWords = (to: Field) =>
-    answerable && (to.kind === "instead" || draft.trim().length > 0);
-  const sendWords = (to: Field) =>
+  const canSendWords = (to: Field, words = draft) =>
+    answerable && (to.kind === "instead" || words.trim().length > 0);
+  const sendWords = (to: Field, words = draft) =>
     // A No with nothing to add is the agent's own Esc.
-    to.kind === "instead" && !draft.trim()
+    to.kind === "instead" && !words.trim()
       ? send({ kind: "esc" })
-      : send({ kind: to.kind, digit: to.digit, text: draft.trim() });
+      : send({ kind: to.kind, digit: to.digit, text: words.trim() });
   const selection = useRef<{ start: number; end: number } | null>(null);
   /** Where the caret goes with a line added here; the field has it back once it has moved. */
   const [caret, setCaret] = useState<{ start: number; end: number } | undefined>();
   /** Return on a physical keyboard: sends the words, and with Shift adds a line to them. */
-  const typedReturn = () => {
+  const typedReturn = (event: { nativeEvent: { text: string } }) => {
     if (!field) return;
+    // The field's own words: a key just before Return may not have been drawn here yet.
+    const typed = event.nativeEvent.text;
     if (!returnAddsLine?.()) {
-      if (canSendWords(field)) sendWords(field);
+      if (canSendWords(field, typed)) sendWords(field, typed);
       return;
     }
-    const start = Math.min(selection.current?.start ?? draft.length, draft.length);
-    const end = Math.min(selection.current?.end ?? draft.length, draft.length);
-    setDraft(`${draft.slice(0, start)}\n${draft.slice(end)}`);
+    const start = Math.min(selection.current?.start ?? typed.length, typed.length);
+    const end = Math.min(selection.current?.end ?? typed.length, typed.length);
+    // The field stops typing at its limit; a line added here must too.
+    if (typed.length - (end - start) + 1 > ANSWER_CHARS) return;
+    setDraft(`${typed.slice(0, start)}\n${typed.slice(end)}`);
     selection.current = { start: start + 1, end: start + 1 };
     setCaret(selection.current);
   };
@@ -610,7 +616,7 @@ export function WaitingCard({
                     placeholder={fieldPrompt}
                     placeholderTextColor={tokens.textFaint}
                     multiline
-                    maxLength={2000}
+                    maxLength={ANSWER_CHARS}
                     submitBehavior={hardwareKeyboard ? "submit" : "newline"}
                     onSubmitEditing={hardwareKeyboard ? typedReturn : undefined}
                     selection={caret}

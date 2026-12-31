@@ -33,9 +33,11 @@ export function noteArrivals(
   const first = track.rows === null || track.rows.length === 0;
   // The checklist is one row that moves to the newest end each time it is updated, so it says
   // nothing about where the rows already seen begin.
-  const newest = first
-    ? -1
-    : rows.findIndex((row) => row.kind !== "checklist" && track.seen.has(row.key));
+  const seenAt = (among: (row: ConversationRow) => boolean) =>
+    rows.findIndex((row) => among(row) && track.seen.has(row.key));
+  // With nothing but the checklist seen so far, it is all there is to go by.
+  const beyondList = seenAt((row) => row.kind !== "checklist");
+  const newest = first ? -1 : beyondList >= 0 ? beyondList : seenAt(() => true);
   rows.forEach((row, index) => {
     if (track.seen.has(row.key)) return;
     track.seen.add(row.key);

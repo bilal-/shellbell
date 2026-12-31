@@ -192,6 +192,30 @@ it("tells a screen reader what the list turned into by itself, and not what was 
     expect(actions.said).toHaveLength(3);
     await patch({ status: "error", error: "unpaired" });
     expect(actions.said[3]).toMatch(/was unpaired on the computer\.$/);
+    // A tab the list moved to by itself, as agents arrived, still says the list came.
+    await patch({ status: "online", error: null, sessions: [], sessionsListed: false });
+    actions.said.length = 0;
+    ui.sessionViews = {};
+    await act(async () => root.render(createElement(Computer)));
+    await patch({
+      sessionsListed: true,
+      sessionsComplete: true,
+      sessions: [
+        {
+          id: "tmux:b",
+          backend: "tmux",
+          title: "Work",
+          cols: 80,
+          rows: 24,
+          windowId: "tmux:w",
+          windowNumber: 1,
+          agent: { kind: "claude", state: "working" },
+        },
+      ],
+    });
+    expect(actions.said).toEqual(["Sessions loaded."]);
+    ui.sessionViews = { computer: "terminals" };
+    await act(async () => root.render(createElement(Computer)));
     // A tab the owner chose is theirs to read, not news.
     await patch({ status: "online", error: null });
     actions.said.length = 0;
@@ -210,6 +234,24 @@ it("tells a screen reader what the list turned into by itself, and not what was 
   } finally {
     actions.focused = true;
     ui.sessionViews = { computer: "terminals" };
+    await act(async () => root.unmount());
+  }
+});
+
+it("says nothing from a list first drawn behind another screen", async () => {
+  actions.said.length = 0;
+  actions.focused = false;
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore.getState().patch("computer", () => ({ status: "online" }));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    await act(async () =>
+      useConnectionsStore.getState().patch("computer", () => ({ sessionsListed: true })),
+    );
+    expect(actions.said).toEqual([]);
+  } finally {
+    actions.focused = true;
     await act(async () => root.unmount());
   }
 });

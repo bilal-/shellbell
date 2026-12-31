@@ -25,6 +25,11 @@ describe("rows that arrive live", () => {
     noteArrivals(track, [list, ...rows("c", "b", "a")], at(100, true));
     expect(track.unseen).toBe(2);
     expect([...track.at.keys()]).toEqual(["c", "b"]);
+    // A chat that so far held only its checklist counts what comes after it.
+    const bare = newArrivals();
+    noteArrivals(bare, [list], at(0));
+    noteArrivals(bare, [...rows("a"), list], at(100, true));
+    expect(bare.unseen).toBe(1);
     // An older page still isn't an arrival with a checklist at the newest end.
     noteArrivals(track, [list, ...rows("c", "b", "a", "z")], at(200, true));
     expect(track.unseen).toBe(2);

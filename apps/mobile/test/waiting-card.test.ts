@@ -197,21 +197,27 @@ describe("the waiting card's controls for each kind of question", () => {
       await card.press("answer-4");
       const field = () => card.byId("answer-field")!;
       expect(field().props.submitBehavior).toBe("submit");
+      const press = (text: string) =>
+        act(async () => field().props.onSubmitEditing({ nativeEvent: { text } }));
       // Nothing typed: Return sends nothing.
-      await act(async () => field().props.onSubmitEditing());
+      await press("");
       expect(card.answers).toEqual([]);
-      await act(async () => field().props.onChangeText("Purple, then"));
+      await act(async () => field().props.onChangeText("Purple, the"));
       await act(async () =>
         field().props.onSelectionChange({ nativeEvent: { selection: { start: 7, end: 8 } } }),
       );
       shift = true;
-      await act(async () => field().props.onSubmitEditing());
+      // The last key may reach the field before it is drawn here: its own words are what count.
+      await press("Purple, then");
       expect(field().props.value).toBe("Purple,\nthen");
       expect(field().props.selection).toEqual({ start: 8, end: 8 });
       expect(card.answers).toEqual([]);
+      // A line more than the answer may hold isn't added.
+      await press("x".repeat(2000));
+      expect(field().props.value).toBe("Purple,\nthen");
       shift = false;
-      await act(async () => field().props.onSubmitEditing());
-      expect(card.answers).toEqual([{ kind: "text", digit: "4", text: "Purple,\nthen" }]);
+      await press("Purple,\nthen!");
+      expect(card.answers).toEqual([{ kind: "text", digit: "4", text: "Purple,\nthen!" }]);
     } finally {
       await act(async () => card.root.unmount());
     }
