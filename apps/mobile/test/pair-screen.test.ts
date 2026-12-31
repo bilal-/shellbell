@@ -312,6 +312,10 @@ it("turns the camera off once a code is read, and counts Pair computer as relay 
     expect(text(root)).toContain("Demo Computer");
     expect(text(root)).toContain("wss://private.example.com");
     expect(text(root)).toContain("may log or retain it");
+    // Heard before Pair computer can be pressed: pressing it is the consent.
+    expect(spoken.said.at(-1)).toMatch(
+      /^Code read for Demo Computer\. Fingerprint .*a relay that isn’t Shellbell’s\. Read the notice/,
+    );
     expect(flow.run).not.toHaveBeenCalled();
     await press(root, "Pair computer");
     // The card already showed the relay notice, so no second prompt.

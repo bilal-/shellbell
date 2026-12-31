@@ -14,6 +14,7 @@ const camera = vi.hoisted(() => ({
   settings: vi.fn(),
   foreground: (_state: string) => {},
   remove: vi.fn(),
+  said: [] as string[],
 }));
 vi.mock("expo-camera", () => ({
   CameraView: "CameraView",
@@ -33,6 +34,9 @@ vi.mock("react-native", () => ({
   Alert: {},
   Platform: { OS: "ios" },
   Linking: { openSettings: camera.settings },
+  AccessibilityInfo: {
+    announceForAccessibilityWithOptions: (text: string) => camera.said.push(text),
+  },
   AppState: {
     addEventListener: (_event: string, handler: (state: string) => void) => {
       camera.foreground = handler;
@@ -54,6 +58,7 @@ beforeEach(() => {
   camera.refresh.mockReset().mockResolvedValue(undefined);
   camera.settings.mockReset().mockResolvedValue(undefined);
   camera.remove.mockReset();
+  camera.said.length = 0;
 });
 
 it("opens system settings after permanent denial and refreshes permission on return", async () => {
@@ -74,6 +79,33 @@ it("opens system settings after permanent denial and refreshes permission on ret
     await act(async () => root.unmount());
   }
   expect(camera.remove).toHaveBeenCalledTimes(1);
+});
+
+it("says camera access is off, and where to turn it on, once the system won't ask again", async () => {
+  const words = (root: ReturnType<typeof createRoot>) =>
+    root.container
+      .queryAll((node) => node.type === "Text")
+      .map((node) => node.props.children)
+      .join("|");
+  camera.permission = { granted: false, canAskAgain: true };
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(PairScreen)));
+    expect(words(root)).toContain("Shellbell needs the camera to scan");
+    expect(camera.said).toEqual([]);
+    // Refused at the system's prompt: the words change, and are said, since nothing else does.
+    camera.permission = { granted: false, canAskAgain: false };
+    await act(async () => root.render(createElement(PairScreen)));
+    expect(words(root)).toContain(
+      "Camera access is turned off for Shellbell. Turn on Camera in Settings",
+    );
+    expect(words(root)).not.toContain("Shellbell needs the camera to scan");
+    expect(camera.said).toEqual([
+      "Camera access is turned off for Shellbell. Turn on Camera in Settings to scan the code, or paste a code below.",
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it("requests camera access normally while the system still allows a prompt", async () => {

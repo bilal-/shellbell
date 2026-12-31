@@ -121,7 +121,7 @@ function AppLockSettings() {
                   accessibilityLabel={
                     delay === 0 ? "Lock immediately" : `Lock after ${DELAY_LABELS[delay]}`
                   }
-                  accessibilityState={{ selected }}
+                  accessibilityState={{ checked: selected }}
                   onPress={() => useAppLock.getState().setDelay(delay)}
                   style={[styles.segment, selected && styles.segmentSelected]}
                 >

@@ -155,3 +155,19 @@ it("turns App Lock off only after a warning and the phone's own authentication",
     await act(async () => root.unmount());
   }
 });
+
+it("marks the chosen lock delay as checked, the way a screen reader reads a radio", async () => {
+  useAppLock.setState({ enabled: true, available: true } as never);
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(SettingsScreen)));
+    const radios = root.container.queryAll((node) => node.props.accessibilityRole === "radio");
+    expect(radios.length).toBeGreaterThan(1);
+    expect(radios.map((node) => node.props.accessibilityState.checked).filter(Boolean)).toEqual([
+      true,
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    useAppLock.setState(LOCK_DEFAULTS as never);
+  }
+});

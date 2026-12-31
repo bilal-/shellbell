@@ -62,16 +62,12 @@ export const CAMERA_FAILED: PairingFailure = {
   label: "Try again",
 };
 
+const NOT_CONNECTED = "Your computer isn't connected to Shellbell right now";
+
 /** The one fitting next step for a failed pairing attempt. `tries` counts retries of this code. */
 export function pairingFailure(error: unknown, tries: number): PairingFailure {
   const code = error instanceof PairingError ? error.code : "relay";
   const sent = error instanceof PairingError && error.sent;
-  // A retry reuses the code; past the allowance, or once the code may be spent, scan anew.
-  // `spent` is what to say then, where the usual words promise the code another go.
-  const retry = (failure: PairingFailure, spent = failure.body): PairingFailure =>
-    tries < PAIRING_RETRIES
-      ? failure
-      : { ...failure, body: spent, action: "rescan", label: "Scan new code" };
   switch (code) {
     case "bad-code":
     case "no-window":
@@ -79,15 +75,20 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
     case "bad-qr":
       return NOT_ACTIVE;
     case "no-agent":
-      return retry(
-        {
-          title: "Your computer isn't connected to Shellbell right now",
-          body: "Check that Shellbell is running on your computer. This code works again until it expires, unless the computer restarts.",
-          action: "retry",
-          label: "Try again",
-        },
-        "Check that Shellbell is running on your computer, then make a new code there and scan it.",
-      );
+      // The computer may have restarted and let the code go: after a few tries, a new one.
+      return tries < PAIRING_RETRIES
+        ? {
+            title: NOT_CONNECTED,
+            body: "Check that Shellbell is running on your computer. This code works again until it expires, unless the computer restarts.",
+            action: "retry",
+            label: "Try again",
+          }
+        : {
+            title: NOT_CONNECTED,
+            body: "Check that Shellbell is running on your computer, then make a new code there and scan it.",
+            action: "rescan",
+            label: "Scan new code",
+          };
     case "relay":
     case "timeout":
       if (sent)
@@ -96,12 +97,14 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
             ? "No answer arrived from your computer in time"
             : "The connection dropped while waiting for your computer",
         );
-      return retry({
+      // Nothing reached the computer, so the code is as good as it was: no count against it,
+      // however long this phone takes to get its signal back.
+      return {
         title: "Couldn't connect to Shellbell",
         body: `Check this ${DEVICE}'s internet connection.`,
         action: "retry",
         label: "Try again",
-      });
+      };
     case "too-many":
       return {
         title: "Your computer can't take this request right now",
@@ -128,12 +131,12 @@ export function pairingFailure(error: unknown, tries: number): PairingFailure {
     case "cancelled":
       // Stopped before anything reached the computer: nothing to undo there, and the code is unused.
       if (!sent)
-        return retry({
+        return {
           title: "Stopped",
           body: "Nothing was sent to your computer.",
           action: "retry",
           label: "Try again",
-        });
+        };
       return {
         title: `Stopped waiting on this ${DEVICE}`,
         body: `Decline the request on your computer. If you already approved it, remove this ${DEVICE} there before pairing again.`,

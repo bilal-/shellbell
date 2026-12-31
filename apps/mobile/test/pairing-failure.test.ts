@@ -3,7 +3,16 @@ import { PairingError } from "../src/net/pairing";
 import { CAMERA_FAILED, PAIRING_RETRIES, pairingFailure } from "../src/net/pairing-failure";
 
 describe("pairing failures", () => {
-  it("offers the same code again only before the request was sent, and only twice", () => {
+  it("never counts against a code a try that sent nothing to the computer", () => {
+    for (const code of ["relay", "timeout", "cancelled"] as const)
+      expect(pairingFailure(new PairingError(code, false), PAIRING_RETRIES + 3)).toMatchObject({
+        action: "retry",
+        label: "Try again",
+      });
+    expect(pairingFailure(new Error("boom"), PAIRING_RETRIES).action).toBe("retry");
+  });
+
+  it("offers the same code again only before the request was sent, and a computer not there only twice", () => {
     for (const code of ["relay", "timeout"] as const) {
       expect(pairingFailure(new PairingError(code, false), 0).action).toBe("retry");
       expect(pairingFailure(new PairingError(code, true), 0).action).toBe("rescan");

@@ -85,6 +85,9 @@ const spelled = (fp: string) => fp.replace(/-/g, "").split("").join(" ");
 const PASTED_WARNING =
   "You pasted this code. Pair only if you copied it from your own computer and the fingerprint above matches the one it shows beside its name.";
 
+const OTHER_RELAY =
+  "This code connects through a relay that isn’t Shellbell’s. Read the notice on this screen before you pair.";
+
 const SAID_ON_ANDROID: ReadonlySet<Step["kind"]> = new Set(["read", "working", "failed"]);
 const approveOn = (computer: string) =>
   `Approve this ${DEVICE} on ${computer}. Keep this screen open.`;
@@ -99,8 +102,10 @@ function spoken(step: Step, pasted: boolean): string | null {
       return (
         step.error ??
         `Code read for ${step.capture.displayName}. Fingerprint ${spelled(step.capture.fpPrefix)}.${
-          pasted ? ` ${PASTED_WARNING}` : ""
-        }`
+          // Pair computer is the consent to this relay: that there is a notice to read is heard
+          // before it can be pressed. The notice itself is too long to say whole.
+          isCustomRelay(step.capture.qr.r) ? ` ${OTHER_RELAY}` : ""
+        }${pasted ? ` ${PASTED_WARNING}` : ""}`
       );
     case "working":
       // Where to approve is the part that needs doing, so it is said with the step.
@@ -117,6 +122,11 @@ function spoken(step: Step, pasted: boolean): string | null {
 /** The way in for a phone that can't scan, in the words of the command that prints the code. */
 const NO_CAMERA =
   "No camera? On your computer choose Copy Code under the pairing code, or run shellbell pair --code and copy the line it prints. Then paste it here.";
+
+const CAMERA_ASK = "Shellbell needs the camera to scan the pairing code your computer shows.";
+/** Once the system won't ask again: where the switch is, and the way on without it. */
+const CAMERA_OFF =
+  "Camera access is turned off for Shellbell. Turn on Camera in Settings to scan the code, or paste a code below.";
 
 /** How long the camera can read nothing before Android suggests checking Play services. */
 const SLOW_SCAN_MS = 20_000;
@@ -441,6 +451,11 @@ export default function PairScreen() {
 
   // Shown without a tap on anything that names it, so said too.
   useSpoken(step.kind === "scanning" && !perm?.granted ? permissionError : null);
+  // Refusing the system's prompt changes these words and nothing else: said, or it goes unheard.
+  const refused = perm?.granted === false && perm.canAskAgain === false;
+  const asked = useRef(false);
+  if (perm?.granted === false && perm.canAskAgain) asked.current = true;
+  useSpoken(step.kind === "scanning" && refused && asked.current ? CAMERA_OFF : null);
   const said = spoken(step, step.kind === "read" && pastedCodes.current.has(step.capture.qr.p));
   useLiveRegion(said);
   // The card, the steps and a failure have no live region of their own for Android to read. A
@@ -467,7 +482,7 @@ export default function PairScreen() {
     return (
       <ScrollView style={{ flex: 1, backgroundColor: tokens.bg }} contentContainerStyle={scrolled}>
         <Text style={{ color: tokens.text, textAlign: "center" }}>
-          Shellbell needs the camera to scan the pairing code your computer shows.
+          {perm?.canAskAgain === false ? CAMERA_OFF : CAMERA_ASK}
         </Text>
         <Text style={muted}>{NO_CAMERA}</Text>
         <PairingSteps />
