@@ -6,15 +6,23 @@ import { useTerminalStart } from "../src/screen/useTerminalStart";
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 let read: ReturnType<typeof useTerminalStart>;
-function Probe({ sessionId, looked }: { sessionId: string; looked: boolean }) {
-  read = useTerminalStart(sessionId, looked);
+function Probe({
+  sessionId,
+  looked,
+  down,
+}: {
+  sessionId: string;
+  looked: boolean;
+  down?: boolean;
+}) {
+  read = useTerminalStart(sessionId, looked, down);
   return null;
 }
 
 it("keeps a terminal from when it is first looked at, per session, until it is let go", async () => {
   const root = createRoot();
-  const draw = (sessionId: string, looked: boolean) =>
-    act(async () => root.render(createElement(Probe, { sessionId, looked })));
+  const draw = (sessionId: string, looked: boolean, down = false) =>
+    act(async () => root.render(createElement(Probe, { sessionId, looked, down })));
   try {
     await draw("a", false);
     expect(read.kept).toBe(false);
@@ -34,6 +42,11 @@ it("keeps a terminal from when it is first looked at, per session, until it is l
     expect(read.kept).toBe(false);
     await draw("a", true);
     expect(read.kept).toBe(true);
+    // Taken down by something else, as Reading view does: not started again under what follows.
+    await draw("a", false, true);
+    expect(read.kept).toBe(false);
+    await draw("a", false);
+    expect(read.kept).toBe(false);
   } finally {
     await act(async () => root.unmount());
   }

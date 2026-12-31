@@ -456,6 +456,22 @@ describe("negotiated phone continuation", () => {
     expect(next.mobile.snapshot.screen?.lines[0]?.r[0]?.t).toBe("snapshot");
   });
 
+  it("stops saying it switched to snapshots once the terminal is live again", () => {
+    const h = harness();
+    h.accept();
+    h.offer(seed(), "old");
+    h.log.apply(0);
+    h.mobile.cancel(true);
+    // As Reading view does, or a terminal the system stopped under Chat.
+    h.terminal.clear("snapshots");
+    expect(h.terminal.notice).toBe("snapshots");
+    const next = harness(h.terminal, "N".repeat(22));
+    next.accept();
+    next.offer(seed(), "new");
+    expect(next.mobile.snapshot.vt).toBeDefined();
+    expect(next.mobile.snapshot.output?.replacement).toBeUndefined();
+  });
+
   it("retains a bounded native tail and asks for a discontinuity when its budget fills", () => {
     const h = harness();
     h.accept();

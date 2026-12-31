@@ -56,6 +56,8 @@ export const STREAM_STALLED_MS = 4000;
 export const ROUTE_LOST_MS = 25_000;
 /** Signal lost for less than this, as in a lift or between cells, leaves the connections be. */
 export const NETWORK_LOSS_MS = 1500;
+/** Longer than a route change goes unreported: the endpoint says so every 100 ms. */
+const ROUTE_SETTLE_MS = 250;
 
 /** A view started from a tap that no screen claims within this long is let go. */
 export const PREOPEN_MS = 3000;
@@ -275,7 +277,8 @@ class Manager {
         pre.desired.sessionId === sessionId
       ) {
         if (options?.conversation === false) pre.lease.setConversation(false);
-        if (options?.raw !== undefined) pre.lease.setRawStream(options.raw);
+        // The same as a view claimed afresh: raw unless told otherwise.
+        pre.lease.setRawStream(options?.raw !== false);
         return pre.lease;
       }
     }
@@ -422,8 +425,10 @@ class Manager {
         desired.blocked = undefined;
         if (!enabled && desired.terminal.log) desired.terminal.clear("snapshots");
         const owner = this.active;
-        if (owner?.stream && owner.raw !== this.wantsRaw(desired)) this.refreshView(false);
-        else if (!owner) this.reconcileView();
+        if (!owner) this.reconcileView();
+        else if (owner.stream && owner.raw !== this.wantsRaw(desired) && !this.refreshView(false))
+          // The route was between two paths just then, and may settle with no word of it.
+          setTimeout(() => isCurrent() && this.reconcileView(), ROUTE_SETTLE_MS);
       },
     };
   }
@@ -863,6 +868,11 @@ class Manager {
     const generation = connection.handshakeGeneration;
     const existing = this.active;
     if (existing && this.current(existing)) {
+      // Asked for the other kind of output while the computer couldn't be told: it can be now.
+      if (existing.stream && existing.raw !== this.wantsRaw(desired)) {
+        this.refreshView(false);
+        return;
+      }
       // A transiently closed stream is not a view; rebuild it while the budget lasts.
       if (this.retryRemaining(existing)) this.scheduleRetry(existing);
       return;
@@ -1191,9 +1201,11 @@ class Manager {
       return;
     }
     if (!owner.stream) return;
+    // One that can't be shown stays so, unless the other kind of output was asked for meanwhile.
     if (
-      owner.stream.snapshot.error === "invalid-transfer" ||
-      owner.stream.snapshot.error === "screen-too-large"
+      owner.raw === this.wantsRaw(owner.desired) &&
+      (owner.stream.snapshot.error === "invalid-transfer" ||
+        owner.stream.snapshot.error === "screen-too-large")
     ) {
       this.publishOwner(owner);
       return;
@@ -1499,9 +1511,11 @@ class Manager {
       return;
     }
     if (!owner.stream) return;
+    // One that can't be shown stays so, unless the other kind of output was asked for meanwhile.
     if (
-      owner.stream.snapshot.error === "invalid-transfer" ||
-      owner.stream.snapshot.error === "screen-too-large"
+      owner.raw === this.wantsRaw(owner.desired) &&
+      (owner.stream.snapshot.error === "invalid-transfer" ||
+        owner.stream.snapshot.error === "screen-too-large")
     ) {
       this.publishOwner(owner);
       return;

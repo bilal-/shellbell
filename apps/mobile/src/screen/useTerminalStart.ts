@@ -9,6 +9,8 @@ export function useTerminalStart(
   sessionId: string,
   /** The terminal is what shows now. */
   looked: boolean,
+  /** Something has taken the terminal down: it isn't started again until it is looked at. */
+  down = false,
 ): {
   kept: boolean;
   /** Lets go of a terminal that isn't looked at, as when the system has stopped it. */
@@ -16,12 +18,9 @@ export function useTerminalStart(
 } {
   // Named for its session: one left for another and come back to starts over, as its terminal
   // was let go of on the way.
-  const [started, setStarted] = useState<{ sessionId: string; kept: boolean }>({
-    sessionId,
-    kept: looked,
-  });
-  const mine = started.sessionId === sessionId;
-  if (!mine || (looked && !started.kept)) setStarted({ sessionId, kept: looked });
+  const [started, setStarted] = useState({ sessionId, kept: looked });
+  const kept = looked || (started.sessionId === sessionId && started.kept && !down);
+  if (started.sessionId !== sessionId || started.kept !== kept) setStarted({ sessionId, kept });
   const letGo = useCallback(() => setStarted((now) => ({ ...now, kept: false })), []);
-  return { kept: looked || (mine && started.kept), letGo };
+  return { kept, letGo };
 }

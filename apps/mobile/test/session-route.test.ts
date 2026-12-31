@@ -498,6 +498,31 @@ describe("lean session header", () => {
     }
   });
 
+  it("asks for a session just made as a terminal from the start", async () => {
+    // Made a moment ago: the computer's list, already here, doesn't name it yet.
+    // Nor has it shown anything.
+    await seedSession({
+      hello: conversationHello,
+      sessions: [] as never,
+      sessionsListed: true,
+      boundedView: undefined,
+    });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      // Once, as raw output: not as snapshots first, to be asked for over again.
+      expect(connectionManager.claimView).toHaveBeenCalledOnce();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: true,
+      });
+      const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(false);
+    } finally {
+      await m.close();
+    }
+  });
+
   it("starts no terminal for a chat opened before the computer has listed its sessions", async () => {
     const { store } = await seedSession({
       hello: conversationHello,
@@ -555,7 +580,8 @@ describe("lean session header", () => {
       act(() => m.button("Reading view")?.props.onPress?.());
       expect(m.screen()!.props.readingMode).toBe(true);
       await act(async () => m.button("Show chat")!.props.onPress());
-      expect(m.screen()!.props.readingMode).toBe(false);
+      // Reading view took the terminal down, and Chat starts none again under itself.
+      expect(m.screen()).toBeUndefined();
       expect(conversationViews(m.root)).toHaveLength(1);
       // In Reading view the menu ticks Reading view alone, and its Terminal leaves it.
       act(() => m.button("Session actions")?.props.onPress?.());

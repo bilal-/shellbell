@@ -658,6 +658,33 @@ describe("ConnectionManager", () => {
       }
     });
 
+    it("gives a tapped session's view raw output when its screen claims it without saying", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { connectionManager, conn } = await readyManager();
+        try {
+          conn.handshakeGeneration = 1;
+          conn.opts.onStatus("online");
+          conn.opts.onInner(conversationHello());
+          connectionManager.preopenView("f1", "herdr:a");
+          const streams = () =>
+            conn.sendForHandshake.mock.calls
+              .map(([, message]) => message)
+              .filter((message) => message.type === "stream.subscribe");
+          expect(streams().at(-1)!.mode).toBeUndefined();
+          // As a view claimed afresh is: raw unless told otherwise.
+          const lease = connectionManager.claimView("f1", "herdr:a");
+          expect(streams()).toHaveLength(2);
+          expect(streams().at(-1)!.mode).toBe("vt");
+          lease.release();
+        } finally {
+          connectionManager.stop();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("starts a tapped session's chat before its screen claims it, and the screen adopts it", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
@@ -2642,6 +2669,30 @@ describe("ConnectionManager", () => {
         for (const chunk of fresh.snapshot(3, "after gap")) conn.opts.onInner(chunk, 200);
         expect(view()?.snapshot.status).toBe("live");
         expect(view()?.snapshot.screen?.lines[0]?.r[0]?.t).toBe("after gap");
+        lease.release();
+      } finally {
+        connectionManager.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("makes a switch to snapshots asked for while the route was between two paths", async () => {
+      const { connectionManager, conn, lease, subscriptions } = await boundedView();
+      const lastSubscribe = () =>
+        conn.sendForHandshake.mock.calls
+          .filter(([, m]) => m.type === "stream.subscribe")
+          .at(-1)?.[1];
+      try {
+        expect(lastSubscribe()).toHaveProperty("mode", "vt");
+        // The endpoint is moving to another path, and says so only every 100 ms: back before then,
+        // nothing tells of it.
+        conn.online = false;
+        lease.setRawStream(false);
+        conn.online = true;
+        expect(subscriptions()).toHaveLength(1);
+        vi.advanceTimersByTime(300);
+        expect(subscriptions()).toHaveLength(2);
+        expect(lastSubscribe()).not.toHaveProperty("mode");
         lease.release();
       } finally {
         connectionManager.stop();

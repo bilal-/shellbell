@@ -1185,9 +1185,40 @@ it("turns selection on in a terminal opened for it, once its first page is there
     scripts.length = 0;
     await m.message({ type: "ready", document: "doc" });
     expect(onSelectingChange).not.toHaveBeenCalled();
-    expect(m.commands()).toContainEqual({ type: "select", enabled: true, document: "doc" });
+    // The page takes commands once it has drawn its first frame, which a raw stream makes it
+    // wait for: told before, it would hear nothing and the selection never start.
+    const select = { type: "select", enabled: true, document: "doc" };
+    expect(m.commands()).not.toContainEqual(select);
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    expect(m.commands()).toContainEqual(select);
+    // Once: a later frame doesn't turn it on again.
+    scripts.length = 0;
+    await m.render({ rows: [...baseProps.rows] });
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(m.commands()).not.toContainEqual(select);
   } finally {
     await m.close();
+  }
+});
+
+it("lets go of a terminal that stopped too often to start again, once Chat covers it", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const onStoppedCovered = vi.fn();
+  const m = await mountTerminal({ onStoppedCovered });
+  const stop = () => act(async () => m.web().props.onRenderProcessGone());
+  try {
+    await m.message({ type: "ready", document: "one" });
+    await stop();
+    await m.message({ type: "ready", document: "two" });
+    // Again within the minute: it waits for a tap, in sight.
+    await stop();
+    expect(m.words()).toContain("Reload terminal renderer");
+    expect(onStoppedCovered).not.toHaveBeenCalled();
+    await m.render({ covered: true });
+    expect(onStoppedCovered).toHaveBeenCalledOnce();
+  } finally {
+    await m.close();
+    vi.useRealTimers();
   }
 });
 

@@ -310,9 +310,14 @@ function SessionScreen() {
   // while genuinely online (M7): otherwise a cold deep-link/notification tap into a session the
   // app has never fetched (`sessions` not loaded yet, or mid-reconnect) would render "Session
   // ended." for a session that may well still be running.
+  const gone = sessionEnded(
+    conn?.sessions ?? [],
+    sessionId,
+    stream,
+    conn?.sessionsComplete !== false,
+  );
   const ended =
-    sessionEnded(conn?.sessions ?? [], sessionId, stream, conn?.sessionsComplete !== false) ||
-    (conn?.status === "online" && conn.sessionsComplete !== false && !session && !stream);
+    gone || (conn?.status === "online" && conn.sessionsComplete !== false && !session && !stream);
   const chatOffered = offersChat(conn?.hello);
   const temporaryView: TemporaryView | null = selecting
     ? "selection"
@@ -352,12 +357,19 @@ function SessionScreen() {
   // from Terminal, and a chat opened from a notification would start one for nothing.
   // The list it comes in follows the computer's hello, so what the computer offers is known too.
   const sessionKnown = session !== undefined || conn?.sessionsListed === true;
+  // One just made isn't in the list yet and has shown nothing: it is a terminal, and is asked
+  // for as one from the start.
   const terminalNow =
-    !ended &&
+    !gone &&
     !showConversation &&
     !readingMode &&
     (sessionKnown || chosen === "terminal" || temporaryView !== null);
-  const { kept: terminalMounted, letGo: letTerminalGo } = useTerminalStart(sessionId, terminalNow);
+  const { kept: terminalMounted, letGo: letTerminalGo } = useTerminalStart(
+    sessionId,
+    terminalNow,
+    // Reading view and an ended session take the terminal down themselves.
+    readingMode || ended,
+  );
   // The agent exited while Chat showed it: the session is a terminal again, and says why once.
   // Compared between committed renders, so a render React throws away can't lose the notice.
   const inChatWithAgent =
@@ -554,7 +566,7 @@ function SessionScreen() {
     stream?.screen,
     fallbackScreen,
   );
-  const current = terminalIsCurrent(stream);
+  const current = terminalIsCurrent(stream, vtStatus);
   /** Only Chat stops for an answer; the terminal is where it is given. */
   const waitingSeen =
     showConversation && agentKind
