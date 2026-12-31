@@ -25,6 +25,12 @@ function firebase(id: string) {
   return file;
 }
 describe("personal mobile build configuration", () => {
+  it("takes Back itself on Android, not by way of a key the keyboard app sees first", async () => {
+    // With this off, Android turns the Back gesture into a key press that goes to the keyboard
+    // app before Shellbell. One was seen swallowing every Back after a file opened from Chat.
+    expect((await build({})).android?.predictiveBackGestureEnabled).toBe(true);
+  });
+
   it("uses the component version even when the supplied Expo base differs", () => {
     const config = mobileConfig({ ...base.expo, version: "9.9.9" } as ExpoConfig, {});
     expect(config.version).toBe(appPackage.version);

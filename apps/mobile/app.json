@@ -19,6 +19,7 @@
     },
     "android": {
       "package": "sh.bilal.shellbell",
+      "predictiveBackGestureEnabled": true,
       "permissions": ["CAMERA", "VIBRATE"],
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon-foreground.png",
