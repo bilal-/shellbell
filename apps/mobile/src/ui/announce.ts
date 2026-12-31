@@ -33,16 +33,20 @@ export function useSpoken(text: string | null): void {
  * Says `text` when it changes after the first draw: for words that change under a reader who is
  * already on the screen. What is there on arrival is theirs to read.
  */
-export function useSpokenChange(text: string | null): void {
+export function useSpokenChange(text: string | null, quiet = false): void {
   const arrived = useRef(false);
+  const last = useRef(text);
   useEffect(() => {
-    if (arrived.current && text) announce(text);
+    // While `quiet`, as behind another screen, changes are taken in unsaid: coming back to them
+    // is arriving again.
+    if (arrived.current && !quiet && text && text !== last.current) announce(text);
     arrived.current = true;
-  }, [text]);
+    last.current = text;
+  }, [text, quiet]);
 }
 
 /** A place in a screen that says what changed there. It draws nothing. */
-export function SpokenChange({ text }: { text: string | null }): null {
-  useSpokenChange(text);
+export function SpokenChange({ text, quiet }: { text: string | null; quiet?: boolean }): null {
+  useSpokenChange(text, quiet);
   return null;
 }

@@ -158,7 +158,16 @@ export function SessionList({
   const router = useRouter();
   const [showNewSession, setShowNewSession] = useState(false);
   // A notification tap can open a session over this list; the sheet must not wait behind it.
-  useFocusEffect(useCallback(() => () => setShowNewSession(false), []));
+  const [focused, setFocused] = useState(true);
+  useFocusEffect(
+    useCallback(() => {
+      setFocused(true);
+      return () => {
+        setFocused(false);
+        setShowNewSession(false);
+      };
+    }, []),
+  );
   // Beside a session the list never loses focus, so the session opened there says it instead.
   const [sheetFor, setSheetFor] = useState(selectedId);
   if (sheetFor !== selectedId) {
@@ -265,7 +274,8 @@ export function SessionList({
             oneLine={beside}
           />
         ) : null}
-        <SpokenChange text={said} />
+        {/* A tab the owner chose is an arrival, and so is coming back from another screen. */}
+        <SpokenChange key={view} text={said} quiet={!focused} />
         {content}
       </View>
       <SessionDetailsSheet

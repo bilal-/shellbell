@@ -192,7 +192,24 @@ it("tells a screen reader what the list turned into by itself, and not what was 
     expect(actions.said).toHaveLength(3);
     await patch({ status: "error", error: "unpaired" });
     expect(actions.said[3]).toMatch(/was unpaired on the computer\.$/);
+    // A tab the owner chose is theirs to read, not news.
+    await patch({ status: "online", error: null });
+    actions.said.length = 0;
+    await act(async () => ui.setSessionView("computer", "agents"));
+    await act(async () => root.render(createElement(Computer)));
+    expect(actions.said).toEqual([]);
+    ui.sessionViews = { computer: "terminals" };
+    // Behind another screen it says nothing, nor on coming back to what changed meanwhile.
+    actions.focused = false;
+    await act(async () => root.render(createElement(Computer)));
+    await patch({ sessions: [], sessionsListed: false });
+    await patch({ sessionsListed: true });
+    actions.focused = true;
+    await act(async () => root.render(createElement(Computer)));
+    expect(actions.said).toEqual([]);
   } finally {
+    actions.focused = true;
+    ui.sessionViews = { computer: "terminals" };
     await act(async () => root.unmount());
   }
 });

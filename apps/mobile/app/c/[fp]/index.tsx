@@ -1,5 +1,7 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useMemo } from "react";
 import { Text, View } from "react-native";
+import { useShallow } from "zustand/react/shallow";
 import { listView, rowsToChoose } from "../../../src/sessions/list-view";
 import { SessionList } from "../../../src/sessions/SessionList";
 import { useUiStore } from "../../../src/store/computers";
@@ -20,38 +22,54 @@ export default function Sessions() {
   const { fp } = useLocalSearchParams<{ fp: string }>();
   const router = useRouter();
   const { split } = useSplitView();
-  const status = useConnectionsStore((s) => s.byComputer[fp ?? ""]?.status);
-  const chosen = useUiStore((s) => s.sessionViews[fp ?? ""]);
-  // The rows in the tab the list beside this shows: a terminal is no agent to choose.
-  const sessions = useConnectionsStore((s) => {
-    const conn = s.byComputer[fp ?? ""];
-    const counts = {
-      sessions: conn?.sessions.length ?? 0,
-      agents: agentSessions(conn?.sessions ?? [], reportsAgentStates(conn)).length,
-      apps: registeredApps(conn?.hello, PAGES_ENABLED).length,
-    };
-    return rowsToChoose(listView(chosen, counts), counts);
-  });
-  const prompt = emptyPaneText(status ? { status, sessions } : undefined);
-  if (split)
-    return (
-      <View
-        testID="session-placeholder"
-        style={{
-          flex: 1,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: tokens.bg,
-        }}
-      >
-        {prompt ? <Text style={{ color: tokens.textMuted, fontSize: 15 }}>{prompt}</Text> : null}
-      </View>
-    );
+  if (split) return <EmptyPane fp={fp ?? ""} />;
   return (
     <SessionList
       key={fp}
       fp={fp ?? ""}
       onOpen={(sessionId) => router.push(`/c/${fp}/s/${sidToRoute(sessionId)}`)}
     />
+  );
+}
+
+/** The pane beside the list with no session open in it. */
+function EmptyPane({ fp }: { fp: string }) {
+  // Only what the list's tab depends on: a session's frames patch the same connection.
+  const conn = useConnectionsStore(
+    useShallow((s) => {
+      const c = s.byComputer[fp];
+      return (
+        c && {
+          status: c.status,
+          sessions: c.sessions,
+          hello: c.hello,
+          sessionsComplete: c.sessionsComplete,
+        }
+      );
+    }),
+  );
+  const chosen = useUiStore((s) => s.sessionViews[fp]);
+  // The rows in the tab the list beside this shows: a terminal is no agent to choose.
+  const sessions = useMemo(() => {
+    const counts = {
+      sessions: conn?.sessions.length ?? 0,
+      agents: agentSessions(conn?.sessions ?? [], reportsAgentStates(conn)).length,
+      apps: registeredApps(conn?.hello, PAGES_ENABLED).length,
+    };
+    return rowsToChoose(listView(chosen, counts), counts);
+  }, [conn, chosen]);
+  const prompt = emptyPaneText(conn ? { status: conn.status, sessions } : undefined);
+  return (
+    <View
+      testID="session-placeholder"
+      style={{
+        flex: 1,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: tokens.bg,
+      }}
+    >
+      {prompt ? <Text style={{ color: tokens.textMuted, fontSize: 15 }}>{prompt}</Text> : null}
+    </View>
   );
 }
