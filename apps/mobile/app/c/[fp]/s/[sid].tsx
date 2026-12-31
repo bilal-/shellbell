@@ -81,6 +81,7 @@ import { connectionManager, type FocusedViewLease } from "../../../../src/net/ma
 import { dismissComputerNotifications } from "../../../../src/notifications";
 import { ScreenView } from "../../../../src/screen/ScreenView";
 import { useLiveScreen } from "../../../../src/screen/useLiveScreen";
+import { useTerminalStart } from "../../../../src/screen/useTerminalStart";
 import { chosenModeKey, useChosenModes } from "../../../../src/store/chosen-modes";
 import { useComputersStore } from "../../../../src/store/computers";
 import { pendingInputHooks, useConnectionsStore } from "../../../../src/store/connections";
@@ -356,9 +357,7 @@ function SessionScreen() {
     !showConversation &&
     !readingMode &&
     (sessionKnown || chosen === "terminal" || temporaryView !== null);
-  const [terminalStarted, setTerminalStarted] = useState<string | null>(null);
-  if (terminalNow && terminalStarted !== sessionId) setTerminalStarted(sessionId);
-  const terminalMounted = terminalNow || terminalStarted === sessionId;
+  const { kept: terminalMounted, letGo: letTerminalGo } = useTerminalStart(sessionId, terminalNow);
   // The agent exited while Chat showed it: the session is a terminal again, and says why once.
   // Compared between committed renders, so a render React throws away can't lose the notice.
   const inChatWithAgent =
@@ -1007,7 +1006,7 @@ function SessionScreen() {
                 onStoppedCovered={() => {
                   // Let go of until it is looked at again; Chat reads snapshots meanwhile.
                   setVtContext(null);
-                  setTerminalStarted(null);
+                  letTerminalGo();
                 }}
                 onInput={(data) => sendInput(data)}
                 onPaste={
