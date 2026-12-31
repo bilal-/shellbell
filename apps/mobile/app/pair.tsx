@@ -415,7 +415,7 @@ export default function PairScreen() {
   };
 
   // Shown without a tap on anything that names it, so said too.
-  useSpoken(permissionError);
+  useSpoken(step.kind === "scanning" && !perm?.granted ? permissionError : null);
   const said = spoken(step, step.kind === "read" && pastedCodes.current.has(step.capture.qr.p));
   useLiveRegion(said);
   // The card and a failure have no live region of their own for Android to read.

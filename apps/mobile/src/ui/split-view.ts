@@ -29,13 +29,16 @@ export function splitView(
 
 /**
  * What the pane beside the list says with no session open: to choose one, when the list has any.
- * With none to choose, or a computer that isn't connected, the list beside it says what is wrong
- * and this pane says nothing against it.
+ * The list keeps its rows while the connection is away, so the words stay then too. With none to
+ * choose, or an error in the list's place, the list says what is wrong and this pane says nothing
+ * against it.
  */
 export function emptyPaneText(
   conn: { status: string; sessions: number } | undefined,
 ): string | null {
-  return conn?.status === "online" && conn.sessions > 0 ? "Choose a session to open it." : null;
+  return conn && conn.status !== "error" && conn.sessions > 0
+    ? "Choose a session to open it."
+    : null;
 }
 
 export function sidebarWidth(window: { width: number; fontScale: number }): number {

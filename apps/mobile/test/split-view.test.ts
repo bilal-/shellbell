@@ -134,5 +134,7 @@ it("asks to choose a session only when the list beside it has one to choose", ()
   expect(emptyPaneText({ status: "online", sessions: 0 })).toBeNull();
   expect(emptyPaneText({ status: "error", sessions: 3 })).toBeNull();
   expect(emptyPaneText({ status: "connecting", sessions: 0 })).toBeNull();
+  // Away for a moment, the list still shows its rows, and they still open.
+  expect(emptyPaneText({ status: "offline", sessions: 3 })).toBe("Choose a session to open it.");
   expect(emptyPaneText(undefined)).toBeNull();
 });

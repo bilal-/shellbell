@@ -449,6 +449,15 @@ describe("control socket", () => {
     session.close();
     await vi.waitFor(() => expect(closePairing).toHaveBeenCalled());
     expect(server.hasPairClients).toBe(false);
+    // A client that didn't ask for that keeps the old way: its code outlives its connection.
+    closePairing.mockClear();
+    const plain = createConnection(sock);
+    await new Promise<void>((resolve) => plain.once("connect", () => resolve()));
+    plain.write(`${JSON.stringify({ cmd: "pair-open" })}\n`);
+    await new Promise<void>((resolve) => plain.once("data", () => resolve()));
+    plain.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(closePairing).not.toHaveBeenCalled();
     await server.stop();
   });
 

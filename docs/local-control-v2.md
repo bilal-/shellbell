@@ -215,7 +215,8 @@ window whose confirmation cannot be accepted. Other legacy commands remain avail
 On standalone CLI services, legacy clients retain `status`, `devices`, `unpair`, `pair-open`,
 `pair-close` and `confirm` behavior on a new server, within shared resource bounds.
 Legacy disconnection is not a native ownership-close operation; use its explicit
-`pair-close` when required. A connection cannot switch protocol modes. New clients
+`pair-close` when required, or send `closeWithClient: true` in the arguments of `pair-open`, as
+`shellbell pair` does, to have the code close when that connection ends. A connection cannot switch protocol modes. New clients
 do not silently issue old mutation commands against old servers.
 
 Tests use bounded synthetic peers and isolated temporary sockets, plus actual
