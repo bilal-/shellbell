@@ -26,6 +26,7 @@ import {
 import { pageKind } from "../../../src/files/file-page";
 import { openFile } from "../../../src/files/open-file";
 import { HtmlPage, MarkdownPage } from "../../../src/files/PageFile";
+import { PdfPage } from "../../../src/files/PdfPage";
 import { connectionManager } from "../../../src/net/manager";
 import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
@@ -61,7 +62,7 @@ const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) ||
 /**
  * A file the agent named, read-only: Markdown and HTML rendered, with Raw beside it in the header;
  * other text in the terminal's font with line numbers, jumping to the line the link gave; or a
- * picture fit to the screen. Loaded piece by piece from the
+ * picture fit to the screen; or a PDF, its pages drawn on the phone. Loaded piece by piece from the
  * computer over the session's own route; nothing is kept once the screen closes.
  */
 export default function FileScreen() {
@@ -73,6 +74,14 @@ export default function FileScreen() {
   const line = params.line ? Number(params.line) : undefined;
   const name = computerName(fp);
   const [load, setLoad] = useState<FileLoad | null>(null);
+  /** How much of a file of many pieces has come, as a whole percentage. */
+  const [percent, setPercent] = useState<number | null>(null);
+  /** The PDF page in view, and how many there are. */
+  const [pdfPage, setPdfPage] = useState<{ page: number; pages: number } | null>(null);
+  const onPdfPage = useCallback(
+    (page: number, pages: number) => setPdfPage(pages ? { page, pages } : null),
+    [],
+  );
   const [attempt, setAttempt] = useState(0);
   // A link can open this screen while App Lock is on, under the lock screen: nothing is read
   // from the computer until the phone is unlocked. A file already shown stays, as Terminal does.
@@ -87,6 +96,7 @@ export default function FileScreen() {
     if (!unlocked) return;
     let cancelled = false;
     setLoad(null);
+    setPercent(null);
     const connection = connectionManager.get(fp);
     if (!connection?.online) {
       setLoad({ ok: false, error: "offline" });
@@ -97,6 +107,8 @@ export default function FileScreen() {
       sid,
       path,
       () => cancelled,
+      // Told a whole percent at a time, so a long file draws this screen a hundred times at most.
+      (loaded, total) => setPercent(Math.floor((loaded / total) * 100)),
     ).then((result) => {
       if (!cancelled) setLoad(result);
     });
@@ -169,6 +181,7 @@ export default function FileScreen() {
         >
           {shownPath}
           {load?.ok ? ` · ${formatSize(load.file.size)}` : ""}
+          {pdfPage ? ` · Page ${pdfPage.page} of ${pdfPage.pages}` : ""}
         </Text>
         {text?.truncated ? (
           <Text style={{ fontSize: 13, color: tokens.accents.amber, marginTop: 4 }}>
@@ -179,10 +192,13 @@ export default function FileScreen() {
       {load === null ? (
         <View
           accessible
-          accessibilityLabel="Loading file"
-          style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
+          accessibilityLabel={percent === null ? "Loading file" : `Loading file, ${percent}%`}
+          style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12 }}
         >
           <ActivityIndicator color={tokens.textMuted} />
+          {percent === null ? null : (
+            <Text style={{ color: tokens.textMuted, fontSize: 14 }}>{percent}%</Text>
+          )}
         </View>
       ) : !load.ok ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
@@ -208,6 +224,8 @@ export default function FileScreen() {
           label={baseName(load.file.path)}
           onError={() => setLoad({ ok: false, error: "binary" })}
         />
+      ) : load.file.kind === "pdf" ? (
+        <PdfPage key={load.file.path} file={load.file} onPage={onPdfPage} />
       ) : shows === "page" ? (
         <Page key={load.file.path} file={load.file} load={loadBeside} onOpen={open} />
       ) : (

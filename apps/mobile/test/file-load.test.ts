@@ -15,7 +15,7 @@ const PIECE = FILE_LIMITS.chunkBytes;
 function computer(
   content: Uint8Array,
   options: {
-    kind?: "text" | "image";
+    kind?: "text" | "image" | "pdf";
     change?: number;
     error?: FileMessageOf<"file.error">["error"];
   } = {},
@@ -35,7 +35,7 @@ function computer(
     if (request.version !== undefined && request.version !== version)
       return { type: "file.error", reqId: "r", error: "changed" };
     const served =
-      kind === "image" ? content.length : Math.min(content.length, FILE_LIMITS.textBytes);
+      kind === "text" ? Math.min(content.length, FILE_LIMITS.textBytes) : content.length;
     const from = Math.min(request.offset, served);
     return {
       type: "file.data",
@@ -82,6 +82,42 @@ describe("loadFile", () => {
     expect(result.ok && result.file.kind === "image" && result.file.uri).toBe(
       "data:image/png;base64,iVBORwECAw==",
     );
+  });
+
+  it("loads a PDF whole, past the text limit, saying how far it has come", async () => {
+    const content = new Uint8Array(FILE_LIMITS.textBytes + 5000).map((_, i) => i % 251);
+    const { read } = computer(content, { kind: "pdf" });
+    const heard: number[] = [];
+    const result = await loadFile(
+      read,
+      "s",
+      "a.pdf",
+      () => false,
+      (loaded, total) => {
+        expect(total).toBe(content.length);
+        heard.push(loaded);
+      },
+    );
+    expect(result.ok && result.file.kind).toBe("pdf");
+    if (!result.ok || result.file.kind !== "pdf") return;
+    expect(result.file.bytes).toEqual(content);
+    // Each piece counted once, in whatever order they came, up to all of it.
+    expect(heard).toHaveLength(Math.ceil(content.length / PIECE));
+    expect([...heard].sort((a, b) => a - b)).toEqual(heard);
+    expect(heard.at(-1)).toBe(content.length);
+  });
+
+  it("says nothing of progress for a file that comes in one piece", async () => {
+    const { read } = computer(new TextEncoder().encode("one\n"));
+    const heard: number[] = [];
+    await loadFile(
+      read,
+      "s",
+      "a.ts",
+      () => false,
+      (loaded) => heard.push(loaded),
+    );
+    expect(heard).toEqual([]);
   });
 
   it("says the file changed when a later piece comes from another version", async () => {

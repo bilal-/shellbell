@@ -115,6 +115,7 @@ function DocumentPicture({
       if (!result.ok) return setFailed(true);
       const found = result.file;
       if (found.kind === "image") return setUri(found.uri);
+      if (found.kind === "pdf") return setFailed(true);
       const svg = !found.truncated && found.text.length <= SVG_LIMIT ? svgSize(found.text) : null;
       if (!svg) return setFailed(true);
       setSize(svg);

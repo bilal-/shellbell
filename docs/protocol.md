@@ -5465,7 +5465,8 @@ remains an explicit hardening task.
       "type": "string",
       "enum": [
         "text",
-        "image"
+        "image",
+        "pdf"
       ]
     },
     "mime": {

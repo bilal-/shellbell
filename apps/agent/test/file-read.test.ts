@@ -178,6 +178,31 @@ describe("readFilePiece", () => {
     expect(await read("~/huge.jpg")).toMatchObject({ error: "too-large" });
   });
 
+  it("reads a PDF whole, by its extension and how it starts", async () => {
+    // Binary from its second line on, as PDFs are: NUL bytes don't make it unreadable.
+    const pdf = Buffer.concat([Buffer.from("%PDF-1.7\n%"), Buffer.from([0xe2, 0, 0xcf, 0xd3])]);
+    writeFileSync(join(dir, "Report.PDF"), pdf);
+    const reply = await read("~/Report.PDF");
+    expect(reply).toMatchObject({ type: "file.data", kind: "pdf", size: pdf.byteLength });
+    expect(reply.type === "file.data" && reply.mime).toBeUndefined();
+    expect(reply.type === "file.data" && Buffer.from(reply.bytes).equals(pdf)).toBe(true);
+    // Past the text limit it is still sent to its end.
+    const long = join(dir, "long.pdf");
+    writeFileSync(long, Buffer.concat([pdf, Buffer.alloc(FILE_LIMITS.textBytes, 1)]));
+    const tail = await read("~/long.pdf", { offset: FILE_LIMITS.textBytes, length: 64 });
+    expect(tail.type === "file.data" && tail.bytes.byteLength).toBe(pdf.byteLength);
+  });
+
+  it("refuses a .pdf that isn't one, and one over the limit before reading it", async () => {
+    writeFileSync(join(dir, "notes.pdf"), "just text");
+    expect(await read("~/notes.pdf")).toMatchObject({ error: "binary" });
+    const path = join(dir, "huge.pdf");
+    writeFileSync(path, "%PDF-1.7\n");
+    const { truncateSync } = await import("node:fs");
+    truncateSync(path, FILE_LIMITS.pdfBytes + 1);
+    expect(await read("~/huge.pdf")).toMatchObject({ error: "too-large" });
+  });
+
   it("refuses binary files", async () => {
     writeFileSync(join(dir, "a.out"), Uint8Array.from([0x7f, 0x45, 0x4c, 0x46, 0, 1, 2]));
     expect(await read("~/a.out")).toMatchObject({ error: "binary" });

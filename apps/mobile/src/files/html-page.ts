@@ -152,7 +152,8 @@ export async function htmlPage(
       const type = typeFor(tag, found.path);
       if (!type || !isInside(folder, found.path) || bytes + found.size > PAGE_LIMITS.bytes)
         continue;
-      if (found.kind === "text" && found.truncated) continue;
+      // A page draws no PDF inside itself.
+      if (found.kind === "pdf" || (found.kind === "text" && found.truncated)) continue;
       // Words named as a picture aren't one; an SVG is both.
       if (tag === "img" && found.kind !== "image" && type !== PICTURES.svg) continue;
       bytes += found.size;

@@ -25,6 +25,13 @@ export type LoadedFile =
       readonly size: number;
       /** A `data:` address the image view loads, never a remote one. */
       readonly uri: string;
+    }
+  | {
+      readonly kind: "pdf";
+      readonly path: string;
+      readonly size: number;
+      /** The whole file, handed to the PDF page piece by piece. */
+      readonly bytes: Uint8Array;
     };
 
 /** Why the viewer shows a message instead of the file: the computer's reason, or no answer. */
@@ -45,9 +52,9 @@ export function fileErrorText(error: FileLoadError, name: string): string {
     case "denied":
       return `${name} didn’t allow Shellbell to read this file.`;
     case "too-large":
-      return "This picture is too big to show here. Pictures up to 10 MB open in Shellbell.";
+      return "This file is too big to show here. Pictures up to 10 MB and PDFs up to 20 MB open in Shellbell.";
     case "binary":
-      return "Shellbell can only show text files and pictures (PNG, JPEG, GIF and WebP).";
+      return "Shellbell can only show text files, PDFs and pictures (PNG, JPEG, GIF and WebP).";
     case "changed":
       return "The file changed while it was loading. Try again.";
     case "no-folder":
@@ -101,17 +108,18 @@ export function base64(bytes: Uint8Array): string {
  * must come from the same version of the file and fill exactly the range asked for; anything
  * else means it changed under the transfer. A file that changed once, such as a short log just
  * written to, is loaded again from the start before the viewer says so. `cancelled` stops asking
- * for more.
+ * for more. `progress` hears how much has come, for a file of more than one piece.
  */
 export async function loadFile(
   read: ReadPiece,
   sessionId: string,
   path: string,
   cancelled: () => boolean = () => false,
+  progress?: (loaded: number, total: number) => void,
 ): Promise<FileLoad> {
-  const load = await loadOnce(read, sessionId, path, cancelled);
+  const load = await loadOnce(read, sessionId, path, cancelled, progress);
   if (load.ok || load.error !== "changed" || cancelled()) return load;
-  return loadOnce(read, sessionId, path, cancelled);
+  return loadOnce(read, sessionId, path, cancelled, progress);
 }
 
 async function loadOnce(
@@ -119,6 +127,7 @@ async function loadOnce(
   sessionId: string,
   path: string,
   cancelled: () => boolean,
+  progress?: (loaded: number, total: number) => void,
 ): Promise<FileLoad> {
   const piece = FILE_LIMITS.chunkBytes;
   // Reads from a viewer just closed may still hold the computer's slots; wait them out. Null
@@ -146,6 +155,8 @@ async function loadOnce(
     return { ok: false, error: "changed" };
   const bytes = new Uint8Array(served);
   bytes.set(first.bytes);
+  let loaded = first.bytes.byteLength;
+  if (served > piece) progress?.(loaded, served);
   const offsets: number[] = [];
   for (let offset = piece; offset < served; offset += piece) offsets.push(offset);
   let failure: FileLoadError | null = null;
@@ -169,7 +180,11 @@ async function loadOnce(
         reply.bytes.byteLength !== length
       )
         failure ??= "changed";
-      else bytes.set(reply.bytes, offset);
+      else {
+        bytes.set(reply.bytes, offset);
+        loaded += length;
+        if (!cancelled()) progress?.(loaded, served);
+      }
     }
   };
   await Promise.all(Array.from({ length: FILE_LIMITS.viewerInFlight }, worker));
@@ -185,6 +200,8 @@ async function loadOnce(
         uri: `data:${first.mime};base64,${base64(bytes)}`,
       },
     };
+  if (first.kind === "pdf")
+    return { ok: true, file: { kind: "pdf", path: first.path, size: first.size, bytes } };
   return {
     ok: true,
     file: {

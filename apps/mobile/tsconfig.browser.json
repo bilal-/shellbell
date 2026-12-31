@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.test.json",
-  "include": ["browser", "playwright.config.ts", "src/terminal"],
-  "exclude": ["src/terminal/gen"]
+  "include": ["browser", "playwright.config.ts", "src/terminal", "src/files/pdf"],
+  "exclude": ["src/terminal/gen", "src/files/pdf/gen"]
 }

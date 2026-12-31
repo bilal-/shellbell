@@ -36,6 +36,7 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: 400, height: 800, fontScale: state.fontScale }),
 }));
 vi.mock("../src/files/PageFile", () => ({ HtmlPage: "HtmlPage", MarkdownPage: "MarkdownPage" }));
+vi.mock("../src/files/PdfPage", () => ({ PdfPage: "PdfPage" }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
@@ -52,7 +53,7 @@ vi.mock("../src/security/app-lock", async () => {
 
 const { default: FileScreen } = await import("../app/c/[fp]/file");
 
-async function show(path: string, options: { line?: string } = {}) {
+async function show(path: string, options: { line?: string; kind?: "text" | "pdf" } = {}) {
   state.path = path;
   state.line = options.line;
   const bytes = new TextEncoder().encode("# Hello");
@@ -60,7 +61,7 @@ async function show(path: string, options: { line?: string } = {}) {
     type: "file.data",
     reqId: "r",
     path,
-    kind: "text",
+    kind: options.kind ?? "text",
     size: bytes.length,
     version: "1",
     offset: 0,
@@ -107,6 +108,23 @@ it("opens a link to a line at that line of the source", async () => {
   const screen = await show("/w/README.md", { line: "1" });
   expect(screen.all("MarkdownPage")).toHaveLength(0);
   expect(screen.all("FlatList")).toHaveLength(1);
+  await screen.close();
+});
+
+it("shows a PDF as its pages, with the one in view counted beside its size", async () => {
+  const screen = await show("/w/paper.pdf", { kind: "pdf" });
+  const [pdf] = screen.all("PdfPage");
+  expect(pdf!.props.file.bytes).toEqual(new TextEncoder().encode("# Hello"));
+  // No Raw view, and no line wrapping: there is no text to show.
+  expect(screen.all("Pressable")).toHaveLength(0);
+  const heading = () =>
+    screen
+      .all("Text")
+      .map((node) => node.children.join(""))
+      .join("|");
+  expect(heading()).not.toContain("Page ");
+  await act(async () => pdf!.props.onPage(2, 12));
+  expect(heading()).toContain("/w/paper.pdf · 7 bytes · Page 2 of 12");
   await screen.close();
 });
 

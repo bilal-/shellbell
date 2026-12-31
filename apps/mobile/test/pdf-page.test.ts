@@ -1,0 +1,134 @@
+import { act, createElement } from "react";
+import { createRoot } from "test-renderer";
+import { expect, it, vi } from "vitest";
+
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+const inject = vi.hoisted(() => vi.fn());
+vi.mock("react-native", () => ({
+  ActivityIndicator: "ActivityIndicator",
+  Text: "Text",
+  View: "View",
+}));
+vi.mock("react-native-webview", async () => {
+  const { forwardRef, useImperativeHandle, createElement: h } = await import("react");
+  return {
+    WebView: forwardRef((props: object, ref) => {
+      useImperativeHandle(ref, () => ({ injectJavaScript: inject }));
+      return h("WebView", props);
+    }),
+  };
+});
+vi.mock("../src/files/pdf/gen/document", () => ({ pdfHtml: "<html>pdf</html>" }));
+
+const { PdfPage } = await import("../src/files/PdfPage");
+const { PDF_PIECE_BYTES, parsePdfPageMessage } = await import("../src/files/pdf/messages");
+
+async function mount(bytes: Uint8Array, onPage = vi.fn()) {
+  inject.mockClear();
+  const root = createRoot();
+  await act(async () =>
+    root.render(createElement(PdfPage, { file: { path: "/w/a.pdf", bytes }, onPage })),
+  );
+  const web = () => root.container.queryAll((node) => node.type === "WebView")[0];
+  return {
+    root,
+    web,
+    onPage,
+    say: (message: object) =>
+      act(async () => web()!.props.onMessage({ nativeEvent: { data: JSON.stringify(message) } })),
+    sent: () => inject.mock.calls.map(([script]) => script as string),
+    text: () =>
+      root.container
+        .queryAll((node) => node.type === "Text")
+        .map((node) => node.children.join(""))
+        .join("|"),
+    labels: () =>
+      root.container
+        .queryAll((node) => node.props.accessibilityLabel)
+        .map((n) => n.props.accessibilityLabel),
+    close: () => act(async () => root.unmount()),
+  };
+}
+
+it("hands the file over a piece at a time, each after the page took the last", async () => {
+  const bytes = new Uint8Array(PDF_PIECE_BYTES * 2 + 10).map((_, i) => i % 251);
+  const page = await mount(bytes);
+  // Nothing is sent to a page that hasn't said it is there.
+  expect(page.sent()).toEqual([]);
+  expect(page.labels()).toContain("Opening PDF");
+  await page.say({ type: "ready" });
+  expect(page.sent()[0]).toBe(`window.shellbellPdf.begin(${bytes.byteLength});true;`);
+  expect(page.sent()).toHaveLength(2);
+  const piece = (script: string) => {
+    const [, offset, data] =
+      /^window\.shellbellPdf\.piece\((\d+),"([A-Za-z0-9+/=]*)"\);true;$/.exec(script)!;
+    return { offset: Number(offset), bytes: new Uint8Array(Buffer.from(data!, "base64")) };
+  };
+  const got = new Uint8Array(bytes.byteLength);
+  for (let i = 0; i < 3; i++) {
+    const { offset, bytes: part } = piece(page.sent().at(-1)!);
+    expect(offset).toBe(i * PDF_PIECE_BYTES);
+    got.set(part, offset);
+    await page.say({ type: "piece", offset });
+  }
+  expect(got).toEqual(bytes);
+  expect(page.sent().at(-1)).toBe("window.shellbellPdf.open();true;");
+  expect(page.sent()).toHaveLength(5);
+  await page.say({ type: "opened", pages: 12 });
+  expect(page.labels()).not.toContain("Opening PDF");
+  expect(page.onPage).toHaveBeenLastCalledWith(1, 12);
+  await page.say({ type: "page", page: 7 });
+  expect(page.onPage).toHaveBeenLastCalledWith(7, 12);
+  await page.close();
+  // Its count leaves the heading with it.
+  expect(page.onPage).toHaveBeenLastCalledWith(0, 0);
+});
+
+it("may load nothing but its own page, and keeps nothing", async () => {
+  const page = await mount(new Uint8Array(4));
+  const props = page.web()!.props;
+  expect(props.source).toEqual({ html: "<html>pdf</html>", baseUrl: "about:blank" });
+  expect(props.onShouldStartLoadWithRequest({ url: "about:blank" })).toBe(true);
+  expect(props.onShouldStartLoadWithRequest({ url: "https://example.com/" })).toBe(false);
+  expect(props.onShouldStartLoadWithRequest({ url: "file:///etc/passwd" })).toBe(false);
+  expect(props).toMatchObject({
+    incognito: true,
+    cacheEnabled: false,
+    allowFileAccess: false,
+    setSupportMultipleWindows: false,
+  });
+  await page.close();
+});
+
+it.each([
+  ["locked", "needs a password"],
+  ["invalid", "isn’t a PDF Shellbell can read"],
+  ["failed", "couldn’t show this PDF"],
+])("says in plain words that a PDF is %s", async (error, words) => {
+  const page = await mount(new Uint8Array(4));
+  await page.say({ type: "error", error });
+  expect(page.text()).toContain(words);
+  expect(page.web()).toBeUndefined();
+  await page.close();
+});
+
+it("says so when the viewer's process is stopped by the system", async () => {
+  const page = await mount(new Uint8Array(4));
+  await act(async () => page.web()!.props.onRenderProcessGone());
+  expect(page.text()).toContain("The PDF viewer stopped");
+  await page.close();
+});
+
+it("takes only messages of the shapes the page sends", () => {
+  expect(parsePdfPageMessage('{"type":"opened","pages":3}')).toEqual({ type: "opened", pages: 3 });
+  expect(parsePdfPageMessage('{"type":"opened","pages":0}')).toBeNull();
+  expect(parsePdfPageMessage('{"type":"piece","offset":-1}')).toBeNull();
+  expect(parsePdfPageMessage('{"type":"page","page":"2"}')).toBeNull();
+  expect(parsePdfPageMessage('{"type":"error","error":"anything else"}')).toEqual({
+    type: "error",
+    error: "failed",
+  });
+  expect(parsePdfPageMessage("not json")).toBeNull();
+  expect(parsePdfPageMessage('{"type":"other"}')).toBeNull();
+});

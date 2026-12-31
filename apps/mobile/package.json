@@ -37,6 +37,7 @@
     "expo-symbols": "57.0.3",
     "expo-system-ui": "57.0.4",
     "expo-task-manager": "57.0.24",
+    "pdfjs-dist": "6.5.438",
     "react": "19.2.3",
     "react-native": "0.86.3",
     "react-native-gesture-handler": "~2.32.0",
@@ -68,6 +69,8 @@
   "scripts": {
     "terminal:build": "node scripts/build-terminal.mjs",
     "terminal:check": "node scripts/build-terminal.mjs --check",
+    "pdf:build": "node scripts/build-pdf.mjs",
+    "pdf:check": "node scripts/build-pdf.mjs --check",
     "start": "expo start --dev-client",
     "test": "pnpm run sync:vectors && vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.browser.json",
