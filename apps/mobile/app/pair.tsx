@@ -84,6 +84,10 @@ const spelled = (fp: string) => fp.replace(/-/g, "").split("").join(" ");
 const PASTED_WARNING =
   "You pasted this code. Pair only if you copied it from your own computer and the fingerprint above matches the one it shows beside its name.";
 
+const SAID_ON_ANDROID: ReadonlySet<Step["kind"]> = new Set(["read", "working", "failed"]);
+const approveOn = (computer: string) =>
+  `Approve this ${DEVICE} on ${computer}. Keep this screen open.`;
+
 /** What a screen reader hears at each step; the screen changes without a tap. */
 function spoken(step: Step, pasted: boolean): string | null {
   switch (step.kind) {
@@ -98,7 +102,10 @@ function spoken(step: Step, pasted: boolean): string | null {
         }`
       );
     case "working":
-      return PROGRESS[step.progress];
+      // Where to approve is the part that needs doing, so it is said with the step.
+      return step.progress === "awaiting-approval"
+        ? `${PROGRESS[step.progress]}. ${approveOn(step.capture.displayName)}`
+        : PROGRESS[step.progress];
     case "failed":
       return [step.failure.title, step.failure.body].filter(Boolean).join(". ");
     case "paired":
@@ -418,10 +425,9 @@ export default function PairScreen() {
   useSpoken(step.kind === "scanning" && !perm?.granted ? permissionError : null);
   const said = spoken(step, step.kind === "read" && pastedCodes.current.has(step.capture.qr.p));
   useLiveRegion(said);
-  // The card and a failure have no live region of their own for Android to read.
-  useSpoken(
-    Platform.OS === "android" && (step.kind === "read" || step.kind === "failed") ? said : null,
-  );
+  // The card, the steps and a failure have no live region of their own for Android to read. A
+  // region around the steps would hold their Stop button, and read it out with each one.
+  useSpoken(Platform.OS === "android" && SAID_ON_ANDROID.has(step.kind) ? said : null);
   const act = (failed: Extract<Step, { kind: "failed" }>) => {
     switch (failed.failure.action) {
       case "retry":
@@ -616,23 +622,20 @@ export default function PairScreen() {
           </Pressable>
         </>
       ) : (
-        <View accessibilityLiveRegion="polite" style={{ gap: 12, alignItems: "center" }}>
+        <View style={{ gap: 12, alignItems: "center" }}>
           <ActivityIndicator size="large" color={tokens.accents.emerald} />
           <Text style={title}>{PROGRESS[step.progress]}</Text>
           {step.progress === "awaiting-approval" ? (
             <>
-              <Text style={muted}>
-                Approve this {DEVICE} on {capture.displayName}. Keep this screen open.
-              </Text>
+              <Text style={muted}>{approveOn(capture.displayName)}</Text>
               {phoneFp ? (
-                <View
-                  accessible
-                  accessibilityLabel={`This ${DEVICE}'s fingerprint: ${spelled(phoneFp)}`}
-                  style={[card, { alignSelf: "stretch" }]}
-                >
+                <View style={[card, { alignSelf: "stretch" }]}>
                   <Text style={[muted, { fontSize: 13 }]}>This {DEVICE}’s fingerprint</Text>
                   <Text
                     selectable
+                    // Read letter by letter, and apart from the line under it, which says what
+                    // to do with it.
+                    accessibilityLabel={spelled(phoneFp)}
                     style={{
                       color: tokens.text,
                       fontFamily: FONT.regular,

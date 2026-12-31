@@ -314,6 +314,11 @@ it("turns the camera off once a code is read, and counts Pair computer as relay 
     await act(async () => flow.run.mock.calls[0]![0].onProgress("awaiting-approval"));
     expect(text(root)).toContain("Waiting for your computer to approve");
     expect(text(root)).toContain("Approve this phone on Demo Computer");
+    // TalkBack hears it too, with no region around the steps to read it.
+    expect(spoken.os).toBe("android");
+    expect(spoken.said.at(-1)).toBe(
+      "Waiting for your computer to approve. Approve this phone on Demo Computer. Keep this screen open.",
+    );
     expect(text(root)).toContain("Allow only if your computer shows the same fingerprint");
     await press(root, "Stop");
     expect(text(root)).toContain("Stopped waiting on this phone");
@@ -338,12 +343,28 @@ it("tells VoiceOver each step, since the screen moves on without a tap", async (
     await scan(root, qr().data);
     await press(root, "Pair computer");
     await act(async () => flow.run.mock.calls[0]![0].onProgress("awaiting-approval"));
+    // Each line of the fingerprint card is its own stop: the letters, then what to do with them.
+    const labelled = root.container.queryAll(
+      (node) => node.type === "Text" && /^(\w )+\w$/.test(node.props.accessibilityLabel ?? ""),
+    );
+    expect(labelled).toHaveLength(1);
+    expect(
+      root.container.queryAll((node) => node.type === "View" && node.props.accessible),
+    ).toEqual([]);
+    // Stop is not inside something read out afresh at every step.
+    expect(
+      root.container.queryAll(
+        (node) =>
+          node.props.accessibilityLiveRegion &&
+          node.queryAll((inner) => inner.props.accessibilityRole === "button").length > 0,
+      ),
+    ).toEqual([]);
     await press(root, "Stop");
     expect(spoken.said.slice(0, 4)).toEqual([
       "That isn't a Shellbell pairing code.",
       expect.stringMatching(/^Code read for Demo Computer\. Fingerprint (\w ){7}\w\.$/),
       "Connecting to your computer…",
-      "Waiting for your computer to approve",
+      "Waiting for your computer to approve. Approve this phone on Demo Computer. Keep this screen open.",
     ]);
     expect(spoken.said).toHaveLength(5);
     expect(spoken.said[4]).toMatch(/^Stopped waiting on this phone/);
