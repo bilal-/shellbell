@@ -1,6 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
+import { listView, rowsToChoose } from "../src/sessions/list-view";
 import { openBesideList, sessionInPath } from "../src/sessions/open-session";
 import { SessionRow } from "../src/ui/SessionRow";
 import { emptyPaneText, sidebarWidth, splitView } from "../src/ui/split-view";
@@ -137,4 +138,20 @@ it("asks to choose a session only when the list beside it has one to choose", ()
   // Away for a moment, the list still shows its rows, and they still open.
   expect(emptyPaneText({ status: "offline", sessions: 3 })).toBe("Choose a session to open it.");
   expect(emptyPaneText(undefined)).toBeNull();
+});
+
+it("counts for the pane only the rows in the tab the list shows", () => {
+  const terminalOnly = { sessions: 1, agents: 0, apps: 0 };
+  // Agents chosen, none running: the list says so, and a terminal in the other tab is no answer.
+  expect(rowsToChoose(listView("agents", terminalOnly), terminalOnly)).toBe(0);
+  expect(rowsToChoose(listView(undefined, terminalOnly), terminalOnly)).toBe(1);
+  const mixed = { sessions: 3, agents: 2, apps: 1 };
+  expect(listView(undefined, mixed)).toBe("agents");
+  expect(rowsToChoose("agents", mixed)).toBe(2);
+  expect(rowsToChoose("terminals", mixed)).toBe(3);
+  expect(rowsToChoose("apps", mixed)).toBe(0);
+  // Apps only by default with nothing else, and never once its apps are gone.
+  expect(listView(undefined, { sessions: 0, agents: 0, apps: 2 })).toBe("apps");
+  expect(listView("apps", { sessions: 2, agents: 1, apps: 0 })).toBe("agents");
+  expect(listView("apps", terminalOnly)).toBe("terminals");
 });

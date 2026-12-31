@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AccessibilityInfo, Platform } from "react-native";
 
 /** Enough to know what it is about; the whole text is on screen to read. */
@@ -27,4 +27,22 @@ export function useSpoken(text: string | null): void {
   useEffect(() => {
     if (text) announce(text);
   }, [text]);
+}
+
+/**
+ * Says `text` when it changes after the first draw: for words that change under a reader who is
+ * already on the screen. What is there on arrival is theirs to read.
+ */
+export function useSpokenChange(text: string | null): void {
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (arrived.current && text) announce(text);
+    arrived.current = true;
+  }, [text]);
+}
+
+/** A place in a screen that says what changed there. It draws nothing. */
+export function SpokenChange({ text }: { text: string | null }): null {
+  useSpokenChange(text);
+  return null;
 }

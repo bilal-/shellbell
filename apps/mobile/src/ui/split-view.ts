@@ -28,7 +28,8 @@ export function splitView(
 }
 
 /**
- * What the pane beside the list says with no session open: to choose one, when the list has any.
+ * What the pane beside the list says with no session open: to choose one, when the list's tab
+ * has any (`sessions` counts those rows).
  * The list keeps its rows while the connection is away, so the words stay then too. With none to
  * choose, or an error in the list's place, the list says what is wrong and this pane says nothing
  * against it.

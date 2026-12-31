@@ -15,6 +15,7 @@ import { useConnectionsStore } from "../store/connections";
 import { useNetworkStore } from "../store/network";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
+import { SpokenChange } from "../ui/announce";
 import { EmptyState } from "../ui/EmptyState";
 import { useMinuteClock } from "../ui/minute-clock";
 import { NewSessionSheet } from "../ui/NewSessionSheet";
@@ -46,11 +47,21 @@ import { terminalRows } from "../util/terminal-rows";
 import { AppsList } from "../web/AppsList";
 import { PAGES_ENABLED } from "../web/enabled";
 import { registeredApps } from "../web/page-catalog";
+import { listView } from "./list-view";
 import { preopenChat } from "./preopen-chat";
 import { ViewSwitch } from "./ViewSwitch";
 
 /** What the button under a connection error does: dial again, read the saved keys again, or pair again. */
 type ErrorAction = "retry" | "read-keys" | "re-pair";
+const LOADING = "Loading sessions…";
+const WAKE_IT =
+  "Wake it and check that Shellbell is running there. This list opens by itself once it is.";
+const NOT_ALL_LISTED =
+  "Can’t see all sessions right now. Your computer has more than it can list at once.";
+const NO_AGENTS =
+  "No agents running. Start one in a terminal, for example by typing claude, and it appears here.";
+/** Said when rows arrive where the list was waiting for them. */
+const LISTED = "Sessions loaded.";
 const ERROR_LABELS: Record<ErrorAction, string> = {
   retry: "Retry",
   "read-keys": "Retry",
@@ -196,11 +207,11 @@ export function SessionList({
   const chosen = useUiStore((s) => s.sessionViews[fp]);
   const apps = useMemo(() => registeredApps(conn?.hello, PAGES_ENABLED), [conn?.hello]);
   const hasApps = apps.length > 0;
-  const fallbackView = allAgents.length ? "agents" : "terminals";
-  const defaultView = !allSessions.length && hasApps ? "apps" : fallbackView;
-  // A saved Apps choice may outlive its registration or this phone's support.
-  const view: SessionListView =
-    chosen === "apps" && !hasApps ? fallbackView : (chosen ?? defaultView);
+  const view = listView(chosen, {
+    sessions: allSessions.length,
+    agents: allAgents.length,
+    apps: apps.length,
+  });
   // The filter offers only types the rows in this tab have.
   const options = useMemo(
     () => filterOptions(view === "agents" ? allAgents : (conn?.sessions ?? []), catalogHello),
@@ -228,7 +239,9 @@ export function SessionList({
     selected: session.id === selectedId,
     hint: fp && opensInChat(fp, session, conn?.hello, picks) ? "Open chat" : "Open terminal",
   });
-  const withStatus = (content: ReactNode) => (
+  // `said` is what the list has turned into; it is spoken when that happens by itself. The
+  // banner above already says the connection's own state.
+  const withStatus = (content: ReactNode, said: string | null = null) => (
     <View
       style={{
         flex: 1,
@@ -252,6 +265,7 @@ export function SessionList({
             oneLine={beside}
           />
         ) : null}
+        <SpokenChange text={said} />
         {content}
       </View>
       <SessionDetailsSheet
@@ -356,6 +370,7 @@ export function SessionList({
         text={copy.text}
         action={{ label: ERROR_LABELS[copy.action], onPress: act[copy.action] }}
       />,
+      copy.text,
     );
   }
   if (view === "apps") {
@@ -364,42 +379,37 @@ export function SessionList({
         <AppsList fp={fp} pages={apps} />
         {dimmed ? <StatusOverlay tone="muted" /> : null}
       </View>,
+      LISTED,
     );
   }
   // Connected, but on a slow connection the list itself is still to come.
   if (allSessions.length === 0 && conn?.status === "online" && !conn.sessionsListed)
-    return withStatus(<EmptyState text="Loading sessions…" />);
+    return withStatus(<EmptyState text={LOADING} />, LOADING);
   if (view === "terminals" && allSessions.length === 0 && conn?.status === "online") {
+    const text = noUsableMacTerminal(conn?.hello?.terminalSetup ?? [])
+      ? "No terminal sessions yet."
+      : `No terminal sessions yet. ${visibleTerminalsText(conn?.hello?.terminalSetup, DEVICE)}`;
     return withStatus(
-      <EmptyState
-        text={
-          noUsableMacTerminal(conn?.hello?.terminalSetup ?? [])
-            ? "No terminal sessions yet."
-            : `No terminal sessions yet. ${visibleTerminalsText(conn?.hello?.terminalSetup, DEVICE)}`
-        }
-        action={{ label: "New session", onPress: newSession }}
-      />,
+      <EmptyState text={text} action={{ label: "New session", onPress: newSession }} />,
+      text,
     );
   }
-  if (allSessions.length === 0 && conn?.status !== "online")
+  if (allSessions.length === 0 && conn?.status !== "online") {
+    const asleep = network.internet !== "offline" && conn?.offlineReason === "computer";
     return withStatus(
-      <EmptyState
-        text={
-          network.internet !== "offline" && conn?.offlineReason === "computer"
-            ? `${notice}. Wake it and check that Shellbell is running there. This list opens by itself once it is.`
-            : notice
-        }
-      />,
+      <EmptyState text={asleep ? `${notice}. ${WAKE_IT}` : notice} />,
+      asleep ? WAKE_IT : null,
     );
+  }
 
   if (view === "agents") {
     if (!agentList.length)
       return withStatus(
         conn?.sessionsComplete === false ? (
-          <EmptyState text="Can’t see all sessions right now. Your computer has more than it can list at once." />
+          <EmptyState text={NOT_ALL_LISTED} />
         ) : (
           <EmptyState
-            text="No agents running. Start one in a terminal, for example by typing claude, and it appears here."
+            text={NO_AGENTS}
             action={{
               label: "Open a terminal",
               onPress: () => {
@@ -409,6 +419,7 @@ export function SessionList({
             }}
           />
         ),
+        conn?.sessionsComplete === false ? NOT_ALL_LISTED : NO_AGENTS,
       );
     return withStatus(
       <View style={{ flex: 1, backgroundColor: tokens.bg }} {...steadyAgents.touch}>
@@ -439,6 +450,7 @@ export function SessionList({
         />
         {dimmed ? <StatusOverlay tone="muted" /> : null}
       </View>,
+      LISTED,
     );
   }
 
@@ -528,5 +540,6 @@ export function SessionList({
         <AppIcon name="plus" color={tokens.bg} size={26} />
       </Pressable>
     </View>,
+    LISTED,
   );
 }

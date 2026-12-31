@@ -16,6 +16,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ left: 0, right: 0, bottom: 34 }),
 }));
 const actions = vi.hoisted(() => ({
+  said: [] as string[],
   push: vi.fn(),
   connect: vi.fn(),
   again: vi.fn(),
@@ -42,6 +43,9 @@ vi.mock("react-native", () => ({
   AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   Platform: { OS: "android" },
+  AccessibilityInfo: {
+    announceForAccessibilityWithOptions: (text: string) => actions.said.push(text),
+  },
   View: "View",
   Text: "Text",
   Pressable: "Pressable",
@@ -151,6 +155,47 @@ it.each(["relay", "superseded"] as const)(
     }
   },
 );
+
+it("tells a screen reader what the list turned into by itself, and not what was there on arrival", async () => {
+  actions.said.length = 0;
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "offline", offlineReason: "computer" }));
+  const patch = (next: object) =>
+    act(async () => useConnectionsStore.getState().patch("computer", () => next));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    expect(actions.said).toEqual([]);
+    // The banner says the connection's own state; the list adds only what it has turned into.
+    await patch({ status: "online", sessionsListed: false });
+    expect(actions.said).toEqual(["Loading sessions…"]);
+    await patch({ sessionsListed: true });
+    expect(actions.said[1]).toMatch(/^No terminal sessions yet\./);
+    await patch({
+      sessions: [
+        {
+          id: "tmux:a",
+          backend: "tmux",
+          title: "Work",
+          cols: 80,
+          rows: 24,
+          windowId: "tmux:w",
+          windowNumber: 1,
+        },
+      ],
+    });
+    expect(actions.said[2]).toBe("Sessions loaded.");
+    // Rows that stay through a lost connection are not news.
+    await patch({ status: "offline" });
+    expect(actions.said).toHaveLength(3);
+    await patch({ status: "error", error: "unpaired" });
+    expect(actions.said[3]).toMatch(/was unpaired on the computer\.$/);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("says what to do about an offline computer and a pairing too old to use", async () => {
   useConnectionsStore.setState({ byComputer: {} });

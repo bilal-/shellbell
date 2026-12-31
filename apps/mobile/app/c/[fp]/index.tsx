@@ -1,10 +1,15 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Text, View } from "react-native";
+import { listView, rowsToChoose } from "../../../src/sessions/list-view";
 import { SessionList } from "../../../src/sessions/SessionList";
+import { useUiStore } from "../../../src/store/computers";
 import { useConnectionsStore } from "../../../src/store/connections";
 import { tokens } from "../../../src/theme/tokens";
 import { emptyPaneText, useSplitView } from "../../../src/ui/split-view";
+import { agentSessions, reportsAgentStates } from "../../../src/util/agents-view";
 import { sidToRoute } from "../../../src/util/routes";
+import { PAGES_ENABLED } from "../../../src/web/enabled";
+import { registeredApps } from "../../../src/web/page-catalog";
 
 /**
  * One list per computer. The router can show another computer in this screen, as when a
@@ -16,7 +21,17 @@ export default function Sessions() {
   const router = useRouter();
   const { split } = useSplitView();
   const status = useConnectionsStore((s) => s.byComputer[fp ?? ""]?.status);
-  const sessions = useConnectionsStore((s) => s.byComputer[fp ?? ""]?.sessions.length ?? 0);
+  const chosen = useUiStore((s) => s.sessionViews[fp ?? ""]);
+  // The rows in the tab the list beside this shows: a terminal is no agent to choose.
+  const sessions = useConnectionsStore((s) => {
+    const conn = s.byComputer[fp ?? ""];
+    const counts = {
+      sessions: conn?.sessions.length ?? 0,
+      agents: agentSessions(conn?.sessions ?? [], reportsAgentStates(conn)).length,
+      apps: registeredApps(conn?.hello, PAGES_ENABLED).length,
+    };
+    return rowsToChoose(listView(chosen, counts), counts);
+  });
   const prompt = emptyPaneText(status ? { status, sessions } : undefined);
   if (split)
     return (
