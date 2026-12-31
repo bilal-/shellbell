@@ -668,7 +668,17 @@ describe("ConnectionManager", () => {
           conn.opts.onInner(conversationHello());
           connectionManager.preopenView("f1", "herdr:a");
           expect(conversationSubscriptions(conn)).toHaveLength(1);
-          const lease = connectionManager.claimView("f1", "herdr:a");
+          // It opens in Chat, which reads snapshots: the terminal's raw bytes aren't asked for,
+          // and the screen saying so again subscribes nothing anew.
+          const streams = () =>
+            conn.sendForHandshake.mock.calls
+              .map(([, message]) => message)
+              .filter((message) => message.type === "stream.subscribe");
+          expect(streams()).toHaveLength(1);
+          expect(streams()[0]!.mode).toBeUndefined();
+          const lease = connectionManager.claimView("f1", "herdr:a", { raw: false });
+          lease.setRawStream(false);
+          expect(streams()).toHaveLength(1);
           // Adopted: still one subscription and nothing cancelled.
           expect(conversationSubscriptions(conn)).toHaveLength(1);
           expect(cancels(conn)).toHaveLength(0);

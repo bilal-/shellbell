@@ -457,6 +457,86 @@ describe("lean session header", () => {
     }
   });
 
+  it("starts the terminal when it is first looked at, not under a chat", async () => {
+    await seedSession({ hello: conversationHello, conversationView: conversationReady });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
+    try {
+      // Chat reads the computer's snapshots: no terminal, and no raw bytes asked for.
+      expect(conversationViews(m.root)).toHaveLength(1);
+      expect(m.screen()).toBeUndefined();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: true,
+        raw: false,
+      });
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(true);
+      // Reading view lays out snapshots too, and going back to Chat leaves nothing behind.
+      act(() => m.button("Session actions")?.props.onPress?.());
+      act(() => m.button("Reading view")?.props.onPress?.());
+      expect(m.screen()!.props.readingMode).toBe(true);
+      await act(async () => m.button("Show chat")!.props.onPress());
+      expect(m.screen()).toBeUndefined();
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(true);
+      // Looked at once, the terminal starts, and stays under Chat from then on.
+      await act(async () => m.button("Show terminal")!.props.onPress());
+      expect(m.screen()!.props.covered).toBe(false);
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(true);
+      await act(async () => m.button("Show chat")!.props.onPress());
+      expect(m.screen()!.props.covered).toBe(true);
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(true);
+      // The system stops it there for its memory: let go of, with Chat back on snapshots.
+      await act(async () => m.screen()!.props.onStoppedCovered());
+      expect(m.screen()).toBeUndefined();
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(false);
+      expect(conversationViews(m.root)).toHaveLength(1);
+      await act(async () => m.button("Show terminal")!.props.onPress());
+      expect(m.screen()).toBeDefined();
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(true);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("starts no terminal for a chat opened before the computer has listed its sessions", async () => {
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+      sessions: [] as never,
+    });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
+    try {
+      // As from a notification: what runs in the session isn't known yet.
+      expect(m.screen()).toBeUndefined();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: false,
+      });
+      await act(async () => {
+        store.getState().patch("f1", () => ({
+          sessionsListed: true,
+          sessions: [
+            {
+              id: "tmux:a",
+              title: "claude",
+              agent: { kind: "claude" },
+              chat: { state: "found", id: "chat-1", agent: "claude" },
+              backend: "tmux",
+              state: "finished",
+            },
+          ] as never,
+        }));
+      });
+      expect(conversationViews(m.root)).toHaveLength(1);
+      expect(m.screen()).toBeUndefined();
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(true);
+    } finally {
+      await m.close();
+    }
+  });
+
   it("switches Chat and Terminal in one tap from the header, for agent sessions only", async () => {
     const { store } = await seedSession({
       hello: conversationHello,
@@ -2789,7 +2869,7 @@ describe("lean session header", () => {
     }
   });
 
-  it("keeps the terminal and composer mounted beneath Conversation and gives it independent status", async () => {
+  it("keeps the composer mounted beneath Conversation and gives it independent status", async () => {
     const { store } = await seedSession({
       hello: conversationHello,
       conversationView: conversationReady,
@@ -2798,8 +2878,8 @@ describe("lean session header", () => {
     const { connectionManager } = await import("../src/net/manager");
     const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
     try {
-      expect(m.screen()).toBeDefined();
-      expect(m.screen()?.props.inputReady).toBe(false);
+      // No terminal is started under a chat that hasn't been left for it.
+      expect(m.screen()).toBeUndefined();
       const layer = m.root.container.queryAll((n) => n.props.testID === "terminal-layer")[0]!;
       expect(layer.props).toMatchObject({
         pointerEvents: "none",
@@ -3716,6 +3796,7 @@ describe("mounted focused session route", () => {
     await show("tmux:a");
     expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
       conversation: false,
+      raw: true,
     });
     expect(thirdLease.setConversation).not.toHaveBeenCalledWith(true);
     await act(async () => {
@@ -3799,8 +3880,10 @@ describe("mounted focused session route", () => {
       });
     };
     await render(true);
+    // No chat offered by this computer, so its terminal shows: raw bytes from the first ask.
     expect(connectionManager.claimView).toHaveBeenCalledWith("f1", "tmux:a", {
       conversation: true,
+      raw: true,
     });
     const view = root.container.queryAll((node) => node.type === "ScreenView")[0];
     expect(view).toBeDefined();
@@ -3843,6 +3926,7 @@ describe("mounted focused session route", () => {
     // tmux:b runs no agent, so it opens in Terminal and asks for no conversation.
     expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:b", {
       conversation: false,
+      raw: true,
     });
     await act(async () => {
       root.unmount();

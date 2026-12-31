@@ -47,6 +47,7 @@ export function ScreenView({
   hardwareKeyboard = false,
   screenReader = false,
   covered = false,
+  onStoppedCovered,
   onInput,
   onPaste,
   searchOpen = false,
@@ -83,6 +84,8 @@ export function ScreenView({
   screenReader?: boolean;
   /** Chat is showing over the terminal. */
   covered?: boolean;
+  /** The system stopped the terminal's page while it was covered; see XtermView. */
+  onStoppedCovered?: () => void;
   onInput?: (data: string) => boolean;
   onPaste?: (text: string, submit: boolean) => boolean;
   /** Terminal search, opened from the session menu. */
@@ -488,6 +491,7 @@ export function ScreenView({
             hardwareKeyboard={hardwareKeyboard}
             screenReader={screenReader}
             covered={covered}
+            onStoppedCovered={onStoppedCovered}
             onInput={onInput}
             onPaste={onPaste}
             mouseMode={mouseMode && !vt}

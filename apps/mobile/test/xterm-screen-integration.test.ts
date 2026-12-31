@@ -127,8 +127,11 @@ it("opens search on request and keeps it, and the WebView, while typing", async 
     expect(m.button("Find in loaded terminal history")).toBeDefined();
     expect(m.button("Close terminal search")).toBeDefined();
     expect(m.web()).toBe(web);
+    // The terminal's first page, as when search opens it from Chat: search stays open.
     await m.message({ type: "ready", document: "doc" });
+    expect(onSearchOpenChange).not.toHaveBeenCalled();
     // A renderer reload drops xterm's search state, so the panel closes with it.
+    await m.message({ type: "ready", document: "doc" });
     expect(onSearchOpenChange).toHaveBeenLastCalledWith(false);
     scripts.length = 0;
     await act(async () => m.button("Close terminal search")!.props.onPress());
@@ -1155,6 +1158,34 @@ it("sends the terminal page its font once the page has loaded", async () => {
     await act(async () => m.web().props.onLoadEnd());
     // This test's native module has no font, so the page is told to use its fallback.
     expect(scripts).toContain("window.shellbellFont(null);true;");
+  } finally {
+    await m.close();
+  }
+});
+
+it("leaves a terminal the system stopped under Chat to the screen, and doesn't start it again", async () => {
+  const onStoppedCovered = vi.fn();
+  const m = await mountTerminal({ covered: true, onStoppedCovered });
+  try {
+    await m.message({ type: "ready", document: "one" });
+    const web = m.web();
+    await act(async () => web.props.onRenderProcessGone());
+    expect(onStoppedCovered).toHaveBeenCalledOnce();
+    // Not loaded again: the same page, stopped, until the screen lets it go.
+    expect(m.words()).toContain("Reload terminal renderer");
+  } finally {
+    await m.close();
+  }
+});
+
+it("turns selection on in a terminal opened for it, once its first page is there", async () => {
+  const onSelectingChange = vi.fn();
+  const m = await mountTerminal({ selecting: true, onSelectingChange });
+  try {
+    scripts.length = 0;
+    await m.message({ type: "ready", document: "doc" });
+    expect(onSelectingChange).not.toHaveBeenCalled();
+    expect(m.commands()).toContainEqual({ type: "select", enabled: true, document: "doc" });
   } finally {
     await m.close();
   }

@@ -64,6 +64,12 @@ interface Props {
   screenReader?: boolean;
   /** Chat is showing over the terminal. */
   covered?: boolean;
+  /**
+   * The system stopped the page while something covered it, as Android does first to a web
+   * view out of sight when memory is short. With this given, the page isn't started again: the
+   * screen lets it go until the terminal is looked at.
+   */
+  onStoppedCovered?: () => void;
   hideToolbar?: boolean;
   /** Recovery UI overlays terminal rows while search and selection controls stay accessible. */
   statusOverlay?: ReactNode;
@@ -119,6 +125,7 @@ export function XtermView({
   hardwareKeyboard = false,
   screenReader = false,
   covered = false,
+  onStoppedCovered,
   hideToolbar = false,
   statusOverlay,
   onInput,
@@ -207,6 +214,8 @@ export function XtermView({
   useEffect(() => controls?.bind(command), [controls, command]);
   const latestCommand = useRef(command);
   latestCommand.current = command;
+  /** A page has loaded in this terminal before. */
+  const loadedBefore = useRef(false);
   // xterm keeps touch selection inside the WebView; the screen decides when it is on.
   useEffect(() => {
     latestCommand.current({ type: "select", enabled: selecting });
@@ -406,13 +415,21 @@ export function XtermView({
       copyRequest.current = null;
       setSelected(false);
       onSelectionChange?.(false);
-      onSelectingChange?.(false);
-      onSearchOpenChange?.(false);
+      // A page loaded again has lost its selection and its search. The first page of a terminal
+      // opened for one of them, as from Chat, has them still to come.
+      const first = !loadedBefore.current;
+      loadedBefore.current = true;
+      if (!first) {
+        onSelectingChange?.(false);
+        onSearchOpenChange?.(false);
+      }
       setError(null);
       setVtError(null);
       reportedFailure.current = null;
       if (keysHere && inputReady && !fieldHasKeyboard()) web.current?.requestFocus();
       bridge.ready(message.document, initialAnchor);
+      // Asked for before there was a page to tell.
+      if (first && selecting) latestCommand.current({ type: "select", enabled: true });
       if (message.renderer === "webgl" || message.renderer === "dom")
         onRenderer?.(message.renderer);
       return;
@@ -694,10 +711,17 @@ export function XtermView({
     restart();
     return true;
   };
+  const stoppedCovered = useRef(onStoppedCovered);
+  stoppedCovered.current = onStoppedCovered;
+  const coveredNow = useRef(covered);
+  coveredNow.current = covered;
   useEffect(() => {
-    if (error === STOPPED) restartStopped.current();
+    if (error !== STOPPED) return;
+    // Out of sight, it would only take back the memory the system just freed.
+    if (coveredNow.current && stoppedCovered.current) stoppedCovered.current();
+    else restartStopped.current();
   }, [error]);
-  // The 4 MB offline document is immutable. Frame updates go through the bridge,
+  // The offline document, about 1 MB, is immutable. Frame updates go through the bridge,
   // never through repeated Fabric prop reconciliation of the embedded font/JS.
   // Event dispatch reads fresh callbacks/rows without rebuilding the native view.
   const surface = useMemo(

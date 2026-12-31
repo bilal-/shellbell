@@ -811,9 +811,14 @@ locally evicted cannot join across that gap. Failed or unanswered refreshes retr
 with bounded delays; stale subscription traffic cannot reopen a view.
 
 Conversation has its own connection state and a plain selectable message list.
-The terminal renderer remains mounted and sized underneath it for output,
-secret-prompt facts and applied progress. Hidden xterm input is disabled and
-blurred; the composer continues to send terminal input. Explicit Terminal,
+Until the owner first looks at the terminal, none is started: the session
+subscribes for screen snapshots, and Conversation reads the question card, the
+live tail and secret-prompt facts from those. The first look at Terminal, search,
+selection or mouse starts the renderer and the raw stream, and from then on it
+stays mounted underneath Conversation. If the system stops the renderer while it
+is covered, the phone lets it go and returns to snapshots until the terminal is
+looked at again. Hidden xterm input is disabled and blurred; the composer
+continues to send terminal input. Explicit Terminal,
 Reading, search, selection and mouse choices stop Conversation collection. An
 automatic consent/error fallback preserves the control owner long enough to
 acknowledge clearing. Device checks must still establish scrolling behavior and

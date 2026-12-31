@@ -277,6 +277,7 @@ function SessionScreen() {
       covered.current = false;
       const claimed = connectionManager.claimView(fp ?? "", sessionId, {
         conversation: conversationWantedRef.current,
+        raw: rawWantedRef.current,
       });
       claimed.setRawStream(rawWantedRef.current);
       claimed.readPlace(() => placeNow.current());
@@ -342,6 +343,22 @@ function SessionScreen() {
     ...(chat ? { chat } : {}),
   });
   const showConversation = shows !== "terminal";
+  // The terminal itself, a web view with the raw stream behind it, starts when it is first
+  // looked at and stays from then on, so going back and forth is instant. A session that stays
+  // in Chat never starts one: on a phone short of memory it is the first thing the system stops,
+  // and it can take the app with it.
+  // Not before the computer has said what runs in the session: until then Chat can't be told
+  // from Terminal, and a chat opened from a notification would start one for nothing.
+  // The list it comes in follows the computer's hello, so what the computer offers is known too.
+  const sessionKnown = session !== undefined || conn?.sessionsListed === true;
+  const terminalNow =
+    !ended &&
+    !showConversation &&
+    !readingMode &&
+    (sessionKnown || chosen === "terminal" || temporaryView !== null);
+  const [terminalStarted, setTerminalStarted] = useState<string | null>(null);
+  if (terminalNow && terminalStarted !== sessionId) setTerminalStarted(sessionId);
+  const terminalMounted = terminalNow || terminalStarted === sessionId;
   // The agent exited while Chat showed it: the session is a terminal again, and says why once.
   // Compared between committed renders, so a render React throws away can't lose the notice.
   const inChatWithAgent =
@@ -513,8 +530,9 @@ function SessionScreen() {
     if (!raw) setVtContext(null);
   }, [raw]);
   // Reading view lays out snapshot rows, and mouse clicks are checked against them, so either
-  // asks the computer for snapshots while it is on.
-  const rawWanted = !readingMode && !mouseMode;
+  // asks the computer for snapshots while it is on. So does Chat until the terminal is first
+  // looked at: it reads the snapshots, and no terminal is drawn out of sight for it.
+  const rawWanted = terminalMounted && !readingMode && !mouseMode;
   rawWantedRef.current = rawWanted;
   useEffect(() => {
     lease.current?.setRawStream(rawWanted);
@@ -972,8 +990,11 @@ function SessionScreen() {
           >
             {ended ? (
               <EmptyState text="Session ended." action={{ label: "Back", onPress: toSessions }} />
-            ) : !stream ? (
-              <EmptyState text="Waiting for output…" />
+            ) : !stream || !(terminalMounted || readingMode) ? (
+              // Under Chat there is nothing to wait for: the terminal starts when it is shown.
+              showConversation ? null : (
+                <EmptyState text="Waiting for output…" />
+              )
             ) : (
               <ScreenView
                 hideToolbar={keyboardVisible}
@@ -982,6 +1003,11 @@ function SessionScreen() {
                 hardwareKeyboard={hardwareKeyboard}
                 screenReader={screenReader}
                 covered={showConversation}
+                onStoppedCovered={() => {
+                  // Let go of until it is looked at again; Chat reads snapshots meanwhile.
+                  setVtContext(null);
+                  setTerminalStarted(null);
+                }}
                 onInput={(data) => sendInput(data)}
                 onPaste={
                   pasteSupported ? (text, submit) => sendInput(text, true, submit) : undefined

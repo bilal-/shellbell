@@ -242,7 +242,9 @@ class Manager {
    */
   preopenView(fp: string, sessionId: string): void {
     if (this.desired?.fp === fp && this.desired.sessionId === sessionId) return;
-    const lease = this.claimView(fp, sessionId, { conversation: true });
+    // A found chat opens in Chat, which reads the computer's snapshots: no raw bytes for a
+    // terminal that isn't drawn.
+    const lease = this.claimView(fp, sessionId, { conversation: true, raw: false });
     const desired = this.desired;
     if (!desired) return;
     const timer = setTimeout(() => {
@@ -253,7 +255,15 @@ class Manager {
     this.preopened = { desired, lease, timer };
   }
 
-  claimView(fp: string, sessionId: string, options?: { conversation?: boolean }): FocusedViewLease {
+  /**
+   * `raw`: whether the terminal's raw bytes are wanted from the start. Said here, not after, so
+   * the first subscription is already the right kind.
+   */
+  claimView(
+    fp: string,
+    sessionId: string,
+    options?: { conversation?: boolean; raw?: boolean },
+  ): FocusedViewLease {
     const pre = this.preopened;
     if (pre) {
       clearTimeout(pre.timer);
@@ -265,6 +275,7 @@ class Manager {
         pre.desired.sessionId === sessionId
       ) {
         if (options?.conversation === false) pre.lease.setConversation(false);
+        if (options?.raw !== undefined) pre.lease.setRawStream(options.raw);
         return pre.lease;
       }
     }
@@ -273,7 +284,7 @@ class Manager {
       token: {},
       fp,
       sessionId,
-      raw: true,
+      raw: options?.raw !== false,
       conversationWanted: options?.conversation !== false,
       terminal: new RetainedTerminal(fp, sessionId),
       instance: useConnectionsStore

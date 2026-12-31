@@ -10,7 +10,7 @@ export type TemporaryView = "reading" | "search" | "selection" | "mouse";
 /** The conversation's state as the phone last heard it; `undefined` before any word. */
 export type ChatConversationState = "checking" | "ready" | "disabled" | "unavailable";
 
-/** What the screen shows on top of the always-mounted terminal. */
+/** What the screen shows on top of the terminal, which starts when it is first looked at. */
 export type ChatShows =
   | "conversation"
   | "opening"
