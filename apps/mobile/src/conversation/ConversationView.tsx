@@ -39,6 +39,7 @@ import { FileLinkContext, type FileOpener } from "./LinkedText";
 import { RiseIn } from "./motion";
 import { RunningNow } from "./RunningNow";
 import { newReadingPlace, OpenCardsContext, openingAt, type ReadingPlace } from "./reading-place";
+import { useJump } from "./useJump";
 import { useReplyAnnouncement } from "./useReplyAnnouncement";
 
 /** How long after arriving a row still rises in when its cell first mounts. */
@@ -52,8 +53,6 @@ const KEEPS_RENDERER = { strictMode: true } as object;
 const LOAD_AHEAD_SCREENS = 2;
 /** How far up from the newest row, in points, the list counts as scrolled away. */
 const AWAY_PX = 160;
-/** The longest a jump to the latest row can take before scroll events count again. */
-const JUMP_MS = 1500;
 /** Each row, the strip and the list's ends share one column, centred and capped on a tablet. */
 const COLUMN = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" } as const;
 
@@ -215,20 +214,6 @@ function Conversation({
   );
   const [away, setAway] = useState((opening?.offset ?? 0) > AWAY_PX);
   const [nearTop, setNearTop] = useState(false);
-  // Set while the list animates to the latest row after a tap on the button. Scroll events
-  // from that animation still report it part way up, and Android can drop the last one at the
-  // bottom, so they must not bring the button back.
-  const jumping = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const endJump = () => {
-    if (jumping.current) clearTimeout(jumping.current);
-    jumping.current = null;
-  };
-  useEffect(
-    () => () => {
-      if (jumping.current) clearTimeout(jumping.current);
-    },
-    [],
-  );
   // Sizes for deciding whether the oldest row is near the screen, including before any scroll.
   const size = useRef({ offset: opening?.offset ?? 0, content: 0, layout: 0 });
   const measure = (next: Partial<typeof size.current>) => {
@@ -290,15 +275,27 @@ function Conversation({
   // Rows that arrive live, at the newest end, rise in; the first page and older pages don't.
   const [track] = useState(newArrivals);
   noteArrivals(track, rows, snapshot.entries, { now: Date.now(), away, risesFor: ARRIVAL_MS });
+  const jump = useJump(
+    () => {
+      track.unseen = 0;
+      setAway(false);
+      place.offset = 0;
+      list.current?.scrollToOffset({ offset: 0, animated: true });
+    },
+    () => {
+      place.offset = 0;
+      list.current?.scrollToOffset({ offset: 0, animated: false });
+    },
+  );
   /** Shows or clears the button for where the list now is; at the newest rows nothing is unseen. */
   const settle = (offset: number) => {
     // From the end of a scroll too: reports on the way are spaced out, and miss its last stretch.
     place.offset = offset;
     const nowAway = offset > AWAY_PX;
     if (!nowAway) {
-      endJump();
+      jump.end();
       track.unseen = 0;
-    } else if (jumping.current) return;
+    } else if (jump.running) return;
     setAway(nowAway);
   };
   /** Where a scroll came to rest: its reports are spaced out and can miss the last stretch. */
@@ -332,25 +329,6 @@ function Conversation({
   };
   // Made once, as every row reads it: all it uses stays the same between renders.
   const [cards] = useState(() => ({ open: place.open, holdAbove }));
-  /**
-   * Puts the list at the newest row without sliding there. In a long chat the slide can stop
-   * part way, at rows that were being drawn and measured as it passed, with nothing to say so:
-   * the button is gone and the chat sits in the middle. The newest rows are always drawn, so
-   * this lands. Where the list already is there, it does nothing to be seen.
-   */
-  const finishJump = () => {
-    endJump();
-    place.offset = 0;
-    list.current?.scrollToOffset({ offset: 0, animated: false });
-  };
-  const jumpToLatest = () => {
-    endJump();
-    jumping.current = setTimeout(finishJump, JUMP_MS);
-    track.unseen = 0;
-    setAway(false);
-    place.offset = 0;
-    list.current?.scrollToOffset({ offset: 0, animated: true });
-  };
   // The same function from one render to the next unless a row would draw differently, so a new
   // terminal frame or a tick of the agent's tray doesn't draw every row's wrapper again.
   const renderItem = useCallback(
@@ -443,12 +421,12 @@ function Conversation({
                                 });
                               }}
                               // The owner taking over the scroll ends a jump; where they stop decides.
-                              onScrollBeginDrag={endJump}
+                              onScrollBeginDrag={jump.end}
                               onScrollEndDrag={(event) => rest(event.nativeEvent.contentOffset.y)}
                               onMomentumScrollEnd={(event) => {
                                 const { y } = event.nativeEvent.contentOffset;
                                 // A jump's slide that came to rest short of the newest row.
-                                if (jumping.current && y > AWAY_PX) finishJump();
+                                if (jump.running && y > AWAY_PX) jump.finish();
                                 else rest(y);
                               }}
                               onContentSizeChange={(_width, height) => {
@@ -512,7 +490,7 @@ function Conversation({
                                     ? `${track.unseen} new ${track.unseen === 1 ? "message" : "messages"}, go to latest`
                                     : "Go to latest message"
                                 }
-                                onPress={jumpToLatest}
+                                onPress={jump.start}
                                 testID="latest-pill"
                                 // At the right edge, clear of the reading column's middle, and solid with
                                 // a border and shadow so it reads as a button above the rows, not part of them.
