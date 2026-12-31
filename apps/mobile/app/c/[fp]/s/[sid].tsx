@@ -1,9 +1,7 @@
 import {
   CONVERSATION_FEATURE,
-  lineText,
   type SessionChat,
   type TerminalMouseClick,
-  textScreen,
 } from "@shellbell/protocol";
 import * as Haptics from "expo-haptics";
 import { useKeepAwake } from "expo-keep-awake";
@@ -82,6 +80,7 @@ import { useTerminalSend } from "../../../../src/input/useTerminalSend";
 import { connectionManager, type FocusedViewLease } from "../../../../src/net/manager";
 import { dismissComputerNotifications } from "../../../../src/notifications";
 import { ScreenView } from "../../../../src/screen/ScreenView";
+import { useLiveScreen } from "../../../../src/screen/useLiveScreen";
 import { chosenModeKey, useChosenModes } from "../../../../src/store/chosen-modes";
 import { useComputersStore } from "../../../../src/store/computers";
 import { pendingInputHooks, useConnectionsStore } from "../../../../src/store/connections";
@@ -532,15 +531,10 @@ function SessionScreen() {
     secretHint.current,
   );
   secretHint.current = facts.secret;
-  // The screen the computer streams under Chat: the raw terminal's rows, or the snapshot.
-  const liveScreen = vtStatus
-    ? textScreen(vtStatus.rows, vtStatus.cursorY)
-    : (stream?.screen ?? fallbackScreen);
-  // Text rows for the agent's status line; the same screen, read on the phone only.
-  const snapshotScreen = stream?.screen ?? fallbackScreen;
-  const screenRows = useMemo(
-    () => vtStatus?.rows ?? snapshotScreen?.lines.map(lineText) ?? null,
-    [vtStatus, snapshotScreen],
+  // The screen under Chat, and its rows as text for the agent's status line; read on the phone only.
+  const { screen: liveScreen, rows: screenRows } = useLiveScreen(
+    vtStatus,
+    stream?.screen ?? fallbackScreen,
   );
   const current = terminalIsCurrent(stream);
   /** Only Chat stops for an answer; the terminal is where it is given. */
@@ -912,7 +906,11 @@ function SessionScreen() {
                               available:
                                 conn.hello.conversationEnabled === true && !ended && running,
                               onConversation: showChat,
-                              onTerminal: () => choose("terminal"),
+                              // From Reading view too, which stands in the terminal's place.
+                              onTerminal: () => {
+                                setReadingMode(false);
+                                choose("terminal");
+                              },
                             }
                           : undefined,
                         onToggleReading: () => {

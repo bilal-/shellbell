@@ -422,13 +422,18 @@ export function SessionList({
         ) : (
           <EmptyState
             text={NO_AGENTS}
-            action={{
-              label: "Open a terminal",
-              onPress: () => {
-                setView("terminals");
-                newSession();
-              },
-            }}
+            // "In a terminal": one already open is shown, not covered by the way to open another.
+            action={
+              allSessions.length
+                ? { label: "Show terminals", onPress: () => setView("terminals") }
+                : {
+                    label: "Open a terminal",
+                    onPress: () => {
+                      setView("terminals");
+                      newSession();
+                    },
+                  }
+            }
           />
         ),
         conn?.sessionsComplete === false ? NOT_ALL_LISTED : NO_AGENTS,

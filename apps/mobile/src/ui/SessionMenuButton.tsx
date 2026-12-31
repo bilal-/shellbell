@@ -327,7 +327,8 @@ const SessionMenuSheet = memo(
                   text: "Terminal",
                   detail: "Exactly what's on your computer's screen. Use it for menus and prompts.",
                   onPress: view.conversation.onTerminal,
-                  checked: !view.conversation.active,
+                  // Reading view stands in its place; it is ticked by itself, further down.
+                  checked: !view.conversation.active && !view.reading,
                 },
               ]
             : []),

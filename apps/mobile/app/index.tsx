@@ -108,6 +108,9 @@ function ComputerRow({
 export default function Computers() {
   const insets = useSafeAreaInsets();
   const computers = useComputersStore((s) => s.computers);
+  // The saved computers are read just after the first draw. Until then there is nothing to
+  // say: "No computers yet." would show for a moment on every start, to someone who has some.
+  const known = useComputersStore((s) => s.hydrated);
   const router = useRouter();
   const { available: wide } = useSplitView();
   const columns = wide && computers.length > 1 ? 2 : 1;
@@ -120,7 +123,7 @@ export default function Computers() {
         paddingRight: insets.right,
       }}
     >
-      {computers.length === 0 ? (
+      {!known ? null : computers.length === 0 ? (
         <EmptyState
           text="No computers yet."
           action={{ label: "Pair a computer", onPress: () => router.push("/pair") }}

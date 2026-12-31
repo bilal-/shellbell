@@ -87,7 +87,9 @@ it("shows the installed version and preserves the chosen font size while automat
     expect(button("Decrease font size").props.accessibilityState.disabled).toBe(true);
     expect(text()).toContain("Auto");
     expect(text()).toContain("does not wrap text");
-    expect(text()).toContain("Tap Read in a session");
+    // Named as the session's menu names it.
+    expect(text()).toContain("tap ••• and choose Reading view");
+    expect(text()).toContain("tap the keyboard button in the command field");
     expect(useUiStore.getState().fontSize).toBe(15);
     await act(async () => fitSwitch().props.onValueChange(false));
     expect(button("Increase font size").props.disabled).toBe(false);

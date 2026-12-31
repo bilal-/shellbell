@@ -477,6 +477,19 @@ describe("lean session header", () => {
       await act(async () => m.button("Show chat")!.props.onPress());
       expect(m.screen()!.props.readingMode).toBe(false);
       expect(conversationViews(m.root)).toHaveLength(1);
+      // In Reading view the menu ticks Reading view alone, and its Terminal leaves it.
+      act(() => m.button("Session actions")?.props.onPress?.());
+      act(() => m.button("Reading view")?.props.onPress?.());
+      expect(m.screen()!.props.readingMode).toBe(true);
+      act(() => m.button("Session actions")?.props.onPress?.());
+      expect(m.button("Terminal")!.props.accessibilityState).toMatchObject({ checked: false });
+      expect(m.button("Reading view")!.props.accessibilityState).toMatchObject({ checked: true });
+      act(() => m.button("Terminal")?.props.onPress?.());
+      expect(m.screen()!.props.readingMode).toBe(false);
+      expect(conversationViews(m.root)).toHaveLength(0);
+      act(() => m.button("Session actions")?.props.onPress?.());
+      expect(m.button("Terminal")!.props.accessibilityState).toMatchObject({ checked: true });
+      await act(async () => m.button("Show chat")!.props.onPress());
       // Hidden without chat on the computer, or for a plain shell.
       await act(async () => {
         store.getState().patch("f1", () => ({

@@ -171,10 +171,13 @@ it("keeps one computer's card to the reading width, and lets two share the scree
 });
 
 it("tells someone with no computer yet where the pairing code comes from", async () => {
-  useComputersStore.setState({ computers: [] });
+  useComputersStore.setState({ computers: [], hydrated: false });
   const root = createRoot();
   try {
     await act(async () => root.render(createElement(Computers)));
+    // Before the saved computers are read, it doesn't say there are none.
+    expect(root.container.queryAll((node) => node.type === "Text")).toEqual([]);
+    await act(async () => useComputersStore.setState({ hydrated: true }));
     const words = root.container
       .queryAll((node) => node.type === "Text")
       .map((node) => [node.props.children].flat().join(""))

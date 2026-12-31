@@ -842,10 +842,25 @@ it("explains an empty Agents list, or that it can't see every session", async ()
       const empty = root.container.queryAll((n) => n.type === "EmptyState")[0]!;
       if (complete) {
         expect(empty.props.text).toContain("No agents running");
+        // A terminal is open already: the button shows it, with nothing put over it.
+        expect(empty.props.action.label).toBe("Show terminals");
         await act(async () => empty.props.action.onPress());
         expect(ui.sessionViews.computer).toBe("terminals");
-        const sheet = root.container.queryAll((n) => n.type === "NewSessionSheet")[0]!;
-        expect(sheet.props.visible).toBe(true);
+        const sheet = () => root.container.queryAll((n) => n.type === "NewSessionSheet")[0]!;
+        expect(sheet().props.visible).toBe(false);
+        // With none open, it offers to open one.
+        ui.sessionViews = { computer: "agents" };
+        await act(async () =>
+          useConnectionsStore
+            .getState()
+            .patch("computer", () => ({ sessions: [], sessionsListed: true }) as never),
+        );
+        const none = root.container.queryAll((n) => n.type === "EmptyState")[0]!;
+        expect(none.props.action.label).toBe("Open a terminal");
+        await act(async () => none.props.action.onPress());
+        expect(ui.sessionViews.computer).toBe("terminals");
+        expect(sheet().props.visible).toBe(true);
+        await act(async () => sheet().props.onClose?.());
         ui.sessionViews = { computer: "agents" };
       } else {
         expect(empty.props.text).toContain("Can’t see all sessions");

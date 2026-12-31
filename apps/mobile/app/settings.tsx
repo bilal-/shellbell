@@ -279,8 +279,8 @@ export default function SettingsScreen() {
           <View style={styles.tip}>
             <Text style={styles.tipTitle}>Want wrapped text?</Text>
             <Text style={styles.detail}>
-              Tap Read in a session. Reading mode wraps text for your {DEVICE} without changing the
-              terminal on your computer.
+              In a session, tap ••• and choose Reading view. It wraps text for your {DEVICE} without
+              changing the terminal on your computer.
             </Text>
           </View>
         </SettingsSection>
@@ -382,8 +382,8 @@ export default function SettingsScreen() {
           </SettingsSection>
         )}
         <Text style={styles.footer}>
-          Type a command and send it, or turn on Live to send each key to vim and other full-screen
-          programs.
+          Type a command and send it, or tap the keyboard button in the command field to send each
+          key as you type it, for vim and other full-screen programs.
         </Text>
       </View>
     </ScrollView>
