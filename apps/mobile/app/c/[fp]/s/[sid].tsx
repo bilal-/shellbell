@@ -104,7 +104,7 @@ import { activeBackends, backendLabel, cursorIsInferred } from "../../../../src/
 import { connectionNotice } from "../../../../src/util/connection-state";
 import { sidFromRoute } from "../../../../src/util/routes";
 import { sessionStatusLine, sessionTitle } from "../../../../src/util/session-label";
-import { cursorBlinks, sessionEnded, wantsReply } from "../../../../src/util/session-state";
+import { cursorBlinks, sessionPresence, wantsReply } from "../../../../src/util/session-state";
 import { transportPaused } from "../../../../src/util/transport-state";
 
 /** The waiting card's title row, "More options" and padding, around its dialog. */
@@ -314,17 +314,17 @@ function SessionScreen() {
   // while genuinely online (M7): otherwise a cold deep-link/notification tap into a session the
   // app has never fetched (`sessions` not loaded yet, or mid-reconnect) would render "Session
   // ended." for a session that may well still be running.
-  // Only a whole list, received on this connection, says that a session isn't there. And only
-  // of one it has named before: one just made isn't in it yet, and is asked for all the same.
-  // Whatever else isn't there, the computer says so when it is asked for.
   const listed = conn?.sessionsListed === true && conn.sessionsComplete !== false;
   const named = useRef(false);
   if (session) named.current = true;
-  const gone =
-    stream?.output?.state === "ended" ||
-    (named.current && listed && sessionEnded(conn?.sessions ?? [], sessionId, stream));
-  const ended =
-    gone || (named.current && conn?.status === "online" && listed && !session && !stream);
+  const { gone, ended } = sessionPresence({
+    inList: session !== undefined,
+    named: named.current,
+    listed,
+    online: conn?.status === "online",
+    shown: stream !== undefined,
+    outputEnded: stream?.output?.state === "ended",
+  });
   const chatOffered = offersChat(conn?.hello);
   const temporaryView: TemporaryView | null = selecting
     ? "selection"

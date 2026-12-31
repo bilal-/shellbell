@@ -36,15 +36,32 @@ export function wantsReply(state: string, lastEventKind: string | undefined): bo
 }
 
 /**
- * A session is "ended" once the app has already rendered it (a cached `view` exists) but its id
- * has dropped out of the computer's `sessions` list. Until a view has ever arrived, an empty or
- * missing entry just means the app is still connecting — not that the session ended.
+ * Whether an open session is still on its computer.
+ *
+ * Only a whole list, received on this connection, says that a session isn't there, and only of
+ * one it has named before: one just made isn't in it yet, and one opened from a notification
+ * may be asked for before any list has come. Whatever else isn't there, the computer says so
+ * when its output is asked for.
  */
-export function sessionEnded(
-  sessions: { id: string }[],
-  sid: string,
-  view: unknown | undefined,
-  complete = true,
-): boolean {
-  return complete && view !== undefined && !sessions.some((s) => s.id === sid);
+export function sessionPresence(at: {
+  /** The list names it now. */
+  inList: boolean;
+  /** The list has named it while this screen was open. */
+  named: boolean;
+  /** A whole list has come on this connection. */
+  listed: boolean;
+  online: boolean;
+  /** Something of it has been shown here. */
+  shown: boolean;
+  /** The computer ended its output. */
+  outputEnded: boolean;
+}): {
+  /** It was here and is no more: nothing is asked of it. */
+  gone: boolean;
+  /** As far as can be told it isn't there: the screen says so, and offers no input. */
+  ended: boolean;
+} {
+  const dropped = at.named && at.listed && !at.inList;
+  const gone = at.outputEnded || (dropped && at.shown);
+  return { gone, ended: gone || (dropped && at.online) };
 }

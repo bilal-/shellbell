@@ -11,7 +11,7 @@ import {
   sessionCreationOptions,
 } from "../src/util/backends.js";
 import { cjkLines } from "../src/util/fixtures.js";
-import { cursorBlinks, sessionEnded, statePill, wantsReply } from "../src/util/session-state.js";
+import { cursorBlinks, sessionPresence, statePill, wantsReply } from "../src/util/session-state.js";
 
 describe("cjk fixture", () => {
   it("declares cell widths that match stringCells", () => {
@@ -178,14 +178,37 @@ describe("session state vocabulary", () => {
     expect(cursorBlinks("finished")).toBe(false);
   });
 
-  it("treats a session as ended only once a cached view exists and it drops off the list", () => {
-    const view = { some: "cached-view" };
-    expect(sessionEnded([], "a", view)).toBe(true);
-    expect(sessionEnded([{ id: "b" }], "a", view)).toBe(true);
-    expect(sessionEnded([{ id: "a" }], "a", view)).toBe(false);
-    // No cached view yet: still connecting, not ended — even if the sessions list is empty.
-    expect(sessionEnded([], "a", undefined)).toBe(false);
-    expect(sessionEnded([{ id: "a" }], "a", undefined)).toBe(false);
+  it("calls a session gone or ended only on a whole list that named it, or the computer's word", () => {
+    const here = {
+      inList: true,
+      named: true,
+      listed: true,
+      online: true,
+      shown: true,
+      outputEnded: false,
+    };
+    expect(sessionPresence(here)).toEqual({ gone: false, ended: false });
+    // Dropped from the list after being shown: gone.
+    expect(sessionPresence({ ...here, inList: false })).toEqual({ gone: true, ended: true });
+    // Dropped before anything was shown: ended while online, with nothing to stop asking for.
+    const unseen = { ...here, inList: false, shown: false };
+    expect(sessionPresence(unseen)).toEqual({ gone: false, ended: true });
+    expect(sessionPresence({ ...unseen, online: false })).toEqual({ gone: false, ended: false });
+    // Never named, as one just made or opened from a notification: the list proves nothing.
+    expect(sessionPresence({ ...here, inList: false, named: false })).toEqual({
+      gone: false,
+      ended: false,
+    });
+    // Nor does a list that hasn't come, or came cut short.
+    expect(sessionPresence({ ...here, inList: false, listed: false })).toEqual({
+      gone: false,
+      ended: false,
+    });
+    // The computer ending its output settles it whatever the list says.
+    expect(sessionPresence({ ...here, named: false, outputEnded: true })).toEqual({
+      gone: true,
+      ended: true,
+    });
   });
 });
 
