@@ -32,7 +32,9 @@ const flow = vi.hoisted(() => ({
   refresh: vi.fn().mockResolvedValue(undefined),
   identity: vi.fn(),
   parse: vi.fn(),
+  clipboard: vi.fn(async () => ""),
 }));
+vi.mock("expo-clipboard", () => ({ getStringAsync: flow.clipboard }));
 vi.mock("expo-camera", async () => {
   const { createElement, useImperativeHandle } = await import("react");
   return {
@@ -107,6 +109,8 @@ beforeEach(() => {
   flow.identity.mockResolvedValue({ identity: {}, fp: "phone" });
   flow.parse.mockClear();
   flow.haptic.mockResolvedValue(undefined);
+  flow.clipboard.mockResolvedValue("");
+  flow.permission = { granted: true, canAskAgain: true };
   flow.run.mockImplementation(
     (options: Parameters<typeof runPairing>[0]) =>
       new Promise((_resolve, reject) => {
@@ -184,6 +188,76 @@ const paired = (fp: string) =>
     relayUrl: "wss://relay.shellbell.dev",
     secret: {},
   }) as PairingResult;
+
+it("pairs from a pasted code when the camera is refused, as from a scanned one", async () => {
+  flow.permission = { granted: false, canAskAgain: false };
+  const code = qr();
+  flow.run.mockResolvedValue(paired(code.fp));
+  const root = await render();
+  try {
+    expect(camera(root)).toBeUndefined();
+    expect(flow.clipboard).not.toHaveBeenCalled();
+    // Nothing useful copied yet: said so, and the button stays.
+    flow.clipboard.mockResolvedValue("https://example.com/not-a-code");
+    await press(root, "Paste code instead");
+    expect(text(root)).toContain("The clipboard doesn't hold a Shellbell pairing code");
+    await press(root, "Paste code instead");
+    expect(flow.clipboard).toHaveBeenCalledTimes(2);
+    // As a terminal 40 columns wide hands it over: wrapped, and indented.
+    const wrapped = code.data.replace(/(.{40})/g, "$1\n  ");
+    flow.clipboard.mockResolvedValue(`  ${wrapped}\n`);
+    await press(root, "Paste code instead");
+    expect(text(root)).toContain("Demo Computer");
+    // Nothing but the owner says where a pasted code came from.
+    expect(text(root)).toContain("You pasted this code");
+    expect(text(root)).not.toContain("The clipboard doesn't hold");
+    expect(flow.run).not.toHaveBeenCalled();
+    await press(root, "Pair computer");
+    expect(flow.run.mock.calls[0]![0].qr.c).toBe(code.fp);
+    expect(flow.replace).toHaveBeenCalledWith(`/c/${code.fp}`);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("offers a paste beside the camera, and wherever the next step would be the camera", async () => {
+  const root = await render();
+  try {
+    expect(camera(root)).toBeDefined();
+    const old = JSON.parse(qr().data) as Record<string, unknown>;
+    flow.clipboard.mockResolvedValue(
+      JSON.stringify({ ...old, x: Math.floor(Date.now() / 1000) - 3600 }),
+    );
+    await press(root, "Paste code instead");
+    expect(text(root)).toContain("This code is no longer active");
+    // A phone that can't scan isn't sent back to the camera for the new code.
+    const code = qr();
+    flow.clipboard.mockResolvedValue(code.data);
+    await press(root, "Paste code instead");
+    expect(text(root)).toContain("Pair computer");
+    // The camera's frames are ignored from here, as after a scan.
+    expect(camera(root)).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("lets the camera's code stand when it is read while the clipboard is still being fetched", async () => {
+  const root = await render();
+  try {
+    let hand!: (value: string) => void;
+    flow.clipboard.mockReturnValue(new Promise<string>((resolve) => (hand = resolve)));
+    await press(root, "Paste code instead");
+    await scan(root, qr().data);
+    expect(text(root)).toContain("Pair computer");
+    expect(text(root)).not.toContain("You pasted this code");
+    await act(async () => hand("not a code"));
+    expect(text(root)).toContain("Pair computer");
+    expect(text(root)).not.toContain("The clipboard doesn't hold");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("frames the code with a square that fits a tablet held sideways", async () => {
   const root = createRoot();
@@ -397,10 +471,12 @@ it("asks before the system does on the first computer, and Not now leaves the sy
     await act(async () => root.unmount());
     const again = await render();
     try {
-      await scan(again, qr().data);
+      const second = qr();
+      flow.run.mockResolvedValue(paired(second.fp));
+      await scan(again, second.data);
       await press(again, "Pair computer");
       expect(flow.alert).not.toHaveBeenCalled();
-      expect(registerPushTokenWhenConnected).toHaveBeenCalledTimes(1);
+      expect(registerPushTokenWhenConnected).toHaveBeenCalledExactlyOnceWith(second.fp);
     } finally {
       await act(async () => again.unmount());
     }

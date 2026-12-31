@@ -24,6 +24,7 @@ import {
   connectTerminalCommand,
   isEntryPoint,
   iTermSetupReport,
+  pairCodeLines,
   resolveConfigSet,
   resolveRelayOverride,
   shutdown,
@@ -980,5 +981,15 @@ describe("shellbell connect", () => {
     );
     expect(old).toBe(2);
     expect(lines.at(-1)).toContain("Update Shellbell");
+  });
+});
+
+describe("the pairing code as text", () => {
+  it("prints the code only when asked, and then whole at the left edge", () => {
+    const code = '{"v":1,"n":"My Mac","p":"secret"}';
+    expect(pairCodeLines(code, false).join("\n")).not.toContain("secret");
+    expect(pairCodeLines(code, false)[0]).toContain("shellbell pair --code");
+    // An indent would be copied into the code wherever the window wraps the line.
+    expect(pairCodeLines(code, true)).toContain(code);
   });
 });

@@ -216,7 +216,23 @@ export function pairValidUntil(expiresAt: number): string {
   return new Date(expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function printQr(qrText: string, expiresAt: number): void {
+/**
+ * What follows the QR for a phone that can't scan it. The code as text is the QR's own content,
+ * and it stays in the window's scrollback where a picture of blocks doesn't read as anything, so
+ * it is printed only when asked for; otherwise one line says how to ask.
+ */
+export function pairCodeLines(qrText: string, asText: boolean): string[] {
+  if (!asText) return ["  No camera? Run `shellbell pair --code` for a code to paste instead.", ""];
+  return [
+    "  No camera? Copy the whole line below, then choose Paste code instead in the app:",
+    "",
+    // At the left edge: an indent would be copied into the code wherever the window wraps it.
+    qrText,
+    "",
+  ];
+}
+
+function printQr(qrText: string, expiresAt: number, asText?: boolean): void {
   // Above the code, so a stale code on screen is obvious before anyone scans it.
   console.log(`  Valid until ${pairValidUntil(expiresAt)}\n`);
   qrcode.generate(qrText, { small: true }, (qr) => {
@@ -227,6 +243,8 @@ function printQr(qrText: string, expiresAt: number): void {
         .join("\n"),
     );
     console.log("");
+    // Only `shellbell pair` says whether to; the first-run code keeps to the QR.
+    if (asText !== undefined) for (const line of pairCodeLines(qrText, asText)) console.log(line);
   });
 }
 
@@ -905,7 +923,7 @@ function backgroundDeps(): BackgroundCommandDeps {
     afterInstall: async () => {
       if (!process.stdin.isTTY) return;
       const { p } = ctx();
-      if (loadPairings(p).length === 0) await pairWithRunningShellbell(false);
+      if (loadPairings(p).length === 0) await pairWithRunningShellbell(false, false);
     },
     otherCopyRunning: terminalCopyAnswers,
     appOwned: appRunsShellbell,
@@ -913,7 +931,7 @@ function backgroundDeps(): BackgroundCommandDeps {
 }
 
 /** Pairs a phone through the Shellbell that already answers here, and says how it ended. */
-async function pairWithRunningShellbell(yes: boolean): Promise<number> {
+async function pairWithRunningShellbell(yes: boolean, asText: boolean): Promise<number> {
   const { p, cfg } = ctx();
   const { fp } = loadOrCreateIdentity(p);
   let running: { process?: { serviceInstance?: string | null } } | undefined;
@@ -927,7 +945,7 @@ async function pairWithRunningShellbell(yes: boolean): Promise<number> {
     const session = controlPairSession(p.sock, {
       onOpen: (qrText, expiresAt) => {
         printPairHeader(cfg, fp);
-        printQr(qrText, expiresAt);
+        printQr(qrText, expiresAt, asText);
       },
       onRequest: async (phoneFp, name) => {
         const accept = yes || (await askPairPhone(phoneFp, name));
@@ -967,6 +985,7 @@ async function pairWithRunningShellbell(yes: boolean): Promise<number> {
  * background. After a phone pairs, it keeps running until Ctrl-C instead of quietly stopping. */
 async function pairInThisWindow(
   yes: boolean,
+  asText: boolean,
   opts: { relay?: string },
   selected: Paths,
 ): Promise<void> {
@@ -1011,7 +1030,7 @@ async function pairInThisWindow(
   agent.start();
   const { qrText, expiresAt } = agent.openPairing();
   printPairHeader(cfg, fp);
-  printQr(qrText, expiresAt);
+  printQr(qrText, expiresAt, asText);
   releaseOutput();
   expire = setTimeout(() => stop(0), 5 * 60_000 + 1000);
   let stopping = false;
@@ -1069,20 +1088,28 @@ program
   .command("pair")
   .description("pair a phone: shows a QR code to scan with the Shellbell app")
   .option("--yes", "auto-accept requests (unsafe on shared screens)")
-  .action(async (o: { yes?: boolean }) => {
+  .option("--code", "also print the code as text, to paste into the app on a phone that can't scan")
+  .action(async (o: { yes?: boolean; code?: boolean }) => {
     const opts = program.opts<{ relay?: string; json?: boolean }>();
     const yes = Boolean(o.yes);
+    const asText = Boolean(o.code);
+    if (asText && yes) {
+      // The text can be copied out of this window long after; with no one asked, it alone pairs.
+      console.error("  --code can't be used with --yes: a pasted code needs your approval here.");
+      process.exitCode = 2;
+      return;
+    }
     if (appRunsShellbell()) return;
     const p = thisComputer();
     if (await shellbellAnswers(p)) {
-      process.exitCode = await pairWithRunningShellbell(yes);
+      process.exitCode = await pairWithRunningShellbell(yes, asText);
       return;
     }
     const state = await backgroundState();
     const deps = backgroundDeps();
     if (state?.installed) {
       if ((await startBackground(deps, Boolean(opts.json))) === 0)
-        process.exitCode = await pairWithRunningShellbell(yes);
+        process.exitCode = await pairWithRunningShellbell(yes, asText);
       else process.exitCode = 2;
       return;
     }
@@ -1090,7 +1117,7 @@ program
       console.log("\n  Shellbell isn't running in the background on this computer yet.");
       if (await askYesNo(OFFER_BACKGROUND, 120_000, true)) {
         const code = await installBackground({ ...deps, afterInstall: undefined }, false);
-        process.exitCode = code === 0 ? await pairWithRunningShellbell(yes) : code;
+        process.exitCode = code === 0 ? await pairWithRunningShellbell(yes, asText) : code;
         return;
       }
     } else if (!process.stdin.isTTY)
@@ -1098,7 +1125,7 @@ program
         "  Shellbell isn't running in the background, so this pairing lasts only while this command runs. Run `shellbell install` first.",
       );
     await prepareThisComputer(p);
-    await pairInThisWindow(yes, opts, p);
+    await pairInThisWindow(yes, asText, opts, p);
   });
 
 const TERMINAL_NAMES: Record<string, string> = { iterm2: "iTerm2", tmux: "tmux", herdr: "Herdr" };

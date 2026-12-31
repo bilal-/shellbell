@@ -1,5 +1,6 @@
 import { formatFingerprint, randomBytes, toBase64Url } from "@shellbell/protocol";
 import { type BarcodeScanningResult, CameraView, useCameraPermissions } from "expo-camera";
+import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Haptics from "expo-haptics";
@@ -32,6 +33,7 @@ import {
   pairingFailure,
   SAVE_FAILED,
 } from "../src/net/pairing-failure";
+import { NOT_A_PASTED_CODE, pastedPairingCode } from "../src/net/pairing-paste";
 import { ScanGuard } from "../src/net/scan-guard";
 import {
   notificationsAllowed,
@@ -56,7 +58,13 @@ type Capture = ReturnType<typeof parsePairingQr>;
  */
 type Step =
   | { readonly kind: "scanning"; readonly notice?: string }
-  | { readonly kind: "read"; readonly capture: Capture; readonly error?: string }
+  | {
+      readonly kind: "read";
+      readonly capture: Capture;
+      readonly error?: string;
+      /** The code came from the clipboard, so where it came from is the owner's to vouch for. */
+      readonly pasted?: boolean;
+    }
   | {
       readonly kind: "working";
       readonly capture: Capture;
@@ -93,6 +101,10 @@ function spoken(step: Step): string | null {
   }
 }
 
+/** The way in for a phone that can't scan, in the words of the command that prints the code. */
+const NO_CAMERA =
+  "No camera? On your computer run shellbell pair --code, copy the code it prints, then paste it here.";
+
 /** How long the camera can read nothing before Android suggests checking Play services. */
 const SLOW_SCAN_MS = 20_000;
 
@@ -101,6 +113,12 @@ export default function PairScreen() {
   const [step, setStep] = useState<Step>({ kind: "scanning" });
   const [phoneFp, setPhoneFp] = useState<string | null>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
+  /** A paste under way, and what the last one found wrong with the clipboard. */
+  const [pasting, setPasting] = useState(false);
+  const [pasteNote, setPasteNote] = useState<string | null>(null);
+  /** The step now on screen, for a paste that returns after the camera read a code. */
+  const shown = useRef<Step["kind"]>("scanning");
+  shown.current = step.kind;
   // Android reads codes with Google Play services' barcode model; without it, or while it
   // downloads, the camera never reads anything. Say so instead of leaving the camera silent.
   const [slowScan, setSlowScan] = useState(false);
@@ -151,8 +169,74 @@ export default function PairScreen() {
     attempt.current = null;
     guard.current.end("cancelled");
     guard.current.rearm();
+    setPasteNote(null);
     setStep({ kind: "scanning" });
   };
+
+  /** A code that reads as one: the computer already paired opens, any other asks to pair. */
+  const accept = (capture: Capture, pasted = false) => {
+    void Haptics.selectionAsync().catch(() => {});
+    if (useComputersStore.getState().computers.some((c) => c.fp === capture.qr.c)) {
+      guard.current.end("error");
+      setStep({ kind: "failed", failure: ALREADY_PAIRED, fp: capture.qr.c });
+      return;
+    }
+    setStep({ kind: "read", capture, pasted });
+  };
+
+  /**
+   * The code from the clipboard, for a phone whose camera can't be used or that has the code on
+   * its own screen. Read only on this press, and then treated exactly as a scanned one.
+   */
+  const paste = async () => {
+    if (pasting) return;
+    setPasting(true);
+    const from = shown.current;
+    try {
+      const text = pastedPairingCode(await Clipboard.getStringAsync().catch(() => ""));
+      // The camera read a code, or the screen closed, while the clipboard was being read.
+      if (!mounted.current || shown.current !== from) return;
+      let capture: Capture | null = null;
+      try {
+        capture = text ? parsePairingQr(text, { allowInsecure: __DEV__ }) : null;
+      } catch (cause) {
+        if (cause instanceof PairingError && cause.code === "expired") {
+          guard.current.end("error");
+          setPasteNote(null);
+          setStep({ kind: "failed", failure: pairingFailure(cause, 0) });
+          return;
+        }
+      }
+      if (!capture || !text) {
+        setPasteNote(NOT_A_PASTED_CODE);
+        return;
+      }
+      setPasteNote(null);
+      // From here the camera's frames are ignored, as after a scan.
+      guard.current.rearm();
+      guard.current.begin(text);
+      accept(capture, true);
+    } finally {
+      if (mounted.current) setPasting(false);
+    }
+  };
+  const pasteCode = (
+    <View style={{ alignSelf: "stretch", alignItems: "center", gap: 8 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ busy: pasting }}
+        onPress={() => void paste()}
+        style={secondaryButton}
+      >
+        <Text style={{ color: tokens.text }}>{pasting ? "Pasting…" : "Paste code instead"}</Text>
+      </Pressable>
+      {pasteNote ? (
+        <Text accessibilityRole="alert" style={{ color: tokens.accents.rose, textAlign: "center" }}>
+          {pasteNote}
+        </Text>
+      ) : null}
+    </View>
+  );
 
   const onScan = (result: BarcodeScanningResult) => {
     setSlowScan(false);
@@ -172,13 +256,8 @@ export default function PairScreen() {
       setStep({ kind: "scanning", notice: "That isn't a Shellbell pairing code." });
       return;
     }
-    void Haptics.selectionAsync().catch(() => {});
-    if (useComputersStore.getState().computers.some((c) => c.fp === capture.qr.c)) {
-      guard.current.end("error");
-      setStep({ kind: "failed", failure: ALREADY_PAIRED, fp: capture.qr.c });
-      return;
-    }
-    setStep({ kind: "read", capture });
+    setPasteNote(null);
+    accept(capture);
   };
 
   /** Saves an approved pairing; on failure, offers to save again without a new request. */
@@ -228,6 +307,8 @@ export default function PairScreen() {
       // Nothing to ask where the system already allows it, as after pairing again.
       // Not now leaves the system's question unasked, so this computer's settings can ask later.
       const allowed = await notificationsAllowed().catch(() => false);
+      // Closed meanwhile: a question over whatever screen is up now would answer to nothing.
+      if (!mounted.current) return;
       const wanted =
         allowed ||
         (await new Promise<boolean>((resolve) => {
@@ -339,6 +420,7 @@ export default function PairScreen() {
         <Text style={{ color: tokens.text, textAlign: "center" }}>
           Shellbell needs the camera to scan the pairing code your computer shows.
         </Text>
+        <Text style={muted}>{NO_CAMERA}</Text>
         <PairingSteps />
         <Pressable
           accessibilityRole="button"
@@ -369,6 +451,7 @@ export default function PairScreen() {
             {permissionError}
           </Text>
         ) : null}
+        {pasteCode}
       </ScrollView>
     );
 
@@ -381,8 +464,9 @@ export default function PairScreen() {
           onBarcodeScanned={onScan}
           onMountError={() => setStep({ kind: "failed", failure: CAMERA_FAILED })}
         />
-        <View style={[centered, { paddingBottom: 32 }]} pointerEvents="none">
-          <View style={{ flex: 1, justifyContent: "center" }}>
+        {/* Only the paste button takes touches; the frame and the words are looked through. */}
+        <View style={[centered, { paddingBottom: 32 }]} pointerEvents="box-none">
+          <View pointerEvents="none" style={{ flex: 1, justifyContent: "center" }}>
             <View
               style={{
                 // Both sides given: `aspectRatio` squares the width before `maxWidth` narrows it.
@@ -394,7 +478,11 @@ export default function PairScreen() {
               }}
             />
           </View>
-          <View accessibilityLiveRegion="polite" style={{ alignItems: "center", maxWidth: COLUMN }}>
+          <View
+            pointerEvents="none"
+            accessibilityLiveRegion="polite"
+            style={{ alignItems: "center", maxWidth: COLUMN }}
+          >
             <Text style={[scanLabel, step.notice ? { color: tokens.accents.rose } : null]}>
               {step.notice ??
                 (slowScan
@@ -406,6 +494,7 @@ export default function PairScreen() {
               shellbell pair. Get Shellbell from shellbell.dev.
             </Text>
           </View>
+          <View style={{ marginTop: 12, maxWidth: COLUMN }}>{pasteCode}</View>
         </View>
       </View>
     );
@@ -442,6 +531,8 @@ export default function PairScreen() {
             <Text style={{ color: tokens.text }}>Open Settings</Text>
           </Pressable>
         ) : null}
+        {/* Where the next step is the camera, which this phone may not be able to use. */}
+        {failure.action === "camera" || failure.action === "rescan" ? pasteCode : null}
       </ScrollView>
     );
   }
@@ -465,6 +556,12 @@ export default function PairScreen() {
           {capture.displayName}
         </Text>
         <Text style={cardText}>This computer’s fingerprint: {capture.fpPrefix}</Text>
+        {step.kind === "read" && step.pasted ? (
+          <Text style={{ color: tokens.text }}>
+            You pasted this code. Pair only if you copied it from your own computer and the
+            fingerprint above matches the one it shows beside its name.
+          </Text>
+        ) : null}
         <Text style={cardText}>
           Pairing lets this {DEVICE} read and control terminals shared by this computer. Only pair
           computers you trust.
