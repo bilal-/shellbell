@@ -2006,8 +2006,11 @@ describe("ConnectionManager", () => {
       expect(created).toHaveLength(1);
       // A press that lands late leaves what the connection has said since alone.
       useConnectionsStore.getState().patch(fp, () => ({ status: "error", error: "unpaired" }));
+      const reads = load.mock.calls.length;
       connectionManager.readKeysAgain(fp);
+      await vi.advanceTimersByTimeAsync(500);
       expect(useConnectionsStore.getState().read(fp)).toMatchObject({ error: "unpaired" });
+      expect(load).toHaveBeenCalledTimes(reads);
     } finally {
       connectionManager.stop();
       load.mockResolvedValue(secret);
