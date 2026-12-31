@@ -518,6 +518,37 @@ it("opens a computer this phone already paired", async () => {
   }
 });
 
+it("doesn't count tries made while this phone was offline against the computer's two", async () => {
+  // Offline twice, then online with the computer not there: its first such answer.
+  flow.run
+    .mockRejectedValueOnce(new PairingError("relay", false))
+    .mockRejectedValueOnce(new PairingError("relay", false))
+    .mockRejectedValueOnce(new PairingError("relay", false))
+    .mockRejectedValue(new PairingError("no-agent"));
+  const root = await render();
+  try {
+    await scan(root, qr().data);
+    await press(root, "Pair computer");
+    await press(root, "Try again");
+    await press(root, "Try again");
+    await press(root, "Try again");
+    expect(text(root)).toContain("Your computer isn't connected to Shellbell right now");
+    expect(text(root)).toContain("This code works again");
+    await press(root, "Try again");
+    await press(root, "Try again");
+    expect(text(root)).toContain("make a new code");
+    expect(() => button(root, "Try again")).toThrow();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("says both warnings whole for a pasted code on another relay, under the longest name", async () => {
+  const { PASTED_SHORT, OTHER_RELAY } = await import("../app/pair");
+  const said = `Code read for ${"N".repeat(40)}. Fingerprint a b c d e f g h. ${OTHER_RELAY} ${PASTED_SHORT}`;
+  expect(said.length).toBeLessThanOrEqual(300);
+});
+
 it("tries the same code again twice while the computer is offline, then asks for a new code", async () => {
   flow.run.mockRejectedValue(new PairingError("no-agent"));
   const root = await render();

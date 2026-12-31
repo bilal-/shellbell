@@ -103,6 +103,10 @@ it("says camera access is off, and where to turn it on, once the system won't as
     expect(camera.said).toEqual([
       "Camera access is turned off for Shellbell. Turn on Camera in Settings to scan the code, or paste a code below.",
     ]);
+    // Drawn again for any other reason, it is not said again.
+    await act(async () => root.render(createElement(PairScreen)));
+    await act(async () => camera.foreground("active"));
+    expect(camera.said).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
   }

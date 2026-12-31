@@ -85,8 +85,10 @@ const spelled = (fp: string) => fp.replace(/-/g, "").split("").join(" ");
 const PASTED_WARNING =
   "You pasted this code. Pair only if you copied it from your own computer and the fingerprint above matches the one it shows beside its name.";
 
-const OTHER_RELAY =
-  "This code connects through a relay that isn’t Shellbell’s. Read the notice on this screen before you pair.";
+export const OTHER_RELAY =
+  "This code uses a relay that isn’t Shellbell’s. Read the notice here before you pair.";
+export const PASTED_SHORT =
+  "You pasted this code. Pair only if it came from your own computer and its fingerprint there matches.";
 
 const SAID_ON_ANDROID: ReadonlySet<Step["kind"]> = new Set(["read", "working", "failed"]);
 const approveOn = (computer: string) =>
@@ -105,7 +107,10 @@ function spoken(step: Step, pasted: boolean): string | null {
           // Pair computer is the consent to this relay: that there is a notice to read is heard
           // before it can be pressed. The notice itself is too long to say whole.
           isCustomRelay(step.capture.qr.r) ? ` ${OTHER_RELAY}` : ""
-        }${pasted ? ` ${PASTED_WARNING}` : ""}`
+        }${
+          // Both together, in full, are longer than is said: the card has the whole of each.
+          pasted ? ` ${isCustomRelay(step.capture.qr.r) ? PASTED_SHORT : PASTED_WARNING}` : ""
+        }`
       );
     case "working":
       // Where to approve is the part that needs doing, so it is said with the step.
@@ -162,8 +167,8 @@ export default function PairScreen() {
   }, [scanning]);
   const attempt = useRef<AbortController | null>(null);
   /**
-   * Times each code was tried again, by its pairing secret; past the allowance only a new code
-   * is offered. Scanning the same code again doesn't reset it.
+   * Times each code found its computer not connected, by its pairing secret; past the allowance
+   * only a new code is offered. Scanning the same code again doesn't reset it.
    */
   const tries = useRef(new Map<string, number>());
   const mounted = useRef(true);
@@ -388,10 +393,8 @@ export default function PairScreen() {
     if (mounted.current) router.replace(`/c/${r.computerFp}`);
   };
 
-  const pair = async (capture: Capture, retry = false) => {
+  const pair = async (capture: Capture) => {
     if (attempt.current) return;
-    // Counted only once this press owns the attempt, so an ignored double tap costs nothing.
-    if (retry) tries.current.set(capture.qr.p, (tries.current.get(capture.qr.p) ?? 0) + 1);
     if (isCustomRelay(capture.qr.r)) {
       // The card already shows the relay notice; pressing Pair computer is the consent.
       try {
@@ -437,11 +440,12 @@ export default function PairScreen() {
       attempt.current = null;
       if (!mounted.current) return;
       guard.current.end("error");
-      setStep({
-        kind: "failed",
-        failure: pairingFailure(cause, tries.current.get(capture.qr.p) ?? 0),
-        capture,
-      });
+      const before = tries.current.get(capture.qr.p) ?? 0;
+      // Only a computer that wasn't there counts: a try this phone couldn't even send says
+      // nothing about the code.
+      if (cause instanceof PairingError && cause.code === "no-agent")
+        tries.current.set(capture.qr.p, before + 1);
+      setStep({ kind: "failed", failure: pairingFailure(cause, before), capture });
       return;
     }
     if (attempt.current !== controller) return;
@@ -455,7 +459,12 @@ export default function PairScreen() {
   const refused = perm?.granted === false && perm.canAskAgain === false;
   const asked = useRef(false);
   if (perm?.granted === false && perm.canAskAgain) asked.current = true;
-  useSpoken(step.kind === "scanning" && refused && asked.current ? CAMERA_OFF : null);
+  const tell = step.kind === "scanning" && refused && asked.current;
+  useSpoken(tell ? CAMERA_OFF : null);
+  // Once for each refusal: coming back to scanning later is not another one.
+  useEffect(() => {
+    if (tell) asked.current = false;
+  }, [tell]);
   const said = spoken(step, step.kind === "read" && pastedCodes.current.has(step.capture.qr.p));
   useLiveRegion(said);
   // The card, the steps and a failure have no live region of their own for Android to read. A
@@ -465,7 +474,7 @@ export default function PairScreen() {
     switch (failed.failure.action) {
       case "retry":
         if (!failed.capture) return scanAgain();
-        return void pair(failed.capture, true);
+        return void pair(failed.capture);
       case "save":
         if (!failed.result) return scanAgain();
         return void save(failed.capture, failed.result);
