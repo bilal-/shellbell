@@ -187,6 +187,38 @@ describe("the waiting card's controls for each kind of question", () => {
     }
   });
 
+  it("opens the answer field clean after a line was added to the last one", async () => {
+    const card = await mount("claude-2.1.353-ask.txt", undefined, {
+      hardwareKeyboard: true,
+      returnAddsLine: () => true,
+    });
+    try {
+      await card.press("answer-4");
+      const field = () => card.byId("answer-field")!;
+      const press = (text: string) =>
+        act(async () => field().props.onSubmitEditing({ nativeEvent: { text } }));
+      await act(async () => field().props.onChangeText("Hello"));
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 5, end: 5 } } }),
+      );
+      await press("Hello");
+      expect(field().props.selection).toEqual({ start: 6, end: 6 });
+      const back = card.root.container.queryAll(
+        (n) => n.props.accessibilityLabel === "Back to the choices",
+      )[0]!;
+      await act(async () => back.props.onPress());
+      await card.press("answer-4");
+      // Empty, with no caret from the words given up, and one Return adds one line.
+      expect(field().props.value).toBe("");
+      expect(field().props.selection).toBeUndefined();
+      await act(async () => field().props.onChangeText("Hello"));
+      await press("Hello");
+      expect(field().props.value).toBe("Hello\n");
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
   it("sends the typed answer on a physical keyboard's Return, and adds a line with Shift", async () => {
     let shift = false;
     const card = await mount("claude-2.1.353-ask.txt", undefined, {
@@ -224,6 +256,14 @@ describe("the waiting card's controls for each kind of question", () => {
       card.answers.length = 0;
       shift = true;
       await act(async () => field().props.onChangeText("Purple,\nthen"));
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 8, end: 8 } } }),
+      );
+      // Typing on gives the caret back to the field.
+      await press("Purple,\nthen");
+      expect(field().props.selection).toBeDefined();
+      await act(async () => field().props.onChangeText("Purple,\nthen"));
+      expect(field().props.selection).toBeUndefined();
       await act(async () =>
         field().props.onSelectionChange({ nativeEvent: { selection: { start: 8, end: 8 } } }),
       );

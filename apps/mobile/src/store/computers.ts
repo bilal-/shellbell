@@ -34,8 +34,13 @@ export const useComputersStore = create<ComputersState>((set, get) => ({
   computers: [],
   hydrated: false,
   hydrate: () => {
-    const raw = Storage.getItemSync(KEY);
-    set({ computers: raw ? (JSON.parse(raw) as Computer[]) : [], hydrated: true });
+    // What can't be read is shown as no computers: the app still opens, to pair again.
+    let saved: unknown = null;
+    try {
+      const raw = Storage.getItemSync(KEY);
+      if (raw) saved = JSON.parse(raw);
+    } catch {}
+    set({ computers: Array.isArray(saved) ? (saved as Computer[]) : [], hydrated: true });
   },
   add: (c) => {
     if (get().computers.some((existing) => existing.fp === c.fp && existing.removing))

@@ -68,5 +68,9 @@ export function noteArrivals(
   // Only rows still kept: one dropped from the top that loads again comes back as older.
   if (track.seen.size > rows.length) track.seen = new Set(rows.map((row) => row.key));
   track.rows = rows;
-  if (entries.length) track.known = new Set(entries.map((entry) => entry.id));
+  if (entries.length) {
+    const known = new Set(entries.map((entry) => entry.id));
+    known.delete(GAP_ID);
+    track.known = known;
+  }
 }

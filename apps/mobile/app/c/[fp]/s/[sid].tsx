@@ -552,7 +552,8 @@ function SessionScreen() {
   // The screen under Chat, and its rows as text for the agent's status line; read on the phone only.
   const { screen: liveScreen, rows: screenRows } = useLiveScreen(
     vtStatus,
-    stream?.screen ?? fallbackScreen,
+    stream?.screen,
+    fallbackScreen,
   );
   const current = terminalIsCurrent(stream);
   /** Only Chat stops for an answer; the terminal is where it is given. */

@@ -306,6 +306,14 @@ export function WaitingCard({
    * them all: what it held before each one. Gone once the owner types on.
    */
   const lined = useRef<{ before: Set<string>; to: string } | null>(null);
+  /** Opens the field empty, or closes it, with nothing left of the lines added to the last one. */
+  const openField = (next: Parameters<typeof setWriting>[0]) => {
+    lined.current = null;
+    selection.current = null;
+    setCaret(undefined);
+    if (next) setDraft("");
+    setWriting(next);
+  };
   /** Return on a physical keyboard: sends the words, and with Shift adds a line to them. */
   const typedReturn = (event: { nativeEvent: { text: string } }) => {
     if (!field) return;
@@ -400,14 +408,10 @@ export function WaitingCard({
         accessibilityState={{ disabled: !enabled }}
         disabled={!enabled}
         onPress={() => {
-          if (free) {
-            setDraft("");
-            setWriting({ id, digit: option.digit, kind: "text" });
-          } else if (instead) {
-            // Its No takes no words itself: the card asks for them, sent after the No.
-            setDraft("");
-            setWriting({ id, digit: option.digit, kind: "instead" });
-          } else send({ kind: "choose", digit: option.digit });
+          if (free) openField({ id, digit: option.digit, kind: "text" });
+          // Its No takes no words itself: the card asks for them, sent after the No.
+          else if (instead) openField({ id, digit: option.digit, kind: "instead" });
+          else send({ kind: "choose", digit: option.digit });
         }}
         hitSlop={CHOICE_SLOP}
         style={({ pressed }) => ({
@@ -644,6 +648,7 @@ export function WaitingCard({
                     value={draft}
                     onChangeText={(text) => {
                       lined.current = null;
+                      setCaret(undefined);
                       setDraft(text);
                     }}
                     onFocus={() => setFocused("field")}
@@ -686,7 +691,7 @@ export function WaitingCard({
                       canSendWords(field),
                       "answer-send",
                     )}
-                    {button("Back", "Back to the choices", () => setWriting(null))}
+                    {button("Back", "Back to the choices", () => openField(null))}
                   </View>
                 </View>
               ) : (
@@ -727,8 +732,7 @@ export function WaitingCard({
                       accessibilityState={{ disabled: !answerable }}
                       disabled={!answerable}
                       onPress={() => {
-                        setDraft("");
-                        setWriting({ id, digit: deny.digit, kind: "amend" });
+                        openField({ id, digit: deny.digit, kind: "amend" });
                       }}
                       hitSlop={CHOICE_SLOP}
                       style={({ pressed }) => ({

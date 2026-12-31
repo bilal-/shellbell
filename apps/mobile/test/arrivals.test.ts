@@ -113,6 +113,14 @@ describe("rows that arrive live", () => {
     expect(track.unseen).toBe(2);
   });
 
+  it("doesn't take that row for a message still here from before", () => {
+    const track = newArrivals();
+    note(track, rows("z", "y", "loading-between", "b", "a"), at(0, true));
+    // Much later, with none of those kept: the same marker stands between other messages.
+    note(track, rows("q2", "q1", "loading-between", "p2", "p1"), at(10, true));
+    expect(track.unseen).toBe(0);
+  });
+
   it("counts nothing when nothing noted before is left", () => {
     const track = newArrivals();
     note(track, rows("b", "a"), at(0, true));
