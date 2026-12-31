@@ -1065,6 +1065,60 @@ it("searches the rows it kept once raw output isn't to come after all", async ()
   }
 });
 
+it("waits for the rows that came instead of raw output before searching them", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    // Snapshots came, in the same render that says raw output isn't to come: their frame is
+    // sent first, and the search waits for it to be drawn.
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("puts a later early search off too, after one put off was closed", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  const field = () =>
+    m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+  try {
+    scripts.length = 0;
+    await act(async () => field().props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    // Put off for the second frame, then closed before that is drawn.
+    await act(async () => m.button("Close terminal search")!.props.onPress());
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(0);
+    // The page starts over, and the same happens again: put off again, not run a frame early.
+    await m.render({ searchOpen: true });
+    scripts.length = 0;
+    await m.message({ type: "ready", document: "doc2" });
+    await act(async () => field().props.onChangeText("PERM"));
+    await m.render({ fontSize: 16 });
+    await m.message({ type: "ack", document: "doc2", revision: 1 });
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc2", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
 it("puts an early search off for a frame sent with the first one's reply", async () => {
   const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
   const searches = () => m.commands().filter((command) => command.type === "search");

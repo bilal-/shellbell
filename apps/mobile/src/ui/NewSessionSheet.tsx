@@ -237,8 +237,9 @@ export function NewSessionSheet({
         openedIn: ack.openedIn,
       });
       // The person moved on meanwhile; the session exists and appears in its list.
+      if (!focused()) return;
       noteCreated(fp, ack.sessionId);
-      if (focused()) onCreated(ack.sessionId);
+      onCreated(ack.sessionId);
     } catch (failure) {
       if (latestContext.current !== requestContext) return;
       // Never retried automatically: the computer may already have opened the window.

@@ -497,7 +497,13 @@ export function ScreenView({
             onStoppedCovered={onStoppedCovered}
             // Asked for and still to come: what shows meanwhile was kept from before. Output that
             // has stopped isn't to come, and what was kept is all there is to search.
-            awaitingRaw={rawWanted && !vt && !stream?.screen && !outputStopped}
+            // One that is being asked for again, as snapshots or after a stall, is still to come.
+            awaitingRaw={
+              rawWanted &&
+              !vt &&
+              !stream?.screen &&
+              !(outputStopped && !outputRetrying && stream?.output?.reason !== "unsupported")
+            }
             onInput={onInput}
             onPaste={onPaste}
             mouseMode={mouseMode && !vt}

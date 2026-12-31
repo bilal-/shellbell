@@ -5,6 +5,7 @@ import {
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
   answerFits,
+  asksForSecret,
   blockedPrompt,
   bytesForKey,
   CONVERSATION_FEATURE,
@@ -84,6 +85,7 @@ import { PageHost } from "./web/page-host.js";
 
 type ConnectedPhoneLink = V2PhoneLink;
 
+import { menuWaiting } from "./agent-busy.js";
 import { chatNames } from "./conversation/chat-names.js";
 import { ChatStatus } from "./conversation/chat-status.js";
 import {
@@ -101,6 +103,16 @@ import { fitSessionList, ProjectNames } from "./session-naming.js";
 import { preservePairProtocolFloor } from "./state-schema.js";
 import { CookieJars } from "./web/cookie-jar.js";
 import { WebHost } from "./web/web-host.js";
+
+/**
+ * Whether a screen shows its agent waiting for an answer: a question, whole or not, or a menu
+ * with its top cut off. Nothing is said of a screen that couldn't be read, or of one asking for
+ * a password, where a menu left above is no question; the phone's own reading decides those.
+ */
+function questionWaiting(screen: PromptScreen | null): { waiting?: boolean } {
+  if (screen === null || screen.lines.length === 0 || asksForSecret(screen)) return {};
+  return { waiting: promptEvidence(blockedPrompt(screen)) !== null || menuWaiting(screen) };
+}
 
 /** A screen with a whole question on it, as text; none for any other, or one asking for a password. */
 function questionScreen(screen: PromptScreen | null) {
@@ -1118,7 +1130,7 @@ export class Agent {
         type: "question.screen",
         reqId: msg.reqId,
         screen: questionScreen(screen),
-        ...(screen === null ? {} : { waiting: promptEvidence(blockedPrompt(screen)) !== null }),
+        ...questionWaiting(screen),
       });
       return;
     }

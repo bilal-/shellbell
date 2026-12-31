@@ -13,6 +13,7 @@ import { NotSentError } from "../net/connection";
 import { connectionManager } from "../net/manager";
 import { NOT_SENT_TOAST } from "../net/toasts";
 import { useCloseWhenHidden } from "../security/screen-hidden";
+import { noteCreated } from "../sessions/created";
 import { openBesideList } from "../sessions/open-session";
 import { useConnectionsStore } from "../store/connections";
 import { newSessionSize } from "../terminal/new-session-size";
@@ -185,6 +186,7 @@ const SessionMenuSheet = memo(
           });
           // The person moved on meanwhile; the session exists and appears in its list.
           if (!focused()) return;
+          noteCreated(fp, ack.sessionId);
           if (besideList)
             openBesideList(router, `/c/${fp}/s/${sidToRoute(sessionId)}`, fp, ack.sessionId);
           else router.push(`/c/${fp}/s/${sidToRoute(ack.sessionId)}`);

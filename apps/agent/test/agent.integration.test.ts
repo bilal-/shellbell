@@ -1133,6 +1133,8 @@ it("reads a waiting agent's question for Chat, and no other screen", async () =>
     // A question too long to send is a question all the same, and Chat keeps its card for it.
     expect(said.get("asks")).toBe(true);
     expect(said.get("huge")).toBe(true);
+    // Under a password prompt the menu left above is no question: nothing is said of it.
+    expect(said.get("menu-secret")).toBeUndefined();
     // No screen was read for a session that isn't there: nothing is said either way.
     expect(said.get("gone")).toBeUndefined();
     backend.addSession("Q5", { rows: 2, cols: 80, lines: ["$ ls", "$ "] });

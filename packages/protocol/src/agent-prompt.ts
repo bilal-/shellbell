@@ -31,7 +31,7 @@ export function textAsksForSecret(text: string | null | undefined): boolean {
 }
 
 /** A password is asked for where typing would land: the cursor's row, or the last with text. */
-function asksForSecret(screen: PromptScreen): boolean {
+export function asksForSecret(screen: PromptScreen): boolean {
   let last = screen.lines.length - 1;
   while (last > 0 && lineText(screen.lines[last]).trim() === "") last--;
   return (

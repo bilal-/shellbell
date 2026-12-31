@@ -203,7 +203,10 @@ export function XtermView({
         return true;
       }
       // A search closed before it could run isn't run after all.
-      if (value.type === "clear-search") owed.current.search = undefined;
+      if (value.type === "clear-search") {
+        owed.current.search = undefined;
+        searchPutOff.current = false;
+      }
       if (!document.current) return false;
       if (["focus", "input", "paste"].includes(value.type) && !inputReady) return false;
       if (value.type === "focus") web.current?.requestFocus();
@@ -243,15 +246,10 @@ export function XtermView({
   rawNow.current = vt !== null || awaitingRaw;
   const searchPutOff = useRef(false);
   useEffect(() => {
-    if (!searchOpen) owed.current.search = undefined;
-  }, [searchOpen]);
-  // Raw output that isn't to come after all, with nothing more to be drawn: searched as it is.
-  useEffect(() => {
-    const { search } = owed.current;
-    if (awaitingRaw || !search || acknowledged.current === 0 || pending.current !== 0) return;
+    if (searchOpen) return;
     owed.current.search = undefined;
-    latestCommand.current(search);
-  }, [awaitingRaw]);
+    searchPutOff.current = false;
+  }, [searchOpen]);
   // xterm keeps touch selection inside the WebView; the screen decides when it is on.
   useEffect(() => {
     latestCommand.current({ type: "select", enabled: selecting });
@@ -367,6 +365,14 @@ export function XtermView({
   useEffect(() => {
     bridge.present(model);
   }, [bridge, model]);
+  // Raw output that isn't to come after all, with nothing more to be drawn: searched as it is.
+  // After the frame above is sent, so that rows which came instead are waited for.
+  useEffect(() => {
+    const { search } = owed.current;
+    if (awaitingRaw || !search || acknowledged.current === 0 || pending.current !== 0) return;
+    owed.current.search = undefined;
+    latestCommand.current(search);
+  }, [awaitingRaw]);
   useEffect(() => {
     // The log grows in place; each change arrives as a new `vt` object.
     vtBridge.present(vt?.log ?? null);
@@ -466,6 +472,7 @@ export function XtermView({
       bridge.ready(message.document, initialAnchor);
       // A page loaded again starts without what was asked of the one before.
       if (!first) owed.current = {};
+      searchPutOff.current = false;
       filled.current = null;
       if (message.renderer === "webgl" || message.renderer === "dom")
         onRenderer?.(message.renderer);
@@ -687,6 +694,7 @@ export function XtermView({
         filled.current = message.document;
         const { search } = owed.current;
         owed.current.search = undefined;
+        searchPutOff.current = false;
         if (search) latestCommand.current(search);
       }
       onVtStatus?.({
