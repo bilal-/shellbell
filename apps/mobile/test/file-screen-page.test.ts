@@ -84,14 +84,21 @@ async function show(path: string, options: { line?: string } = {}) {
 it.each([
   ["/w/README.md", "MarkdownPage"],
   ["/w/report.html", "HtmlPage"],
-])("shows %s as a page, its source a tap away", async (path, page) => {
+])("shows %s rendered, with Raw beside it in the header", async (path, page) => {
   const screen = await show(path);
   expect(screen.all(page)).toHaveLength(1);
   expect(screen.all("FlatList")).toHaveLength(0);
-  await screen.press("Show source");
+  const checked = (label: string) =>
+    screen.all("Pressable").find((node) => node.props.accessibilityLabel === label)?.props
+      .accessibilityState?.checked;
+  // Both ways are offered at once, with the one in view marked.
+  expect(checked("Rendered")).toBe(true);
+  expect(checked("Raw")).toBe(false);
+  await screen.press("Raw");
+  expect(checked("Raw")).toBe(true);
   expect(screen.all(page)).toHaveLength(0);
   expect(screen.all("FlatList")).toHaveLength(1);
-  await screen.press("Show page");
+  await screen.press("Rendered");
   expect(screen.all(page)).toHaveLength(1);
   await screen.close();
 });

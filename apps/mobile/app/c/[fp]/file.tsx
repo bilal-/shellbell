@@ -30,6 +30,7 @@ import { connectionManager } from "../../../src/net/manager";
 import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
 import { FONT, tokens } from "../../../src/theme/tokens";
+import { Choice } from "../../../src/ui/Choice";
 import { useSplitView } from "../../../src/ui/split-view";
 import { TextButton } from "../../../src/ui/TextButton";
 import { sidFromRoute } from "../../../src/util/routes";
@@ -49,10 +50,16 @@ function decodeParam(value: string | undefined): string {
   }
 }
 
+/** A page file as it is meant to be read, or as it was written. */
+const VIEWS = [
+  { value: "page", text: "Rendered" },
+  { value: "source", text: "Raw" },
+] as const;
+
 const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) || path;
 
 /**
- * A file the agent named, read-only: Markdown and HTML as pages, with their source a tap away;
+ * A file the agent named, read-only: Markdown and HTML rendered, with Raw beside it in the header;
  * other text in the terminal's font with line numbers, jumping to the line the link gave; or a
  * picture fit to the screen. Loaded piece by piece from the
  * computer over the session's own route; nothing is kept once the screen closes.
@@ -130,7 +137,7 @@ export default function FileScreen() {
           title: baseName(shownPath),
           headerRight: text
             ? () => (
-                <View style={{ flexDirection: "row" }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                   {shows === "source" ? (
                     <TextButton
                       role="switch"
@@ -141,11 +148,7 @@ export default function FileScreen() {
                     />
                   ) : null}
                   {page ? (
-                    <TextButton
-                      label={shows === "page" ? "Show source" : "Show page"}
-                      text={shows === "page" ? "Source" : "Page"}
-                      onPress={() => setPicked(shows === "page" ? "source" : "page")}
-                    />
+                    <Choice label="View" options={VIEWS} value={shows} onChange={setPicked} />
                   ) : null}
                 </View>
               )
