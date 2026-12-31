@@ -1005,6 +1005,45 @@ it.each([false, true])(
   },
 );
 
+it("runs a search typed early once a raw terminal has its screen, not on the empty page", async () => {
+  const { VtLog } = await import("../src/net/mobile-screen-stream");
+  const log = new VtLog(1, 80, 24, new TextEncoder().encode("seed"));
+  scripts.length = 0;
+  const m = await mountTerminal({ vt: { log, length: 0 }, searchOpen: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    // Drawn, but with nothing in it yet: searched now, it would only say the history changed.
+    expect(searches()).toHaveLength(0);
+    const seed = JSON.parse(
+      scripts
+        .find((value) => value.startsWith("window.shellbellVt("))!
+        .slice("window.shellbellVt(".length, -");true;".length),
+    ) as TerminalVtMessage;
+    await m.message({
+      type: "vt-status",
+      document: "doc",
+      epoch: seed.epoch,
+      alternate: false,
+      cursorLine: "$ ",
+      cursorY: 0,
+      rows: ["$ "],
+    });
+    expect(searches()).toHaveLength(1);
+    expect(searches()[0]).toMatchObject({ text: "PERM", document: "doc" });
+    // From then on a search runs as it is typed.
+    await act(async () => field.props.onChangeText("PERMS"));
+    expect(searches()).toHaveLength(2);
+  } finally {
+    await m.close();
+  }
+});
+
 it("keeps the raw watchdog when a snapshot model is coalesced away", async () => {
   vi.useFakeTimers();
   const { VtLog } = await import("../src/net/mobile-screen-stream");

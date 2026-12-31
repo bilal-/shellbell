@@ -188,9 +188,13 @@ export function XtermView({
       if (displayError) return false;
       // The page takes commands once it has drawn a frame. Selection and a search asked for
       // before then, as in a terminal opened for them from Chat, are told to it then.
+      // A search waits a little longer on raw output, for the terminal to have its screen: run
+      // on the empty page it would only be told that the history changed.
       if (
         (value.type === "select" || value.type === "search") &&
-        (!document.current || acknowledged.current === 0)
+        (!document.current ||
+          acknowledged.current === 0 ||
+          (value.type === "search" && rawNow.current && filled.current !== document.current))
       ) {
         owed.current[value.type] = value;
         return true;
@@ -228,6 +232,10 @@ export function XtermView({
   const loadedBefore = useRef(false);
   /** What was asked of a page that couldn't be told yet: the latest of each kind. */
   const owed = useRef<{ select?: TerminalCommand; search?: TerminalCommand }>({});
+  /** The page whose terminal has said what is on its screen. */
+  const filled = useRef<string | null>(null);
+  const rawNow = useRef(false);
+  rawNow.current = vt !== null;
   // xterm keeps touch selection inside the WebView; the screen decides when it is on.
   useEffect(() => {
     latestCommand.current({ type: "select", enabled: selecting });
@@ -442,6 +450,7 @@ export function XtermView({
       bridge.ready(message.document, initialAnchor);
       // A page loaded again starts without what was asked of the one before.
       if (!first) owed.current = {};
+      filled.current = null;
       if (message.renderer === "webgl" || message.renderer === "dom")
         onRenderer?.(message.renderer);
       return;
@@ -602,6 +611,7 @@ export function XtermView({
       const { select, search } = owed.current;
       owed.current = {};
       if (select) latestCommand.current(select);
+      // Told again, it waits on if the terminal's screen is still to come.
       if (search) latestCommand.current(search);
       if (!model.vt && bridge.isPresented(model)) setVtError(null);
       // Raw bytes may follow only once the WebView has switched to raw mode.
@@ -650,6 +660,12 @@ export function XtermView({
         message.historyRows,
         message.nativeHistoryValid,
       );
+      if (filled.current !== message.document) {
+        filled.current = message.document;
+        const { search } = owed.current;
+        owed.current.search = undefined;
+        if (search) latestCommand.current(search);
+      }
       onVtStatus?.({
         alternate: message.alternate,
         cursorLine: message.cursorLine.slice(0, 512),
