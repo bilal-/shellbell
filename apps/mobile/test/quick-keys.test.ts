@@ -154,6 +154,19 @@ describe("remote quick keys", () => {
       const onKey = vi.fn();
       const onPaste = vi.fn();
       const onGuide = vi.fn();
+      // Where Paste only fills the message field, it doesn't say it sends to the terminal.
+      const filling = createRoot();
+      try {
+        await act(async () =>
+          filling.render(createElement(QuickKeys, { onKey, onPaste, pasteFills: true })),
+        );
+        const paste = filling.container.queryAll(
+          (node) => node.type === "Pressable" && node.props.accessibilityLabel === "Paste",
+        )[0]!;
+        expect(paste.props.accessibilityHint).toBe("Puts clipboard text in the message field");
+      } finally {
+        await act(async () => filling.unmount());
+      }
       try {
         await act(async () =>
           root.render(createElement(QuickKeys, { hostPlatform, onKey, onPaste, onGuide })),

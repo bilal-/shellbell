@@ -167,7 +167,9 @@ it("signs only a verified copy inside-out and records final bytes after all chec
     code: "ENOENT",
   });
   expect(existsSync(join(f.root, "wrong.dmg"))).toBe(false);
-});
+  // It copies a whole app, inventories it several times and builds a disk image: under a second
+  // alone, but more than the usual five when every other test file runs beside it.
+}, 30_000);
 
 it.each(["addon-sign", "helper-sign", "outer-sign", "verify", "runtime"])(
   "leaves no success report after %s failure and preserves input",

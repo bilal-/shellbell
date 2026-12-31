@@ -232,7 +232,7 @@ describe("mounted compact input", () => {
         key: "ctrl-c",
       });
       native.request.mockClear();
-      await act(async () => button("Paste to terminal").props.onPress());
+      await act(async () => button("Paste").props.onPress());
       expect(native.request).not.toHaveBeenCalled();
       expect(field.props.value).toBe("pasted");
       native.request.mockClear();
@@ -894,7 +894,7 @@ describe("mounted compact input", () => {
         );
       expect(key("Control C")).toHaveLength(1);
       expect(key("Control C")[0]!.props.style.height).toBe(40);
-      expect(key("Paste to terminal")).toHaveLength(1);
+      expect(key("Paste")).toHaveLength(1);
       expect(key("Escape")).toHaveLength(1);
       expect(native.dismiss).not.toHaveBeenCalled();
       expect(native.request).not.toHaveBeenCalled();
@@ -1297,8 +1297,7 @@ describe("input size admission", () => {
           ),
         );
         const paste = root.container.queryAll(
-          (node) =>
-            node.type === "Pressable" && node.props.accessibilityLabel === "Paste to terminal",
+          (node) => node.type === "Pressable" && node.props.accessibilityLabel === "Paste",
         )[0]!;
         await act(async () => paste.props.onPress());
         expect(native.request).not.toHaveBeenCalled();

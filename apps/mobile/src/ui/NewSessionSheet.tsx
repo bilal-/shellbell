@@ -200,6 +200,8 @@ export function NewSessionSheet({
       return;
     }
     if (!sizeValid || (sizeMode === "fit" && keyboardVisible)) return;
+    /** The app asked to open it, by the name its row shows. */
+    const app = selected.hostLabel || backendLabel(selected.backend, current.hello?.backendCatalog);
     creationPending.current = true;
     const focused = focus.start();
     const requestContext = openContext;
@@ -223,7 +225,7 @@ export function NewSessionSheet({
       if (!ack.ok || !ack.sessionId) {
         setError(
           creationErrorText(ack.error) ??
-            "Could not create a session. Check the terminal app and its local API on your computer.",
+            `Could not open a new ${app} session. Check that ${app} is open on your computer, then try again.`,
         );
         return;
       }

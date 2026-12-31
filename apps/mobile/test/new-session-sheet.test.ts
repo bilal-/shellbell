@@ -280,7 +280,9 @@ describe("new session picker", () => {
     try {
       expect(m.button("iTerm2").props.disabled).toBe(true);
       expect(m.button("New tmux window")).toBeUndefined();
-      expect(m.text()).toContain("Open iTerm2 and enable its Python API on your computer.");
+      expect(m.text()).toContain(
+        "Open iTerm2 on your Mac, then turn on Settings → General → Magic → Enable Python API.",
+      );
       expect(m.text()).toContain(
         "No terminal app on your computer can show a new session yet. Install iTerm2 or Ghostty there, or update Shellbell on your computer.",
       );
@@ -400,7 +402,11 @@ describe("new session picker", () => {
     try {
       await m.choose("iTerm2");
       await act(async () => m.button("Create tab").props.onPress());
-      expect(m.text()).toContain("Could not create a session");
+      // Names the app that was asked, and nothing a newcomer has no setting for.
+      expect(m.text()).toContain(
+        "Could not open a new iTerm2 session. Check that iTerm2 is open on your computer, then try again.",
+      );
+      expect(m.text()).not.toContain("API");
       expect(m.onCreated).not.toHaveBeenCalled();
       expect(m.onClose).not.toHaveBeenCalled();
       await act(async () => m.button("Create tab").props.onPress());
@@ -424,7 +430,7 @@ describe("new session picker", () => {
       expect(m.text()).toContain(
         "The terminal window could not open on your computer, so the new session was closed.",
       );
-      expect(m.text()).not.toContain("Could not create a session");
+      expect(m.text()).not.toContain("Could not open a new");
       expect(m.onCreated).not.toHaveBeenCalled();
     } finally {
       await m.unmount();

@@ -47,7 +47,9 @@ export function newSessionLabel(name: string, catalog?: readonly BackendDescript
     : `New ${backendLabel(name, catalog)} session`;
 }
 
-const ITERM_HINT = "Open iTerm2 and enable its Python API on your computer.";
+/** Where iTerm2 keeps the switch, as the computer's own setup notice names it. */
+const ITERM_HINT =
+  "Open iTerm2 on your Mac, then turn on Settings → General → Magic → Enable Python API.";
 
 export function sessionCreationOptions(
   backends: readonly { name: string; capabilities: { createSession: boolean } }[],

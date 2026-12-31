@@ -120,6 +120,7 @@ export function QuickKeys({
   onKey,
   onText,
   onPaste,
+  pasteFills = false,
   hostPlatform,
   agent = false,
   onGuide,
@@ -131,6 +132,8 @@ export function QuickKeys({
   onKey: (key: NamedKey) => void;
   onText?: (text: string) => boolean | undefined;
   onPaste: () => void;
+  /** Paste puts the clipboard in the message field to look over, instead of sending it. */
+  pasteFills?: boolean;
   hostPlatform?: HostPlatform;
   /** The session runs a coding agent: its keys (Esc, menus, Shift-Tab, digits) come first. */
   agent?: boolean;
@@ -368,8 +371,12 @@ export function QuickKeys({
           : null}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Paste to terminal"
-          accessibilityHint="Sends clipboard text to the terminal"
+          accessibilityLabel={pasteFills ? "Paste" : "Paste to terminal"}
+          accessibilityHint={
+            pasteFills
+              ? "Puts clipboard text in the message field"
+              : "Sends clipboard text to the terminal"
+          }
           disabled={disabled}
           accessibilityState={{ disabled }}
           onPress={onPaste}

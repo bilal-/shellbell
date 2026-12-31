@@ -209,7 +209,8 @@ describe("a new session on a Linux computer", () => {
       expect(sessionCreationOptions([], [], undefined, [], [], setup)[0]).toMatchObject({
         backend: "iterm2",
         available: false,
-        detail: "Open iTerm2 and enable its Python API on your computer.",
+        detail:
+          "Open iTerm2 on your Mac, then turn on Settings → General → Magic → Enable Python API.",
       });
   });
 

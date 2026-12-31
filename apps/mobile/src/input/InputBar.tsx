@@ -636,6 +636,7 @@ export function InputBar({
       onKey={guide ? sendKey : pressKey}
       onText={sendText}
       onPaste={() => void paste()}
+      pasteFills={!terminalControls}
       onGuide={guide ? undefined : openKeys}
       secret={guide ? undefined : { active: mode === "secret", onToggle: secretToggle }}
       waiting={
@@ -1088,6 +1089,10 @@ export function InputBar({
                 Waiting and starts with Esc, the arrows and Enter, the keys that answer it. The rest
                 of the keys stay where they are. Read the question in the terminal above, then
                 choose with the arrows and Enter, or type the choice's number or letter.
+              </Text>
+              <Text style={{ color: tokens.textMuted, fontSize: 15 }}>
+                Paste sends what you copied straight to the terminal, as pasting there does. In Chat
+                it goes into the message field first, for you to look over and send.
               </Text>
               <Text style={{ color: tokens.textMuted, fontSize: 15 }}>
                 Live keys send each key as you type it, for vim, less, top and other full-screen
