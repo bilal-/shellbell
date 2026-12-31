@@ -2728,6 +2728,32 @@ describe("ConnectionManager", () => {
       }
     });
 
+    it("counts the switch to snapshots as asking again, and a second refusal as final", async () => {
+      const { connectionManager, conn, lease, subscriptions, view } = await boundedView();
+      try {
+        conn.opts.onInner(
+          { type: "stream.error", subscriptionId: subscriptions()[0]!, code: "unsupported" },
+          200,
+        );
+        // Raw bytes can't be had; snapshots are about to be asked for: output is still to come.
+        expect(view()?.retrying).toBe(true);
+        vi.advanceTimersByTime(0);
+        expect(subscriptions()).toHaveLength(2);
+        expect(view()?.retrying).toBeUndefined();
+        // The screen can't be sent as snapshots either: that is the end of it.
+        conn.opts.onInner(
+          { type: "stream.error", subscriptionId: subscriptions()[1]!, code: "unsupported" },
+          200,
+        );
+        expect(view()?.retrying).toBeUndefined();
+        expect(view()?.snapshot.output).toMatchObject({ state: "paused", reason: "unsupported" });
+        lease.release();
+      } finally {
+        connectionManager.stop();
+        vi.useRealTimers();
+      }
+    });
+
     it("clears snapshot fallback as well as history when the computer ends the stream", async () => {
       const { connectionManager, conn, lease, subscriptions, view } = await boundedView();
       try {

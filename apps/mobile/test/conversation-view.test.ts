@@ -1157,6 +1157,80 @@ describe("motion", () => {
     }
   });
 
+  it("knows it is at the newest row after a jump that ended without a word from the list", async () => {
+    scrollToOffset.mockClear();
+    const onLoadOlder = vi.fn();
+    const root = createRoot();
+    const show = (historyStatus: "idle" | "loading") =>
+      act(async () =>
+        root.render(
+          createElement(ConversationView, {
+            snapshot: snapshot({ entries: [entry(1)], historyStatus }),
+            onLoadOlder,
+          }),
+        ),
+      );
+    await show("idle");
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      // Near the oldest row, with an older page on its way.
+      await act(async () => list().props.onScroll(event(88800)));
+      await show("loading");
+      onLoadOlder.mockClear();
+      await act(async () =>
+        root.container.queryAll((n) => n.props.testID === "latest-pill")[0]!.props.onPress(),
+      );
+      // The slide reaches the newest row and Android leaves out the last report of it.
+      await act(async () => vi.advanceTimersByTime(1500));
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+      // The page comes: at the newest row, no older one is asked for.
+      await show("idle");
+      expect(onLoadOlder).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("shows the button again when a jump is caught part way and held", async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: [entry(1)] }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    const pill = () => root.container.queryAll((n) => n.props.testID === "latest-pill")[0];
+    try {
+      await act(async () => list().props.onScroll(event(50000)));
+      await act(async () => pill()!.props.onPress());
+      expect(pill()).toBeUndefined();
+      // A finger down on the moving list, held still: no scroll report follows.
+      await act(async () => list().props.onScrollBeginDrag(event(30000)));
+      expect(pill()).toBeDefined();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("stops ignoring scroll events as soon as the owner drags during a jump", async () => {
     const root = createRoot();
     await act(async () =>

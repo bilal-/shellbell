@@ -15,6 +15,7 @@ import { JumpToLiveButton } from "../ui/JumpToLiveButton";
 import { LiveText } from "../ui/LiveText";
 import { useLasting } from "../ui/useLasting";
 import { ReadingRow } from "./ReadingRow";
+import { rawToCome } from "./raw-to-come";
 import { projectReadingRows, type ReadingDisplayRow } from "./reading-presentation";
 import { SelectionSheet } from "./SelectionSheet";
 import { type SelectionSnapshot, selectionSnapshot } from "./selection-snapshot";
@@ -495,15 +496,12 @@ export function ScreenView({
             screenReader={screenReader}
             covered={covered}
             onStoppedCovered={onStoppedCovered}
-            // Asked for and still to come: what shows meanwhile was kept from before. Output that
-            // has stopped isn't to come, and what was kept is all there is to search.
-            // One that is being asked for again, as snapshots or after a stall, is still to come.
-            awaitingRaw={
-              rawWanted &&
-              !vt &&
-              !stream?.screen &&
-              !(outputStopped && !outputRetrying && stream?.output?.reason !== "unsupported")
-            }
+            awaitingRaw={rawToCome({
+              wanted: rawWanted,
+              shown: Boolean(vt || stream?.screen),
+              retrying: outputRetrying,
+              stream,
+            })}
             onInput={onInput}
             onPaste={onPaste}
             mouseMode={mouseMode && !vt}

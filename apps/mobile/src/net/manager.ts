@@ -809,6 +809,9 @@ class Manager {
       this.viewRetry.reset(retryOwner(owner));
     const retrying = this.retryRemaining(owner);
     if (!retrying) this.viewRetry.clearTimer();
+    // Raw bytes can't be had for this session: it is asked for again at once, as snapshots.
+    const fallingBack =
+      snapshot.status === "closed" && snapshot.error === "unsupported" && owner.raw;
     useConnectionsStore.getState().patch(owner.desired.fp, (connection) => {
       const prior =
         connection.boundedView?.sessionId === owner.desired.sessionId
@@ -823,13 +826,13 @@ class Manager {
           sessionId: owner.desired.sessionId,
           snapshot,
           fallbackScreen,
-          ...(retrying ? { retrying } : {}),
+          ...(retrying || fallingBack ? { retrying: true } : {}),
         },
       };
     });
     if (!this.current(owner)) return;
     // The computer streams raw bytes for this session no longer (or never could): use snapshots.
-    if (snapshot.status === "closed" && snapshot.error === "unsupported" && owner.raw) {
+    if (fallingBack) {
       owner.desired.rawUnsupported = true;
       setTimeout(() => {
         if (this.active === owner && this.current(owner)) this.refreshView(false);

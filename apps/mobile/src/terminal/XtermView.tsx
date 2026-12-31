@@ -186,6 +186,20 @@ export function XtermView({
   const copyRequest = useRef<string | null>(null);
   const [selected, setSelected] = useState(false);
   const [searchStatus, setSearchStatus] = useState("Search loaded history");
+  /** The page whose terminal has said what is on its screen. */
+  const filled = useRef<{ document: string; log: VtSource } | null>(null);
+  const rawNow = useRef(false);
+  rawNow.current = vt !== null || awaitingRaw;
+  const logNow = useRef<VtSource | null>(null);
+  logNow.current = vt?.log ?? null;
+  /** Whether this page has drawn the raw output it is given now, not one from before. */
+  const rawFilled = useCallback(
+    () =>
+      filled.current !== null &&
+      filled.current.document === document.current &&
+      filled.current.log === logNow.current,
+    [],
+  );
   const command = useCallback(
     (value: TerminalCommand): boolean => {
       if (displayError) return false;
@@ -197,7 +211,7 @@ export function XtermView({
         (value.type === "select" || value.type === "search") &&
         (!document.current ||
           acknowledged.current === 0 ||
-          (value.type === "search" && rawNow.current && filled.current !== document.current))
+          (value.type === "search" && rawNow.current && !rawFilled()))
       ) {
         owed.current[value.type] = value;
         return true;
@@ -219,7 +233,7 @@ export function XtermView({
       );
       return true;
     },
-    [displayError, inputReady],
+    [displayError, inputReady, rawFilled],
   );
   // The page takes a physical keyboard's keys only while its web view holds the focus, which a
   // pause, a search or Chat may have taken.
@@ -240,10 +254,6 @@ export function XtermView({
   const loadedBefore = useRef(false);
   /** What was asked of a page that couldn't be told yet: the latest of each kind. */
   const owed = useRef<{ select?: TerminalCommand; search?: TerminalCommand }>({});
-  /** The page whose terminal has said what is on its screen. */
-  const filled = useRef<string | null>(null);
-  const rawNow = useRef(false);
-  rawNow.current = vt !== null || awaitingRaw;
   const searchPutOff = useRef(false);
   useEffect(() => {
     if (searchOpen) return;
@@ -295,6 +305,7 @@ export function XtermView({
         // Detach only when a snapshot frame is actually sent to that document.
         if (!frame.vt) {
           vtDocument.current = null;
+          filled.current = null;
           clearTimeout(vtTimeout.current);
           vtBridge.detach();
         }
@@ -367,12 +378,14 @@ export function XtermView({
   }, [bridge, model]);
   // Raw output that isn't to come after all, with nothing more to be drawn: searched as it is.
   // After the frame above is sent, so that rows which came instead are waited for.
+  // The same once a fault that kept a search back has gone.
   useEffect(() => {
     const { search } = owed.current;
-    if (awaitingRaw || !search || acknowledged.current === 0 || pending.current !== 0) return;
+    if (awaitingRaw || displayError || !search) return;
+    if (acknowledged.current === 0 || pending.current !== 0) return;
     owed.current.search = undefined;
     latestCommand.current(search);
-  }, [awaitingRaw]);
+  }, [awaitingRaw, displayError]);
   useEffect(() => {
     // The log grows in place; each change arrives as a new `vt` object.
     vtBridge.present(vt?.log ?? null);
@@ -634,14 +647,17 @@ export function XtermView({
       const { select, search } = owed.current;
       owed.current = {};
       if (select) latestCommand.current(select);
-      // Told again, it waits on if the terminal's screen is still to come. And once, for a newer
+      // It waits on while the terminal's screen is still to come. Then once more, for a newer
       // frame sent with this very reply: searched before that is drawn, its rows would be missed.
-      if (search && pending.current !== 0 && !searchPutOff.current) {
+      if (search && rawNow.current && !rawFilled()) {
+        owed.current.search = search;
+      } else if (search && pending.current !== 0 && !searchPutOff.current) {
         searchPutOff.current = true;
         owed.current.search = search;
       } else if (search) {
         searchPutOff.current = false;
-        latestCommand.current(search);
+        // Refused while a fault this reply ends still shows: kept, and run when it has gone.
+        if (!latestCommand.current(search)) owed.current.search = search;
       }
       if (!model.vt && bridge.isPresented(model)) setVtError(null);
       // Raw bytes may follow only once the WebView has switched to raw mode.
@@ -690,8 +706,8 @@ export function XtermView({
         message.historyRows,
         message.nativeHistoryValid,
       );
-      if (filled.current !== message.document) {
-        filled.current = message.document;
+      if (logNow.current && !rawFilled()) {
+        filled.current = { document: message.document, log: logNow.current };
         const { search } = owed.current;
         owed.current.search = undefined;
         searchPutOff.current = false;

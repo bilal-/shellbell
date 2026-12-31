@@ -284,6 +284,9 @@ function Conversation({
     },
     () => {
       place.offset = 0;
+      // Already there, the list says nothing of it: the place is noted here, or the list would
+      // still count as near its oldest row and go on loading older pages.
+      measure({ offset: 0 });
       list.current?.scrollToOffset({ offset: 0, animated: false });
     },
   );
@@ -421,7 +424,13 @@ function Conversation({
                                 });
                               }}
                               // The owner taking over the scroll ends a jump; where they stop decides.
-                              onScrollBeginDrag={jump.end}
+                              onScrollBeginDrag={(event) => {
+                                if (!jump.running) return;
+                                jump.end();
+                                // Caught part way: where the finger holds it is where it is,
+                                // button and count of new rows included.
+                                rest(event.nativeEvent.contentOffset.y);
+                              }}
                               onScrollEndDrag={(event) => rest(event.nativeEvent.contentOffset.y)}
                               onMomentumScrollEnd={(event) => {
                                 const { y } = event.nativeEvent.contentOffset;
