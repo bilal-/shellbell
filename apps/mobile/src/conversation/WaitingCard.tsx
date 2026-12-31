@@ -301,23 +301,30 @@ export function WaitingCard({
   const selection = useRef<Selection | null>(null);
   /** Where the caret goes with a line added here; the field has it back once it has moved. */
   const [caret, setCaret] = useState<Selection | undefined>();
-  /** The words a line was last added to, and those words with it; gone once the field changes. */
-  const lined = useRef<{ from: string; to: string } | null>(null);
+  /**
+   * The words with the lines added here, and what the field may still report until it has taken
+   * them all: what it held before each one. Gone once the owner types on.
+   */
+  const lined = useRef<{ before: Set<string>; to: string } | null>(null);
   /** Return on a physical keyboard: sends the words, and with Shift adds a line to them. */
   const typedReturn = (event: { nativeEvent: { text: string } }) => {
     if (!field) return;
     // The field's own words: a key just before Return may not have been drawn here yet. Unless
-    // they are the words a line was just added to: then the field hasn't taken that line yet,
-    // as with Shift held and Return pressed twice quickly, and the words with it are these.
+    // they are words a line was just added to: then the field hasn't taken every line yet, as
+    // with Return pressed again quickly, and the words with them all are these.
     const reported = event.nativeEvent.text;
-    const typed = lined.current?.from === reported ? lined.current.to : reported;
+    const behind = lined.current?.before.has(reported) ? lined.current : null;
+    const typed = behind ? behind.to : reported;
     if (!returnAddsLine?.()) {
       if (canSendWords(field, typed)) sendWords(field, typed);
       return;
     }
     const added = lineAdded(typed, selection.current);
     if (!added) return;
-    lined.current = { from: reported, to: added.words };
+    lined.current = {
+      before: new Set([...(behind?.before ?? []), reported, typed]),
+      to: added.words,
+    };
     setDraft(added.words);
     selection.current = added.caret;
     setCaret(selection.current);

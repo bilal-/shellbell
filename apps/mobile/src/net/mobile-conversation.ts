@@ -70,7 +70,8 @@ type Retained = { entry: Readonly<ConversationWireEntry>; bytes: number };
 type Entry = Readonly<ConversationWireEntry>;
 /** How many older pages are loaded to join kept rows to a new first page further down. */
 const GAP_PAGES = 16;
-const GAP_ID = "loading-between";
+/** The id of the row that stands for messages not loaded yet; it is not one of them. */
+export const GAP_ID = "loading-between";
 /** Stands where messages are not loaded yet between kept rows and the new first page. */
 const GAP_ROW: Entry = Object.freeze({
   id: GAP_ID,

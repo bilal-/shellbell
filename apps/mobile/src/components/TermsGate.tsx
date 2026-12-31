@@ -1,22 +1,28 @@
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { acceptTerms, hasAcceptedTerms, PRIVACY_URL, TERMS_URL } from "../store/consent";
 import { tokens } from "../theme/tokens";
 
+type Status = "review" | "declined" | "accepted";
+
+/** The owner's saved choice, or why it couldn't be read. */
+function savedChoice(): { status: Status; error: string | null } {
+  try {
+    return { status: hasAcceptedTerms() ? "accepted" : "review", error: null };
+  } catch {
+    return { status: "review", error: "Could not read your saved choice. Try again." };
+  }
+}
+
 export function TermsGate({ children }: { children: ReactNode }) {
-  const [status, setStatus] = useState<"loading" | "review" | "declined" | "accepted">("loading");
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(() => {
-    try {
-      setStatus(hasAcceptedTerms() ? "accepted" : "review");
-      setError(null);
-    } catch {
-      setStatus("review");
-      setError("Could not read your saved choice. Try again.");
-    }
-  }, []);
-  useEffect(load, [load]);
+  // Read before the first draw: someone who agreed on an earlier launch goes straight to the
+  // app, with no glimpse of this screen as the splash lifts, and nothing drawn only to be
+  // thrown away.
+  const [{ status, error }, setChoice] = useState(savedChoice);
+  const setStatus = (next: Status) => setChoice((now) => ({ ...now, status: next }));
+  const setError = (next: string | null) => setChoice((now) => ({ ...now, error: next }));
+  const load = () => setChoice(savedChoice());
 
   if (status === "accepted") return children;
   const open = (url: string) => {
@@ -47,9 +53,7 @@ export function TermsGate({ children }: { children: ReactNode }) {
             {error}
           </Text>
         )}
-        {status === "loading" ? (
-          <Text style={styles.body}>Checking your saved choice…</Text>
-        ) : status === "declined" ? (
+        {status === "declined" ? (
           <>
             <Text style={styles.body}>
               Shellbell will stay on this screen. You can close the app or review your choice.

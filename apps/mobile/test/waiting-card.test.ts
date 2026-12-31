@@ -217,6 +217,12 @@ describe("the waiting card's controls for each kind of question", () => {
       await press("Purple, then");
       expect(field().props.value).toBe("Purple,\n\nthen");
       expect(field().props.selection).toEqual({ start: 9, end: 9 });
+      // Return without Shift while the field has taken only the first: both lines are sent.
+      shift = false;
+      await press("Purple,\nthen");
+      expect(card.answers).toEqual([{ kind: "text", digit: "4", text: "Purple,\n\nthen" }]);
+      card.answers.length = 0;
+      shift = true;
       await act(async () => field().props.onChangeText("Purple,\nthen"));
       await act(async () =>
         field().props.onSelectionChange({ nativeEvent: { selection: { start: 8, end: 8 } } }),

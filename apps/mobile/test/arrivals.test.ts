@@ -94,7 +94,26 @@ describe("rows that arrive live", () => {
     expect([...track.at.keys()]).toEqual(["4"]);
   });
 
-  it("counts nothing when the newest entry noted before is gone", () => {
+  it("counts what follows words a reconnect brought back under another id", () => {
+    const track = newArrivals();
+    note(track, rows("b", "a"), at(0, true));
+    // The agent's last words come again as another entry, and the owner's next message after.
+    note(track, rows("c", "b2", "a"), at(10, true));
+    expect(track.unseen).toBe(2);
+  });
+
+  it("doesn't count the row that stands for messages still loading", () => {
+    const track = newArrivals();
+    note(track, rows("b", "a"), at(0, true));
+    // Back after a while: two new messages, further on than the rows kept reach.
+    note(track, rows("z", "y", "loading-between", "b", "a"), at(10, true));
+    expect(track.unseen).toBe(2);
+    // The messages between, once loaded, were said before the newest ones.
+    note(track, rows("z", "y", "d", "c", "b", "a"), at(20, true));
+    expect(track.unseen).toBe(2);
+  });
+
+  it("counts nothing when nothing noted before is left", () => {
     const track = newArrivals();
     note(track, rows("b", "a"), at(0, true));
     // The chat starts over: none of this can be told from an older page.
