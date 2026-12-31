@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { tokens } from "../theme/tokens";
+import { FileProblem } from "./FileProblem";
 import { base64 } from "./file-load";
 import { pdfHtml } from "./pdf/gen/document";
 import { PDF_PIECE_BYTES, parsePdfPageMessage } from "./pdf/messages";
@@ -11,8 +12,10 @@ const PROBLEMS = {
   locked: "This PDF needs a password, so Shellbell can’t show it.",
   invalid: "This file isn’t a PDF Shellbell can read. It may be damaged.",
   failed: "Shellbell couldn’t show this PDF.",
-  stopped: "The PDF viewer stopped. Go back and open the file again.",
+  stopped: "The PDF viewer stopped.",
 } as const;
+/** The ones that opening the file once more may well cure. */
+const PASSING = new Set<keyof typeof PROBLEMS>(["failed", "stopped"]);
 
 /**
  * A PDF drawn on the phone by an offline copy of pdf.js, in a page that can connect to nothing:
@@ -24,6 +27,7 @@ export function PdfPage({
   onPage,
   onTaken,
   onPartial,
+  onAgain,
 }: {
   file: { readonly path: string; readonly bytes: Uint8Array };
   /** The page in view and how many there are, once the file is open. */
@@ -32,6 +36,8 @@ export function PdfPage({
   onTaken?: () => void;
   /** Some of its text can't be drawn. */
   onPartial?: () => void;
+  /** Opens the file afresh, from the computer: the viewer that stopped took its bytes with it. */
+  onAgain?: () => void;
 }) {
   const web = useRef<WebView>(null);
   const [state, setState] = useState<"opening" | "open" | keyof typeof PROBLEMS>("opening");
@@ -64,14 +70,13 @@ export function PdfPage({
   }, [problem]);
   if (problem)
     return (
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-        <Text
-          accessibilityRole="alert"
-          style={{ color: tokens.text, fontSize: 16, lineHeight: 23, textAlign: "center" }}
-        >
-          {problem}
-        </Text>
-      </View>
+      <FileProblem
+        text={problem}
+        action="Open again"
+        onAction={
+          state !== "opening" && state !== "open" && PASSING.has(state) ? onAgain : undefined
+        }
+      />
     );
   return (
     <View style={{ flex: 1 }}>

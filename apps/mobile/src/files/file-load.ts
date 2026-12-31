@@ -104,11 +104,27 @@ export function base64(bytes: Uint8Array): string {
 }
 
 /**
+ * What has come of a file whose load didn't finish, held by the viewer between tries: the next
+ * one asks only for the pieces still missing, if the file is the same version as before.
+ */
+export interface FileResume {
+  part?: {
+    readonly version: string;
+    readonly kind: string;
+    readonly size: number;
+    readonly bytes: Uint8Array;
+    /** Where each piece that came starts. */
+    readonly got: Set<number>;
+  };
+}
+
+/**
  * Loads a file piece by piece, keeping `FILE_LIMITS.inFlight` requests out at once. Every piece
  * must come from the same version of the file and fill exactly the range asked for; anything
  * else means it changed under the transfer. A file that changed once, such as a short log just
  * written to, is loaded again from the start before the viewer says so. `cancelled` stops asking
- * for more. `progress` hears how much has come, for a file of more than one piece.
+ * for more. `progress` hears how much has come, for a file of more than one piece. `resume`
+ * keeps what came when the connection failed, and is carried on from when given again.
  */
 export async function loadFile(
   read: ReadPiece,
@@ -116,10 +132,15 @@ export async function loadFile(
   path: string,
   cancelled: () => boolean = () => false,
   progress?: (loaded: number, total: number) => void,
+  resume: FileResume = {},
 ): Promise<FileLoad> {
-  const load = await loadOnce(read, sessionId, path, cancelled, progress);
-  if (load.ok || load.error !== "changed" || cancelled()) return load;
-  return loadOnce(read, sessionId, path, cancelled, progress);
+  let load = await loadOnce(read, sessionId, path, cancelled, progress, resume);
+  if (!load.ok && load.error === "changed" && !cancelled())
+    load = await loadOnce(read, sessionId, path, cancelled, progress, resume);
+  // Kept only for a try that the connection ended: a whole file is the viewer's, and one that
+  // changed or can't be shown has nothing worth carrying on from.
+  if (load.ok || (load.error !== "offline" && load.error !== "busy")) resume.part = undefined;
+  return load;
 }
 
 /** The most the computer sends of a file of each kind. */
@@ -134,7 +155,8 @@ async function loadOnce(
   sessionId: string,
   path: string,
   cancelled: () => boolean,
-  progress?: (loaded: number, total: number) => void,
+  progress: ((loaded: number, total: number) => void) | undefined,
+  resume: FileResume,
 ): Promise<FileLoad> {
   const piece = FILE_LIMITS.chunkBytes;
   // Reads from a viewer just closed may still hold the computer's slots; wait them out. Null
@@ -163,12 +185,20 @@ async function loadOnce(
   if (served > MOST_BYTES[first.kind]) return { ok: false, error: "too-large" };
   if (first.offset !== 0 || first.bytes.byteLength !== Math.min(piece, served))
     return { ok: false, error: "changed" };
-  const bytes = new Uint8Array(served);
+  const before = resume.part;
+  const same =
+    before?.version === first.version && before.kind === first.kind && before.size === first.size;
+  const bytes = same ? before.bytes : new Uint8Array(served);
+  const got = same ? before.got : new Set<number>();
+  resume.part = { version: first.version, kind: first.kind, size: first.size, bytes, got };
   bytes.set(first.bytes);
-  let loaded = first.bytes.byteLength;
+  got.add(0);
+  let loaded = 0;
+  for (const offset of got) loaded += Math.min(piece, served - offset);
   if (served > piece) progress?.(loaded, served);
   const offsets: number[] = [];
-  for (let offset = piece; offset < served; offset += piece) offsets.push(offset);
+  for (let offset = piece; offset < served; offset += piece)
+    if (!got.has(offset)) offsets.push(offset);
   let failure: FileLoadError | null = null;
   const worker = async () => {
     for (;;) {
@@ -192,8 +222,10 @@ async function loadOnce(
         failure ??= "changed";
       else {
         bytes.set(reply.bytes, offset);
+        got.add(offset);
         loaded += length;
-        if (!cancelled()) progress?.(loaded, served);
+        // Not for a try that has already failed: the count would go on up, then fall back.
+        if (!failure && !cancelled()) progress?.(loaded, served);
       }
     }
   };

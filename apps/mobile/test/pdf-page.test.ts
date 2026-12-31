@@ -7,6 +7,7 @@ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 const inject = vi.hoisted(() => vi.fn());
 vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator",
+  Pressable: "Pressable",
   Text: "Text",
   View: "View",
 }));
@@ -179,6 +180,37 @@ it("passes on that some of the file's text can't be drawn", async () => {
   expect(page.onPartial).not.toHaveBeenCalled();
   await page.say({ type: "partial" });
   expect(page.onPartial).toHaveBeenCalledTimes(1);
+  await page.close();
+});
+
+it("offers to open the file again when the viewer stopped, not when the file is at fault", async () => {
+  const onAgain = vi.fn();
+  for (const [error, offered] of [
+    ["failed", true],
+    ["locked", false],
+    ["invalid", false],
+  ] as const) {
+    inject.mockClear();
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(PdfPage, { file: { path: "/w/a.pdf", bytes: new Uint8Array(4) }, onAgain }),
+      ),
+    );
+    const web = root.container.queryAll((node) => node.type === "WebView")[0]!;
+    await act(async () =>
+      web.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: "error", error }) } }),
+    );
+    const button = root.container.queryAll((node) => node.props.accessibilityRole === "button");
+    expect(button).toHaveLength(offered ? 1 : 0);
+    if (offered) await act(async () => button[0]!.props.onPress());
+    await act(async () => root.unmount());
+  }
+  expect(onAgain).toHaveBeenCalledTimes(1);
+  // The system stopping the viewer's process is the common case, on coming back to the app.
+  const page = await mount(new Uint8Array(4));
+  await act(async () => page.web()!.props.onRenderProcessGone());
+  expect(page.text()).toBe("The PDF viewer stopped.");
   await page.close();
 });
 

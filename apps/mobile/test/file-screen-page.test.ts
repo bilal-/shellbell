@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   path: "/w/README.md",
   line: undefined as string | undefined,
   fontScale: 1,
+  online: true,
 }));
 
 vi.mock("expo-router", () => ({
@@ -41,7 +42,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock("../src/net/manager", () => ({
-  connectionManager: { get: () => ({ online: true, readFile: state.readFile }) },
+  connectionManager: { get: () => ({ online: state.online, readFile: state.readFile }) },
 }));
 vi.mock("../src/store/computers", () => ({ useUiStore: () => 14 }));
 vi.mock("../src/web/links", () => ({ computerName: () => "Mac" }));
@@ -134,6 +135,45 @@ it("shows a PDF as its pages, with the one in view counted beside its size", asy
   expect(screen.all("PdfPage")[0]!.props.file.bytes).toHaveLength(0);
   expect(heading()).toContain("/w/paper.pdf · 7 bytes · Page 2 of 12");
   await screen.close();
+});
+
+it("opens a PDF afresh from the computer when its viewer asks to", async () => {
+  const screen = await show("/w/paper.pdf", { kind: "pdf" });
+  await act(async () => screen.all("PdfPage")[0]!.props.onTaken());
+  expect(state.readFile).toHaveBeenCalledTimes(1);
+  await act(async () => screen.all("PdfPage")[0]!.props.onAgain());
+  expect(state.readFile).toHaveBeenCalledTimes(2);
+  expect(screen.all("PdfPage")[0]!.props.file.bytes).toHaveLength(7);
+  await screen.close();
+});
+
+it("loads by itself once the computer is reached again, over the connection there is then", async () => {
+  const { useConnectionsStore } = await import("../src/store/connections");
+  const status = (value: string) =>
+    act(async () =>
+      useConnectionsStore.setState({ byComputer: { computer: { status: value } } } as never),
+    );
+  await status("connecting");
+  state.online = false;
+  const screen = await show("/w/a.ts");
+  const words = () =>
+    screen
+      .all("Text")
+      .map((node) => node.children.join(""))
+      .join("|");
+  try {
+    expect(words()).toContain("No answer from Mac");
+    expect(state.readFile).not.toHaveBeenCalled();
+    state.online = true;
+    await status("online");
+    expect(state.readFile).toHaveBeenCalledTimes(1);
+    expect(words()).not.toContain("No answer");
+    expect(screen.all("FlatList")).toHaveLength(1);
+  } finally {
+    state.online = true;
+    await screen.close();
+    useConnectionsStore.setState({ byComputer: {} } as never);
+  }
 });
 
 it("shows other text as before", async () => {

@@ -4,7 +4,6 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
-  Pressable,
   ScrollView,
   Text,
   useWindowDimensions,
@@ -12,15 +11,18 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { FileTarget } from "../../../src/conversation/links";
+import { FileProblem } from "../../../src/files/FileProblem";
 import {
   canRetry,
   type DisplayRow,
   displayRows,
   type FileLoad,
+  type FileResume,
   fileErrorText,
   fileLines,
   formatSize,
   loadFile,
+  type ReadPiece,
   wrapsByDefault,
 } from "../../../src/files/file-load";
 import { pageKind } from "../../../src/files/file-page";
@@ -30,6 +32,7 @@ import { PdfPage } from "../../../src/files/PdfPage";
 import { connectionManager } from "../../../src/net/manager";
 import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
+import { useConnectionsStore } from "../../../src/store/connections";
 import { FONT, tokens } from "../../../src/theme/tokens";
 import { Choice } from "../../../src/ui/Choice";
 import { useSplitView } from "../../../src/ui/split-view";
@@ -84,6 +87,30 @@ export default function FileScreen() {
     (page: number, pages: number) => setPdfPage(pages ? { page, pages } : null),
     [],
   );
+  const [attempt, setAttempt] = useState(0);
+  /**
+   * Each piece by the connection there is now: a route that changed part way through a file has
+   * a new one, and the one it started on answers no more.
+   */
+  const read = useCallback<ReadPiece>(
+    (request) => {
+      const connection = connectionManager.get(fp);
+      if (!connection?.online) throw new Error("offline");
+      return connection.readFile(request);
+    },
+    [fp],
+  );
+  const again = useCallback(() => setAttempt((value) => value + 1), []);
+  const resume = useRef<{ key: string; hold: FileResume }>({ key: "", hold: {} });
+  // A load the connection ended is tried again when the computer is reached again: nobody
+  // should have to notice that and press Try again.
+  const online = useConnectionsStore((s) => s.byComputer[fp]?.status === "online");
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    const back = online && !wasOnline.current;
+    wasOnline.current = online;
+    if (back && load && !load.ok && load.error === "offline") setAttempt((value) => value + 1);
+  }, [online, load]);
   /** A PDF with text the viewer can't draw. */
   const [pdfPartial, setPdfPartial] = useState(false);
   const onPdfPartial = useCallback(() => setPdfPartial(true), []);
@@ -97,7 +124,6 @@ export default function FileScreen() {
       ),
     [],
   );
-  const [attempt, setAttempt] = useState(0);
   // A link can open this screen while App Lock is on, under the lock screen: nothing is read
   // from the computer until the phone is unlocked. A file already shown stays, as Terminal does.
   const locked = useAppLock((s) => s.locked);
@@ -114,18 +140,22 @@ export default function FileScreen() {
     setPercent(null);
     setPdfPage(null);
     setPdfPartial(false);
-    const connection = connectionManager.get(fp);
-    if (!connection?.online) {
+    // What came of this file on a try the connection ended is carried on from.
+    const key = `${fp}\n${sid}\n${path}`;
+    if (resume.current.key !== key) resume.current = { key, hold: {} };
+    const { hold } = resume.current;
+    if (!connectionManager.get(fp)?.online) {
       setLoad({ ok: false, error: "offline" });
       return;
     }
     void loadFile(
-      (request) => connection.readFile(request),
+      read,
       sid,
       path,
       () => cancelled,
       // Told a whole percent at a time, so a long file draws this screen a hundred times at most.
       (loaded, total) => setPercent(Math.floor((loaded / total) * 100)),
+      hold,
     ).then((result) => {
       if (!cancelled) setLoad(result);
     });
@@ -157,11 +187,10 @@ export default function FileScreen() {
   );
   const loadBeside = useCallback(
     async (beside: string, cancelled?: () => boolean): Promise<FileLoad> => {
-      const connection = connectionManager.get(fp);
-      if (!connection?.online) return { ok: false, error: "offline" };
-      return loadFile((request) => connection.readFile(request), sid, beside, cancelled);
+      if (!connectionManager.get(fp)?.online) return { ok: false, error: "offline" };
+      return loadFile(read, sid, beside, cancelled);
     },
-    [fp, sid],
+    [fp, sid, read],
   );
   const Page = page === "html" ? HtmlPage : MarkdownPage;
 
@@ -229,23 +258,11 @@ export default function FileScreen() {
           )}
         </View>
       ) : !load.ok ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <Text
-            accessibilityRole="alert"
-            style={{ color: tokens.text, fontSize: 16, lineHeight: 23, textAlign: "center" }}
-          >
-            {fileErrorText(load.error, name)}
-          </Text>
-          {canRetry(load.error) ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setAttempt((value) => value + 1)}
-              style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 16 }}
-            >
-              <Text style={{ color: tokens.accents.emerald, fontSize: 16 }}>Try again</Text>
-            </Pressable>
-          ) : null}
-        </View>
+        <FileProblem
+          text={fileErrorText(load.error, name)}
+          action="Try again"
+          onAction={canRetry(load.error) ? again : undefined}
+        />
       ) : load.file.kind === "image" ? (
         <Picture
           uri={load.file.uri}
@@ -259,6 +276,7 @@ export default function FileScreen() {
           onPage={onPdfPage}
           onTaken={onPdfTaken}
           onPartial={onPdfPartial}
+          onAgain={again}
         />
       ) : shows === "page" ? (
         <Page key={load.file.path} file={load.file} load={loadBeside} onOpen={open} />

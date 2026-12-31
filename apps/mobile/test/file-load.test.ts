@@ -2,6 +2,7 @@ import { FILE_LIMITS, type FileMessageOf } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
 import {
   canRetry,
+  type FileResume,
   fileErrorText,
   fileLines,
   formatSize,
@@ -142,6 +143,90 @@ describe("loadFile", () => {
     stop = true;
     expect(await loading).toEqual({ ok: false, error: "offline" });
     expect(heard).toEqual([]);
+  });
+
+  it("carries on from the pieces it has when the connection ended a load", async () => {
+    const content = new Uint8Array(PIECE * 20 + 7).map((_, i) => i % 251);
+    const { read, asked } = computer(content, { kind: "pdf" });
+    const hold: FileResume = {};
+    // The connection goes after a dozen pieces have been asked for.
+    const failing: ReadPiece = async (request) => {
+      if (asked.length >= 12) throw new Error("gone");
+      return read(request);
+    };
+    expect(await loadFile(failing, "s", "a.pdf", () => false, undefined, hold)).toEqual({
+      ok: false,
+      error: "offline",
+    });
+    const had = new Set(asked);
+    expect(had.size).toBeGreaterThan(6);
+    asked.length = 0;
+    const heard: number[] = [];
+    const result = await loadFile(
+      read,
+      "s",
+      "a.pdf",
+      () => false,
+      (loaded) => heard.push(loaded),
+      hold,
+    );
+    expect(result.ok && result.file.kind === "pdf" && result.file.bytes).toEqual(content);
+    // The first piece again, to learn that the file is the one it was; then only what is missing.
+    expect(asked[0]).toBe(0);
+    expect(asked.slice(1).filter((offset) => had.has(offset))).toEqual([]);
+    expect(asked).toHaveLength(21 - had.size + 1);
+    // Its count starts from what it had.
+    expect(heard[0]).toBe(had.size * PIECE);
+    expect(heard.at(-1)).toBe(content.length);
+    // The whole file is the viewer's now: nothing of it is held for another try.
+    expect(hold.part).toBeUndefined();
+  });
+
+  it("starts over when the file is another version than the pieces it has", async () => {
+    const content = new Uint8Array(PIECE * 6).fill(1);
+    const first = computer(content, { kind: "pdf" });
+    const hold: FileResume = {};
+    await loadFile(
+      async (request) => {
+        if (first.asked.length >= 3) throw new Error("gone");
+        return first.read(request);
+      },
+      "s",
+      "a.pdf",
+      () => false,
+      undefined,
+      hold,
+    );
+    expect(hold.part?.got.size).toBeGreaterThan(1);
+    // Written again meanwhile: every piece is of the new version (`change: 0`).
+    const fresh = new Uint8Array(PIECE * 6).fill(2);
+    const second = computer(fresh, { kind: "pdf", change: 0 });
+    const result = await loadFile(second.read, "s", "a.pdf", () => false, undefined, hold);
+    expect(result.ok && result.file.kind === "pdf" && result.file.bytes).toEqual(fresh);
+    expect(second.asked).toHaveLength(6);
+  });
+
+  it("counts no further once a load has failed", async () => {
+    const content = new Uint8Array(PIECE * 12).fill(3);
+    const { read, asked } = computer(content, { kind: "pdf" });
+    const heard: number[] = [];
+    let failedAt: number | null = null;
+    const load = await loadFile(
+      async (request) => {
+        if (asked.length === 5) {
+          failedAt ??= heard.length;
+          throw new Error("gone");
+        }
+        return read(request);
+      },
+      "s",
+      "a.pdf",
+      () => false,
+      (loaded) => heard.push(loaded),
+    );
+    expect(load).toEqual({ ok: false, error: "offline" });
+    // Pieces already on their way still come; none of them is told of.
+    expect(heard).toHaveLength(failedAt!);
   });
 
   it("says nothing of progress for a file that comes in one piece", async () => {
