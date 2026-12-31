@@ -30,19 +30,37 @@ function persist(list: Computer[]) {
   Storage.setItemSync(KEY, JSON.stringify(list));
 }
 
+/** The saved list; one that isn't a list is none. Throws while storage can't be read. */
+function saved(): Computer[] {
+  const raw = Storage.getItemSync(KEY);
+  if (!raw) return [];
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list) ? (list as Computer[]) : [];
+  } catch {
+    return [];
+  }
+}
+/** The last read failed: what is shown isn't what is saved, and must not be written over it. */
+let unread = false;
+
 export const useComputersStore = create<ComputersState>((set, get) => ({
   computers: [],
   hydrated: false,
   hydrate: () => {
-    // What can't be read is shown as no computers: the app still opens, to pair again.
-    let saved: unknown = null;
+    // Storage that can't be read just now shows as no computers, so the app still opens. The
+    // saved ones are still there: they are read again before anything is written.
     try {
-      const raw = Storage.getItemSync(KEY);
-      if (raw) saved = JSON.parse(raw);
-    } catch {}
-    set({ computers: Array.isArray(saved) ? (saved as Computer[]) : [], hydrated: true });
+      set({ computers: saved(), hydrated: true });
+      unread = false;
+    } catch {
+      set({ computers: [], hydrated: true });
+      unread = true;
+    }
   },
   add: (c) => {
+    if (unread) get().hydrate();
+    if (unread) throw new Error("Saved computers can't be read right now. Try again.");
     if (get().computers.some((existing) => existing.fp === c.fp && existing.removing))
       throw new Error("Finish unpairing before replacing this computer");
     const list = [...get().computers.filter((x) => x.fp !== c.fp), c];
@@ -50,11 +68,13 @@ export const useComputersStore = create<ComputersState>((set, get) => ({
     set({ computers: list });
   },
   remove: (fp) => {
+    if (unread) return;
     const list = get().computers.filter((x) => x.fp !== fp);
     persist(list);
     set({ computers: list });
   },
   update: (fp, patch) => {
+    if (unread) return;
     const list = get().computers.map((x) => (x.fp === fp ? { ...x, ...patch } : x));
     persist(list);
     set({ computers: list });

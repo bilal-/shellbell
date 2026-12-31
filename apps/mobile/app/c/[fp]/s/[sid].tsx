@@ -267,6 +267,7 @@ function SessionScreen() {
    * conversation cache, so they expire after two minutes and on a memory warning.
    */
   const covered = useRef(false);
+  const letTerminalGoNow = useRef(() => {});
   const releaseRows = useRef(() => {});
   const placeNow = useRef<() => ReadingPlace | null>(() => null);
 
@@ -295,6 +296,8 @@ function SessionScreen() {
         releaseRows.current();
         if (lease.current === claimed) lease.current = null;
         claimed.release();
+        // Its terminal goes with the view: come back to under Chat, none is started out of sight.
+        letTerminalGoNow.current();
         // The composer or terminal may still hold the keyboard; leaving it open behind a popped
         // screen leaves the rest of the app sized for a keyboard that is no longer there.
         void KeyboardController.dismiss();
@@ -310,19 +313,17 @@ function SessionScreen() {
   // while genuinely online (M7): otherwise a cold deep-link/notification tap into a session the
   // app has never fetched (`sessions` not loaded yet, or mid-reconnect) would render "Session
   // ended." for a session that may well still be running.
-  const gone = sessionEnded(
-    conn?.sessions ?? [],
-    sessionId,
-    stream,
-    conn?.sessionsComplete !== false,
-  );
+  // Only a whole list, received on this connection, says that a session isn't there. And only
+  // of one it has named before: one just made isn't in it yet, and is asked for all the same.
+  // Whatever else isn't there, the computer says so when it is asked for.
+  const listed = conn?.sessionsListed === true && conn.sessionsComplete !== false;
+  const named = useRef(false);
+  if (session) named.current = true;
+  const gone =
+    stream?.output?.state === "ended" ||
+    (named.current && listed && sessionEnded(conn?.sessions ?? [], sessionId, stream));
   const ended =
-    gone ||
-    (conn?.status === "online" &&
-      conn.sessionsListed === true &&
-      conn.sessionsComplete !== false &&
-      !session &&
-      !stream);
+    gone || (named.current && conn?.status === "online" && listed && !session && !stream);
   const chatOffered = offersChat(conn?.hello);
   const temporaryView: TemporaryView | null = selecting
     ? "selection"
@@ -361,7 +362,7 @@ function SessionScreen() {
   // Not before the computer has said what runs in the session: until then Chat can't be told
   // from Terminal, and a chat opened from a notification would start one for nothing.
   // The list it comes in follows the computer's hello, so what the computer offers is known too.
-  const sessionKnown = session !== undefined || conn?.sessionsListed === true;
+  const sessionKnown = session !== undefined || listed;
   // One just made isn't in the list yet and has shown nothing: it is a terminal, and is asked
   // for as one from the start.
   const terminalNow =
@@ -375,6 +376,7 @@ function SessionScreen() {
     // Reading view and an ended session take the terminal down themselves.
     readingMode || ended,
   );
+  letTerminalGoNow.current = letTerminalGo;
   // The agent exited while Chat showed it: the session is a terminal again, and says why once.
   // Compared between committed renders, so a render React throws away can't lose the notice.
   const inChatWithAgent =
@@ -578,7 +580,12 @@ function SessionScreen() {
       ? agentWaiting({
           sessionState: session?.state,
           // Rows kept while the terminal is paused prove nothing once the connection is back.
-          prompt: liveScreen && (current || paused) ? blockedPrompt(liveScreen) : null,
+          // Nor do rows kept from before the terminal started, but a question in them is reason
+          // to ask the computer, which the card then goes by.
+          prompt:
+            liveScreen && (current || paused || (raw && vtStatus === null))
+              ? blockedPrompt(liveScreen)
+              : null,
           secret: facts.secret,
         })
       : null;

@@ -164,12 +164,12 @@ async function mountSession(id = "tmux:a", options: { strict?: boolean } = {}) {
     }>;
   };
   const root = createRoot();
-  const render = () =>
+  const render = (focused = true) =>
     act(async () =>
       root.render(
         createElement(
           __FocusContext.Provider,
-          { value: { focused: true, params: { fp: "f1", sid: sidToRoute(id) } } },
+          { value: { focused, params: { fp: "f1", sid: sidToRoute(id) } } },
           // StrictMode renders twice and throws one away, as concurrent rendering can.
           options.strict
             ? createElement(StrictMode, null, createElement(Session))
@@ -509,8 +509,66 @@ describe("lean session header", () => {
       await act(async () => {
         store.getState().patch("f1", () => ({ sessionsListed: true }));
       });
-      // Listed, and not there.
+      // Nor once it has, of one the list never named: it may have just been made. It is asked
+      // for, and the computer says if it isn't there.
+      expect(empty()).not.toContain("Session ended.");
+      await act(async () => {
+        store.getState().patch("f1", () => ({
+          boundedView: {
+            sessionId: "tmux:a",
+            snapshot: {
+              status: "closed",
+              historyStatus: "end",
+              error: "session-gone",
+              output: { state: "ended" },
+            },
+          } as never,
+        }));
+      });
       expect(empty()).toContain("Session ended.");
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("starts no terminal under Chat on the way back from another screen", async () => {
+    await seedSession({ hello: conversationHello, conversationView: conversationReady });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      await act(async () => m.button("Show terminal")!.props.onPress());
+      await act(async () => m.button("Show chat")!.props.onPress());
+      expect(m.screen()!.props.covered).toBe(true);
+      // To a file linked in the chat, and back: the view was let go of on the way.
+      await m.render(false);
+      await m.render(true);
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: true,
+        raw: false,
+      });
+      expect(m.screen()).toBeUndefined();
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("waits to learn what a session is while the list that came isn't whole", async () => {
+    // Cut short, without the session a notification opened.
+    await seedSession({
+      hello: conversationHello,
+      sessions: [] as never,
+      sessionsListed: true,
+      sessionsComplete: false,
+      boundedView: undefined,
+    });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      expect(m.screen()).toBeUndefined();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: false,
+      });
     } finally {
       await m.close();
     }
@@ -1354,6 +1412,37 @@ describe("lean session header", () => {
         await q.patch(list("blocked"));
         await wait(2500);
         expect(q.byId("waiting-elsewhere")?.children.join("")).toContain("Open the terminal");
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("asks the computer about a question in rows kept from before the terminal started", async () => {
+      let screen: object | null = null;
+      const readQuestion = vi.fn(async () => ({ screen }));
+      const q = await openQuestion(async () => ({ ok: true }), { readQuestion });
+      try {
+        const [session] = q.store.getState().read("f1").sessions;
+        const kept = viewOf(rows);
+        // The terminal is starting on raw output and has read nothing yet: all there is to read
+        // is the snapshot from before, with the question in it. The list doesn't say it waits.
+        await q.patch({
+          sessions: [{ ...session, state: "running" }],
+          boundedView: {
+            ...kept,
+            snapshot: { ...kept.snapshot, screen: undefined, vt: { log: {}, length: 0 } },
+            fallbackScreen: kept.snapshot.screen,
+          },
+        });
+        // One asking and its reply to each wait: the reply comes after the clock has moved.
+        for (let i = 0; i < 3; i++) await wait(1600);
+        // Answered meanwhile, says the computer: it isn't offered again from the old rows.
+        expect(readQuestion).toHaveBeenCalled();
+        expect(q.byId("answer-1")).toBeUndefined();
+        // Still there, it says: offered, and the answer can be given.
+        screen = { cursorY: rows.length - 1, rows };
+        for (let i = 0; i < 3; i++) await wait(1600);
+        expect(q.byId("answer-1")?.props.disabled).toBe(false);
       } finally {
         await q.close();
       }

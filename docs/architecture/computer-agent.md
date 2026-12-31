@@ -817,7 +817,9 @@ live tail and secret-prompt facts from those. The first look at Terminal, search
 selection or mouse starts the renderer and the raw stream, and from then on it
 stays mounted underneath Conversation. If the system stops the renderer while it
 is covered, the phone lets it go and returns to snapshots until the terminal is
-looked at again. Hidden xterm input is disabled and blurred; the composer
+looked at again; Reading view takes it down the same way. While a renderer
+starts, the question card asks the computer for its reading of the screen
+rather than trust the snapshot kept from before. Hidden xterm input is disabled and blurred; the composer
 continues to send terminal input. Explicit Terminal,
 Reading, search, selection and mouse choices stop Conversation collection. An
 automatic consent/error fallback preserves the control owner long enough to

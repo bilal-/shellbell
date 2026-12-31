@@ -2793,6 +2793,33 @@ describe("ConnectionManager", () => {
       };
     }
 
+    it("keeps the raw log when a switch to snapshots is taken back before it could be made", async () => {
+      const { connectionManager, conn, lease, subscriptions, view } = await boundedView();
+      try {
+        const agent = await nativeFor(subscriptions()[0]!, conn);
+        agent.offer(agent.seed, "screen");
+        const log = view()!.snapshot.vt!.log as import("../src/terminal/vt-replay-log").VtReplayLog;
+        log.apply(0);
+        // Into Reading view and out again while the route was between two paths.
+        conn.online = false;
+        lease.setRawStream(false);
+        lease.setRawStream(true);
+        conn.online = true;
+        vi.advanceTimersByTime(300);
+        // The same subscription goes on, and still has the log its bytes go to.
+        expect(subscriptions()).toHaveLength(1);
+        expect(log.isDisposed).toBe(false);
+        // A switch that is made lets it go with the subscription it replaces.
+        lease.setRawStream(false);
+        expect(subscriptions()).toHaveLength(2);
+        expect(log.isDisposed).toBe(true);
+        lease.release();
+      } finally {
+        connectionManager.stop();
+        vi.useRealTimers();
+      }
+    });
+
     it("waits for native materialization before retrying a resize storm", async () => {
       const { connectionManager, conn, lease, subscriptions, view } = await boundedView();
       try {

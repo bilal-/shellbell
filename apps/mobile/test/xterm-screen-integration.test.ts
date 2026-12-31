@@ -243,6 +243,7 @@ it("drives touch selection from the screen and reports long-press, selection and
   const m = await mountTerminal({ onSelectingChange, onSelectionChange, onCopied });
   try {
     await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
     scripts.length = 0;
     await m.render({ selecting: true });
     expect(m.commands()).toEqual([{ type: "select", enabled: true, document: "doc" }]);
@@ -1180,7 +1181,7 @@ it("leaves a terminal the system stopped under Chat to the screen, and doesn't s
 
 it("turns selection on in a terminal opened for it, once its first page is there", async () => {
   const onSelectingChange = vi.fn();
-  const m = await mountTerminal({ selecting: true, onSelectingChange });
+  const m = await mountTerminal({ selecting: true, searchOpen: true, onSelectingChange });
   try {
     scripts.length = 0;
     await m.message({ type: "ready", document: "doc" });
@@ -1189,8 +1190,18 @@ it("turns selection on in a terminal opened for it, once its first page is there
     // wait for: told before, it would hear nothing and the selection never start.
     const select = { type: "select", enabled: true, document: "doc" };
     expect(m.commands()).not.toContainEqual(select);
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("err"));
+    await act(async () => field.props.onChangeText("erro"));
+    expect(m.commands()).toEqual([]);
     await m.message({ type: "ack", document: "doc", revision: 1 });
     expect(m.commands()).toContainEqual(select);
+    // A search typed meanwhile ran then too, the latest of it.
+    const searches = m.commands().filter((command) => command.type === "search");
+    expect(searches).toHaveLength(1);
+    expect(searches[0]).toMatchObject({ text: "erro", direction: "next", document: "doc" });
     // Once: a later frame doesn't turn it on again.
     scripts.length = 0;
     await m.render({ rows: [...baseProps.rows] });

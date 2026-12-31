@@ -423,8 +423,10 @@ class Manager {
         if (!isCurrent() || desired.raw === enabled) return;
         desired.raw = enabled;
         desired.blocked = undefined;
-        if (!enabled && desired.terminal.log) desired.terminal.clear("snapshots");
         const owner = this.active;
+        // With a subscription still feeding it, the log goes when that is replaced: one kept
+        // after all, the switch taken back before it could be made, still needs it.
+        if (!owner?.stream && !enabled && desired.terminal.log) desired.terminal.clear("snapshots");
         if (!owner) this.reconcileView();
         else if (owner.stream && owner.raw !== this.wantsRaw(desired) && !this.refreshView(false))
           // The route was between two paths just then, and may settle with no word of it.
@@ -922,6 +924,8 @@ class Manager {
     if (refreshHistory && old.raw && old.stream.nativeHistory)
       return this.runOwnedAction((stream) => stream.refreshNativeHistory());
     const desired = old.desired;
+    if (old.raw && !this.wantsRaw(desired) && desired.terminal.log)
+      desired.terminal.clear("snapshots");
     const retainedHistory = old.stream.historyWindow;
     this.retireActive(true);
     if (

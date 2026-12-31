@@ -102,7 +102,9 @@ export function useQuestion({
       ANSWERING_AGENTS.has(agent ?? ""),
     waiting !== null,
   );
-  const screen = asked ?? own;
+  // The computer saying that no question is there settles it, unless the phone's own terminal
+  // reads one now: a screen kept from before the terminal started says nothing against it.
+  const screen = asked ?? (readable || asked === undefined ? own : undefined);
   const fresh = readable || asked !== undefined;
   const live = useMemo(
     () =>

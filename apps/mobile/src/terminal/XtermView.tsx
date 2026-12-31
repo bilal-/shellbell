@@ -185,7 +185,17 @@ export function XtermView({
   const [searchStatus, setSearchStatus] = useState("Search loaded history");
   const command = useCallback(
     (value: TerminalCommand): boolean => {
-      if (!document.current || displayError) return false;
+      if (displayError) return false;
+      // The page takes commands once it has drawn a frame. Selection and a search asked for
+      // before then, as in a terminal opened for them from Chat, are told to it then.
+      if (
+        (value.type === "select" || value.type === "search") &&
+        (!document.current || acknowledged.current === 0)
+      ) {
+        owed.current[value.type] = value;
+        return true;
+      }
+      if (!document.current) return false;
       if (["focus", "input", "paste"].includes(value.type) && !inputReady) return false;
       if (value.type === "focus") web.current?.requestFocus();
       if (value.type === "copy") {
@@ -216,10 +226,8 @@ export function XtermView({
   latestCommand.current = command;
   /** A page has loaded in this terminal before. */
   const loadedBefore = useRef(false);
-  /** Selection asked for before the first page could be told of it. */
-  const selectOwed = useRef(false);
-  const selectingNow = useRef(selecting);
-  selectingNow.current = selecting;
+  /** What was asked of a page that couldn't be told yet: the latest of each kind. */
+  const owed = useRef<{ select?: TerminalCommand; search?: TerminalCommand }>({});
   // xterm keeps touch selection inside the WebView; the screen decides when it is on.
   useEffect(() => {
     latestCommand.current({ type: "select", enabled: selecting });
@@ -432,8 +440,8 @@ export function XtermView({
       reportedFailure.current = null;
       if (keysHere && inputReady && !fieldHasKeyboard()) web.current?.requestFocus();
       bridge.ready(message.document, initialAnchor);
-      // Asked for before there was a page to tell, which listens once it has drawn this frame.
-      selectOwed.current = first && selecting;
+      // A page loaded again starts without what was asked of the one before.
+      if (!first) owed.current = {};
       if (message.renderer === "webgl" || message.renderer === "dom")
         onRenderer?.(message.renderer);
       return;
@@ -591,10 +599,10 @@ export function XtermView({
       acknowledged.current = message.revision;
       setError((current) => (current === "Terminal renderer stopped responding" ? null : current));
       bridge.acknowledge(message.document, message.revision);
-      if (selectOwed.current) {
-        selectOwed.current = false;
-        if (selectingNow.current) latestCommand.current({ type: "select", enabled: true });
-      }
+      const { select, search } = owed.current;
+      owed.current = {};
+      if (select) latestCommand.current(select);
+      if (search) latestCommand.current(search);
       if (!model.vt && bridge.isPresented(model)) setVtError(null);
       // Raw bytes may follow only once the WebView has switched to raw mode.
       if (model.vt && bridge.isPresented(model) && vtDocument.current !== message.document) {
