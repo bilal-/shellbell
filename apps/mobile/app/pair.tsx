@@ -44,7 +44,7 @@ import { commitNewPairing, PairingConflictError } from "../src/notifications/cle
 import { useComputersStore } from "../src/store/computers";
 import { acceptRelay } from "../src/store/consent";
 import { FONT, tokens } from "../src/theme/tokens";
-import { useLiveRegion } from "../src/ui/announce";
+import { announce, useLiveRegion, useSpoken } from "../src/ui/announce";
 import { PairingSteps } from "../src/ui/PairingSteps";
 import { DEVICE } from "../src/util/device-word";
 import { isCustomRelay, relayTrustMessage } from "../src/util/relay-trust";
@@ -58,13 +58,7 @@ type Capture = ReturnType<typeof parsePairingQr>;
  */
 type Step =
   | { readonly kind: "scanning"; readonly notice?: string }
-  | {
-      readonly kind: "read";
-      readonly capture: Capture;
-      readonly error?: string;
-      /** The code came from the clipboard, so where it came from is the owner's to vouch for. */
-      readonly pasted?: boolean;
-    }
+  | { readonly kind: "read"; readonly capture: Capture; readonly error?: string }
   | {
       readonly kind: "working";
       readonly capture: Capture;
@@ -85,13 +79,24 @@ const PROGRESS = {
   saving: "Saving this computer…",
 } as const;
 
+/** A fingerprint letter by letter: read as a word it is noise. */
+const spelled = (fp: string) => fp.replace(/-/g, "").split("").join(" ");
+const PASTED_WARNING =
+  "You pasted this code. Pair only if you copied it from your own computer and the fingerprint above matches the one it shows beside its name.";
+
 /** What a screen reader hears at each step; the screen changes without a tap. */
-function spoken(step: Step): string | null {
+function spoken(step: Step, pasted: boolean): string | null {
   switch (step.kind) {
     case "scanning":
       return step.notice ?? null;
     case "read":
-      return step.error ?? "Code read";
+      // The card came up without a tap: which computer it is for, as the card says it.
+      return (
+        step.error ??
+        `Code read for ${step.capture.displayName}. Fingerprint ${spelled(step.capture.fpPrefix)}.${
+          pasted ? ` ${PASTED_WARNING}` : ""
+        }`
+      );
     case "working":
       return PROGRESS[step.progress];
     case "failed":
@@ -118,6 +123,11 @@ export default function PairScreen() {
   const [pasteNote, setPasteNote] = useState<string | null>(null);
   /** Counts each code taken up and each return to scanning; a paste that comes back to another count is dropped. */
   const claims = useRef(0);
+  /**
+   * The codes that came from the clipboard, by their pairing secret: where such a code came from
+   * is the owner's to vouch for, on its card however the card is reached.
+   */
+  const pastedCodes = useRef(new Set<string>());
   // Android reads codes with Google Play services' barcode model; without it, or while it
   // downloads, the camera never reads anything. Say so instead of leaving the camera silent.
   const [slowScan, setSlowScan] = useState(false);
@@ -175,13 +185,15 @@ export default function PairScreen() {
 
   /** A code that reads as one: the computer already paired opens, any other asks to pair. */
   const accept = (capture: Capture, pasted = false) => {
+    if (pasted) pastedCodes.current.add(capture.qr.p);
+    else pastedCodes.current.delete(capture.qr.p);
     void Haptics.selectionAsync().catch(() => {});
     if (useComputersStore.getState().computers.some((c) => c.fp === capture.qr.c)) {
       guard.current.end("error");
       setStep({ kind: "failed", failure: ALREADY_PAIRED, fp: capture.qr.c });
       return;
     }
-    setStep({ kind: "read", capture, pasted });
+    setStep({ kind: "read", capture });
   };
 
   /**
@@ -210,6 +222,8 @@ export default function PairScreen() {
       }
       if (!capture || !text) {
         setPasteNote(NOT_A_PASTED_CODE);
+        // Each time: the same words on screen again would otherwise be met with silence.
+        announce(NOT_A_PASTED_CODE);
         return;
       }
       setPasteNote(null);
@@ -348,11 +362,7 @@ export default function PairScreen() {
       try {
         acceptRelay(capture.qr.r);
       } catch {
-        // The card as it stood, a pasted code's warning with it.
-        setStep((was) => ({
-          ...(was.kind === "read" ? was : { kind: "read", capture }),
-          error: "Could not save your relay choice. Try again.",
-        }));
+        setStep({ kind: "read", capture, error: "Could not save your relay choice. Try again." });
         return;
       }
     }
@@ -404,7 +414,14 @@ export default function PairScreen() {
     await save(capture, r);
   };
 
-  useLiveRegion(spoken(step));
+  // Shown without a tap on anything that names it, so said too.
+  useSpoken(permissionError);
+  const said = spoken(step, step.kind === "read" && pastedCodes.current.has(step.capture.qr.p));
+  useLiveRegion(said);
+  // The card and a failure have no live region of their own for Android to read.
+  useSpoken(
+    Platform.OS === "android" && (step.kind === "read" || step.kind === "failed") ? said : null,
+  );
   const act = (failed: Extract<Step, { kind: "failed" }>) => {
     switch (failed.failure.action) {
       case "retry":
@@ -563,12 +580,14 @@ export default function PairScreen() {
         <Text style={{ color: tokens.text, fontSize: 20, fontWeight: "600" }}>
           {capture.displayName}
         </Text>
-        <Text style={cardText}>This computer’s fingerprint: {capture.fpPrefix}</Text>
-        {step.kind === "read" && step.pasted ? (
-          <Text style={{ color: tokens.text }}>
-            You pasted this code. Pair only if you copied it from your own computer and the
-            fingerprint above matches the one it shows beside its name.
-          </Text>
+        <Text
+          accessibilityLabel={`This computer’s fingerprint: ${spelled(capture.fpPrefix)}`}
+          style={cardText}
+        >
+          This computer’s fingerprint: {capture.fpPrefix}
+        </Text>
+        {step.kind === "read" && pastedCodes.current.has(capture.qr.p) ? (
+          <Text style={{ color: tokens.text }}>{PASTED_WARNING}</Text>
         ) : null}
         <Text style={cardText}>
           Pairing lets this {DEVICE} read and control terminals shared by this computer. Only pair
@@ -608,7 +627,7 @@ export default function PairScreen() {
               {phoneFp ? (
                 <View
                   accessible
-                  accessibilityLabel={`This ${DEVICE}'s fingerprint: ${phoneFp.split("").join(" ")}`}
+                  accessibilityLabel={`This ${DEVICE}'s fingerprint: ${spelled(phoneFp)}`}
                   style={[card, { alignSelf: "stretch" }]}
                 >
                   <Text style={[muted, { fontSize: 13 }]}>This {DEVICE}’s fingerprint</Text>

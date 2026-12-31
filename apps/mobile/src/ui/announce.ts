@@ -19,7 +19,12 @@ export function announce(text: string): void {
  * only Android reads: there the system announces them itself.
  */
 export function useLiveRegion(text: string | null): void {
+  useSpoken(text && Platform.OS === "ios" ? text : null);
+}
+
+/** Says `text` when it appears or changes, on either system: for what no live region covers. */
+export function useSpoken(text: string | null): void {
   useEffect(() => {
-    if (text && Platform.OS === "ios") announce(text);
+    if (text) announce(text);
   }, [text]);
 }

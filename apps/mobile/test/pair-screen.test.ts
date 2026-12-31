@@ -201,8 +201,13 @@ it("pairs from a pasted code when the camera is refused, as from a scanned one",
     flow.clipboard.mockResolvedValue("https://example.com/not-a-code");
     await press(root, "Paste code instead");
     expect(text(root)).toContain("The clipboard doesn't hold a Shellbell pairing code");
+    spoken.said = [];
     await press(root, "Paste code instead");
     expect(flow.clipboard).toHaveBeenCalledTimes(2);
+    // Said again though the words on screen are the same, and on Android too.
+    expect(spoken.said).toEqual([
+      "The clipboard doesn't hold a Shellbell pairing code. Copy the code on your computer, then paste again.",
+    ]);
     // As a terminal 40 columns wide hands it over: wrapped, and indented.
     const wrapped = code.data.replace(/(.{40})/g, "$1\n  ");
     flow.clipboard.mockResolvedValue(`  ${wrapped}\n`);
@@ -210,6 +215,10 @@ it("pairs from a pasted code when the camera is refused, as from a scanned one",
     expect(text(root)).toContain("Demo Computer");
     // Nothing but the owner says where a pasted code came from.
     expect(text(root)).toContain("You pasted this code");
+    // The card came up without a camera to point: TalkBack is told which computer, and the warning.
+    expect(spoken.said.at(-1)).toMatch(
+      /^Code read for Demo Computer\. Fingerprint .*You pasted this code/,
+    );
     expect(text(root)).not.toContain("The clipboard doesn't hold");
     expect(flow.run).not.toHaveBeenCalled();
     await press(root, "Pair computer");
@@ -332,7 +341,7 @@ it("tells VoiceOver each step, since the screen moves on without a tap", async (
     await press(root, "Stop");
     expect(spoken.said.slice(0, 4)).toEqual([
       "That isn't a Shellbell pairing code.",
-      "Code read",
+      expect.stringMatching(/^Code read for Demo Computer\. Fingerprint (\w ){7}\w\.$/),
       "Connecting to your computer…",
       "Waiting for your computer to approve",
     ]);
@@ -368,6 +377,26 @@ it("does not connect when the relay choice can't be saved", async () => {
     expect(hasAcceptedRelay("wss://private.example.com")).toBe(false);
     expect(button(root, "Pair computer")).toBeDefined();
   } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("keeps a pasted code's warning on its card through a failed try and a relay choice that won't save", async () => {
+  flow.run.mockRejectedValue(new PairingError("no-agent"));
+  const root = await render();
+  try {
+    flow.clipboard.mockResolvedValue(qr("wss://private.example.com").data);
+    await press(root, "Paste code instead");
+    await press(root, "Pair computer");
+    expect(text(root)).toContain("Your computer isn't connected to Shellbell right now");
+    consentStorage.setItemSync.mockImplementation(() => {
+      throw new Error("locked");
+    });
+    await press(root, "Try again");
+    expect(text(root)).toContain("Could not save your relay choice");
+    expect(text(root)).toContain("You pasted this code");
+  } finally {
+    consentStorage.setItemSync.mockReset();
     await act(async () => root.unmount());
   }
 });

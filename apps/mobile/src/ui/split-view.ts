@@ -27,6 +27,17 @@ export function splitView(
   return { available, split: available && (chosen ?? window.width >= SPLIT_AUTO_WIDTH) };
 }
 
+/**
+ * What the pane beside the list says with no session open: to choose one, when the list has any.
+ * With none to choose, or a computer that isn't connected, the list beside it says what is wrong
+ * and this pane says nothing against it.
+ */
+export function emptyPaneText(
+  conn: { status: string; sessions: number } | undefined,
+): string | null {
+  return conn?.status === "online" && conn.sessions > 0 ? "Choose a session to open it." : null;
+}
+
 export function sidebarWidth(window: { width: number; fontScale: number }): number {
   const wanted = Math.min(SIDEBAR_WIDTH * window.fontScale, window.width * SIDEBAR_MAX_SHARE);
   return Math.round(Math.max(SIDEBAR_WIDTH, wanted));

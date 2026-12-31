@@ -1,8 +1,9 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Text, View } from "react-native";
 import { SessionList } from "../../../src/sessions/SessionList";
+import { useConnectionsStore } from "../../../src/store/connections";
 import { tokens } from "../../../src/theme/tokens";
-import { useSplitView } from "../../../src/ui/split-view";
+import { emptyPaneText, useSplitView } from "../../../src/ui/split-view";
 import { sidToRoute } from "../../../src/util/routes";
 
 /**
@@ -14,6 +15,9 @@ export default function Sessions() {
   const { fp } = useLocalSearchParams<{ fp: string }>();
   const router = useRouter();
   const { split } = useSplitView();
+  const status = useConnectionsStore((s) => s.byComputer[fp ?? ""]?.status);
+  const sessions = useConnectionsStore((s) => s.byComputer[fp ?? ""]?.sessions.length ?? 0);
+  const prompt = emptyPaneText(status ? { status, sessions } : undefined);
   if (split)
     return (
       <View
@@ -25,7 +29,7 @@ export default function Sessions() {
           backgroundColor: tokens.bg,
         }}
       >
-        <Text style={{ color: tokens.textMuted, fontSize: 15 }}>Choose a session to open it.</Text>
+        {prompt ? <Text style={{ color: tokens.textMuted, fontSize: 15 }}>{prompt}</Text> : null}
       </View>
     );
   return (

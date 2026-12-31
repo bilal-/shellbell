@@ -3,7 +3,7 @@ import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
 import { openBesideList, sessionInPath } from "../src/sessions/open-session";
 import { SessionRow } from "../src/ui/SessionRow";
-import { sidebarWidth, splitView } from "../src/ui/split-view";
+import { emptyPaneText, sidebarWidth, splitView } from "../src/ui/split-view";
 import { sidToRoute } from "../src/util/routes";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -126,4 +126,13 @@ describe("opening a session beside the list", () => {
     expect(did).toEqual(["details", "Codex"]);
     await act(async () => root.unmount());
   });
+});
+
+it("asks to choose a session only when the list beside it has one to choose", () => {
+  expect(emptyPaneText({ status: "online", sessions: 3 })).toBe("Choose a session to open it.");
+  // The list says there are none, or what is wrong; the pane beside it doesn't contradict it.
+  expect(emptyPaneText({ status: "online", sessions: 0 })).toBeNull();
+  expect(emptyPaneText({ status: "error", sessions: 3 })).toBeNull();
+  expect(emptyPaneText({ status: "connecting", sessions: 0 })).toBeNull();
+  expect(emptyPaneText(undefined)).toBeNull();
 });
