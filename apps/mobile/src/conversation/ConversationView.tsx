@@ -332,9 +332,20 @@ function Conversation({
   };
   // Made once, as every row reads it: all it uses stays the same between renders.
   const [cards] = useState(() => ({ open: place.open, holdAbove }));
+  /**
+   * Puts the list at the newest row without sliding there. In a long chat the slide can stop
+   * part way, at rows that were being drawn and measured as it passed, with nothing to say so:
+   * the button is gone and the chat sits in the middle. The newest rows are always drawn, so
+   * this lands. Where the list already is there, it does nothing to be seen.
+   */
+  const finishJump = () => {
+    endJump();
+    place.offset = 0;
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  };
   const jumpToLatest = () => {
     endJump();
-    jumping.current = setTimeout(endJump, JUMP_MS);
+    jumping.current = setTimeout(finishJump, JUMP_MS);
     track.unseen = 0;
     setAway(false);
     place.offset = 0;
@@ -434,9 +445,12 @@ function Conversation({
                               // The owner taking over the scroll ends a jump; where they stop decides.
                               onScrollBeginDrag={endJump}
                               onScrollEndDrag={(event) => rest(event.nativeEvent.contentOffset.y)}
-                              onMomentumScrollEnd={(event) =>
-                                rest(event.nativeEvent.contentOffset.y)
-                              }
+                              onMomentumScrollEnd={(event) => {
+                                const { y } = event.nativeEvent.contentOffset;
+                                // A jump's slide that came to rest short of the newest row.
+                                if (jumping.current && y > AWAY_PX) finishJump();
+                                else rest(y);
+                              }}
                               onContentSizeChange={(_width, height) => {
                                 measure({ content: height });
                                 if (reach.current !== null) {

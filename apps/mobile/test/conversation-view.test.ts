@@ -1101,6 +1101,8 @@ describe("motion", () => {
       expect(pill()).toBeUndefined();
       await act(async () => vi.advanceTimersByTime(2000));
       expect(pill()).toBeUndefined();
+      // The slide's time is up with nothing saying it arrived: the list is put there.
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
       // Afterwards the owner scrolling up brings it back, with nothing counted yet.
       await act(async () => list().props.onScrollBeginDrag(event(250)));
       await scroll(700);
@@ -1111,6 +1113,47 @@ describe("motion", () => {
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();
+    }
+  });
+
+  it("finishes a jump whose slide came to rest part way down a long chat", async () => {
+    scrollToOffset.mockClear();
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: [entry(1)] }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    const pill = () => root.container.queryAll((n) => n.props.testID === "latest-pill")[0];
+    try {
+      await act(async () => list().props.onScroll(event(60000)));
+      await act(async () => pill()!.props.onPress());
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: true });
+      // It stopped among rows drawn as it passed, far from the newest, and the button is gone.
+      await act(async () => list().props.onScroll(event(41000)));
+      await act(async () => list().props.onMomentumScrollEnd(event(40000)));
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+      expect(pill()).toBeUndefined();
+      // The owner scrolling up afterwards is theirs: nothing pulls the list back down.
+      scrollToOffset.mockClear();
+      await act(async () => list().props.onScrollBeginDrag(event(0)));
+      await act(async () => list().props.onScroll(event(900)));
+      await act(async () => list().props.onMomentumScrollEnd(event(900)));
+      expect(scrollToOffset).not.toHaveBeenCalled();
+      expect(pill()).toBeDefined();
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 
