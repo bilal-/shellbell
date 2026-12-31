@@ -67,6 +67,7 @@ const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) ||
  * computer over the session's own route; nothing is kept once the screen closes.
  */
 const NO_BYTES = new Uint8Array(0);
+const NBSP = "\u00a0";
 
 export default function FileScreen() {
   const params = useLocalSearchParams<{ fp: string; sid: string; path: string; line?: string }>();
@@ -182,8 +183,9 @@ export default function FileScreen() {
           style={{ fontFamily: FONT.regular, fontSize: 12, color: tokens.textMuted }}
         >
           {shownPath}
-          {load?.ok ? ` · ${formatSize(load.file.size)}` : ""}
-          {pdfPage ? ` · Page ${pdfPage.page} of ${pdfPage.pages}` : ""}
+          {/* Each kept whole where the line wraps, as it does beside a long path. */}
+          {load?.ok ? ` · ${formatSize(load.file.size).replace(" ", NBSP)}` : ""}
+          {pdfPage ? ` · Page${NBSP}${pdfPage.page}${NBSP}of${NBSP}${pdfPage.pages}` : ""}
         </Text>
         {pdfPartial ? (
           <Text style={{ fontSize: 13, color: tokens.accents.amber, marginTop: 4 }}>
@@ -224,7 +226,15 @@ export default function FileScreen() {
         <Picture
           uri={load.file.uri}
           label={baseName(load.file.path)}
-          onError={() => setBroken(true)}
+          onError={() => {
+            setBroken(true);
+            // What couldn't be drawn is let go: megabytes, for a large picture.
+            setLoad((was) =>
+              was?.ok && was.file.kind === "image"
+                ? { ok: true, file: { ...was.file, uri: "" } }
+                : was,
+            );
+          }}
         />
       ) : load.file.kind === "pdf" ? (
         <PdfPage

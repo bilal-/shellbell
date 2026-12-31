@@ -125,7 +125,7 @@ it("shows a PDF as its pages, with the one in view counted beside its size", asy
       .join("|");
   expect(heading()).not.toContain("Page ");
   await act(async () => pdf!.props.onPage(2, 12));
-  expect(heading()).toContain("/w/paper.pdf · 7 bytes · Page 2 of 12");
+  expect(heading()).toContain("/w/paper.pdf · 7\u00a0bytes · Page\u00a02\u00a0of\u00a012");
   // Once its page holds the file, the copy here is let go; its size stays in the heading.
   // Text it can't draw is owned up to, in words.
   expect(heading()).not.toContain("can’t be shown");
@@ -133,7 +133,7 @@ it("shows a PDF as its pages, with the one in view counted beside its size", asy
   expect(heading()).toContain("Some Chinese, Japanese or Korean text in this PDF can’t be shown");
   await act(async () => pdf!.props.onTaken());
   expect(screen.all("PdfPage")[0]!.props.file.bytes).toHaveLength(0);
-  expect(heading()).toContain("/w/paper.pdf · 7 bytes · Page 2 of 12");
+  expect(heading()).toContain("/w/paper.pdf · 7\u00a0bytes · Page\u00a02\u00a0of\u00a012");
   await screen.close();
 });
 
