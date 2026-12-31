@@ -294,7 +294,8 @@ export async function socketAlive(sockPath: string): Promise<boolean> {
  */
 export function chooseConfirm(
   box: { server: ControlServer | null },
-  yes: boolean,
+  /** Accept without asking; a function says so request by request. */
+  yes: boolean | (() => boolean),
   askYesNoFn: (phoneFp: string, name: string) => Promise<boolean>,
   interactive = true,
 ): (phoneFp: string, name: string) => Promise<boolean> {
@@ -304,7 +305,7 @@ export function chooseConfirm(
     // Before this process's own --yes: that was said for the code it showed, not for one a
     // later `shellbell pair` opened through it, whose own window answers for it.
     if (box.server?.hasPairClients) return box.server.pairingConfirm(phoneFp, name);
-    if (yes) return true;
+    if (typeof yes === "function" ? yes() : yes) return true;
     return askYesNoFn(phoneFp, name);
   };
 }
@@ -385,7 +386,7 @@ export interface BuildAgentDeps {
 export async function buildAgent(
   log: Logger,
   relayOverride?: string,
-  yes = false,
+  yes: boolean | (() => boolean) = false,
   deps: BuildAgentDeps = {},
 ) {
   const p = deps.paths ?? selectAgentPaths();
@@ -994,6 +995,8 @@ async function pairInThisWindow(
 ): Promise<void> {
   const { p, log } = ctx(selected);
   let paired = false;
+  /** While the code this command itself showed is open: --yes was said for that code only. */
+  let ownCode = false;
   let expire: ReturnType<typeof setTimeout> | undefined;
   let built: Awaited<ReturnType<typeof buildAgent>> | undefined;
   const stop = (code: number) =>
@@ -1005,9 +1008,10 @@ async function pairInThisWindow(
           built.stopBackendDetectors,
         ).catch(() => process.exit(1))
       : process.exit(code);
-  built = await buildAgent(log, opts.relay, yes, {
+  built = await buildAgent(log, opts.relay, () => yes && ownCode, {
     paths: p,
     onPairingClosed: (reason) => {
+      ownCode = false;
       if (reason !== "paired") {
         if (!paired) {
           console.log("  pairing window closed");
@@ -1032,6 +1036,7 @@ async function pairInThisWindow(
   }
   agent.start();
   const { qrText, expiresAt } = agent.openPairing();
+  ownCode = true;
   printPairHeader(cfg, fp);
   printQr(qrText, expiresAt, asText);
   releaseOutput();

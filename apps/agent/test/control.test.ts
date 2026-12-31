@@ -426,6 +426,32 @@ describe("control socket", () => {
     await server.stop();
   });
 
+  it("closes the code a pairing client opened when that client goes away", async () => {
+    const sock = newSock();
+    const closePairing = vi.fn();
+    const server = new ControlServer(
+      sock,
+      { ...fakeAgent(), closePairing } as never,
+      createLogger({ stdout: false }),
+    );
+    await server.start();
+    const session = await new Promise<{ close: () => void }>((resolve) => {
+      const opened = controlPairSession(sock, {
+        onOpen: () => resolve(opened),
+        onRequest: async () => false,
+        onClose: () => {},
+        onError: (e) => {
+          throw e;
+        },
+      });
+    });
+    expect(server.hasPairClients).toBe(true);
+    session.close();
+    await vi.waitFor(() => expect(closePairing).toHaveBeenCalled());
+    expect(server.hasPairClients).toBe(false);
+    await server.stop();
+  });
+
   it("streams pair-open requests, resolves pairingConfirm on confirm, and emits closed", async () => {
     const sock = newSock();
     const server = new ControlServer(sock, fakeAgent() as never, createLogger({ stdout: false }));

@@ -564,6 +564,15 @@ describe("chooseConfirm", () => {
     await expect(confirm("f".repeat(26), "Phone")).resolves.toBe(false);
     expect(pairingConfirm).toHaveBeenCalledWith("f".repeat(26), "Phone");
   });
+  it("stops accepting without asking once the code --yes was given for has closed", async () => {
+    let ownCode = true;
+    const askYesNo = vi.fn(async () => false);
+    const confirm = chooseConfirm({ server: null }, () => ownCode, askYesNo);
+    expect(await confirm("fp", "name")).toBe(true);
+    ownCode = false;
+    expect(await confirm("fp", "name")).toBe(false);
+    expect(askYesNo).toHaveBeenCalledTimes(1);
+  });
   it("always accepts when --yes, without touching the server or the TTY prompt", async () => {
     const askYesNo = vi.fn(async () => false);
     const confirm = chooseConfirm({ server: null }, true, askYesNo);

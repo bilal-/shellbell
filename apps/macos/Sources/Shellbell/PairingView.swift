@@ -74,9 +74,9 @@ struct PairingView: View {
   }
   private func copy(_ text: String) {
     let board = NSPasteboard.general
-    board.clearContents()
-    board.setString(text, forType: .string)
-    copiedAt = board.changeCount
+    // The count from this write itself: one read afterwards could be another app's newer copy.
+    let count = board.clearContents()
+    copiedAt = board.setString(text, forType: .string) && board.changeCount == count ? count : nil
   }
   /// Clears the pasteboard only while it still holds what this view put there.
   private func forgetCopy() {

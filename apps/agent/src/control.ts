@@ -206,7 +206,9 @@ export class ControlServer {
     socket.once("close", () => {
       clearTimeout(initialTimer);
       this.controlSockets.delete(socket);
-      this.pairClients.delete(socket);
+      // Its window closed and gone, a client is no longer listed here; one still listed has left
+      // its code open with no one to ask about a request, so the code goes with it.
+      if (this.pairClients.delete(socket) && this.pairClients.size === 0) this.agent.closePairing();
       v2Peer?.close();
     });
     socket.on("error", () => this.log.debug("control socket error"));
