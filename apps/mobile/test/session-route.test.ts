@@ -591,9 +591,20 @@ describe("lean session header", () => {
         conversation: false,
         raw: true,
       });
+      // Come back to later, when an agent may be running in it: by the list, like any other.
+      await m.close();
+      vi.mocked(connectionManager.claimView).mockClear();
+      const again = await mountSession();
+      try {
+        expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+          conversation: false,
+          raw: false,
+        });
+      } finally {
+        await again.close();
+      }
     } finally {
       noteCreated("", "");
-      await m.close();
     }
   });
 
@@ -1417,7 +1428,7 @@ describe("lean session header", () => {
     it("believes the computer that the question is over, before the terminal is drawn", async () => {
       let screen: object | null = { cursorY: rows.length - 1, rows };
       const q = await openQuestion(async () => ({ ok: true }), {
-        readQuestion: async () => ({ screen }),
+        readQuestion: async () => ({ screen, waiting: true }),
       });
       try {
         const [session] = q.store.getState().read("f1").sessions;
@@ -1442,7 +1453,9 @@ describe("lean session header", () => {
 
     it("asks the computer about a question in rows kept from before the terminal started", async () => {
       let screen: object | null = null;
-      const readQuestion = vi.fn(async () => ({ screen }));
+      // A question is there, says the computer, though too long to send.
+      let waiting: boolean | undefined = true;
+      const readQuestion = vi.fn(async () => ({ screen, waiting }));
       const q = await openQuestion(async () => ({ ok: true }), { readQuestion });
       try {
         const [session] = q.store.getState().read("f1").sessions;
@@ -1459,6 +1472,16 @@ describe("lean session header", () => {
         });
         // One asking and its reply to each wait: the reply comes after the clock has moved.
         for (let i = 0; i < 3; i++) await wait(1600);
+        expect(readQuestion).toHaveBeenCalled();
+        // The card stays, and holds Chat's own field back; it is answered in the terminal.
+        expect(q.byId("waiting-card")).toBeDefined();
+        expect(q.byId("answer-1")).toBeUndefined();
+        // Nor does a screen the computer couldn't read in time take it away.
+        waiting = undefined;
+        for (let i = 0; i < 3; i++) await wait(1600);
+        expect(q.byId("waiting-card")).toBeDefined();
+        waiting = false;
+        for (let i = 0; i < 3; i++) await wait(1600);
         // Answered meanwhile, says the computer: it isn't offered again from the old rows.
         expect(readQuestion).toHaveBeenCalled();
         expect(q.byId("answer-1")).toBeUndefined();
@@ -1466,6 +1489,7 @@ describe("lean session header", () => {
         expect(q.byId("waiting-card")).toBeUndefined();
         // Still there, it says: offered, and the answer can be given.
         screen = { cursorY: rows.length - 1, rows };
+        waiting = true;
         for (let i = 0; i < 3; i++) await wait(1600);
         expect(q.byId("answer-1")?.props.disabled).toBe(false);
       } finally {

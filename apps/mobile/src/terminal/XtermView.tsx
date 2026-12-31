@@ -241,9 +241,17 @@ export function XtermView({
   const filled = useRef<string | null>(null);
   const rawNow = useRef(false);
   rawNow.current = vt !== null || awaitingRaw;
+  const searchPutOff = useRef(false);
   useEffect(() => {
     if (!searchOpen) owed.current.search = undefined;
   }, [searchOpen]);
+  // Raw output that isn't to come after all, with nothing more to be drawn: searched as it is.
+  useEffect(() => {
+    const { search } = owed.current;
+    if (awaitingRaw || !search || acknowledged.current === 0 || pending.current !== 0) return;
+    owed.current.search = undefined;
+    latestCommand.current(search);
+  }, [awaitingRaw]);
   // xterm keeps touch selection inside the WebView; the screen decides when it is on.
   useEffect(() => {
     latestCommand.current({ type: "select", enabled: selecting });
@@ -619,8 +627,15 @@ export function XtermView({
       const { select, search } = owed.current;
       owed.current = {};
       if (select) latestCommand.current(select);
-      // Told again, it waits on if the terminal's screen is still to come.
-      if (search) latestCommand.current(search);
+      // Told again, it waits on if the terminal's screen is still to come. And once, for a newer
+      // frame sent with this very reply: searched before that is drawn, its rows would be missed.
+      if (search && pending.current !== 0 && !searchPutOff.current) {
+        searchPutOff.current = true;
+        owed.current.search = search;
+      } else if (search) {
+        searchPutOff.current = false;
+        latestCommand.current(search);
+      }
       if (!model.vt && bridge.isPresented(model)) setVtError(null);
       // Raw bytes may follow only once the WebView has switched to raw mode.
       if (model.vt && bridge.isPresented(model) && vtDocument.current !== message.document) {

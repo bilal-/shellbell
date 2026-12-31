@@ -1115,11 +1115,13 @@ it("reads a waiting agent's question for Chat, and no other screen", async () =>
       phone.send(phone.phone.seal({ type: "question.read", reqId, sessionId }));
       const reply = () =>
         phone.inner.find((m) => m.type === "question.screen" && m.reqId === reqId) as
-          | { screen: { cursorY: number; rows: string[] } | null }
+          | { screen: { cursorY: number; rows: string[] } | null; waiting?: boolean }
           | undefined;
       await waitFor(() => reply() !== undefined);
+      said.set(reqId, reply()!.waiting);
       return reply()!.screen;
     };
+    const said = new Map<string, boolean | undefined>();
     const asked = (await read("asks", "iterm2:Q1"))!;
     expect(promptDialog(textScreen(asked.rows, asked.cursorY))?.key).toBe(
       promptDialog((await backend.getScreen("Q1")) as never)!.key,
@@ -1128,6 +1130,18 @@ it("reads a waiting agent's question for Chat, and no other screen", async () =>
     expect(await read("menu-secret", "iterm2:Q3")).toBeNull();
     expect(await read("huge", "iterm2:Q4")).toBeNull();
     expect(await read("gone", "iterm2:Q9")).toBeNull();
+    // A question too long to send is a question all the same, and Chat keeps its card for it.
+    expect(said.get("asks")).toBe(true);
+    expect(said.get("huge")).toBe(true);
+    // No screen was read for a session that isn't there: nothing is said either way.
+    expect(said.get("gone")).toBeUndefined();
+    backend.addSession("Q5", { rows: 2, cols: 80, lines: ["$ ls", "$ "] });
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() =>
+      phone.inner.some((m) => m.type === "sessions" && m.list.some((s) => s.id === "iterm2:Q5")),
+    );
+    expect(await read("idle", "iterm2:Q5")).toBeNull();
+    expect(said.get("idle")).toBe(false);
   } finally {
     phone.ws.close();
   }

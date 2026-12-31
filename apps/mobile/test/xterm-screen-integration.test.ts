@@ -1045,6 +1045,47 @@ it("holds an early search while raw output is still to come, over rows kept from
   }
 });
 
+it("searches the rows it kept once raw output isn't to come after all", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    expect(searches()).toHaveLength(0);
+    // The connection dropped, or the screen can't be sent: nothing more is drawn.
+    await m.render({ awaitingRaw: false });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("puts an early search off for a frame sent with the first one's reply", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    // Snapshots came instead, while the empty first frame was still being drawn.
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
 it("runs a search typed early once a raw terminal has its screen, not on the empty page", async () => {
   const { VtLog } = await import("../src/net/mobile-screen-stream");
   const log = new VtLog(1, 80, 24, new TextEncoder().encode("seed"));

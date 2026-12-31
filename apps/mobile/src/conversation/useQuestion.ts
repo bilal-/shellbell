@@ -94,7 +94,7 @@ export function useQuestion({
   const readable = ownFresh && own !== undefined && own.lines.some((line) => lineText(line).trim());
   const settled = useLasting(readable, REDRAW_MS);
   const drawn = readable && (settled || (!hidden && promptDialog(own) !== null));
-  const asked = useAskedScreen(
+  const { screen: asked, idle } = useAskedScreen(
     fp,
     sessionId,
     shown &&
@@ -105,7 +105,7 @@ export function useQuestion({
       ANSWERING_AGENTS.has(agent ?? ""),
     seen !== null,
   );
-  const waiting = unsure && asked === null ? null : seen;
+  const waiting = unsure && idle ? null : seen;
   // The computer saying that no question is there settles it, unless the phone's own terminal
   // reads one now: a screen kept from before the terminal started says nothing against it.
   const screen = asked ?? (readable || asked === undefined ? own : undefined);

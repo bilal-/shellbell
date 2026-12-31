@@ -9,6 +9,10 @@ export function noteCreated(fp: string, sessionId: string): void {
   last = `${fp}\n${sessionId}`;
 }
 
+export function forgetCreated(fp: string, sessionId: string): void {
+  if (wasCreated(fp, sessionId)) last = null;
+}
+
 export function wasCreated(fp: string, sessionId: string): boolean {
   return last === `${fp}\n${sessionId}`;
 }

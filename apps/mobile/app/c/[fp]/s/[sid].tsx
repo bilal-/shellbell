@@ -82,7 +82,7 @@ import { dismissComputerNotifications } from "../../../../src/notifications";
 import { ScreenView } from "../../../../src/screen/ScreenView";
 import { useLiveScreen } from "../../../../src/screen/useLiveScreen";
 import { useTerminalStart } from "../../../../src/screen/useTerminalStart";
-import { wasCreated } from "../../../../src/sessions/created";
+import { forgetCreated, wasCreated } from "../../../../src/sessions/created";
 import { chosenModeKey, useChosenModes } from "../../../../src/store/chosen-modes";
 import { useComputersStore } from "../../../../src/store/computers";
 import { pendingInputHooks, useConnectionsStore } from "../../../../src/store/connections";
@@ -363,7 +363,11 @@ function SessionScreen() {
   // Not before the computer has said what runs in the session: until then Chat can't be told
   // from Terminal, and a chat opened from a notification would start one for nothing.
   // The list it comes in follows the computer's hello, so what the computer offers is known too.
-  const sessionKnown = session !== undefined || listed || wasCreated(fp ?? "", sessionId);
+  // Made from this phone a moment ago, as this screen opened: for as long as it stays open. Come
+  // back to later, the session may be an agent's, and goes by the list like any other.
+  const [made] = useState(() => wasCreated(fp ?? "", sessionId));
+  useEffect(() => () => forgetCreated(fp ?? "", sessionId), [fp, sessionId]);
+  const sessionKnown = session !== undefined || listed || made;
   // One just made isn't in the list yet and has shown nothing: it is a terminal, and is asked
   // for as one from the start.
   const terminalNow =

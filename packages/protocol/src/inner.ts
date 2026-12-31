@@ -532,7 +532,9 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
   }),
   /**
    * computer -> phone: the screen `question.read` asked for, as plain rows; null without a whole
-   * question on it, or when it is too large for one message.
+   * question on it, or when it is too large for one message. `waiting` says whether that screen
+   * shows the agent waiting for an answer at all, as a question too long to send still does; it
+   * is left out when the screen couldn't be read.
    */
   z.object({
     type: z.literal("question.screen"),
@@ -540,6 +542,7 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
     screen: z
       .object({ cursorY: z.number().int(), rows: z.array(z.string()).max(QUESTION_ROWS) })
       .nullable(),
+    waiting: z.boolean().optional(),
   }),
   EventMessageSchema,
   z.object({

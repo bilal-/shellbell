@@ -1114,7 +1114,12 @@ export class Agent {
       const known = this.sessions.some((session) => session.id === msg.sessionId);
       const screen = known ? await this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS) : null;
       if (!this.ownsHandshake(link, generation)) return;
-      link.send({ type: "question.screen", reqId: msg.reqId, screen: questionScreen(screen) });
+      link.send({
+        type: "question.screen",
+        reqId: msg.reqId,
+        screen: questionScreen(screen),
+        ...(screen === null ? {} : { waiting: promptEvidence(blockedPrompt(screen)) !== null }),
+      });
       return;
     }
     if (msg.type === "alive") {

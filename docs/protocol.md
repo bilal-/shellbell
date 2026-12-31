@@ -2814,6 +2814,9 @@ remains an explicit hardening task.
           "type": "null"
         }
       ]
+    },
+    "waiting": {
+      "type": "boolean"
     }
   },
   "required": [

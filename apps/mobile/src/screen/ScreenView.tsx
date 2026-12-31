@@ -495,8 +495,9 @@ export function ScreenView({
             screenReader={screenReader}
             covered={covered}
             onStoppedCovered={onStoppedCovered}
-            // Asked for and still to come: what shows meanwhile was kept from before.
-            awaitingRaw={rawWanted && !vt && !stream?.screen}
+            // Asked for and still to come: what shows meanwhile was kept from before. Output that
+            // has stopped isn't to come, and what was kept is all there is to search.
+            awaitingRaw={rawWanted && !vt && !stream?.screen && !outputStopped}
             onInput={onInput}
             onPaste={onPaste}
             mouseMode={mouseMode && !vt}
