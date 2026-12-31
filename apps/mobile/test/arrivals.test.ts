@@ -17,6 +17,19 @@ describe("rows that arrive live", () => {
     expect(track.unseen).toBe(0);
   });
 
+  it("counts rows that arrive under an updated checklist, which moves to the newest end", () => {
+    const list = { key: "checklist", kind: "checklist" } as unknown as ConversationRow;
+    const track = newArrivals();
+    noteArrivals(track, [list, ...rows("a")], at(0));
+    // The agent works on and ticks an item off: the same checklist row, now after the new rows.
+    noteArrivals(track, [list, ...rows("c", "b", "a")], at(100, true));
+    expect(track.unseen).toBe(2);
+    expect([...track.at.keys()]).toEqual(["c", "b"]);
+    // An older page still isn't an arrival with a checklist at the newest end.
+    noteArrivals(track, [list, ...rows("c", "b", "a", "z")], at(200, true));
+    expect(track.unseen).toBe(2);
+  });
+
   it("notes a new row at the newest end, and counts it only while scrolled away", () => {
     const track = newArrivals();
     noteArrivals(track, rows("a"), at(0));

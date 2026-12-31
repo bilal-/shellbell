@@ -131,6 +131,47 @@ it("starts loading earlier messages two screens before the owner reaches them", 
   await act(async () => root.unmount());
 });
 
+it("asks again for a page that didn't come when the owner scrolls back up to it", async () => {
+  const onLoadOlder = vi.fn();
+  const root = createRoot();
+  const draw = (historyStatus: MobileConversationSnapshot["historyStatus"]) =>
+    act(async () =>
+      root.render(
+        createElement(ConversationView, { snapshot: snapshot({ historyStatus }), onLoadOlder }),
+      ),
+    );
+  await draw("idle");
+  const list = root.container.queryAll((node) => node.type === "FlatList")[0]!;
+  const scrollTo = (offset: number) =>
+    act(async () =>
+      list.props.onScroll({
+        nativeEvent: {
+          contentOffset: { y: offset },
+          contentSize: { height: 10_000 },
+          layoutMeasurement: { height: 800 },
+        },
+      }),
+    );
+  await scrollTo(7_700);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  // The page never came, and its own retries ran out. Staying at the top doesn't hammer it.
+  await draw("loading");
+  await draw("unavailable");
+  await scrollTo(7_800);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  // Down and back up again, with the connection perhaps returned: one more try.
+  await scrollTo(1_000);
+  await scrollTo(7_700);
+  expect(onLoadOlder).toHaveBeenCalledTimes(2);
+  // A scroll that comes to rest near the top counts though its last report fell short of it.
+  await scrollTo(1_000);
+  await act(async () =>
+    list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: 7_900 } } }),
+  );
+  expect(onLoadOlder).toHaveBeenCalledTimes(3);
+  await act(async () => root.unmount());
+});
+
 it("re-renders only the rows a new entry changes", async () => {
   const { conversationRows } = await import("../src/conversation/conversation-rows");
   const { sameRow } = await import("../src/conversation/ConversationRows");

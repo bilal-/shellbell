@@ -31,7 +31,11 @@ export function noteArrivals(
   if (track.rows === rows) return;
   for (const [key, at] of track.at) if (now - at > risesFor) track.at.delete(key);
   const first = track.rows === null || track.rows.length === 0;
-  const newest = first ? -1 : rows.findIndex((row) => track.seen.has(row.key));
+  // The checklist is one row that moves to the newest end each time it is updated, so it says
+  // nothing about where the rows already seen begin.
+  const newest = first
+    ? -1
+    : rows.findIndex((row) => row.kind !== "checklist" && track.seen.has(row.key));
   rows.forEach((row, index) => {
     if (track.seen.has(row.key)) return;
     track.seen.add(row.key);

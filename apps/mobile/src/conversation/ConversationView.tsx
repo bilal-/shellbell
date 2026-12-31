@@ -301,6 +301,11 @@ function Conversation({
     } else if (jumping.current) return;
     setAway(nowAway);
   };
+  /** Where a scroll came to rest: its reports are spaced out and can miss the last stretch. */
+  const rest = (offset: number) => {
+    settle(offset);
+    measure({ offset });
+  };
   // Where the list should be once it is tall enough, when a chat too short to scroll there grows.
   const reach = useRef<number | null>(null);
   const holdAbove = () => {
@@ -356,9 +361,15 @@ function Conversation({
   const canLoad = snapshot.canRequestOlder && snapshot.historyStatus === "idle";
   // The list only reports reaching the top once per content size. A cursor that arrives
   // later, or a finished page that leaves the owner at the top, must still load the next one.
+  // A page that didn't come after its retries is asked for again when the owner scrolls back up
+  // to it: once each time they come near the top, not for as long as they stay there.
+  const canRetry = snapshot.canRequestOlder && snapshot.historyStatus === "unavailable";
+  const wasNearTop = useRef(false);
   useEffect(() => {
-    if (nearTop && canLoad) onLoadOlder();
-  }, [nearTop, canLoad, onLoadOlder]);
+    const arrived = nearTop && !wasNearTop.current;
+    wasNearTop.current = nearTop;
+    if (nearTop && (canLoad || (arrived && canRetry))) onLoadOlder();
+  }, [nearTop, canLoad, canRetry, onLoadOlder]);
   return (
     <OpenCardsContext.Provider value={cards}>
       <OpenQuestionContext.Provider value={question}>
@@ -422,9 +433,9 @@ function Conversation({
                               }}
                               // The owner taking over the scroll ends a jump; where they stop decides.
                               onScrollBeginDrag={endJump}
-                              onScrollEndDrag={(event) => settle(event.nativeEvent.contentOffset.y)}
+                              onScrollEndDrag={(event) => rest(event.nativeEvent.contentOffset.y)}
                               onMomentumScrollEnd={(event) =>
-                                settle(event.nativeEvent.contentOffset.y)
+                                rest(event.nativeEvent.contentOffset.y)
                               }
                               onContentSizeChange={(_width, height) => {
                                 measure({ content: height });
