@@ -71,6 +71,8 @@ async function mount(
     onTyping?: (typing: boolean) => void;
     maxDialogHeight?: number;
     stepAbove?: boolean;
+    hardwareKeyboard?: boolean;
+    returnAddsLine?: () => boolean;
   } = {},
 ) {
   const answers: PromptAnswer[] = [];
@@ -182,6 +184,45 @@ describe("the waiting card's controls for each kind of question", () => {
       expect(card.answers.at(-1)).toEqual({ kind: "text", digit: "4", text: "Purple" });
     } finally {
       await act(async () => card.root.unmount());
+    }
+  });
+
+  it("sends the typed answer on a physical keyboard's Return, and adds a line with Shift", async () => {
+    let shift = false;
+    const card = await mount("claude-2.1.353-ask.txt", undefined, {
+      hardwareKeyboard: true,
+      returnAddsLine: () => shift,
+    });
+    try {
+      await card.press("answer-4");
+      const field = () => card.byId("answer-field")!;
+      expect(field().props.submitBehavior).toBe("submit");
+      // Nothing typed: Return sends nothing.
+      await act(async () => field().props.onSubmitEditing());
+      expect(card.answers).toEqual([]);
+      await act(async () => field().props.onChangeText("Purple, then"));
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 7, end: 8 } } }),
+      );
+      shift = true;
+      await act(async () => field().props.onSubmitEditing());
+      expect(field().props.value).toBe("Purple,\nthen");
+      expect(field().props.selection).toEqual({ start: 8, end: 8 });
+      expect(card.answers).toEqual([]);
+      shift = false;
+      await act(async () => field().props.onSubmitEditing());
+      expect(card.answers).toEqual([{ kind: "text", digit: "4", text: "Purple,\nthen" }]);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+    // On the screen's own keyboard Return is a new line, as it has no other key for one.
+    const touch = await mount("claude-2.1.353-ask.txt");
+    try {
+      await touch.press("answer-4");
+      expect(touch.byId("answer-field")!.props.submitBehavior).toBe("newline");
+      expect(touch.byId("answer-field")!.props.onSubmitEditing).toBeUndefined();
+    } finally {
+      await act(async () => touch.root.unmount());
     }
   });
 

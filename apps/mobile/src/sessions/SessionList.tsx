@@ -220,6 +220,7 @@ export function SessionList({
     sessions: allSessions.length,
     agents: allAgents.length,
     apps: apps.length,
+    listing: conn?.status === "online" && !conn.sessionsListed,
   });
   // The filter offers only types the rows in this tab have.
   const options = useMemo(

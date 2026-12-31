@@ -44,6 +44,7 @@ function EmptyPane({ fp }: { fp: string }) {
           sessions: c.sessions,
           hello: c.hello,
           sessionsComplete: c.sessionsComplete,
+          sessionsListed: c.sessionsListed,
         }
       );
     }),
@@ -55,6 +56,7 @@ function EmptyPane({ fp }: { fp: string }) {
       sessions: conn?.sessions.length ?? 0,
       agents: agentSessions(conn?.sessions ?? [], reportsAgentStates(conn)).length,
       apps: registeredApps(conn?.hello, PAGES_ENABLED).length,
+      listing: conn?.status === "online" && !conn.sessionsListed,
     };
     return rowsToChoose(listView(chosen, counts), counts);
   }, [conn, chosen]);

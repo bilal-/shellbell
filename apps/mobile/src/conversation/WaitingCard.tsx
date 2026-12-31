@@ -136,6 +136,8 @@ export function WaitingCard({
   onShowTerminal,
   onTyping,
   maxDialogHeight = DIALOG_MAX_HEIGHT,
+  hardwareKeyboard = false,
+  returnAddsLine,
 }: {
   agent: string | undefined;
   question: string | null;
@@ -155,6 +157,10 @@ export function WaitingCard({
   /** Why the choices take no tap just now, such as an answer still on its way. */
   status?: string | null;
   onAnswer?: (answer: PromptAnswer) => void;
+  /** A physical keyboard is attached: its Return sends the words, as in the message field. */
+  hardwareKeyboard?: boolean;
+  /** Whether the Return just pressed on it asks for a new line, not to send. */
+  returnAddsLine?: () => boolean;
   onEscape: () => void;
   onShowTerminal: () => void;
   /** A field of the card has the keyboard, so the screen can make room for it. */
@@ -258,6 +264,31 @@ export function WaitingCard({
     },
     [],
   );
+
+  type Field = NonNullable<typeof field>;
+  const canSendWords = (to: Field) =>
+    answerable && (to.kind === "instead" || draft.trim().length > 0);
+  const sendWords = (to: Field) =>
+    // A No with nothing to add is the agent's own Esc.
+    to.kind === "instead" && !draft.trim()
+      ? send({ kind: "esc" })
+      : send({ kind: to.kind, digit: to.digit, text: draft.trim() });
+  const selection = useRef<{ start: number; end: number } | null>(null);
+  /** Where the caret goes with a line added here; the field has it back once it has moved. */
+  const [caret, setCaret] = useState<{ start: number; end: number } | undefined>();
+  /** Return on a physical keyboard: sends the words, and with Shift adds a line to them. */
+  const typedReturn = () => {
+    if (!field) return;
+    if (!returnAddsLine?.()) {
+      if (canSendWords(field)) sendWords(field);
+      return;
+    }
+    const start = Math.min(selection.current?.start ?? draft.length, draft.length);
+    const end = Math.min(selection.current?.end ?? draft.length, draft.length);
+    setDraft(`${draft.slice(0, start)}\n${draft.slice(end)}`);
+    selection.current = { start: start + 1, end: start + 1 };
+    setCaret(selection.current);
+  };
 
   const fieldPrompt =
     field?.kind === "amend" || field?.kind === "instead"
@@ -580,6 +611,13 @@ export function WaitingCard({
                     placeholderTextColor={tokens.textFaint}
                     multiline
                     maxLength={2000}
+                    submitBehavior={hardwareKeyboard ? "submit" : "newline"}
+                    onSubmitEditing={hardwareKeyboard ? typedReturn : undefined}
+                    selection={caret}
+                    onSelectionChange={(event) => {
+                      selection.current = event.nativeEvent.selection;
+                      setCaret(undefined);
+                    }}
                     style={{
                       minHeight: 44,
                       maxHeight: 120,
@@ -601,12 +639,8 @@ export function WaitingCard({
                         : field.kind === "instead" && !draft.trim()
                           ? "Say No"
                           : "Say No and send these words",
-                      () =>
-                        // A No with nothing to add is the agent's own Esc.
-                        field.kind === "instead" && !draft.trim()
-                          ? send({ kind: "esc" })
-                          : send({ kind: field.kind, digit: field.digit, text: draft.trim() }),
-                      answerable && (field.kind === "instead" || draft.trim().length > 0),
+                      () => sendWords(field),
+                      canSendWords(field),
                       "answer-send",
                     )}
                     {button("Back", "Back to the choices", () => setWriting(null))}

@@ -1082,6 +1082,8 @@ function SessionScreen() {
                   onEscape={sendEscape}
                   onShowTerminal={() => choose("terminal")}
                   onTyping={setCardTyping}
+                  hardwareKeyboard={hardwareKeyboard}
+                  returnAddsLine={returnHadShift}
                   // Measured against what the keyboard and composer leave, keyboard up or not, so
                   // its choices never draw under the composer and Esc stays in reach.
                   maxDialogHeight={dialogMaxHeight(

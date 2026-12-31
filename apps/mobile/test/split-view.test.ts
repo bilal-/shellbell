@@ -152,6 +152,9 @@ it("counts for the pane only the rows in the tab the list shows", () => {
   expect(rowsToChoose("apps", mixed)).toBe(0);
   // Apps only by default with nothing else, and never once its apps are gone.
   expect(listView(undefined, { sessions: 0, agents: 0, apps: 2 })).toBe("apps");
+  // Not while its sessions are still on their way: the list says it is loading, not Apps.
+  expect(listView(undefined, { sessions: 0, agents: 0, apps: 2, listing: true })).toBe("terminals");
+  expect(listView("apps", { sessions: 0, agents: 0, apps: 2, listing: true })).toBe("apps");
   expect(listView("apps", { sessions: 2, agents: 1, apps: 0 })).toBe("agents");
   expect(listView("apps", terminalOnly)).toBe("terminals");
 });
