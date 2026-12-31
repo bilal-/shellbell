@@ -20,7 +20,7 @@ interface PdfOptions {
   readonly box?: (index: number) => readonly [number, number];
   /** A standard font the PDF names and doesn't carry. */
   readonly font?: "Helvetica" | "Symbol";
-  /** A picture on every page that claims this many pixels a side, all of them white. */
+  /** A picture on every page, low down, that claims this many pixels a side, all of them black. */
   readonly picture?: number;
   /** Locked with a password nobody has. */
   readonly locked?: boolean;
@@ -45,7 +45,7 @@ function pdf(pages: number, options: PdfOptions = {}): Buffer {
   const picture = options.picture
     ? stream(
         `/Type /XObject /Subtype /Image /Width ${options.picture} /Height ${options.picture} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode`,
-        deflateSync(Buffer.alloc(Math.ceil(options.picture / 8) * options.picture, 0xff)),
+        deflateSync(Buffer.alloc(Math.ceil(options.picture / 8) * options.picture, 0)),
       )
     : 0;
   const lock = options.locked
@@ -177,16 +177,32 @@ test("draws the pages near the one in view, and lets go of the rest", async ({ p
         box.querySelector("canvas") ? [i + 1] : [],
       ),
     );
-  expect((await drawn()).every((n) => n <= 3)).toBe(true);
+  /** The pages with any part on screen, and two either side: the ones to keep drawn. */
+  const near = () =>
+    page.evaluate(() => {
+      const seen = Array.from(document.querySelectorAll(".page")).flatMap((box, i) => {
+        const at = box.getBoundingClientRect();
+        return at.bottom >= 0 && at.top <= window.innerHeight ? [i + 1] : [];
+      });
+      const from = Math.max(1, seen[0]! - 2);
+      const to = Math.min(30, seen.at(-1)! + 2);
+      return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    });
+  // Nothing further is read or drawn.
+  await expect
+    .poll(async () => [await drawn(), await near()])
+    .toEqual([await near(), await near()]);
+  expect((await drawn()).length).toBeLessThanOrEqual(6);
   await page.evaluate(() => document.querySelectorAll(".page")[19]!.scrollIntoView());
   await expect.poll(() => inked(page, 19)).toBe(true);
-  expect((await viewer.events()).filter((e) => e.type === "page").at(-1)).toEqual({
-    type: "page",
-    page: 20,
-  });
+  // Two thirds of the way through the file, the page counted is the one two thirds down the
+  // screen: this one or the next, never one out of sight.
+  const counted = (await viewer.events()).filter((e) => e.type === "page").at(-1);
+  expect([20, 21]).toContain(counted?.type === "page" ? counted.page : 0);
   const now = await drawn();
   expect(now).not.toContain(1);
-  expect(now.length).toBeLessThanOrEqual(5);
+  // Those on screen and two either side.
+  expect(now.length).toBeLessThanOrEqual(6);
 });
 
 test("can start the image decoders it carries, under its own policy", async ({ page }) => {
@@ -251,14 +267,61 @@ test("counts the last page at the end, however short the pages are", async ({ pa
     .toEqual({ type: "page", page: 1 });
 });
 
+test("draws every page on screen when many fit, and gives each its turn in the count", async ({
+  page,
+}) => {
+  const viewer = await open(page, pdf(30, { box: () => [842, 60] }));
+  await viewer.said("opened");
+  /** The pages with any part on screen that have nothing drawn. */
+  const blank = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll(".page")).flatMap((box, i) => {
+        const at = box.getBoundingClientRect();
+        const seen = at.bottom > 0 && at.top < window.innerHeight;
+        const canvas = box.querySelector("canvas");
+        return seen && !(canvas && canvas.width > 0) ? [i + 1] : [];
+      }),
+    );
+  await expect.poll(blank).toEqual([]);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect.poll(blank).toEqual([]);
+  // Down a little at a time from the top: the count goes up by ones, and misses none.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect
+    .poll(async () => (await viewer.events()).filter((e) => e.type === "page").at(-1))
+    .toEqual({ type: "page", page: 1 });
+  const before = (await viewer.events()).length;
+  const most = await page.evaluate(
+    () => document.documentElement.scrollHeight - window.innerHeight,
+  );
+  for (let y = 0; y <= most + 4; y += 4) {
+    await page.evaluate((to) => window.scrollTo(0, to), y);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+  }
+  await expect
+    .poll(async () => (await viewer.events()).filter((e) => e.type === "page").at(-1))
+    .toEqual({ type: "page", page: 30 });
+  const counted = (await viewer.events())
+    .slice(before)
+    .flatMap((e) => (e.type === "page" ? [e.page] : []));
+  expect(counted).toEqual(Array.from({ length: 29 }, (_, i) => i + 2));
+});
+
 test("leaves out a picture that claims more pixels than a phone has memory for", async ({
   page,
 }) => {
   // 20,000 by 20,000 in 50 KB: 1.6 GB once every dot is a colour.
   const viewer = await open(page, pdf(1, { picture: 20_000 }));
   await viewer.said("opened");
-  // The rest of the page is drawn all the same.
+  // The rest of the page is drawn all the same, and where the picture would be stays white.
   await expect.poll(() => inked(page, 0, 0.5, 0.7), { timeout: 15_000 }).toBe(true);
+  expect(await inked(page, 0, 0.8, 0.99)).toBe(false);
+});
+
+test("draws a picture of an ordinary size", async ({ page }) => {
+  const viewer = await open(page, pdf(1, { picture: 64 }));
+  await viewer.said("opened");
+  await expect.poll(() => inked(page, 0, 0.8, 0.99)).toBe(true);
 });
 
 test("opens once, whatever is asked twice", async ({ page }) => {

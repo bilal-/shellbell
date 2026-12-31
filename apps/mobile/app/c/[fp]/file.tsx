@@ -137,6 +137,12 @@ export default function FileScreen() {
   // A link to a line means the source; so does a page cut short, which may not draw at all.
   const [picked, setPicked] = useState<"page" | "source" | null>(null);
   const cutPage = page === "html" && !!text?.truncated;
+  // Another file, or another line of this one, starts from its own default view.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the place opened is what resets it.
+  useEffect(() => {
+    setPicked(null);
+    setWrap(wrapsByDefault(path));
+  }, [fp, sid, path, line]);
   const shows = page ? (picked ?? (line || cutPage ? "source" : "page")) : "source";
   const router = useRouter();
   const routerRef = useRef(router);

@@ -12,6 +12,7 @@ import {
   transportIndicator,
   transportPresentation,
 } from "../util/transport-state";
+import { BAR_TEXT_SCALE } from "./bar-text";
 import { Sheet } from "./Sheet";
 
 const DOT: Record<TransportIndicator["tone"], string> = {
@@ -20,9 +21,6 @@ const DOT: Record<TransportIndicator["tone"], string> = {
   offline: tokens.textMuted,
   error: tokens.accents.rose,
 };
-
-/** The bar's height is the system's and never grows, so its two lines grow only as far as fits. */
-const BAR_TEXT_SCALE = 1.15;
 
 /**
  * The session screen's title: the project, a short status line, and a dot for the committed

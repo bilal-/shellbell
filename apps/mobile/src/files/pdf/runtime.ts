@@ -68,6 +68,8 @@ let file: Uint8Array | null = null;
 let doc: PDFDocumentProxy | null = null;
 const sheets: Sheet[] = [];
 let current = 0;
+/** The pages to keep drawn: those on screen and a few either side. */
+let kept = { from: 0, to: DRAWN_AROUND };
 
 function fail(reason: unknown) {
   const name = (reason as { name?: string } | null)?.name;
@@ -97,7 +99,7 @@ async function draw(index: number) {
   const sheet = sheets[index];
   if (!doc || !sheet || sheet.canvas || sheet.task) return;
   const page = await doc.getPage(index + 1);
-  if (sheet.canvas || sheet.task || Math.abs(index - current) > DRAWN_AROUND) return;
+  if (sheet.canvas || sheet.task || index < kept.from || index > kept.to) return;
   const base = page.getViewport({ scale: 1 });
   // A page with no size, or a pane not laid out yet: nothing to draw on. A resize asks again.
   const width = sheet.box.clientWidth;
@@ -133,26 +135,43 @@ async function draw(index: number) {
 }
 
 function look() {
-  const top = window.scrollY + window.innerHeight / 3;
-  // From the first page, so a pull past the top (iOS bounces) lands on it, not on the last seen.
+  // What is really on screen: pinched in, that is a part of the window, moved without scrolling it.
+  const visual = window.visualViewport;
+  const top = visual ? visual.pageTop : window.scrollY;
+  const height = visual ? visual.height : window.innerHeight;
+  const bottom = top + height;
+  // The page in view is the one under a line that goes down the screen as the file goes by: at
+  // its top edge at the start, at its bottom edge at the end. So the first page is in view at the
+  // very top and the last at the very end, however short the pages are, and each has its turn
+  // between. A pull past the top (iOS bounces) stays on the first.
+  const most = document.documentElement.scrollHeight - height;
+  const line = most > 0 ? top + height * Math.min(1, Math.max(0, top / most)) : 0;
   let nearest = 0;
+  let first = -1;
+  let last = -1;
   for (let i = 0; i < sheets.length; i++) {
     const box = sheets[i]!.box;
-    if (box.offsetTop <= top) nearest = i;
-    else break;
+    const start = box.offsetTop;
+    if (start > bottom && start > line) break;
+    if (start <= line) nearest = i;
+    if (start + box.offsetHeight >= top && start <= bottom) {
+      if (first < 0) first = i;
+      last = i;
+    }
   }
-  // At either end the page there is the one in view, however short the pages are.
-  const end = document.documentElement.scrollHeight - GAP;
-  if (window.scrollY <= 0) nearest = 0;
-  else if (sheets.length && window.scrollY + window.innerHeight >= end) nearest = sheets.length - 1;
   if (nearest !== current) {
     current = nearest;
     post({ type: "page", page: current + 1 });
   }
+  // Every page on screen is drawn, and a few either side: short pages come many to a screen.
+  kept = {
+    from: (first < 0 ? current : first) - DRAWN_AROUND,
+    to: (last < 0 ? current : last) + DRAWN_AROUND,
+  };
   for (let i = 0; i < sheets.length; i++) {
-    if (Math.abs(i - current) > DRAWN_AROUND) release(sheets[i]!);
+    if (i < kept.from || i > kept.to) release(sheets[i]!);
   }
-  for (let i = current - DRAWN_AROUND; i <= current + DRAWN_AROUND; i++) void draw(i);
+  for (let i = kept.from; i <= kept.to; i++) void draw(i);
 }
 
 let looking = false;
@@ -212,9 +231,16 @@ async function open() {
     post({ type: "opened", pages: doc.numPages });
     look();
     window.addEventListener("scroll", lookSoon, { passive: true });
+    // Pinched in, a drag moves the part on screen without scrolling the window.
+    window.visualViewport?.addEventListener("scroll", lookSoon, { passive: true });
+    window.visualViewport?.addEventListener("resize", lookSoon, { passive: true });
+    let width = document.documentElement.clientWidth;
     window.addEventListener("resize", () => {
-      // Drawn for another width: drawn again for this one.
-      for (const sheet of sheets) release(sheet);
+      // Drawn for another width: drawn again for this one. A change of height alone, as a
+      // toolbar comes and goes, keeps what is drawn.
+      const now = document.documentElement.clientWidth;
+      if (now !== width) for (const sheet of sheets) release(sheet);
+      width = now;
       lookSoon();
     });
   } catch (reason) {
