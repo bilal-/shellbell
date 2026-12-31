@@ -63,19 +63,18 @@ export function PdfPage({
     run(`window.shellbellPdf.piece(${offset},"${piece}")`);
   };
   useEffect(() => () => told.current?.(0, 0), []);
-  const problem = state !== "opening" && state !== "open" ? PROBLEMS[state] : null;
+  /** Why nothing is shown, when that is so. */
+  const failed = state === "opening" || state === "open" ? null : state;
   // A viewer that stopped shows no page: its count leaves the heading.
   useEffect(() => {
-    if (problem) told.current?.(0, 0);
-  }, [problem]);
-  if (problem)
+    if (failed) told.current?.(0, 0);
+  }, [failed]);
+  if (failed)
     return (
       <FileProblem
-        text={problem}
+        text={PROBLEMS[failed]}
         action="Open again"
-        onAction={
-          state !== "opening" && state !== "open" && PASSING.has(state) ? onAgain : undefined
-        }
+        onAction={PASSING.has(failed) ? onAgain : undefined}
       />
     );
   return (

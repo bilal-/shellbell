@@ -162,13 +162,38 @@ it("loads by itself once the computer is reached again, over the connection ther
       .map((node) => node.children.join(""))
       .join("|");
   try {
-    expect(words()).toContain("No answer from Mac");
+    // Nothing to press meanwhile: it could only fail, and the file comes by itself.
+    expect(words()).toContain("Lost the connection to Mac. This file will load when it’s back.");
+    expect(screen.all("Pressable").map((node) => node.props.accessibilityRole)).not.toContain(
+      "button",
+    );
     expect(state.readFile).not.toHaveBeenCalled();
     state.online = true;
     await status("online");
     expect(state.readFile).toHaveBeenCalledTimes(1);
-    expect(words()).not.toContain("No answer");
+    expect(words()).not.toContain("Lost the connection");
     expect(screen.all("FlatList")).toHaveLength(1);
+  } finally {
+    state.online = true;
+    await screen.close();
+    useConnectionsStore.setState({ byComputer: {} } as never);
+  }
+});
+
+it("still offers Try again when the phone has stopped trying to reach the computer", async () => {
+  const { useConnectionsStore } = await import("../src/store/connections");
+  await act(async () =>
+    useConnectionsStore.setState({ byComputer: { computer: { status: "error" } } } as never),
+  );
+  state.online = false;
+  const screen = await show("/w/a.ts");
+  try {
+    const words = screen
+      .all("Text")
+      .map((node) => node.children.join(""))
+      .join("|");
+    expect(words).toContain("No answer from Mac");
+    expect(words).toContain("Try again");
   } finally {
     state.online = true;
     await screen.close();

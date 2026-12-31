@@ -68,38 +68,43 @@ export function fileErrorText(error: FileLoadError, name: string): string {
   }
 }
 
+/**
+ * For a load the connection ended while the computer still can't be reached: nothing to press,
+ * since the viewer loads the file by itself when the computer is back.
+ */
+export function fileWaitingText(name: string): string {
+  return `Lost the connection to ${name}. This file will load when it’s back.`;
+}
+
 /** Whether trying again can help. */
 export function canRetry(error: FileLoadError): boolean {
   return error === "changed" || error === "busy" || error === "failed" || error === "offline";
 }
 
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/** Bytes turned to characters at once: as many as a call may safely take as arguments. */
+const RUN = 8192;
+/** Bytes encoded at once: a multiple of three, so each part's base64 stands alone. */
+const PART = 3 * 64 * RUN;
 
 /**
- * Standard base64 for a `data:` address, built in pieces joined once, so a 10 MB picture costs
- * a few large strings rather than millions of small ones.
+ * Standard base64, for a `data:` address or a page that takes a file in pieces. The engine's own
+ * encoder does the work, on a string of one character a byte: several times faster than
+ * encoding here, which matters on the one thread everything else waits for. In parts, so a
+ * 10 MB picture never has a second copy of itself as characters.
  */
 export function base64(bytes: Uint8Array): string {
   const parts: string[] = [];
-  const PART = 3 * 8192;
   for (let from = 0; from < bytes.length; from += PART) {
     const end = Math.min(bytes.length, from + PART);
-    const chars: string[] = [];
-    let i = from;
-    for (; i + 2 < end; i += 3) {
-      const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
-      chars.push(B64[(n >> 18) & 63]! + B64[(n >> 12) & 63]! + B64[(n >> 6) & 63]! + B64[n & 63]!);
-    }
-    if (i < end) {
-      const n = (bytes[i]! << 16) | ((i + 1 < end ? bytes[i + 1]! : 0) << 8);
-      chars.push(
-        B64[(n >> 18) & 63]! +
-          B64[(n >> 12) & 63]! +
-          (i + 1 < end ? B64[(n >> 6) & 63]! : "=") +
-          "=",
+    const runs: string[] = [];
+    for (let at = from; at < end; at += RUN)
+      runs.push(
+        String.fromCharCode.apply(
+          null,
+          bytes.subarray(at, Math.min(end, at + RUN)) as unknown as number[],
+        ),
       );
-    }
-    parts.push(chars.join(""));
+    parts.push(btoa(runs.join("")));
   }
   return parts.join("");
 }

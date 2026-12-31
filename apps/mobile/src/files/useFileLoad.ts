@@ -8,7 +8,7 @@ import { type FileLoad, type FileResume, loadFile, type ReadPiece } from "./file
  *
  * A load the connection ended keeps the pieces it has for the next try at the same file, and is
  * tried again when the computer is reached again: nobody should have to notice that and press
- * Try again.
+ * Try again. `waiting` says a load is in that state, with the computer still out of reach.
  */
 export function useFileLoad(fp: string, sessionId: string, path: string, allowed: boolean) {
   const [load, setLoad] = useState<FileLoad | null>(null);
@@ -29,7 +29,8 @@ export function useFileLoad(fp: string, sessionId: string, path: string, allowed
   );
   const again = useCallback(() => setTries((value) => value + 1), []);
   const resume = useRef<{ key: string; hold: FileResume }>({ key: "", hold: {} });
-  const online = useConnectionsStore((s) => s.byComputer[fp]?.status === "online");
+  const status = useConnectionsStore((s) => s.byComputer[fp]?.status);
+  const online = status === "online";
   const wasOnline = useRef(online);
   /** How many times the computer has been reached again, and the count when this load began. */
   const reached = useRef(0);
@@ -73,5 +74,14 @@ export function useFileLoad(fp: string, sessionId: string, path: string, allowed
     };
   }, [fp, sessionId, path, tries, allowed]);
 
-  return { load, setLoad, percent, read, again, tries };
+  // Not for a computer this phone has stopped trying to reach: that one isn't coming back.
+  const waiting =
+    !online &&
+    status !== undefined &&
+    status !== "error" &&
+    status !== "idle" &&
+    load !== null &&
+    !load.ok &&
+    load.error === "offline";
+  return { load, setLoad, percent, read, again, tries, waiting };
 }

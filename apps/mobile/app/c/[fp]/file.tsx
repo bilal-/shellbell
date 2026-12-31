@@ -19,6 +19,7 @@ import {
   type FileLoad,
   fileErrorText,
   fileLines,
+  fileWaitingText,
   formatSize,
   loadFile,
   wrapsByDefault,
@@ -84,7 +85,12 @@ export default function FileScreen() {
   useEffect(() => {
     if (!locked) setUnlocked(true);
   }, [locked]);
-  const { load, setLoad, percent, read, again, tries } = useFileLoad(fp, sid, path, unlocked);
+  const { load, setLoad, percent, read, again, tries, waiting } = useFileLoad(
+    fp,
+    sid,
+    path,
+    unlocked,
+  );
   /** The PDF page in view, and how many there are. */
   const [pdfPage, setPdfPage] = useState<{ page: number; pages: number } | null>(null);
   const onPdfPage = useCallback(
@@ -209,6 +215,9 @@ export default function FileScreen() {
             <Text style={{ color: tokens.textMuted, fontSize: 14 }}>{percent}%</Text>
           )}
         </View>
+      ) : waiting ? (
+        // Try again could only fail while the computer is out of reach, and isn't needed after.
+        <FileProblem text={fileWaitingText(name)} />
       ) : !load.ok ? (
         <FileProblem
           text={fileErrorText(load.error, name)}

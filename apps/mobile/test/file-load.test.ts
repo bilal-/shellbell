@@ -1,5 +1,5 @@
 import { FILE_LIMITS, type FileMessageOf } from "@shellbell/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canRetry,
   type FileResume,
@@ -392,6 +392,24 @@ describe("display rows", () => {
 });
 
 describe("base64", () => {
+  it("has the engine encode, a part at a time, for a file of any length", async () => {
+    const { base64 } = await import("../src/files/file-load");
+    const encoder = vi.spyOn(globalThis, "btoa");
+    try {
+      // Either side of the part boundary, and with one or two bytes left over at the end.
+      for (const length of [0, 1, 2, 3, 8191, 8192, 8193, 1_572_863, 1_572_864, 1_572_866]) {
+        const bytes = new Uint8Array(length);
+        for (let i = 0; i < length; i++) bytes[i] = (i * 151 + (i >> 8)) & 255;
+        encoder.mockClear();
+        expect(base64(bytes) === Buffer.from(bytes).toString("base64"), `${length} bytes`).toBe(
+          true,
+        );
+        expect(encoder, `${length} bytes`).toHaveBeenCalledTimes(Math.ceil(length / 1_572_864));
+      }
+    } finally {
+      encoder.mockRestore();
+    }
+  });
   it("matches the platform's encoding at every length and across pieces", async () => {
     const { base64 } = await import("../src/files/file-load");
     for (const length of [0, 1, 2, 3, 4, 5, 3 * 8192 - 1, 3 * 8192, 3 * 8192 + 1, 100_000]) {
