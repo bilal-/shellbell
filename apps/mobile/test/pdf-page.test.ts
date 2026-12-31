@@ -27,14 +27,16 @@ const { PDF_PIECE_BYTES, parsePdfPageMessage } = await import("../src/files/pdf/
 async function mount(bytes: Uint8Array, onPage = vi.fn()) {
   inject.mockClear();
   const root = createRoot();
+  const onTaken = vi.fn();
   await act(async () =>
-    root.render(createElement(PdfPage, { file: { path: "/w/a.pdf", bytes }, onPage })),
+    root.render(createElement(PdfPage, { file: { path: "/w/a.pdf", bytes }, onPage, onTaken })),
   );
   const web = () => root.container.queryAll((node) => node.type === "WebView")[0];
   return {
     root,
     web,
     onPage,
+    onTaken,
     say: (message: object) =>
       act(async () => web()!.props.onMessage({ nativeEvent: { data: JSON.stringify(message) } })),
     sent: () => inject.mock.calls.map(([script]) => script as string),
@@ -83,6 +85,52 @@ it("hands the file over a piece at a time, each after the page took the last", a
   await page.close();
   // Its count leaves the heading with it.
   expect(page.onPage).toHaveBeenLastCalledWith(0, 0);
+});
+
+it("moves on only for the piece it just sent, and opens once", async () => {
+  const bytes = new Uint8Array(PDF_PIECE_BYTES + 10);
+  const page = await mount(bytes);
+  await page.say({ type: "ready" });
+  // begin, and the first piece.
+  expect(page.sent()).toHaveLength(2);
+  // Said for a piece never sent: nothing follows.
+  await page.say({ type: "piece", offset: PDF_PIECE_BYTES });
+  expect(page.sent()).toHaveLength(2);
+  await page.say({ type: "piece", offset: 0 });
+  await page.say({ type: "piece", offset: 0 });
+  expect(page.sent()).toHaveLength(3);
+  expect(page.onTaken).not.toHaveBeenCalled();
+  await page.say({ type: "piece", offset: PDF_PIECE_BYTES });
+  await page.say({ type: "piece", offset: PDF_PIECE_BYTES });
+  expect(page.sent().filter((script) => script.includes(".open()"))).toHaveLength(1);
+  // The page has it all: the bytes here may be let go, said once.
+  expect(page.onTaken).toHaveBeenCalledTimes(1);
+  await page.close();
+});
+
+it("says the viewer stopped when its page loads again after taking the file", async () => {
+  const page = await mount(new Uint8Array(4));
+  await page.say({ type: "ready" });
+  await page.say({ type: "piece", offset: 0 });
+  await page.say({ type: "opened", pages: 3 });
+  const sent = page.sent().length;
+  await page.say({ type: "ready" });
+  expect(page.sent()).toHaveLength(sent);
+  expect(page.text()).toContain("The PDF viewer stopped");
+  expect(page.onPage).toHaveBeenLastCalledWith(0, 0);
+  await page.close();
+});
+
+it("takes its page count out of the heading when the viewer stops", async () => {
+  const page = await mount(new Uint8Array(4));
+  await page.say({ type: "ready" });
+  await page.say({ type: "piece", offset: 0 });
+  await page.say({ type: "opened", pages: 12 });
+  await page.say({ type: "page", page: 7 });
+  expect(page.onPage).toHaveBeenLastCalledWith(7, 12);
+  await act(async () => page.web()!.props.onRenderProcessGone());
+  expect(page.onPage).toHaveBeenLastCalledWith(0, 0);
+  await page.close();
 });
 
 it("may load nothing but its own page, and keeps nothing", async () => {

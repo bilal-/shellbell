@@ -24,6 +24,14 @@ declare global {
 
 /** The most pixels in one page's canvas: 4 MP is 16 MB of memory. */
 const CANVAS_PIXELS = 4_000_000;
+/** The longest side a canvas may have: past this WebKit gives a blank one. */
+const CANVAS_SIDE = 16_384;
+/**
+ * The most pixels in one picture inside a PDF. A scan of a Letter or A4 page at 600 dots an inch
+ * is under this; a few bytes that claim to be 20,000 by 20,000 are not, and are left undrawn
+ * instead of taking the viewer's memory.
+ */
+const IMAGE_PIXELS = 36_000_000;
 /** Pages kept drawn around the one in view; the rest are blank boxes of the right size. */
 const DRAWN_AROUND = 2;
 const GAP = 8;
@@ -91,18 +99,25 @@ async function draw(index: number) {
   const page = await doc.getPage(index + 1);
   if (sheet.canvas || sheet.task || Math.abs(index - current) > DRAWN_AROUND) return;
   const base = page.getViewport({ scale: 1 });
+  // A page with no size, or a pane not laid out yet: nothing to draw on. A resize asks again.
+  const width = sheet.box.clientWidth;
+  if (!(base.width > 0 && base.height > 0 && width > 0)) return;
   if (!sheet.sized) {
     sheet.sized = true;
     sheet.ratio = base.width / base.height;
     sheet.box.style.aspectRatio = `${base.width} / ${base.height}`;
   }
-  const width = sheet.box.clientWidth;
   const wanted = (width * (window.devicePixelRatio || 1)) / base.width;
-  const scale = Math.min(wanted, Math.sqrt(CANVAS_PIXELS / (base.width * base.height)));
+  const scale = Math.min(
+    wanted,
+    Math.sqrt(CANVAS_PIXELS / (base.width * base.height)),
+    // A receipt or a stitched screenshot is far taller than wide: its long side counts too.
+    CANVAS_SIDE / Math.max(base.width, base.height),
+  );
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement("canvas");
-  canvas.width = Math.floor(viewport.width);
-  canvas.height = Math.floor(viewport.height);
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
   sheet.canvas = canvas;
   sheet.box.append(canvas);
   const task = page.render({ canvas, viewport });
@@ -119,12 +134,17 @@ async function draw(index: number) {
 
 function look() {
   const top = window.scrollY + window.innerHeight / 3;
-  let nearest = current;
+  // From the first page, so a pull past the top (iOS bounces) lands on it, not on the last seen.
+  let nearest = 0;
   for (let i = 0; i < sheets.length; i++) {
     const box = sheets[i]!.box;
     if (box.offsetTop <= top) nearest = i;
     else break;
   }
+  // At either end the page there is the one in view, however short the pages are.
+  const end = document.documentElement.scrollHeight - GAP;
+  if (window.scrollY <= 0) nearest = 0;
+  else if (sheets.length && window.scrollY + window.innerHeight >= end) nearest = sheets.length - 1;
   if (nearest !== current) {
     current = nearest;
     post({ type: "page", page: current + 1 });
@@ -145,10 +165,14 @@ function lookSoon() {
   });
 }
 
+let opening = false;
 async function open() {
+  // Asked twice: the first stands.
+  if (opening) return;
   const data = file;
   file = null;
   if (!data) return fail(null);
+  opening = true;
   try {
     globalThis.pdfjsWorker = { WorkerMessageHandler };
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -163,7 +187,10 @@ async function open() {
       enableXfa: false,
       stopAtErrors: false,
       disableWorkerRendering: true,
+      maxImageSize: IMAGE_PIXELS,
+      canvasMaxAreaInBytes: IMAGE_PIXELS * 4,
     }).promise;
+    if (doc.numPages < 1) return post({ type: "error", error: "invalid" });
     const first = (await doc.getPage(1)).getViewport({ scale: 1 });
     const pages = document.getElementById("pages")!;
     for (let i = 0; i < doc.numPages; i++) {

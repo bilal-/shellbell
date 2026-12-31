@@ -22,27 +22,43 @@ const PROBLEMS = {
 export function PdfPage({
   file,
   onPage,
+  onTaken,
 }: {
   file: { readonly path: string; readonly bytes: Uint8Array };
   /** The page in view and how many there are, once the file is open. */
   onPage?: (page: number, pages: number) => void;
+  /** The page holds the whole file now: these bytes are read no more, and may be let go. */
+  onTaken?: () => void;
 }) {
   const web = useRef<WebView>(null);
   const [state, setState] = useState<"opening" | "open" | keyof typeof PROBLEMS>("opening");
   const pages = useRef(0);
   const told = useRef(onPage);
   told.current = onPage;
+  /** Where the piece the page is taking starts; null before the first and once all are in. */
+  const sending = useRef<number | null>(null);
+  const taken = useRef(false);
   // The same object for as long as the screen shows this file: a new one would load the page again.
   const source = useMemo(() => ({ html: pdfHtml, baseUrl: "about:blank" }), []);
   const run = (script: string) => web.current?.injectJavaScript(`${script};true;`);
   const send = (offset: number) => {
     const { bytes } = file;
-    if (offset >= bytes.byteLength) return run("window.shellbellPdf.open()");
+    if (offset >= bytes.byteLength) {
+      sending.current = null;
+      taken.current = true;
+      run("window.shellbellPdf.open()");
+      return onTaken?.();
+    }
+    sending.current = offset;
     const piece = base64(bytes.subarray(offset, offset + PDF_PIECE_BYTES));
     run(`window.shellbellPdf.piece(${offset},"${piece}")`);
   };
   useEffect(() => () => told.current?.(0, 0), []);
   const problem = state !== "opening" && state !== "open" ? PROBLEMS[state] : null;
+  // A viewer that stopped shows no page: its count leaves the heading.
+  useEffect(() => {
+    if (problem) told.current?.(0, 0);
+  }, [problem]);
   if (problem)
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
@@ -86,9 +102,14 @@ export function PdfPage({
           if (!message) return;
           switch (message.type) {
             case "ready":
+              // A page that loaded again after taking the file has lost it, and the bytes are
+              // let go by then: say so, and the file opens again from the screen before.
+              if (taken.current) return setState("stopped");
               run(`window.shellbellPdf.begin(${file.bytes.byteLength})`);
               return send(0);
             case "piece":
+              // Only the piece just sent moves things on: one said twice would open twice.
+              if (message.offset !== sending.current) return;
               return send(message.offset + PDF_PIECE_BYTES);
             case "opened":
               pages.current = message.pages;

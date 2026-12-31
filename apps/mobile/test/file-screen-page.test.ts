@@ -125,6 +125,10 @@ it("shows a PDF as its pages, with the one in view counted beside its size", asy
   expect(heading()).not.toContain("Page ");
   await act(async () => pdf!.props.onPage(2, 12));
   expect(heading()).toContain("/w/paper.pdf · 7 bytes · Page 2 of 12");
+  // Once its page holds the file, the copy here is let go; its size stays in the heading.
+  await act(async () => pdf!.props.onTaken());
+  expect(screen.all("PdfPage")[0]!.props.file.bytes).toHaveLength(0);
+  expect(heading()).toContain("/w/paper.pdf · 7 bytes · Page 2 of 12");
   await screen.close();
 });
 

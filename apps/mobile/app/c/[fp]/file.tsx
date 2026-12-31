@@ -65,6 +65,8 @@ const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) ||
  * picture fit to the screen; or a PDF, its pages drawn on the phone. Loaded piece by piece from the
  * computer over the session's own route; nothing is kept once the screen closes.
  */
+const NO_BYTES = new Uint8Array(0);
+
 export default function FileScreen() {
   const params = useLocalSearchParams<{ fp: string; sid: string; path: string; line?: string }>();
   const { fp } = params;
@@ -82,6 +84,16 @@ export default function FileScreen() {
     (page: number, pages: number) => setPdfPage(pages ? { page, pages } : null),
     [],
   );
+  /** A PDF's bytes are in its page by now: the copy here is let go, its size kept. */
+  const onPdfTaken = useCallback(
+    () =>
+      setLoad((was) =>
+        was?.ok && was.file.kind === "pdf"
+          ? { ok: true, file: { ...was.file, bytes: NO_BYTES } }
+          : was,
+      ),
+    [],
+  );
   const [attempt, setAttempt] = useState(0);
   // A link can open this screen while App Lock is on, under the lock screen: nothing is read
   // from the computer until the phone is unlocked. A file already shown stays, as Terminal does.
@@ -97,6 +109,7 @@ export default function FileScreen() {
     let cancelled = false;
     setLoad(null);
     setPercent(null);
+    setPdfPage(null);
     const connection = connectionManager.get(fp);
     if (!connection?.online) {
       setLoad({ ok: false, error: "offline" });
@@ -225,7 +238,7 @@ export default function FileScreen() {
           onError={() => setLoad({ ok: false, error: "binary" })}
         />
       ) : load.file.kind === "pdf" ? (
-        <PdfPage key={load.file.path} file={load.file} onPage={onPdfPage} />
+        <PdfPage key={load.file.path} file={load.file} onPage={onPdfPage} onTaken={onPdfTaken} />
       ) : shows === "page" ? (
         <Page key={load.file.path} file={load.file} load={loadBeside} onOpen={open} />
       ) : (

@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib";
 import { expect, type Page, test } from "@playwright/test";
 import { PDF_PIECE_BYTES, type PdfPageMessage } from "../src/files/pdf/messages";
 
@@ -14,39 +15,79 @@ declare global {
   }
 }
 
+interface PdfOptions {
+  /** Each page's size in points; by default odd pages are portrait Letter, even ones landscape A4. */
+  readonly box?: (index: number) => readonly [number, number];
+  /** A standard font the PDF names and doesn't carry. */
+  readonly font?: "Helvetica" | "Symbol";
+  /** A picture on every page that claims this many pixels a side, all of them white. */
+  readonly picture?: number;
+  /** Locked with a password nobody has. */
+  readonly locked?: boolean;
+}
+
 /**
- * A small PDF of `pages` pages in a standard font it doesn't embed, so drawing its words needs
- * the fonts bundled into the page. Odd pages are portrait Letter, even ones landscape A4.
+ * A small PDF of `pages` pages: a line of words 292 points below the top in a font it doesn't
+ * embed, and a green box under them.
  */
-function pdf(pages: number): Buffer {
-  const objects: string[] = [];
-  const add = (body: string) => objects.push(body);
-  add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-  const tree = 2 + 2 * pages;
+function pdf(pages: number, options: PdfOptions = {}): Buffer {
+  const objects: Buffer[] = [];
+  const add = (body: string | Buffer) => objects.push(Buffer.from(body as string, "latin1"));
+  const stream = (dictionary: string, data: Buffer) =>
+    add(
+      Buffer.concat([
+        Buffer.from(`<< ${dictionary} /Length ${data.length} >>\nstream\n`, "latin1"),
+        data,
+        Buffer.from("\nendstream", "latin1"),
+      ]),
+    );
+  add(`<< /Type /Font /Subtype /Type1 /BaseFont /${options.font ?? "Helvetica"} >>`);
+  const picture = options.picture
+    ? stream(
+        `/Type /XObject /Subtype /Image /Width ${options.picture} /Height ${options.picture} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode`,
+        deflateSync(Buffer.alloc(Math.ceil(options.picture / 8) * options.picture, 0xff)),
+      )
+    : 0;
+  const lock = options.locked
+    ? add(
+        `<< /Filter /Standard /V 1 /R 2 /Length 40 /O <${"ab".repeat(32)}> /U <${"cd".repeat(32)}> /P -44 >>`,
+      )
+    : 0;
+  const tree = objects.length + 2 * pages + 1;
   const kids: number[] = [];
   for (let i = 0; i < pages; i++) {
-    const stream = `BT /F1 28 Tf 72 500 Td (Page ${i + 1} of ${pages}) Tj ET\n0.2 0.6 0.4 rg 72 300 200 100 re f\n`;
-    const content = add(`<< /Length ${stream.length} >>\nstream\n${stream}endstream`);
-    const box = i % 2 ? "[0 0 842 595]" : "[0 0 612 792]";
+    const [width, height] = options.box?.(i) ?? (i % 2 ? [842, 595] : [612, 792]);
+    const words = `BT /F1 28 Tf 72 ${height - 292} Td (Page ${i + 1} of ${pages}) Tj ET\n`;
+    const box = `0.2 0.6 0.4 rg 72 ${Math.max(0, height - 492)} 200 ${Math.min(100, height)} re f\n`;
+    const drawn = picture ? "q 100 0 0 100 300 20 cm /Im1 Do Q\n" : "";
+    const content = stream("", Buffer.from(words + box + drawn, "latin1"));
+    const resources = `<< /Font << /F1 1 0 R >>${picture ? ` /XObject << /Im1 ${picture} 0 R >>` : ""} >>`;
     kids.push(
       add(
-        `<< /Type /Page /Parent ${tree} 0 R /MediaBox ${box} /Contents ${content} 0 R /Resources << /Font << /F1 1 0 R >> >> >>`,
+        `<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 ${width} ${height}] /Contents ${content} 0 R /Resources ${resources} >>`,
       ),
     );
   }
   add(`<< /Type /Pages /Count ${pages} /Kids [${kids.map((kid) => `${kid} 0 R`).join(" ")}] >>`);
   const catalog = add(`<< /Type /Catalog /Pages ${tree} 0 R >>`);
-  let out = "%PDF-1.4\n";
+  const parts: Buffer[] = [Buffer.from("%PDF-1.4\n", "latin1")];
+  let at = parts[0]!.length;
   const offsets = objects.map((body, i) => {
-    const at = out.length;
-    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
-    return at;
+    const part = Buffer.concat([
+      Buffer.from(`${i + 1} 0 obj\n`, "latin1"),
+      body,
+      Buffer.from("\nendobj\n", "latin1"),
+    ]);
+    parts.push(part);
+    const start = at;
+    at += part.length;
+    return start;
   });
-  const xref = out.length;
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const at of offsets) out += `${String(at).padStart(10, "0")} 00000 n \n`;
-  out += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(out, "latin1");
+  let end = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const start of offsets) end += `${String(start).padStart(10, "0")} 00000 n \n`;
+  const id = `/ID [<${"01".repeat(16)}> <${"01".repeat(16)}>]`;
+  end += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R${lock ? ` /Encrypt ${lock} 0 R ${id}` : ""} >>\nstartxref\n${at}\n%%EOF\n`;
+  return Buffer.concat([...parts, Buffer.from(end, "latin1")]);
 }
 
 /** Opens the page as the app does: a file handed over piece by piece, each after the last. */
@@ -175,6 +216,72 @@ test("can start the image decoders it carries, under its own policy", async ({ p
       }
     }),
   ).toBe("refused");
+});
+
+test("draws Symbol words in the font it carries", async ({ page }) => {
+  const viewer = await open(page, pdf(1, { font: "Symbol" }));
+  await viewer.said("opened");
+  await expect.poll(() => inked(page, 0, 0.3, 0.4)).toBe(true);
+  expect(viewer.blocked).toEqual([]);
+});
+
+test("draws a page far taller than wide on a canvas the phone can make", async ({ page }) => {
+  // A receipt: four inches wide and five hundred long.
+  const viewer = await open(page, pdf(1, { box: () => [300, 36_000] }));
+  await viewer.said("opened");
+  await expect.poll(() => inked(page, 0)).toBe(true);
+  const side = await page.evaluate(() => {
+    const canvas = document.querySelector("canvas")!;
+    return Math.max(canvas.width, canvas.height);
+  });
+  expect(side).toBeLessThanOrEqual(16_384);
+});
+
+test("counts the last page at the end, however short the pages are", async ({ page }) => {
+  // Slides so short that a screen holds several: the last never reaches its upper third.
+  const viewer = await open(page, pdf(30, { box: () => [842, 60] }));
+  await viewer.said("opened");
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect
+    .poll(async () => (await viewer.events()).filter((e) => e.type === "page").at(-1))
+    .toEqual({ type: "page", page: 30 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect
+    .poll(async () => (await viewer.events()).filter((e) => e.type === "page").at(-1))
+    .toEqual({ type: "page", page: 1 });
+});
+
+test("leaves out a picture that claims more pixels than a phone has memory for", async ({
+  page,
+}) => {
+  // 20,000 by 20,000 in 50 KB: 1.6 GB once every dot is a colour.
+  const viewer = await open(page, pdf(1, { picture: 20_000 }));
+  await viewer.said("opened");
+  // The rest of the page is drawn all the same.
+  await expect.poll(() => inked(page, 0, 0.5, 0.7), { timeout: 15_000 }).toBe(true);
+});
+
+test("opens once, whatever is asked twice", async ({ page }) => {
+  const viewer = await open(page, pdf(2));
+  await viewer.said("opened");
+  await page.evaluate(() => window.shellbellPdf.open());
+  await expect.poll(() => inked(page, 0)).toBe(true);
+  const events = await viewer.events();
+  expect(events.filter((e) => e.type === "error")).toEqual([]);
+  expect(events.filter((e) => e.type === "opened")).toHaveLength(1);
+  await expect(page.locator(".page")).toHaveCount(2);
+});
+
+test("says a locked PDF is locked", async ({ page }) => {
+  const viewer = await open(page, pdf(1, { locked: true }));
+  await viewer.said("error");
+  expect((await viewer.events()).at(-1)).toEqual({ type: "error", error: "locked" });
+});
+
+test("says a PDF with no pages isn't one it can read", async ({ page }) => {
+  const viewer = await open(page, pdf(0));
+  await viewer.said("error");
+  expect((await viewer.events()).at(-1)).toEqual({ type: "error", error: "invalid" });
 });
 
 test("says so when the file isn't a PDF it can read", async ({ page }) => {
