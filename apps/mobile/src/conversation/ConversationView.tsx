@@ -289,7 +289,7 @@ function Conversation({
   const extra = Math.max(0, (screenBackground ?? 0) - Math.max(recorded, running.length));
   // Rows that arrive live, at the newest end, rise in; the first page and older pages don't.
   const [track] = useState(newArrivals);
-  noteArrivals(track, rows, { now: Date.now(), away, risesFor: ARRIVAL_MS });
+  noteArrivals(track, rows, snapshot.entries, { now: Date.now(), away, risesFor: ARRIVAL_MS });
   /** Shows or clears the button for where the list now is; at the newest rows nothing is unseen. */
   const settle = (offset: number) => {
     // From the end of a scroll too: reports on the way are spaced out, and miss its last stretch.

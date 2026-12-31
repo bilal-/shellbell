@@ -212,6 +212,15 @@ describe("the waiting card's controls for each kind of question", () => {
       expect(field().props.value).toBe("Purple,\nthen");
       expect(field().props.selection).toEqual({ start: 8, end: 8 });
       expect(card.answers).toEqual([]);
+      // Return again with Shift before the field has taken that line: it reports the words from
+      // before, and the second line goes after the first, not into words without it.
+      await press("Purple, then");
+      expect(field().props.value).toBe("Purple,\n\nthen");
+      expect(field().props.selection).toEqual({ start: 9, end: 9 });
+      await act(async () => field().props.onChangeText("Purple,\nthen"));
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 8, end: 8 } } }),
+      );
       // A line more than the answer may hold isn't added.
       await press("x".repeat(2000));
       expect(field().props.value).toBe("Purple,\nthen");

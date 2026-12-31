@@ -1,4 +1,9 @@
-import type { DialogOption, PromptAnswer, PromptDialog } from "@shellbell/protocol";
+import {
+  ANSWER_TEXT_MAX,
+  type DialogOption,
+  type PromptAnswer,
+  type PromptDialog,
+} from "@shellbell/protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Keyboard,
@@ -24,8 +29,6 @@ const ALLOW_COLOR = tokens.terminal16[2];
 /** A No, which stops what the agent asked to do. */
 const DENY_COLOR = tokens.terminal16[1];
 
-/** The most a typed answer may hold. */
-const ANSWER_CHARS = 2000;
 /** At most this tall, the dialog and its choices; the rest scrolls. */
 export const DIALOG_MAX_HEIGHT = 320;
 /** At least this tall, so one choice still shows, however little room the keyboard leaves. */
@@ -44,6 +47,26 @@ export function dialogMaxHeight(room: number | null): number | undefined {
 /** Whether a list scrolled to `offset` has more below what shows, by more than a rounding. */
 export function moreBelow(offset: number, shown: number, content: number): boolean {
   return content - (offset + shown) > 4;
+}
+
+/** Where a field's caret is, or what it has selected. */
+type Selection = { start: number; end: number };
+
+/**
+ * `words` with a new line where the caret is, in place of what is selected, and where the caret
+ * goes after it; null when that is more than an answer may hold, as the field stops typing there.
+ */
+export function lineAdded(
+  words: string,
+  selection: Selection | null,
+): { words: string; caret: Selection } | null {
+  const start = Math.min(selection?.start ?? words.length, words.length);
+  const end = Math.min(selection?.end ?? words.length, words.length);
+  if (words.length - (end - start) + 1 > ANSWER_TEXT_MAX) return null;
+  return {
+    words: `${words.slice(0, start)}\n${words.slice(end)}`,
+    caret: { start: start + 1, end: start + 1 },
+  };
 }
 
 /**
@@ -275,24 +298,28 @@ export function WaitingCard({
     to.kind === "instead" && !words.trim()
       ? send({ kind: "esc" })
       : send({ kind: to.kind, digit: to.digit, text: words.trim() });
-  const selection = useRef<{ start: number; end: number } | null>(null);
+  const selection = useRef<Selection | null>(null);
   /** Where the caret goes with a line added here; the field has it back once it has moved. */
-  const [caret, setCaret] = useState<{ start: number; end: number } | undefined>();
+  const [caret, setCaret] = useState<Selection | undefined>();
+  /** The words a line was last added to, and those words with it; gone once the field changes. */
+  const lined = useRef<{ from: string; to: string } | null>(null);
   /** Return on a physical keyboard: sends the words, and with Shift adds a line to them. */
   const typedReturn = (event: { nativeEvent: { text: string } }) => {
     if (!field) return;
-    // The field's own words: a key just before Return may not have been drawn here yet.
-    const typed = event.nativeEvent.text;
+    // The field's own words: a key just before Return may not have been drawn here yet. Unless
+    // they are the words a line was just added to: then the field hasn't taken that line yet,
+    // as with Shift held and Return pressed twice quickly, and the words with it are these.
+    const reported = event.nativeEvent.text;
+    const typed = lined.current?.from === reported ? lined.current.to : reported;
     if (!returnAddsLine?.()) {
       if (canSendWords(field, typed)) sendWords(field, typed);
       return;
     }
-    const start = Math.min(selection.current?.start ?? typed.length, typed.length);
-    const end = Math.min(selection.current?.end ?? typed.length, typed.length);
-    // The field stops typing at its limit; a line added here must too.
-    if (typed.length - (end - start) + 1 > ANSWER_CHARS) return;
-    setDraft(`${typed.slice(0, start)}\n${typed.slice(end)}`);
-    selection.current = { start: start + 1, end: start + 1 };
+    const added = lineAdded(typed, selection.current);
+    if (!added) return;
+    lined.current = { from: reported, to: added.words };
+    setDraft(added.words);
+    selection.current = added.caret;
     setCaret(selection.current);
   };
 
@@ -433,7 +460,7 @@ export function WaitingCard({
           placeholder={`${option.label}…`}
           placeholderTextColor={tokens.textFaint}
           multiline
-          maxLength={2000}
+          maxLength={ANSWER_TEXT_MAX}
           style={{
             flexBasis: "100%",
             minHeight: 44,
@@ -608,7 +635,10 @@ export function WaitingCard({
                     testID="answer-field"
                     autoFocus
                     value={draft}
-                    onChangeText={setDraft}
+                    onChangeText={(text) => {
+                      lined.current = null;
+                      setDraft(text);
+                    }}
                     onFocus={() => setFocused("field")}
                     onBlur={() => blurred("field")}
                     // Its placeholder goes once words are typed; its name must not.
@@ -616,7 +646,7 @@ export function WaitingCard({
                     placeholder={fieldPrompt}
                     placeholderTextColor={tokens.textFaint}
                     multiline
-                    maxLength={ANSWER_CHARS}
+                    maxLength={ANSWER_TEXT_MAX}
                     submitBehavior={hardwareKeyboard ? "submit" : "newline"}
                     onSubmitEditing={hardwareKeyboard ? typedReturn : undefined}
                     selection={caret}
