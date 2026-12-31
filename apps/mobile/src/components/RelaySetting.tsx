@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Switch, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { useComputersStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
+import { Toggle } from "../ui/Toggle";
 import { DEVICE } from "../util/device-word";
 import { parseRelaySetting } from "../util/relay-url";
 import { requestRelayConsent } from "./relay-consent";
@@ -57,7 +58,7 @@ export function RelaySetting({ fp, relayUrl }: { fp: string; relayUrl: string })
           <Text style={{ flex: 1, color: tokens.textMuted, fontSize: 13 }}>
             Allow unencrypted WebSocket for local testing
           </Text>
-          <Switch
+          <Toggle
             accessibilityLabel="Allow unencrypted WebSocket for local testing"
             disabled={confirming}
             value={insecure}

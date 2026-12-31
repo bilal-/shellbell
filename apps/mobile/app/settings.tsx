@@ -4,16 +4,7 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import { Link } from "expo-router";
 import { type ReactNode, useEffect, useState } from "react";
-import {
-  Alert,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from "react-native";
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { loadOrCreateIdentity } from "../src/identity/keys";
 import { nativeNotifications, nativeNotificationsAvailable } from "../src/notifications/native";
 import { saveNotificationPrivacy } from "../src/notifications/privacy";
@@ -24,6 +15,7 @@ import { PRIVACY_URL, TERMS_URL } from "../src/store/consent";
 import { tokens } from "../src/theme/tokens";
 import { AppIcon } from "../src/ui/AppIcon";
 import { ShellbellMark } from "../src/ui/ShellbellMark";
+import { Toggle } from "../src/ui/Toggle";
 import { DEVICE } from "../src/util/device-word";
 import vectors from "../src/util/vectors.json";
 
@@ -95,7 +87,7 @@ function AppLockSettings() {
       <View style={styles.row}>
         <Text style={[styles.text, styles.rowLabel]}>App Lock</Text>
         {method !== null && (
-          <Switch
+          <Toggle
             accessibilityLabel="App Lock"
             value={on}
             disabled={!available || busy}
@@ -227,7 +219,7 @@ export default function SettingsScreen() {
         <SettingsSection title="Terminal display">
           <View style={styles.row}>
             <Text style={[styles.text, styles.rowLabel]}>Scale terminal to fit</Text>
-            <Switch
+            <Toggle
               accessibilityLabel="Scale terminal to fit"
               value={fitWidth}
               onValueChange={setFitWidth}
@@ -291,7 +283,7 @@ export default function SettingsScreen() {
             {hideDetails === null ? (
               <Text style={styles.detail}>Unavailable</Text>
             ) : (
-              <Switch
+              <Toggle
                 accessibilityLabel="Hide notification details"
                 value={hideDetails}
                 disabled={savingPrivacy}

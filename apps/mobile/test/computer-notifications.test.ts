@@ -67,6 +67,8 @@ it("shows off while the phone blocks notifications, and on once Settings allows 
   const m = await mount();
   try {
     expect(m.toggle().props.value).toBe(false);
+    // Off, its track still shows on the app's black.
+    expect(m.toggle().props.trackColor).toEqual({ false: "#4A4A55" });
     await act(async () => m.button("Open Settings")!.props.onPress());
     expect(phone.settings).toHaveBeenCalledOnce();
     expect(phone.request).not.toHaveBeenCalled();

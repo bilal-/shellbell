@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Linking, Switch, Text, View } from "react-native";
+import { AppState, Linking, Text, View } from "react-native";
 import { connectionManager } from "../net/manager";
 import { useComputersStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";
+import { Toggle } from "../ui/Toggle";
 import { DEVICE } from "../util/device-word";
 import { expoNotificationsApi, type PermissionState, registerPushTokenWhenConnected } from ".";
 
@@ -69,7 +70,7 @@ export function ComputerNotifications({ fp, enabled }: { fp: string; enabled: bo
         <Text style={{ color: tokens.text, fontSize: 15, flexShrink: 1 }}>
           Notifications for this computer
         </Text>
-        <Switch
+        <Toggle
           accessibilityLabel="Notifications for this computer"
           value={enabled && !blocked}
           onValueChange={change}
