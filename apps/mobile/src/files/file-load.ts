@@ -60,6 +60,7 @@ export function fileErrorText(error: FileLoadError, name: string): string {
     case "no-folder":
       return "Shellbell doesn’t know which folder this session is in, so it can’t find this file.";
     case "busy":
+      return `${name} is busy reading other files. Try again in a moment.`;
     case "failed":
       return `${name} couldn’t read this file. Try again.`;
     case "offline":
@@ -138,8 +139,15 @@ export async function loadFile(
   if (!load.ok && load.error === "changed" && !cancelled())
     load = await loadOnce(read, sessionId, path, cancelled, progress, resume);
   // Kept only for a try that the connection ended: a whole file is the viewer's, and one that
-  // changed or can't be shown has nothing worth carrying on from.
-  if (load.ok || (load.error !== "offline" && load.error !== "busy")) resume.part = undefined;
+  // changed or can't be shown has nothing worth carrying on from. Never for text: a long text
+  // file's version says only which file it is, so pieces from before and after a rewrite could
+  // be joined; and text is a megabyte at most, soon read again.
+  if (
+    load.ok ||
+    (load.error !== "offline" && load.error !== "busy") ||
+    resume.part?.kind === "text"
+  )
+    resume.part = undefined;
   return load;
 }
 

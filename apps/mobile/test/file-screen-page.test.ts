@@ -176,6 +176,48 @@ it("loads by itself once the computer is reached again, over the connection ther
   }
 });
 
+it("loads again when a load fails only after the computer was reached again", async () => {
+  const { useConnectionsStore } = await import("../src/store/connections");
+  const status = (value: string) =>
+    act(async () =>
+      useConnectionsStore.setState({ byComputer: { computer: { status: value } } } as never),
+    );
+  await status("online");
+  let fail: (reason: Error) => void = () => {};
+  state.path = "/w/a.ts";
+  state.line = undefined;
+  state.readFile.mockReturnValueOnce(
+    new Promise((_done, refuse) => {
+      fail = refuse;
+    }),
+  );
+  const bytes = new TextEncoder().encode("late");
+  state.readFile.mockResolvedValue({
+    type: "file.data",
+    reqId: "r",
+    path: "/w/a.ts",
+    kind: "text",
+    size: bytes.length,
+    version: "1",
+    offset: 0,
+    bytes,
+  });
+  const root = createRoot();
+  await act(async () => root.render(createElement(FileScreen)));
+  try {
+    // The connection goes and comes back while a piece is still being waited for.
+    await status("connecting");
+    await status("online");
+    expect(state.readFile).toHaveBeenCalledTimes(1);
+    await act(async () => fail(new Error("gone")));
+    expect(state.readFile).toHaveBeenCalledTimes(2);
+    expect(root.container.queryAll((node) => node.type === "FlatList")).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    useConnectionsStore.setState({ byComputer: {} } as never);
+  }
+});
+
 it("shows other text as before", async () => {
   const screen = await show("/w/a.ts");
   expect(screen.all("MarkdownPage")).toHaveLength(0);

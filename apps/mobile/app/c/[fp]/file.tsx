@@ -106,10 +106,15 @@ export default function FileScreen() {
   // should have to notice that and press Try again.
   const online = useConnectionsStore((s) => s.byComputer[fp]?.status === "online");
   const wasOnline = useRef(online);
+  /** How many times the computer has been reached again, and the count when this load began. */
+  const reached = useRef(0);
+  const began = useRef(0);
   useEffect(() => {
-    const back = online && !wasOnline.current;
+    if (online && !wasOnline.current) reached.current += 1;
     wasOnline.current = online;
-    if (back && load && !load.ok && load.error === "offline") setAttempt((value) => value + 1);
+    // Also when the load says so only after the computer is back: its last piece can fail late.
+    if (online && load && !load.ok && load.error === "offline" && began.current < reached.current)
+      setAttempt((value) => value + 1);
   }, [online, load]);
   /** A PDF with text the viewer can't draw. */
   const [pdfPartial, setPdfPartial] = useState(false);
@@ -140,6 +145,7 @@ export default function FileScreen() {
     setPercent(null);
     setPdfPage(null);
     setPdfPartial(false);
+    began.current = reached.current;
     // What came of this file on a try the connection ended is carried on from.
     const key = `${fp}\n${sid}\n${path}`;
     if (resume.current.key !== key) resume.current = { key, hold: {} };

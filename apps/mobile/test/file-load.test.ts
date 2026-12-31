@@ -206,6 +206,30 @@ describe("loadFile", () => {
     expect(second.asked).toHaveLength(6);
   });
 
+  it("reads a text file from the start again, whatever came before", async () => {
+    // A long text file's version says only which file it is: pieces kept could be of an older
+    // writing of it.
+    const content = new Uint8Array(FILE_LIMITS.textBytes + 100).fill(97);
+    const { read, asked } = computer(content);
+    const hold: FileResume = {};
+    await loadFile(
+      async (request) => {
+        if (asked.length >= 12) throw new Error("gone");
+        return read(request);
+      },
+      "s",
+      "a.log",
+      () => false,
+      undefined,
+      hold,
+    );
+    expect(hold.part).toBeUndefined();
+    asked.length = 0;
+    const result = await loadFile(read, "s", "a.log", () => false, undefined, hold);
+    expect(result.ok).toBe(true);
+    expect(asked).toHaveLength(FILE_LIMITS.textBytes / PIECE);
+  });
+
   it("counts no further once a load has failed", async () => {
     const content = new Uint8Array(PIECE * 12).fill(3);
     const { read, asked } = computer(content, { kind: "pdf" });
@@ -310,6 +334,13 @@ describe("loadFile", () => {
 });
 
 describe("viewer words", () => {
+  it("tells a busy computer from one that couldn't read the file", () => {
+    expect(fileErrorText("busy", "Mac")).toBe(
+      "Mac is busy reading other files. Try again in a moment.",
+    );
+    expect(fileErrorText("failed", "Mac")).toBe("Mac couldn’t read this file. Try again.");
+  });
+
   it("has plain words for every reason, and retries only what can change", () => {
     for (const error of [
       "missing",
