@@ -498,6 +498,24 @@ describe("lean session header", () => {
     }
   });
 
+  it("doesn't call a session ended before the computer has listed its sessions", async () => {
+    // Opened from a notification, just connected: no list yet and nothing shown.
+    const { store } = await seedSession({ sessions: [] as never, boundedView: undefined });
+    const m = await mountSession();
+    const empty = () =>
+      m.root.container.queryAll((node) => node.type === "EmptyState").map((n) => n.props.text);
+    try {
+      expect(empty()).not.toContain("Session ended.");
+      await act(async () => {
+        store.getState().patch("f1", () => ({ sessionsListed: true }));
+      });
+      // Listed, and not there.
+      expect(empty()).toContain("Session ended.");
+    } finally {
+      await m.close();
+    }
+  });
+
   it("asks for a session just made as a terminal from the start", async () => {
     // Made a moment ago: the computer's list, already here, doesn't name it yet.
     // Nor has it shown anything.

@@ -317,7 +317,12 @@ function SessionScreen() {
     conn?.sessionsComplete !== false,
   );
   const ended =
-    gone || (conn?.status === "online" && conn.sessionsComplete !== false && !session && !stream);
+    gone ||
+    (conn?.status === "online" &&
+      conn.sessionsListed === true &&
+      conn.sessionsComplete !== false &&
+      !session &&
+      !stream);
   const chatOffered = offersChat(conn?.hello);
   const temporaryView: TemporaryView | null = selecting
     ? "selection"
