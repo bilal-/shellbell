@@ -17,22 +17,20 @@ import {
   type DisplayRow,
   displayRows,
   type FileLoad,
-  type FileResume,
   fileErrorText,
   fileLines,
   formatSize,
   loadFile,
-  type ReadPiece,
   wrapsByDefault,
 } from "../../../src/files/file-load";
 import { pageKind } from "../../../src/files/file-page";
 import { openFile } from "../../../src/files/open-file";
 import { HtmlPage, MarkdownPage } from "../../../src/files/PageFile";
 import { PdfPage } from "../../../src/files/PdfPage";
+import { useFileLoad } from "../../../src/files/useFileLoad";
 import { connectionManager } from "../../../src/net/manager";
 import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
-import { useConnectionsStore } from "../../../src/store/connections";
 import { FONT, tokens } from "../../../src/theme/tokens";
 import { Choice } from "../../../src/ui/Choice";
 import { useSplitView } from "../../../src/ui/split-view";
@@ -78,44 +76,22 @@ export default function FileScreen() {
   const path = useMemo(() => decodeParam(params.path), [params.path]);
   const line = params.line ? Number(params.line) : undefined;
   const name = computerName(fp);
-  const [load, setLoad] = useState<FileLoad | null>(null);
-  /** How much of a file of many pieces has come, as a whole percentage. */
-  const [percent, setPercent] = useState<number | null>(null);
+  // A link can open this screen while App Lock is on, under the lock screen: nothing is read
+  // from the computer until the phone is unlocked. A file already shown stays, as Terminal does.
+  const locked = useAppLock((s) => s.locked);
+  const [unlocked, setUnlocked] = useState(!locked);
+  useEffect(() => {
+    if (!locked) setUnlocked(true);
+  }, [locked]);
+  const { load, setLoad, percent, read, again, tries } = useFileLoad(fp, sid, path, unlocked);
   /** The PDF page in view, and how many there are. */
   const [pdfPage, setPdfPage] = useState<{ page: number; pages: number } | null>(null);
   const onPdfPage = useCallback(
     (page: number, pages: number) => setPdfPage(pages ? { page, pages } : null),
     [],
   );
-  const [attempt, setAttempt] = useState(0);
-  /**
-   * Each piece by the connection there is now: a route that changed part way through a file has
-   * a new one, and the one it started on answers no more.
-   */
-  const read = useCallback<ReadPiece>(
-    (request) => {
-      const connection = connectionManager.get(fp);
-      if (!connection?.online) throw new Error("offline");
-      return connection.readFile(request);
-    },
-    [fp],
-  );
-  const again = useCallback(() => setAttempt((value) => value + 1), []);
-  const resume = useRef<{ key: string; hold: FileResume }>({ key: "", hold: {} });
-  // A load the connection ended is tried again when the computer is reached again: nobody
-  // should have to notice that and press Try again.
-  const online = useConnectionsStore((s) => s.byComputer[fp]?.status === "online");
-  const wasOnline = useRef(online);
-  /** How many times the computer has been reached again, and the count when this load began. */
-  const reached = useRef(0);
-  const began = useRef(0);
-  useEffect(() => {
-    if (online && !wasOnline.current) reached.current += 1;
-    wasOnline.current = online;
-    // Also when the load says so only after the computer is back: its last piece can fail late.
-    if (online && load && !load.ok && load.error === "offline" && began.current < reached.current)
-      setAttempt((value) => value + 1);
-  }, [online, load]);
+  /** A picture that came whole and can't be drawn. */
+  const [broken, setBroken] = useState(false);
   /** A PDF with text the viewer can't draw. */
   const [pdfPartial, setPdfPartial] = useState(false);
   const onPdfPartial = useCallback(() => setPdfPartial(true), []);
@@ -127,48 +103,16 @@ export default function FileScreen() {
           ? { ok: true, file: { ...was.file, bytes: NO_BYTES } }
           : was,
       ),
-    [],
+    [setLoad],
   );
-  // A link can open this screen while App Lock is on, under the lock screen: nothing is read
-  // from the computer until the phone is unlocked. A file already shown stays, as Terminal does.
-  const locked = useAppLock((s) => s.locked);
-  const [unlocked, setUnlocked] = useState(!locked);
-  useEffect(() => {
-    if (!locked) setUnlocked(true);
-  }, [locked]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` reloads on Try again.
+  // What was said of the file before belongs to that load.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each load starts these over.
   useEffect(() => {
     if (!unlocked) return;
-    let cancelled = false;
-    setLoad(null);
-    setPercent(null);
     setPdfPage(null);
     setPdfPartial(false);
-    began.current = reached.current;
-    // What came of this file on a try the connection ended is carried on from.
-    const key = `${fp}\n${sid}\n${path}`;
-    if (resume.current.key !== key) resume.current = { key, hold: {} };
-    const { hold } = resume.current;
-    if (!connectionManager.get(fp)?.online) {
-      setLoad({ ok: false, error: "offline" });
-      return;
-    }
-    void loadFile(
-      read,
-      sid,
-      path,
-      () => cancelled,
-      // Told a whole percent at a time, so a long file draws this screen a hundred times at most.
-      (loaded, total) => setPercent(Math.floor((loaded / total) * 100)),
-      hold,
-    ).then((result) => {
-      if (!cancelled) setLoad(result);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [fp, sid, path, attempt, unlocked]);
+    setBroken(false);
+  }, [fp, sid, path, tries, unlocked]);
 
   const shownPath = load?.ok ? load.file.path : path;
   const [wrap, setWrap] = useState(() => wrapsByDefault(path));
@@ -269,11 +213,18 @@ export default function FileScreen() {
           action="Try again"
           onAction={canRetry(load.error) ? again : undefined}
         />
+      ) : load.file.kind === "image" && broken ? (
+        // It is a picture by its first bytes, and came whole: what can't be drawn is the rest.
+        <FileProblem
+          text="This picture can’t be shown. It may be damaged, or still being saved."
+          action="Try again"
+          onAction={again}
+        />
       ) : load.file.kind === "image" ? (
         <Picture
           uri={load.file.uri}
           label={baseName(load.file.path)}
-          onError={() => setLoad({ ok: false, error: "binary" })}
+          onError={() => setBroken(true)}
         />
       ) : load.file.kind === "pdf" ? (
         <PdfPage

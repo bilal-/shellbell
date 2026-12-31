@@ -218,6 +218,41 @@ it("loads again when a load fails only after the computer was reached again", as
   }
 });
 
+it("says a picture that came whole and can't be drawn may be damaged, and offers to try again", async () => {
+  state.path = "/w/shot.png";
+  state.line = undefined;
+  state.readFile.mockReset();
+  state.readFile.mockResolvedValue({
+    type: "file.data",
+    reqId: "r",
+    path: "/w/shot.png",
+    kind: "image",
+    mime: "image/png",
+    size: 4,
+    version: "1",
+    offset: 0,
+    bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+  });
+  const root = createRoot();
+  await act(async () => root.render(createElement(FileScreen)));
+  const words = () =>
+    root.container
+      .queryAll((node) => node.type === "Text")
+      .map((node) => node.children.join(""))
+      .join("|");
+  const image = () => root.container.queryAll((node) => node.type === "Image")[0];
+  await act(async () => image()!.props.onError());
+  expect(words()).toContain(
+    "This picture can’t be shown. It may be damaged, or still being saved.",
+  );
+  expect(words()).not.toContain("can only show");
+  const button = root.container.queryAll((node) => node.props.accessibilityRole === "button");
+  await act(async () => button.at(-1)!.props.onPress());
+  expect(state.readFile).toHaveBeenCalledTimes(2);
+  expect(image()).toBeDefined();
+  await act(async () => root.unmount());
+});
+
 it("shows other text as before", async () => {
   const screen = await show("/w/a.ts");
   expect(screen.all("MarkdownPage")).toHaveLength(0);

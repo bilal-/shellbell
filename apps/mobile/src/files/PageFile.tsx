@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Image, Text, View } from "react-native";
+import { ActivityIndicator, FlatList, Image, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { ConversationTypeContext, conversationType } from "../conversation/conversation-type";
@@ -9,7 +9,7 @@ import { useUiStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";
 import { useTextScale } from "../ui/text-scale";
-import type { FileLoad } from "./file-load";
+import { canRetry, type FileLoad } from "./file-load";
 import { folderOf, pathFrom } from "./file-page";
 import { type HtmlDocument, htmlPage, pageAddress, pageLink } from "./html-page";
 import { type DocumentBlock, documentBlocks } from "./markdown-document";
@@ -83,8 +83,11 @@ export function MarkdownPage({ file, load, onOpen }: PageProps) {
   );
 }
 
-/** A picture beside the document. One on the web stays words: opening a file contacts nobody. */
-function DocumentPicture({
+/**
+ * A picture beside the document. One on the web stays words: opening a file contacts nobody.
+ * One the computer couldn't send just now says so, and a tap asks for it again.
+ */
+export function DocumentPicture({
   picture,
   folder,
   load,
@@ -96,11 +99,15 @@ function DocumentPicture({
   const remote = /^(?:[a-z][\w+.-]*:|\/\/)/i.test(picture.target);
   const [uri, setUri] = useState<string | null>(null);
   const [failed, setFailed] = useState(remote);
+  /** It didn't come, for a reason that passes; and how many times it has been asked for. */
+  const [again, setAgain] = useState(false);
+  const [asked, setAsked] = useState(0);
   const [size, setSize] = useState<PictureSize | null>(null);
   /** An SVG's source: drawn by a web view, as the app's own pictures can't be. */
   const [drawing, setDrawing] = useState<string | null>(null);
   /** How wide the column is. A picture is never wider, and is only as tall as that makes it. */
   const [room, setRoom] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `asked` asks again on a tap.
   useEffect(() => {
     if (remote) return;
     let gone = false;
@@ -110,9 +117,14 @@ function DocumentPicture({
     } catch {
       // As written, then.
     }
+    setFailed(false);
+    setAgain(false);
     void load(pathFrom(folder, path), () => gone).then((result) => {
       if (gone) return;
-      if (!result.ok) return setFailed(true);
+      if (!result.ok) {
+        setAgain(canRetry(result.error));
+        return setFailed(true);
+      }
       const found = result.file;
       if (found.kind === "image") return setUri(found.uri);
       if (found.kind === "pdf") return setFailed(true);
@@ -124,7 +136,21 @@ function DocumentPicture({
     return () => {
       gone = true;
     };
-  }, [remote, picture.target, folder, load]);
+  }, [remote, picture.target, folder, load, asked]);
+  if (failed && again)
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Picture didn’t load: ${picture.alt || picture.target}. Try again`}
+        onPress={() => setAsked((count) => count + 1)}
+        style={{ minHeight: 44, justifyContent: "center" }}
+      >
+        <Text style={{ color: tokens.textMuted, fontSize: 13 }}>
+          {`Picture didn’t load: ${picture.alt || picture.target}. `}
+          <Text style={{ color: tokens.accents.emerald }}>Try again</Text>
+        </Text>
+      </Pressable>
+    );
   if (failed)
     return (
       <Text style={{ color: tokens.textMuted, fontSize: 13 }}>
