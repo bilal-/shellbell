@@ -1,5 +1,5 @@
 import type { ConversationWireEntry } from "@shellbell/protocol";
-import { memo, useContext, useMemo, useState } from "react";
+import { memo, useContext, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 import {
@@ -75,6 +75,21 @@ function UserMessage({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   );
 }
 
+/**
+ * A reply's text, parsed: kept with its entry, which never changes, so a reply scrolled away and
+ * back, or shown again after the terminal, isn't parsed a second time. A reply still being
+ * written is a new entry at each piece, and the old ones go with their entries.
+ */
+const parsedReplies = new WeakMap<object, ReturnType<typeof markdownBlocks>>();
+function replyBlocks(entry: Readonly<ConversationWireEntry>) {
+  let blocks = parsedReplies.get(entry);
+  if (!blocks) {
+    blocks = markdownBlocks(entry.text);
+    parsedReplies.set(entry, blocks);
+  }
+  return blocks;
+}
+
 function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const { lineHeight, small, note } = useType();
   const copyButton = useContext(CopyButtonContext);
@@ -83,7 +98,7 @@ function AgentReply({ entry }: { entry: Readonly<ConversationWireEntry> }) {
   const colors = useContext(ChatColorsContext);
   // A reply that opens with a list has its own marker on the first line; a second would double it.
   // Parse once and pass the blocks through to Markdown.
-  const blocks = useMemo(() => markdownBlocks(entry.text), [entry.text]);
+  const blocks = replyBlocks(entry);
   const leadsWithList = blocks[0]?.kind === "list";
   return (
     <Pressable

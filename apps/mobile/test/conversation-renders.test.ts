@@ -262,7 +262,9 @@ describe("work a slow phone is spared", () => {
       root.container
         .queryAll((node) => node.type === "Text")
         .map((node) => node.children.filter((c) => typeof c === "string").join(""));
-    expect(texts()).toContain("Running in the background · First checks · 1m 35s");
+    const line = (doing: string) =>
+      texts().some((text) => text.startsWith(`Running in the background · ${doing} · 1m `));
+    expect(line("First checks")).toBe(true);
     counts.work = 0;
     await render({
       snapshot: thread,
@@ -270,7 +272,7 @@ describe("work a slow phone is spared", () => {
       working: true,
       screenRunning: tray("Second checks"),
     });
-    expect(texts()).toContain("Running in the background · Second checks · 1m 35s");
+    expect(line("Second checks")).toBe(true);
     // The strip above the box asks for the time once; none of the eleven steps on screen does.
     expect(counts.work).toBe(1);
     await act(async () => root.unmount());

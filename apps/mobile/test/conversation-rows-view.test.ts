@@ -68,6 +68,29 @@ describe("ConversationRows single-pass parsing and shared clock", () => {
     }
   });
 
+  it("doesn't parse a reply again when it scrolls away and comes back", async () => {
+    const [row] = conversationRows([
+      wireEntry(3, "assistant", "A **long** reply.\n\n- one\n- two"),
+    ]);
+    const spy = vi.spyOn(markdownModule, "markdownBlocks");
+    const shown = async () => {
+      const root = createRoot();
+      await act(async () => root.render(createElement(Row, { row: row!, live: false })));
+      const words = root.container
+        .queryAll((node) => node.type === "Text")
+        .map((node) => node.children.filter((c) => typeof c === "string").join(""))
+        .join("|");
+      await act(async () => root.unmount());
+      return words;
+    };
+    const first = await shown();
+    expect(spy).toHaveBeenCalledTimes(1);
+    // The list drops a row far off screen and makes it again on the way back.
+    expect(await shown()).toBe(first);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
   it("runs findLinks once per UserMessage for both plain and linked messages", async () => {
     const spy = vi.spyOn(linksModule, "findLinks");
     const root = createRoot();

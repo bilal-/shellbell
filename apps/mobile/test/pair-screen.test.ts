@@ -471,6 +471,36 @@ it("keeps scanning past a code that isn't a pairing code, without reacting to it
   }
 });
 
+it("keeps the paste button on a short screen: the words scroll and the frame gives way", async () => {
+  const root = await render();
+  try {
+    const find = (id: string) => root.container.queryAll((node) => node.props.testID === id)[0];
+    const within = (node: ReturnType<typeof find>, words: string) =>
+      (node?.queryAll((inner) => inner.type === "Text") ?? []).some((inner) =>
+        inner.children.some((child) => typeof child === "string" && child.includes(words)),
+      );
+    // The words are what scrolls; the button is outside them and doesn't shrink.
+    expect(find("scan-words")!.type).toBe("ScrollView");
+    expect(within(find("scan-words"), "Point at the QR code")).toBe(true);
+    expect(within(find("scan-words"), "Paste code instead")).toBe(false);
+    const room = (height: number) =>
+      act(async () =>
+        find("scan-frame-room")!.props.onLayout({ nativeEvent: { layout: { height } } }),
+      );
+    const full = find("scan-frame")!.props.style.height;
+    await room(130.6);
+    expect(find("scan-frame")!.props.style).toMatchObject({ width: 130, height: 130 });
+    // No room worth a frame: the camera still reads a code anywhere in view.
+    await room(40);
+    expect(find("scan-frame")).toBeUndefined();
+    expect(camera(root)).toBeDefined();
+    await room(900);
+    expect(find("scan-frame")!.props.style.height).toBe(full);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("catches a code past its closing time before connecting", async () => {
   const root = await render();
   try {

@@ -159,6 +159,10 @@ export default function PairScreen() {
   const { width, height } = useWindowDimensions();
   // Room under it for the hint, on a phone held sideways too.
   const finder = Math.min(300, width * 0.7, height * 0.45);
+  // What is left for the frame once the words and the button have theirs: with large text on a
+  // short screen that is less than the frame, which then draws smaller, or not at all.
+  const [frameRoom, setFrameRoom] = useState<number | null>(null);
+  const frame = frameRoom === null ? finder : Math.min(finder, Math.floor(frameRoom));
   useEffect(() => {
     setSlowScan(false);
     if (!scanning || Platform.OS !== "android") return;
@@ -537,24 +541,35 @@ export default function PairScreen() {
           onBarcodeScanned={onScan}
           onMountError={() => setStep({ kind: "failed", failure: CAMERA_FAILED })}
         />
-        {/* Only the paste button takes touches; the frame and the words are looked through. */}
+        {/* The frame is looked through; the words scroll when they must, and the button is pressed. */}
         <View style={[centered, { paddingBottom: 32 }]} pointerEvents="box-none">
-          <View pointerEvents="none" style={{ flex: 1, justifyContent: "center" }}>
-            <View
-              style={{
-                // Both sides given: `aspectRatio` squares the width before `maxWidth` narrows it.
-                width: finder,
-                height: finder,
-                borderWidth: 3,
-                borderRadius: 16,
-                borderColor: tokens.text,
-              }}
-            />
-          </View>
           <View
+            testID="scan-frame-room"
             pointerEvents="none"
+            onLayout={(event) => setFrameRoom(event.nativeEvent.layout.height)}
+            style={{ flex: 1, minHeight: 0, alignSelf: "stretch", ...FRAME_ROOM }}
+          >
+            {frame >= SMALLEST_FRAME ? (
+              <View
+                testID="scan-frame"
+                style={{
+                  // Both sides given: `aspectRatio` squares the width before `maxWidth` narrows it.
+                  width: frame,
+                  height: frame,
+                  borderWidth: 3,
+                  borderRadius: 16,
+                  borderColor: tokens.text,
+                }}
+              />
+            ) : null}
+          </View>
+          {/* Gives way before the button does: words too tall for the screen scroll, and the
+              way to pair without the camera stays on it. */}
+          <ScrollView
+            testID="scan-words"
             accessibilityLiveRegion="polite"
-            style={{ alignItems: "center", maxWidth: COLUMN }}
+            style={{ flexGrow: 0, flexShrink: 1, maxWidth: COLUMN }}
+            contentContainerStyle={{ alignItems: "center" }}
           >
             <Text style={[scanLabel, step.notice ? { color: tokens.accents.rose } : null]}>
               {step.notice ??
@@ -566,8 +581,8 @@ export default function PairScreen() {
               No code yet? On your computer choose Pair Device… in Shellbell’s menu, or run
               shellbell pair. Get Shellbell from shellbell.dev.
             </Text>
-          </View>
-          <View style={{ marginTop: 12, maxWidth: COLUMN }}>{pasteCode}</View>
+          </ScrollView>
+          <View style={{ marginTop: 12, maxWidth: COLUMN, flexShrink: 0 }}>{pasteCode}</View>
         </View>
       </View>
     );
@@ -713,6 +728,9 @@ export default function PairScreen() {
 
 /** Buttons and cards keep to a hand's width on a tablet. */
 const COLUMN = 480;
+const FRAME_ROOM = { alignItems: "center", justifyContent: "center" } as const;
+/** A frame smaller than this reads as a stray mark, not as where to point. */
+const SMALLEST_FRAME = 96;
 const centered = {
   flex: 1,
   alignItems: "center",
