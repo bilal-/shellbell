@@ -92,6 +92,12 @@ export interface MobileStreamSnapshot {
     readonly log: VtLog | VtReplayLog;
     readonly length: number;
     readonly revision?: number;
+    /**
+     * What the log says of itself that a screen shows and that changes while the log stays the
+     * same one: a snapshot that differs only in these is still a new snapshot.
+     */
+    readonly restoring?: boolean;
+    readonly dropped?: boolean;
   };
   readonly continuation?: boolean;
   readonly nativeHistory?: boolean;
@@ -155,7 +161,16 @@ function sameSnapshot(a: MobileStreamSnapshot, b: MobileStreamSnapshot): boolean
     if (key === "vt") {
       const x = a.vt;
       const y = b.vt;
-      if (x && y && x.log === y.log && x.length === y.length && x.revision === y.revision) continue;
+      if (
+        x &&
+        y &&
+        x.log === y.log &&
+        x.length === y.length &&
+        x.revision === y.revision &&
+        x.restoring === y.restoring &&
+        x.dropped === y.dropped
+      )
+        continue;
     } else if (key === "output") {
       const x = a.output;
       const y = b.output;
@@ -840,7 +855,7 @@ export class MobileScreenStream {
         change = { ...change, historyStatus };
       }
     }
-    const next: MobileStreamSnapshot = {
+    const next: { -readonly [K in keyof MobileStreamSnapshot]: MobileStreamSnapshot[K] } = {
       ...this.current,
       ...change,
       ...(this.terminal ? { output: this.output({ ...this.current, ...change }) } : {}),
@@ -852,6 +867,13 @@ export class MobileScreenStream {
           this.window.snapshot.anchor.subscriptionId !== this.subscriptionId),
       ...(this.window ? { history: this.window.snapshot } : {}),
     };
+    const shown = next.vt?.log;
+    if (next.vt && shown instanceof VtReplayLog)
+      next.vt = {
+        ...next.vt,
+        restoring: shown.isRestoring,
+        dropped: shown.history?.dropped === true,
+      };
     // The terminal's page says it drew each piece it was sent, many times a second in a fast
     // command, and most of those change nothing a screen shows: the snapshot from before then
     // stands, the same object, and nothing that reads it draws again.
