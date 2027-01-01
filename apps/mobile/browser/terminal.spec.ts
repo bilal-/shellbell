@@ -2066,7 +2066,16 @@ for (const renderer of ["normal", "dom"] as const) {
     const stills = page.locator("[data-still]");
     await expect(stills).toHaveCount(0);
     const terminal = page.locator(".xterm-screen").first();
-    const before = await terminal.screenshot();
+    // The picture once the rows are painted: on a loaded machine the canvas can be a frame behind.
+    let before = await terminal.screenshot();
+    await expect
+      .poll(async () => {
+        const again = await terminal.screenshot();
+        const settled = again.equals(before);
+        before = again;
+        return settled;
+      })
+      .toBe(true);
 
     await send(2, "", { kind: "capture", ...size, stitch: "reconnect" });
     await expect(stills).toHaveCount(1);
