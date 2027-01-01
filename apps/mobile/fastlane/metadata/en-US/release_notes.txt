@@ -1,5 +1,11 @@
-Chat now shows everything your terminal does, for Claude Code, Codex and Antigravity: commands, diffs, checklists, background tasks and questions with several choices. You can type your own answer alongside the boxes you tick.
+Shellbell stays connected when you look at another app and come back, and short signal drops no longer interrupt you.
 
-Web addresses and file paths in Chat are tappable. Files open in a read-only viewer that jumps to the line, and pictures fit the screen.
+Long agent threads load whole, and you can scroll to the start. Chat keeps your place through a reconnect.
 
-Easier to read and to use with a screen reader. Needs Shellbell computer 0.19 or newer.
+iPad: the session list stays beside the open session.
+
+Files open as you would read them: PDF with pinch zoom, Markdown and HTML rendered, with the raw text a tap away.
+
+An agent's question shows at once in a smaller card, and closes once you have answered. No camera? Pair by pasting the code.
+
+Needs Shellbell computer 0.20 or newer.

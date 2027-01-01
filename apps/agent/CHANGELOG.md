@@ -1,5 +1,21 @@
 # shellbell
 
+## 0.20.0
+
+### Minor Changes
+
+- A long agent thread loads whole and you can scroll to its start. Chat keeps the messages you already loaded through a reconnect, a long time away and a visit to Terminal, and comes back to the place you were reading. A page of earlier messages that didn't arrive is asked for again, a thread with one very long reply loads, and one chat's messages are never shown above another's. When a reply arrives while you read further up, Chat says so and "Go to latest message" takes you there, in a long chat too.
+- A phone or tablet that can't scan can pair by pasting the code: `shellbell pair --code` prints it as one line, and the Mac app's pairing window has Copy Code. The pairing screens say where the code comes from and what to do next, a failure says what happened, and the first question about notifications can wait. A pairing code stops working when the window that showed it closes.
+- Files an agent names open as you would read them. PDF files open in a viewer with pinch zoom and many pages to a screen. Markdown files are drawn as READMEs are written, with tables, pictures, badges and links that open other files, and HTML files open as pages. Markdown and HTML offer Rendered and Raw side by side, with Rendered first. An HTML page stays offline with its scripts off until you turn them on, and a page is never given the camera or the microphone. A file that was loading when the connection dropped carries on by itself.
+- A waiting agent's question shows in Chat straight away, without waiting for the terminal to load, in a more compact card. After you answer, the session list and Chat stop saying the agent waits for you; the question closes once the agent's own input box is back, and it is shown again if the agent asks the next one. A question and the words you typed for it are kept through a dropped connection, and Return on a physical keyboard sends the typed answer.
+
+### Patch Changes
+
+- A Codex chat shows whole after you go back to an earlier message in it or fork it, and Chat follows it when you go back while it is open. A chat stays the same chat when the computer's service restarts. Codex without its hook says on the phone how to set it up.
+- Chat and Terminal do less work while an agent is busy: a new step redraws only the rows it changed, replies are parsed once, and terminal output that changes nothing on screen draws nothing. The computer service stays quiet when idle, and sends less terminal history after a slow connection couldn't take all of it.
+- Shellbell stays connected when you look at another app for a moment and come back, on iPhone, iPad and Android, instead of reconnecting each time. A signal that drops for a second or two no longer shows on screen at all, and the terminal keeps its last picture up while a longer reconnect rebuilds it. When the internet returns, the phone dials again at once rather than waiting out a timer, and on Android it keeps its connection when the phone moves to Wi-Fi or when Android pauses the app's timers. A computer that never finishes the secure session is tried less often, and the phone says when a silent computer may be asleep.
+- The terminal shows its screen first and loads its history after it, and it starts only when you first look at it rather than under every chat. Older lines load when you scroll up past the first one, by touch, wheel or trackpad. Terminal keys that are held up or never left the phone say so, a draft that was not delivered is kept, and a terminal page the system stopped restarts without a tap.
+
 ## 0.19.0
 
 ### Minor Changes

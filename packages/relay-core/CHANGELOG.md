@@ -1,5 +1,14 @@
 # @shellbell/relay-core
 
+## 0.4.4
+
+### Patch Changes
+
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @shellbell/protocol@0.8.0
+
 ## 0.4.3
 
 ### Patch Changes

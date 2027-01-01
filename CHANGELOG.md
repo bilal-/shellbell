@@ -6,6 +6,26 @@ See [versioning and release rules](docs/versioning.md).
 
 ## Unreleased
 
+Prepared, not yet shipped: computer 0.20.0 and mobile 1.5.0. They ship together:
+mobile 1.5 needs computer 0.20 or newer, and existing pairings stay usable.
+
+- The phone stays connected through a look at another app and through short
+  signal drops, and dials again at once when the internet returns.
+- A long agent thread loads whole and scrolls to its start. Chat keeps loaded
+  messages and your place through a reconnect and a visit to Terminal.
+- iPad and Android tablets show the session list beside the open session.
+- PDF files open in a viewer; Markdown and HTML files open rendered, with Raw
+  beside it. An HTML page stays offline with scripts off until you turn them
+  on, and is never given the camera, the microphone or a download.
+- A waiting agent's question shows at once in a more compact card and closes
+  once it is answered.
+- A phone that can't scan pairs by pasting the code from `shellbell pair --code`
+  or the Mac app's Copy Code.
+- The terminal shows its screen first and loads history after it; Chat and
+  Terminal do less work while an agent is busy.
+- Tested on Android and iOS simulators only so far; no store or device
+  qualification yet.
+
 ## 2026-12-22 — Computer 0.19.0 and mobile 1.4.0
 
 ### Computer 0.19.0 — Mac build 108, npm CLI and Linux
