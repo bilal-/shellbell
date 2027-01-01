@@ -282,6 +282,9 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
           thirdPartyCookiesEnabled={false}
           allowFileAccess={false}
           setSupportMultipleWindows={false}
+          // No camera or microphone for a page, and no prompt for one. On Android the patched
+          // WebView refuses them for every page in the app.
+          mediaCapturePermissionGrantType="deny"
           // A page with no background of its own expects a browser's white, not the app's black.
           style={{ flex: 1, backgroundColor: "#ffffff" }}
           onLoadEnd={() => {

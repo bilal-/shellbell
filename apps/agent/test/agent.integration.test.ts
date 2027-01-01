@@ -1144,6 +1144,32 @@ it("reads a waiting agent's question for Chat, and no other screen", async () =>
     );
     expect(await read("idle", "iterm2:Q5")).toBeNull();
     expect(said.get("idle")).toBe(false);
+    // A terminal slow to answer is asked once, however many times the phone asks meanwhile.
+    const real = backend.getScreen.bind(backend);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let captures = 0;
+    const slow = vi.spyOn(backend, "getScreen").mockImplementation(async (id: string) => {
+      if (id === "Q1") {
+        captures++;
+        await held;
+      }
+      return real(id);
+    });
+    try {
+      const before = captures;
+      for (let n = 0; n < 6; n++)
+        phone.send(
+          phone.phone.seal({ type: "question.read", reqId: `pile-${n}`, sessionId: "iterm2:Q1" }),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(captures - before).toBe(1);
+    } finally {
+      release();
+      slow.mockRestore();
+    }
   } finally {
     phone.ws.close();
   }

@@ -1,3 +1,23 @@
+diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+--- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
++++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+@@ -142,8 +142,16 @@
+         UIManagerHelper.getEventDispatcherForReactTag(this.mWebView.getThemedReactContext(), reactTag).dispatchEvent(new TopLoadingProgressEvent(reactTag, event));
+     }
+ 
++    private static final boolean DENY_CAPTURE = true;
++
+     @Override
+     public void onPermissionRequest(final PermissionRequest request) {
++        // Shellbell: no page shown in the app uses the camera or the microphone. Left as it was,
++        // a page would be given the camera with no prompt, since the app holds it for pairing.
++        if (DENY_CAPTURE) {
++            request.deny();
++            return;
++        }
+ 
+         grantedPermissions = new ArrayList<>();
+ 
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
 index 0287e1c56b07b6c23b4049f3992d88b86fdc5c79..0bf066a7cb80e4775e5f6a876589b8cd0c9f14c1 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java

@@ -238,6 +238,8 @@ export class Agent {
   private readonly screenFailures = new Map<string, string>();
   /** Each paired phone's file reads, bounded per phone across its links. */
   private readonly fileReads = new Map<string, FileReads>();
+  /** The capture under way for each session whose question a phone asked to read. */
+  private readonly questionCaptures = new Map<string, Promise<Screen | null>>();
   /** Every phone's file reads share these, so they can't take all of Node's file threads. */
   private readonly fileSlots = new ReadSlots();
   /** When screen activity last caused a session list, so activity times stay roughly current. */
@@ -1124,7 +1126,7 @@ export class Agent {
     }
     if (msg.type === "question.read") {
       const known = this.sessions.some((session) => session.id === msg.sessionId);
-      const screen = known ? await this.screenWithin(msg.sessionId, ANSWER_SCREEN_MS) : null;
+      const screen = known ? await this.questionScreen(msg.sessionId) : null;
       if (!this.ownsHandshake(link, generation)) return;
       link.send({
         type: "question.screen",
@@ -1575,6 +1577,37 @@ export class Agent {
   }
 
   /** One screen read within `ms`, or null when it fails or takes longer, which `failed` hears. */
+  /**
+   * A session's screen for a phone that asks what its agent's question says. One capture of a
+   * session at a time: a request that arrives while one is under way waits for that one, so a
+   * phone that asks faster than a slow terminal answers can't pile captures up.
+   */
+  private async questionScreen(sessionId: string): Promise<Screen | null> {
+    let capture = this.questionCaptures.get(sessionId);
+    if (!capture) {
+      const started = Promise.resolve()
+        .then(() => this.o.registry.getScreen(sessionId))
+        .catch(() => null)
+        .finally(() => {
+          if (this.questionCaptures.get(sessionId) === started)
+            this.questionCaptures.delete(sessionId);
+        });
+      capture = started;
+      this.questionCaptures.set(sessionId, started);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        capture,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), ANSWER_SCREEN_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async screenWithin(
     sessionId: string,
     ms: number,

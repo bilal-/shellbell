@@ -680,6 +680,23 @@ describe("proven transcript file following", () => {
       expect(f.pool.active).toBe(0);
     });
 
+    it("shows none of an earlier file that keeps its history a way this reader doesn't know", async () => {
+      for (const odd of [{ history_mode: "windowed" }, { subagent_history_start_ordinal: 2 }]) {
+        const { put, open } = await files();
+        const header = meta(id(0));
+        const parent = encode({ ...header, payload: { ...header.payload, ...odd } }, ...turn(1));
+        await put(id(0), id(0), parent);
+        const path = await put(
+          id(3),
+          id(3),
+          encode(meta(id(3), { file: id(0), bytes: parent.length }), ...turn("fork")),
+        );
+        const follower = open(path, id(3));
+        expect(await follower.poll()).toEqual({ status: "stopped", reason: "unsupported" });
+        await follower.drained;
+      }
+    });
+
     it("opens again when it began before Codex had written what the file goes on from", async () => {
       const { put, open, f } = await files();
       const first = encode(meta(id(0)), ...turn(1));

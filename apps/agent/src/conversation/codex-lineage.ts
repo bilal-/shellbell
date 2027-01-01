@@ -100,10 +100,19 @@ async function readHeader(file: FileHandle): Promise<Header | "unwritten" | null
     if (end < 0) return null;
     const value = JSON.parse(bytes.toString("utf8", 0, end)) as {
       type?: unknown;
-      payload?: { id?: unknown; history_base?: unknown };
+      payload?: {
+        id?: unknown;
+        history_base?: unknown;
+        history_mode?: unknown;
+        subagent_history_start_ordinal?: unknown;
+      };
     };
     const id = value?.payload?.id;
     if (value?.type !== "session_meta" || typeof id !== "string") return null;
+    // A way of keeping history this reader doesn't know: where its rows begin and end is a guess.
+    const mode = value.payload!.history_mode;
+    if (mode !== undefined && mode !== "legacy" && mode !== "paginated") return null;
+    if (value.payload!.subagent_history_start_ordinal != null) return null;
     const length = end + 1;
     const base = value.payload!.history_base as
       | { thread_id?: unknown; end_byte_offset?: unknown }
