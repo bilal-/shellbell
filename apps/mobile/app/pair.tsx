@@ -162,7 +162,15 @@ export default function PairScreen() {
   // What is left for the frame once the words and the button have theirs: with large text on a
   // short screen that is less than the frame, which then draws smaller, or not at all.
   const [frameRoom, setFrameRoom] = useState<number | null>(null);
-  const frame = frameRoom === null ? finder : Math.min(finder, Math.floor(frameRoom));
+  // Not before its room is known: a full frame drawn over the words for a moment would flash.
+  const frame = frameRoom === null ? 0 : Math.min(finder, Math.floor(frameRoom));
+  // Words scrolled down, then a code refused: what says so is the first line, brought back up.
+  const words = useRef<ScrollView>(null);
+  const scanNotice = step.kind === "scanning" ? step.notice : undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the notice changes.
+  useEffect(() => {
+    words.current?.scrollTo?.({ y: 0, animated: false });
+  }, [scanNotice]);
   useEffect(() => {
     setSlowScan(false);
     if (!scanning || Platform.OS !== "android") return;
@@ -566,6 +574,7 @@ export default function PairScreen() {
           {/* Gives way before the button does: words too tall for the screen scroll, and the
               way to pair without the camera stays on it. */}
           <ScrollView
+            ref={words}
             testID="scan-words"
             accessibilityLiveRegion="polite"
             style={{ flexGrow: 0, flexShrink: 1, maxWidth: COLUMN }}

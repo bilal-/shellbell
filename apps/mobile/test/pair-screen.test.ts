@@ -293,6 +293,12 @@ it("frames the code with a square that fits a tablet held sideways", async () =>
   const root = createRoot();
   try {
     await act(async () => root.render(createElement(PairScreen)));
+    // Drawn once its room is measured; here there is plenty.
+    await act(async () =>
+      root.container
+        .queryAll((node) => node.props.testID === "scan-frame-room")[0]!
+        .props.onLayout({ nativeEvent: { layout: { height: 500 } } }),
+    );
     const frame = root.container.queryAll(
       (node) => node.type === "View" && node.props.style?.borderWidth === 3,
     )[0]!;
@@ -487,6 +493,9 @@ it("keeps the paste button on a short screen: the words scroll and the frame giv
       act(async () =>
         find("scan-frame-room")!.props.onLayout({ nativeEvent: { layout: { height } } }),
       );
+    // Not drawn until its room is known, so it can't flash over the words.
+    expect(find("scan-frame")).toBeUndefined();
+    await room(900);
     const full = find("scan-frame")!.props.style.height;
     await room(130.6);
     expect(find("scan-frame")!.props.style).toMatchObject({ width: 130, height: 130 });
