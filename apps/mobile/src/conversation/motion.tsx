@@ -22,7 +22,14 @@ import Animated, {
  * system's Reduce Motion on, every piece here stands still.
  */
 
-/** A dot that breathes while something is happening: 1.6 s in and out, as in the mockup. */
+/**
+ * Half breaths before a dot rests: in and out for some 6 s, ending full. Odd, as it starts small.
+ * Never endless: a question can wait for an hour, and each frame of a small dot has the phone
+ * draw the whole screen again.
+ */
+const HALF_BREATHS = 7;
+
+/** A dot that breathes when something starts, 1.6 s in and out as in the mockup, then rests. */
 export function BreathingDot({ color, size = 10 }: { color: string; size?: number }) {
   const still = useReducedMotion();
   const phase = useSharedValue(1);
@@ -35,7 +42,7 @@ export function BreathingDot({ color, size = 10 }: { color: string; size?: numbe
     phase.value = 0;
     phase.value = withRepeat(
       withTiming(1, { duration: 800, easing: Easing.inOut(Easing.ease) }),
-      -1,
+      HALF_BREATHS,
       true,
     );
     return () => cancelAnimation(phase);
@@ -73,6 +80,39 @@ export function Fade({
       exiting={FadeOut.duration(outMs).reduceMotion(ReduceMotion.System)}
       pointerEvents={pointerEvents}
       style={style}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/**
+ * A layer that fades in and out but stays mounted, so what is in it keeps its place. While hidden
+ * neither touches nor screen readers reach it.
+ */
+export function FadingLayer({
+  shown,
+  children,
+  style,
+  testID,
+}: {
+  shown: boolean;
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}) {
+  const opacity = useSharedValue(0);
+  useEffect(() => {
+    opacity.value = withTiming(shown ? 1 : 0, { duration: 120, reduceMotion: ReduceMotion.System });
+  }, [shown, opacity]);
+  const fading = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  return (
+    <Animated.View
+      testID={testID}
+      pointerEvents={shown ? "auto" : "none"}
+      accessibilityElementsHidden={!shown}
+      importantForAccessibility={shown ? "auto" : "no-hide-descendants"}
+      style={[style, fading]}
     >
       {children}
     </Animated.View>

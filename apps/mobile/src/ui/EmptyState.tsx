@@ -1,25 +1,20 @@
-import { Pressable, Text, View } from "react-native";
+import type { ReactNode } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 
 interface EmptyStateProps {
   text: string;
   action?: { label: string; onPress: () => void };
+  /** What to do first, between the sentence and its action. */
+  children?: ReactNode;
 }
 
 /** One sentence, one action (spec 10.9). */
-export function EmptyState({ text, action }: EmptyStateProps) {
-  return (
-    <View
-      style={{
-        flex: 1,
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 16,
-        padding: 24,
-        backgroundColor: tokens.bg,
-      }}
-    >
+export function EmptyState({ text, action, children }: EmptyStateProps) {
+  const content = (
+    <>
       <Text style={{ color: tokens.textMuted, fontSize: 15, textAlign: "center" }}>{text}</Text>
+      {children}
       {action ? (
         <Pressable
           accessibilityRole="button"
@@ -38,6 +33,19 @@ export function EmptyState({ text, action }: EmptyStateProps) {
           <Text style={{ color: tokens.text, fontSize: 15 }}>{action.label}</Text>
         </Pressable>
       ) : null}
-    </View>
+    </>
+  );
+  // More than a sentence can outgrow a small screen at large text, so it scrolls.
+  return children ? (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: tokens.bg }}
+      contentContainerStyle={{ ...centred, flexGrow: 1 }}
+    >
+      {content}
+    </ScrollView>
+  ) : (
+    <View style={{ ...centred, flex: 1, backgroundColor: tokens.bg }}>{content}</View>
   );
 }
+
+const centred = { alignItems: "center", justifyContent: "center", gap: 16, padding: 24 } as const;

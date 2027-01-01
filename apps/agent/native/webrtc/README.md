@@ -21,6 +21,16 @@ binary by SHA-256. The service loads the binary only through
 | `darwin-x64` | npm (Intel Macs) |
 | `linux-arm64-gnu`, `linux-x64-gnu` | Linux download |
 
+## Our changes to the libraries
+
+`patches` in `webrtc.json` lists them; `build.mjs` applies each to its pinned source.
+
+- [`libjuice-follow-nomination.patch`](patches/libjuice-follow-nomination.patch): when a phone
+  moves from mobile data to Wi-Fi, it picks the new path within seconds. libjuice kept the pair of
+  highest priority, and the old and new pair often tie, so the computer went on sending over
+  mobile data until that went away, and the terminal froze. The controlled side now follows the
+  latest pair the phone picked.
+
 ## Get the binaries
 
 ```sh

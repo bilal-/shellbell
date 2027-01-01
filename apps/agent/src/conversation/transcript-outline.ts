@@ -5,9 +5,20 @@
 export interface TranscriptOutline {
   readonly keys?: Readonly<Record<string, TranscriptOutline>>;
   readonly items?: TranscriptOutline;
+  /** The shape of every value in an object keyed by data, such as changes by file. */
+  readonly values?: TranscriptOutline;
+  /**
+   * Text that is worth its beginning and end when it is too long, such as a command's output:
+   * how it went is said at one or the other.
+   */
+  readonly ends?: true;
 }
 /** Replaces kept text that is too long, or that arrives after the outline's text budget. */
 export const TRANSCRIPT_OMITTED = "Too large to show here";
+
+/** Between the beginning and the end kept of long text. Each is as long as a row's details. */
+export const TRANSCRIPT_CUT = "\n[…]\n";
+const END_CHARS = 8 * 1024;
 
 /** Kept text and array items match what the record decoder itself keeps. */
 export const TRANSCRIPT_STRING_CHARS = 16 * 1024;
@@ -69,6 +80,9 @@ export class TranscriptOutlineReader {
   private keyString = false;
   private keep: TranscriptOutline | null = null;
   private raw = "";
+  /** Of text kept by its ends: how it began, and what came just before `raw`. */
+  private first: string | null = null;
+  private before = "";
   private length = 0;
   private escape = 0;
   private literal = "";
@@ -219,13 +233,18 @@ export class TranscriptOutlineReader {
     } else if (top.array) {
       if (kept) (top.value as unknown[]).push(value);
       top.count++;
-    } else if (kept && top.key !== null) (top.value as Record<string, unknown>)[top.key] = value;
+    } else if (kept && top.key !== null) {
+      (top.value as Record<string, unknown>)[top.key] = value;
+      top.count++;
+    }
   }
 
   private beginString(key: boolean): void {
     this.keyString = key;
     this.keep = key ? null : this.slot();
     this.raw = "";
+    this.first = null;
+    this.before = "";
     this.length = 0;
     this.escape = 0;
     this.mode = "string";
@@ -234,8 +253,28 @@ export class TranscriptOutlineReader {
   private append(chunk: string): void {
     this.length += chunk.length;
     if (!this.keyString && !this.keep) return;
-    if (this.length <= (this.keyString ? KEY_CHARS : RAW_CHARS)) this.raw += chunk;
+    if (this.keepsEnds || this.length <= (this.keyString ? KEY_CHARS : RAW_CHARS))
+      this.raw += chunk;
     else this.raw = "";
+  }
+
+  private get keepsEnds(): boolean {
+    return !this.keyString && this.keep?.ends === true;
+  }
+
+  /** Between two characters, never inside an escape: drops the middle of text kept by its ends. */
+  private turnOver(): void {
+    if (!this.keepsEnds || this.raw.length < RAW_CHARS) return;
+    if (this.first === null) this.first = this.raw;
+    else this.before = this.raw;
+    this.raw = "";
+  }
+
+  /** The beginning and end of text too long to keep whole; the text itself when it isn't. */
+  private ends(): string {
+    const text = JSON.parse(`"${this.first ?? ""}${this.before}${this.raw}"`) as string;
+    if (text.length <= STRING_CHARS) return text;
+    return `${text.slice(0, END_CHARS)}${TRANSCRIPT_CUT}${text.slice(-END_CHARS)}`;
   }
 
   private string(text: string, start: number): number {
@@ -266,6 +305,7 @@ export class TranscriptOutlineReader {
       SPECIAL.lastIndex = i;
       const match = SPECIAL.exec(text);
       const end = match ? match.index : text.length;
+      this.turnOver();
       if (end > i) this.append(text.slice(i, end));
       i = end;
       if (!match) break;
@@ -290,14 +330,27 @@ export class TranscriptOutlineReader {
     const over = this.length > (this.keyString ? KEY_CHARS : RAW_CHARS);
     // Dropped strings are only checked for validity, never decoded.
     const decoded =
-      over || (!this.keyString && !this.keep) ? null : (JSON.parse(`"${this.raw}"`) as string);
-    const text =
-      decoded !== null && (this.keyString || decoded.length <= STRING_CHARS) ? decoded : null;
-    this.raw = "";
+      over || this.keepsEnds || (!this.keyString && !this.keep)
+        ? null
+        : (JSON.parse(`"${this.raw}"`) as string);
+    const text = this.keepsEnds
+      ? this.ends()
+      : decoded !== null && (this.keyString || decoded.length <= STRING_CHARS)
+        ? decoded
+        : null;
+    this.raw = this.before = "";
+    this.first = null;
     if (this.keyString) {
       const keys = top.shape?.keys;
       top.key = text;
-      top.child = text !== null && keys && Object.hasOwn(keys, text) ? keys[text]! : null;
+      top.child =
+        text === null || text === "__proto__"
+          ? null
+          : keys && Object.hasOwn(keys, text)
+            ? keys[text]!
+            : top.count < ITEMS
+              ? (top.shape?.values ?? null)
+              : null;
       this.mode = "colon";
       return;
     }

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONVERSATION_FEATURE } from "@shellbell/protocol";
+import { CONVERSATION_FEATURE, promptDialog } from "@shellbell/protocol";
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "test-renderer";
 import { describe, expect, it, vi } from "vitest";
@@ -20,7 +20,7 @@ vi.mock("expo-router", async () => {
       useEffect(() => (focused ? effect() : undefined), [focused, effect]);
     },
     useLocalSearchParams: () => useContext(FocusContext).params,
-    useRouter: () => ({ back: () => {} }),
+    useRouter: () => ({ dismissTo: () => {} }),
     Stack: {
       Screen: (props: {
         options?: {
@@ -56,7 +56,11 @@ vi.mock("expo-sqlite/kv-store", () => ({
     setItemSync: (key: string, value: string) => void savedModes.set(key, value),
   },
 }));
-vi.mock("../src/input/useHardwareKeyboard", () => ({ useHardwareKeyboard: () => false }));
+vi.mock("../src/input/useHardwareKeyboard", () => ({
+  returnHadShift: () => false,
+  useHardwareKeyboard: () => false,
+}));
+vi.mock("../src/ui/announce", () => ({ announce: vi.fn(), useLiveRegion: () => undefined }));
 vi.mock("../src/input/useScreenReader", () => ({ useScreenReader: () => false }));
 vi.mock("../src/notifications", () => ({ dismissComputerNotifications: vi.fn(async () => {}) }));
 vi.mock("../src/net/manager", () => ({
@@ -72,8 +76,12 @@ vi.mock("../src/store/computers", () => ({
     }),
   useUiStore: (selector: (state: { fontSize: number }) => unknown) => selector({ fontSize: 12 }),
 }));
+const barDraws = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../src/input/InputBar", () => ({
-  InputBar: (props: object) => createElement("InputBar", props),
+  InputBar: (props: object) => {
+    barDraws.count++;
+    return createElement("InputBar", props);
+  },
 }));
 vi.mock("../src/ui/EmptyState", () => ({
   EmptyState: (props: object) => createElement("EmptyState", props),
@@ -84,6 +92,17 @@ vi.mock("../src/conversation/motion", () => {
   return {
     BreathingDot: (props: object) => createElement("BreathingDot", props),
     Fade: pass("Fade"),
+    FadingLayer: ({ shown, ...props }: { shown: boolean; children?: import("react").ReactNode }) =>
+      createElement(
+        "FadingLayer",
+        {
+          ...props,
+          pointerEvents: shown ? "auto" : "none",
+          accessibilityElementsHidden: !shown,
+          importantForAccessibility: shown ? "auto" : "no-hide-descendants",
+        },
+        props.children,
+      ),
     RiseIn: pass("RiseIn"),
     Expand: pass("Expand"),
     Resizes: pass("View"),
@@ -149,12 +168,12 @@ async function mountSession(id = "tmux:a", options: { strict?: boolean } = {}) {
     }>;
   };
   const root = createRoot();
-  const render = () =>
+  const render = (focused = true) =>
     act(async () =>
       root.render(
         createElement(
           __FocusContext.Provider,
-          { value: { focused: true, params: { fp: "f1", sid: sidToRoute(id) } } },
+          { value: { focused, params: { fp: "f1", sid: sidToRoute(id) } } },
           // StrictMode renders twice and throws one away, as concurrent rendering can.
           options.strict
             ? createElement(StrictMode, null, createElement(Session))
@@ -181,6 +200,7 @@ async function seedSession(patch: object = {}) {
     revision: () => viewRevision,
     conversationRevision: () => conversationRevision,
     setConversation: vi.fn(),
+    readPlace: vi.fn(),
     requestOlderConversation: vi.fn(),
     refreshConversation: vi.fn(),
     release: vi.fn(),
@@ -232,6 +252,41 @@ async function seedSession(patch: object = {}) {
   return { store: useConnectionsStore };
 }
 
+describe("terminal output and the input bar", () => {
+  it("leaves the input bar as it is for each piece of output, and its handlers still work", async () => {
+    const { store } = await seedSession();
+    const m = await mountSession();
+    try {
+      const bar = () => m.root.container.queryAll((n) => n.type === "InputBar")[0]!;
+      const handlers = { ...bar().props };
+      barDraws.count = 0;
+      // Ten pieces of output: each a new snapshot of the same terminal.
+      for (let gen = 2; gen < 12; gen++)
+        await act(async () => {
+          store.getState().patch("f1", (state) => ({
+            boundedView: {
+              ...state.boundedView!,
+              snapshot: {
+                ...state.boundedView!.snapshot,
+                screen: {
+                  ...state.boundedView!.snapshot.screen!,
+                  gen,
+                  lines: [{ r: [{ t: `${gen}` }] }],
+                },
+              },
+            },
+          }));
+        });
+      expect(barDraws.count).toBe(0);
+      expect(bar().props.onSubmitLine).toBe(handlers.onSubmitLine);
+      expect(bar().props.onTerminalInput).toBe(handlers.onTerminalInput);
+      expect(typeof bar().props.onTerminalInput).toBe("function");
+    } finally {
+      await m.close();
+    }
+  });
+});
+
 describe("lean session header", () => {
   const conversationReady = {
     sessionId: "tmux:a",
@@ -256,8 +311,13 @@ describe("lean session header", () => {
 
   const chatOpening = (root: Root) =>
     root.container.queryAll((n) => n.props.testID === "chat-opening");
+  const chatLayer = (root: Root) =>
+    root.container.queryAll((n) => n.props.testID === "chat-layer")[0];
+  /** The conversation on screen: under Terminal the list is kept, but hidden. */
   const conversationViews = (root: Root) =>
-    root.container.queryAll((n) => n.props.testID === "conversation-view");
+    chatLayer(root)?.props.accessibilityElementsHidden
+      ? []
+      : root.container.queryAll((n) => n.props.testID === "conversation-view");
   const unavailableBanner = (root: Root) =>
     root.container.queryAll((n) => n.props.testID === "chat-unavailable");
   const texts = (root: Root) =>
@@ -306,7 +366,10 @@ describe("lean session header", () => {
         await patch({ state: "checking" });
         expect(conversationViews(m.root)).toHaveLength(1);
         // A new generation clears the rows: the old ones stay, dimmed, while it opens.
-        const dimmed = () => m.root.container.queryAll((n) => n.props.testID === "chat-dimmed");
+        const dimmed = () =>
+          chatLayer(m.root)?.props.accessibilityElementsHidden
+            ? []
+            : m.root.container.queryAll((n) => n.props.testID === "chat-dimmed");
         await patch({ state: "checking", entries: [] });
         await wait(60_000);
         expect(dimmed()).toHaveLength(1);
@@ -433,6 +496,221 @@ describe("lean session header", () => {
     }
   });
 
+  it("starts the terminal when it is first looked at, not under a chat", async () => {
+    await seedSession({ hello: conversationHello, conversationView: conversationReady });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
+    try {
+      // Chat reads the computer's snapshots: no terminal, and no raw bytes asked for.
+      expect(conversationViews(m.root)).toHaveLength(1);
+      expect(m.screen()).toBeUndefined();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: true,
+        raw: false,
+      });
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(true);
+      // Reading view lays out snapshots too, and going back to Chat leaves nothing behind.
+      act(() => m.button("Session actions")?.props.onPress?.());
+      act(() => m.button("Reading view")?.props.onPress?.());
+      expect(m.screen()!.props.readingMode).toBe(true);
+      await act(async () => m.button("Show chat")!.props.onPress());
+      expect(m.screen()).toBeUndefined();
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(true);
+      // Looked at once, the terminal starts, and stays under Chat from then on.
+      await act(async () => m.button("Show terminal")!.props.onPress());
+      expect(m.screen()!.props.covered).toBe(false);
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(true);
+      await act(async () => m.button("Show chat")!.props.onPress());
+      expect(m.screen()!.props.covered).toBe(true);
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(true);
+      // The system stops it there for its memory: let go of, with Chat back on snapshots.
+      await act(async () => m.screen()!.props.onStoppedCovered());
+      expect(m.screen()).toBeUndefined();
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(false);
+      expect(conversationViews(m.root)).toHaveLength(1);
+      await act(async () => m.button("Show terminal")!.props.onPress());
+      expect(m.screen()).toBeDefined();
+      expect(lease.setRawStream).toHaveBeenLastCalledWith(true);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("doesn't call a session ended before the computer has listed its sessions", async () => {
+    // Opened from a notification, just connected: no list yet and nothing shown.
+    const { store } = await seedSession({ sessions: [] as never, boundedView: undefined });
+    const m = await mountSession();
+    const empty = () =>
+      m.root.container.queryAll((node) => node.type === "EmptyState").map((n) => n.props.text);
+    try {
+      expect(empty()).not.toContain("Session ended.");
+      await act(async () => {
+        store.getState().patch("f1", () => ({ sessionsListed: true }));
+      });
+      // Nor once it has, of one the list never named: it may have just been made. It is asked
+      // for, and the computer says if it isn't there.
+      expect(empty()).not.toContain("Session ended.");
+      await act(async () => {
+        store.getState().patch("f1", () => ({
+          boundedView: {
+            sessionId: "tmux:a",
+            snapshot: {
+              status: "closed",
+              historyStatus: "end",
+              error: "session-gone",
+              output: { state: "ended" },
+            },
+          } as never,
+        }));
+      });
+      expect(empty()).toContain("Session ended.");
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("starts no terminal under Chat on the way back from another screen", async () => {
+    await seedSession({ hello: conversationHello, conversationView: conversationReady });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      await act(async () => m.button("Show terminal")!.props.onPress());
+      await act(async () => m.button("Show chat")!.props.onPress());
+      expect(m.screen()!.props.covered).toBe(true);
+      // To a file linked in the chat, and back: the view was let go of on the way.
+      await m.render(false);
+      await m.render(true);
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: true,
+        raw: false,
+      });
+      expect(m.screen()).toBeUndefined();
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("waits to learn what a session is while the list that came isn't whole", async () => {
+    // Cut short, without the session a notification opened.
+    await seedSession({
+      hello: conversationHello,
+      sessions: [] as never,
+      sessionsListed: true,
+      sessionsComplete: false,
+      boundedView: undefined,
+    });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      expect(m.screen()).toBeUndefined();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: false,
+      });
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("starts the terminal of a session it just made though a list cut short never names it", async () => {
+    await seedSession({
+      hello: conversationHello,
+      sessions: [] as never,
+      sessionsListed: true,
+      sessionsComplete: false,
+      boundedView: undefined,
+    });
+    const { noteCreated } = await import("../src/sessions/created");
+    noteCreated("f1", "tmux:a");
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: true,
+      });
+      // Come back to later, when an agent may be running in it: by the list, like any other.
+      await m.close();
+      vi.mocked(connectionManager.claimView).mockClear();
+      const again = await mountSession();
+      try {
+        expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+          conversation: false,
+          raw: false,
+        });
+      } finally {
+        await again.close();
+      }
+    } finally {
+      noteCreated("", "");
+    }
+  });
+
+  it("asks for a session just made as a terminal from the start", async () => {
+    // Made a moment ago: the computer's list, already here, doesn't name it yet.
+    // Nor has it shown anything.
+    await seedSession({
+      hello: conversationHello,
+      sessions: [] as never,
+      sessionsListed: true,
+      boundedView: undefined,
+    });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    try {
+      // Once, as raw output: not as snapshots first, to be asked for over again.
+      expect(connectionManager.claimView).toHaveBeenCalledOnce();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: true,
+      });
+      const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(false);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("starts no terminal for a chat opened before the computer has listed its sessions", async () => {
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+      sessions: [] as never,
+    });
+    const { connectionManager } = await import("../src/net/manager");
+    const m = await mountSession();
+    const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
+    try {
+      // As from a notification: what runs in the session isn't known yet.
+      expect(m.screen()).toBeUndefined();
+      expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
+        conversation: false,
+        raw: false,
+      });
+      await act(async () => {
+        store.getState().patch("f1", () => ({
+          sessionsListed: true,
+          sessions: [
+            {
+              id: "tmux:a",
+              title: "claude",
+              agent: { kind: "claude" },
+              chat: { state: "found", id: "chat-1", agent: "claude" },
+              backend: "tmux",
+              state: "finished",
+            },
+          ] as never,
+        }));
+      });
+      expect(conversationViews(m.root)).toHaveLength(1);
+      expect(m.screen()).toBeUndefined();
+      expect(lease.setRawStream).not.toHaveBeenCalledWith(true);
+    } finally {
+      await m.close();
+    }
+  });
+
   it("switches Chat and Terminal in one tap from the header, for agent sessions only", async () => {
     const { store } = await seedSession({
       hello: conversationHello,
@@ -451,8 +729,22 @@ describe("lean session header", () => {
       act(() => m.button("Reading view")?.props.onPress?.());
       expect(m.screen()!.props.readingMode).toBe(true);
       await act(async () => m.button("Show chat")!.props.onPress());
-      expect(m.screen()!.props.readingMode).toBe(false);
+      // Reading view took the terminal down, and Chat starts none again under itself.
+      expect(m.screen()).toBeUndefined();
       expect(conversationViews(m.root)).toHaveLength(1);
+      // In Reading view the menu ticks Reading view alone, and its Terminal leaves it.
+      act(() => m.button("Session actions")?.props.onPress?.());
+      act(() => m.button("Reading view")?.props.onPress?.());
+      expect(m.screen()!.props.readingMode).toBe(true);
+      act(() => m.button("Session actions")?.props.onPress?.());
+      expect(m.button("Terminal")!.props.accessibilityState).toMatchObject({ checked: false });
+      expect(m.button("Reading view")!.props.accessibilityState).toMatchObject({ checked: true });
+      act(() => m.button("Terminal")?.props.onPress?.());
+      expect(m.screen()!.props.readingMode).toBe(false);
+      expect(conversationViews(m.root)).toHaveLength(0);
+      act(() => m.button("Session actions")?.props.onPress?.());
+      expect(m.button("Terminal")!.props.accessibilityState).toMatchObject({ checked: true });
+      await act(async () => m.button("Show chat")!.props.onPress());
       // Hidden without chat on the computer, or for a plain shell.
       await act(async () => {
         store.getState().patch("f1", () => ({
@@ -516,10 +808,10 @@ describe("lean session header", () => {
       vi.mocked(connectionManager.get).mockReturnValue(connection as never);
       const m = await mountSession();
       const input = () => m.root.container.queryAll((n) => n.type === "InputBar")[0]!;
-      const send = (reqId: string) => {
+      const send = (reqId: string, options?: object) => {
         let result: Promise<unknown> = Promise.resolve();
         act(() => {
-          result = input().props.onSubmitLine("hello", reqId);
+          result = input().props.onSubmitLine("hello", reqId, options);
         });
         return result;
       };
@@ -707,7 +999,8 @@ describe("lean session header", () => {
       vi.useFakeTimers();
       const { m, acks, connection, send } = await chatWithConnection();
       try {
-        const result = send("r1");
+        const onLateOutcome = vi.fn();
+        const result = send("r1", { onLateOutcome });
         await act(async () => vi.advanceTimersByTime(10_000));
         await expect(result).resolves.toBe("delivery-unknown");
         expect(receiptText(m.root)).toBe(
@@ -717,8 +1010,11 @@ describe("lean session header", () => {
         await act(async () => vi.advanceTimersByTime(60_000));
         expect(receiptText(m.root)).toContain("Not sure");
         expect(connection.request).toHaveBeenCalledOnce();
+        expect(onLateOutcome).not.toHaveBeenCalled();
         await act(async () => acks[0]!({ type: "ack", reqId: "r1", ok: true }));
         expect(receiptText(m.root)).toBe("Sent to Codex ✓");
+        // The composer clears the draft it had kept.
+        expect(onLateOutcome).toHaveBeenCalledExactlyOnceWith(true);
       } finally {
         await m.close();
         vi.useRealTimers();
@@ -945,7 +1241,7 @@ describe("lean session header", () => {
     }
   });
 
-  it("steps the composer aside while the card's own field has the keyboard", async () => {
+  it("hides the composer, keeping its draft, for as long as the card takes the answer", async () => {
     vi.useFakeTimers();
     const rows = readFileSync(
       join(
@@ -981,19 +1277,395 @@ describe("lean session header", () => {
       (byId("composer")!.props.style as { display?: string } | undefined)?.display === "none";
     try {
       await act(async () => vi.advanceTimersByTime(500));
-      expect(composerHidden()).toBe(false);
+      expect(composerHidden()).toBe(true);
       await act(async () => byId("answer-amend")!.props.onPress());
-      // Opening the field alone doesn't hide it; the keyboard coming up for it does.
-      expect(composerHidden()).toBe(false);
       await act(async () => byId("answer-field")!.props.onFocus());
       expect(composerHidden()).toBe(true);
       expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
-      await act(async () => byId("answer-field")!.props.onBlur());
+      // Answered, or read in the terminal: the composer is back with the same input.
+      await act(async () => m.button("Show terminal")!.props.onPress());
       expect(composerHidden()).toBe(false);
+      expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
     } finally {
       await m.close();
       vi.useRealTimers();
     }
+  });
+
+  describe("a question while the connection drops", () => {
+    const rows = readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+      ),
+      "utf8",
+    )
+      .replace(/\n$/, "")
+      .split("\n");
+    const viewOf = (lines: string[]) => ({
+      sessionId: "tmux:a",
+      snapshot: {
+        status: "live",
+        historyStatus: "ready",
+        screen: {
+          cols: 140,
+          rows: lines.length,
+          cursor: { x: 0, y: lines.length - 1 },
+          lines: lines.map((t) => ({ r: t ? [{ t }] : [] })),
+          scrollbackTotal: 0,
+          gen: 1,
+        },
+      },
+    });
+    const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+
+    async function openQuestion(
+      request: (message: Record<string, unknown>) => Promise<unknown>,
+      more: object = {},
+    ) {
+      vi.useFakeTimers();
+      const connection = {
+        status: "online",
+        online: true,
+        newReqId: () => "a1",
+        request,
+        ...more,
+      };
+      const { store } = await seedSession({
+        hello: conversationHello,
+        conversationView: conversationReady,
+        boundedView: viewOf(rows),
+      });
+      const { connectionManager } = await import("../src/net/manager");
+      vi.mocked(connectionManager.get).mockReturnValue(connection as never);
+      const m = await mountSession();
+      const byId = (id: string) => m.root.container.queryAll((n) => n.props.testID === id)[0];
+      const patch = (next: object) =>
+        act(async () => {
+          store.getState().patch("f1", () => next as never);
+        });
+      await wait(500);
+      return {
+        m,
+        byId,
+        overlays: () => m.root.container.queryAll((n) => n.type === "StatusOverlay"),
+        patch,
+        store,
+        status: () => byId("waiting-status")?.children.join(""),
+        drop: async () => {
+          connection.online = false;
+          await patch({ status: "connecting", conversationView: undefined });
+        },
+        back: async (next: object) => {
+          connection.online = true;
+          await patch({ status: "online", ...next });
+        },
+        close: async () => {
+          await m.close();
+          vi.useRealTimers();
+        },
+      };
+    }
+
+    it("keeps the question and the words being typed until the computer shows it again", async () => {
+      const sent: Record<string, unknown>[] = [];
+      const q = await openQuestion(async (message) => {
+        sent.push(message);
+        return { type: "ack", reqId: message.reqId, ok: true };
+      });
+      try {
+        await act(async () => q.byId("answer-amend")!.props.onPress());
+        await act(async () => q.byId("answer-field")!.props.onChangeText("use trash instead"));
+        await q.drop();
+        expect(q.byId("answer-field")?.props.value).toBe("use trash instead");
+        expect(q.byId("answer-send")!.props.disabled).toBe(true);
+        // A short reconnect says nothing; a longer one says why nothing can be sent.
+        expect(q.status()).toBeUndefined();
+        await wait(5000);
+        expect(q.status()).toContain("once you’re connected");
+        // Chat stays readable while paused: no cover over it, and no label over the question.
+        expect(q.overlays()).toHaveLength(0);
+        // Back, with the terminal still being drawn and the chat still being opened.
+        await q.back({ boundedView: viewOf(["", ""]) });
+        await wait(1000);
+        expect(q.byId("answer-field")?.props.value).toBe("use trash instead");
+        await q.patch({ conversationView: conversationReady });
+        expect(q.byId("answer-field")?.props.value).toBe("use trash instead");
+        expect(q.byId("answer-send")!.props.disabled).toBe(true);
+        await q.patch({ boundedView: viewOf(rows) });
+        expect(q.byId("answer-send")!.props.disabled).toBe(false);
+        await act(async () => q.byId("answer-send")!.props.onPress());
+        expect(sent.at(-1)).toMatchObject({
+          type: "input.answer",
+          answer: { kind: "amend", text: "use trash instead" },
+        });
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("says the question is loading until the terminal arrives, not to go and open it", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      const said = () => q.byId("waiting-elsewhere")?.children.join("");
+      try {
+        const [session] = q.store.getState().read("f1").sessions;
+        const asking = [{ ...session, state: "blocked" }];
+        await q.patch({ sessions: asking, boundedView: undefined, conversationView: undefined });
+        await wait(9000);
+        await q.patch({ status: "connecting" });
+        await q.patch({ status: "online" });
+        await wait(500);
+        expect(said()).toBe("Loading the question…");
+        // A terminal that never comes is no reason to wait for ever.
+        await wait(9000);
+        expect(said()).toContain("Open the terminal");
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("shows and answers the question the computer reads before the terminal is drawn", async () => {
+      const sent: Record<string, unknown>[] = [];
+      const readQuestion = vi.fn(async () => ({ screen: { cursorY: rows.length - 1, rows } }));
+      const q = await openQuestion(
+        async (message) => {
+          sent.push(message);
+          return { type: "ack", reqId: message.reqId, ok: true };
+        },
+        { readQuestion },
+      );
+      try {
+        expect(readQuestion).not.toHaveBeenCalled();
+        const key = promptDialog(viewOf(rows).snapshot.screen)!.key;
+        const [session] = q.store.getState().read("f1").sessions;
+        const asking = [{ ...session, state: "blocked" }];
+        await q.patch({ sessions: asking, boundedView: undefined });
+        // Long after the last terminal's rows stopped counting.
+        await wait(9000);
+        expect(q.byId("waiting-elsewhere")).toBeUndefined();
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        expect(sent).toEqual([
+          expect.objectContaining({ expect: { chat: "chat-1", prompt: key } }),
+        ]);
+        // The terminal is live but its rows are still blank: the choices stay as they are.
+        await wait(6000);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+        await q.patch({ boundedView: viewOf(rows.map(() => "")) });
+        await wait(6000);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+        // The terminal is drawn: its own word counts, and nothing more is asked.
+        await q.patch({ boundedView: viewOf(rows) });
+        await wait(100);
+        readQuestion.mockClear();
+        await wait(5000);
+        expect(readQuestion).not.toHaveBeenCalled();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("believes the computer that the question is over, before the terminal is drawn", async () => {
+      let screen: object | null = { cursorY: rows.length - 1, rows };
+      const q = await openQuestion(async () => ({ ok: true }), {
+        readQuestion: async () => ({ screen, waiting: true }),
+      });
+      try {
+        const [session] = q.store.getState().read("f1").sessions;
+        const list = (state: string) => ({ sessions: [{ ...session, state }] });
+        await q.patch({ ...list("blocked"), boundedView: undefined });
+        await wait(9000);
+        expect(q.byId("answer-1")).toBeDefined();
+        // Answered at the computer: the card doesn't wait as it would for a lost connection.
+        await q.patch(list("running"));
+        await wait(2000);
+        expect(q.byId("answer-1")).toBeUndefined();
+        expect(q.byId("waiting-elsewhere")).toBeUndefined();
+        // Waiting on something Chat can't show: it says so instead of loading.
+        screen = null;
+        await q.patch(list("blocked"));
+        await wait(2500);
+        expect(q.byId("waiting-elsewhere")?.children.join("")).toContain("Open the terminal");
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("asks the computer about a question in rows kept from before the terminal started", async () => {
+      let screen: object | null = null;
+      // A question is there, says the computer, though too long to send.
+      let waiting: boolean | undefined = true;
+      const readQuestion = vi.fn(async () => ({ screen, waiting }));
+      const q = await openQuestion(async () => ({ ok: true }), { readQuestion });
+      try {
+        const [session] = q.store.getState().read("f1").sessions;
+        const kept = viewOf(rows);
+        // The terminal is starting on raw output and has read nothing yet: all there is to read
+        // is the snapshot from before, with the question in it. The list doesn't say it waits.
+        await q.patch({
+          sessions: [{ ...session, state: "running" }],
+          boundedView: {
+            ...kept,
+            snapshot: { ...kept.snapshot, screen: undefined, vt: { log: {}, length: 0 } },
+            fallbackScreen: kept.snapshot.screen,
+          },
+        });
+        // One asking and its reply to each wait: the reply comes after the clock has moved.
+        for (let i = 0; i < 3; i++) await wait(1600);
+        expect(readQuestion).toHaveBeenCalled();
+        // The card stays, and holds Chat's own field back; it is answered in the terminal.
+        expect(q.byId("waiting-card")).toBeDefined();
+        expect(q.byId("answer-1")).toBeUndefined();
+        // Nor does a screen the computer couldn't read in time take it away.
+        waiting = undefined;
+        for (let i = 0; i < 3; i++) await wait(1600);
+        expect(q.byId("waiting-card")).toBeDefined();
+        waiting = false;
+        for (let i = 0; i < 3; i++) await wait(1600);
+        // Answered meanwhile, says the computer: it isn't offered again from the old rows.
+        expect(readQuestion).toHaveBeenCalled();
+        expect(q.byId("answer-1")).toBeUndefined();
+        // Nor is a card left with only its Esc, over an agent that is working.
+        expect(q.byId("waiting-card")).toBeUndefined();
+        // Still there, it says: offered, and the answer can be given.
+        screen = { cursorY: rows.length - 1, rows };
+        waiting = true;
+        for (let i = 0; i < 3; i++) await wait(1600);
+        expect(q.byId("answer-1")?.props.disabled).toBe(false);
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("lets the question go when the computer no longer shows it", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      try {
+        await q.drop();
+        await q.back({ boundedView: viewOf(["done", ""]), conversationView: conversationReady });
+        await wait(1000);
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        await wait(1000);
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("goes, rather than sit over the chat, when the terminal never comes back", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      const kept = viewOf(rows);
+      try {
+        await q.drop();
+        await q.back({
+          // The rows from before the drop, kept by a terminal that can't be shown now.
+          boundedView: { ...kept, snapshot: { ...kept.snapshot, status: "closed" } },
+          conversationView: conversationReady,
+        });
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        await wait(9000);
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("goes when another agent runs there after the drop", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      try {
+        await q.drop();
+        const [session] = q.store.getState().read("f1").sessions;
+        await q.back({
+          boundedView: viewOf(["", ""]),
+          sessions: [
+            {
+              ...session,
+              agent: { kind: "gemini" },
+              chat: { state: "none", reason: "no-history" },
+            },
+          ],
+        });
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("sends one answer for two taps at once, and never stays locked", async () => {
+      const spoken = vi.mocked((await import("../src/ui/announce")).announce);
+      spoken.mockClear();
+      const request = vi.fn(async () => ({ ok: true }));
+      const q = await openQuestion(request);
+      try {
+        const tap = q.byId("answer-1")!.props.onPress as () => void;
+        await act(async () => {
+          tap();
+          tap();
+        });
+        expect(request).toHaveBeenCalledOnce();
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        expect(spoken.mock.calls.filter(([said]) => said === "Answer sent")).toHaveLength(1);
+        // The prompt ignored the key: it is still there, so it can be answered again.
+        await wait(5100);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("takes an answer to the next question while the last one's never settles", async () => {
+      const request = vi.fn(() => new Promise(() => {}));
+      const q = await openQuestion(request);
+      try {
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        const next = rows.map((row) => row.replace(/\b(rm|touch|mkdir|curl|echo)\b/g, "ls"));
+        expect(next).not.toEqual(rows);
+        await q.patch({ boundedView: viewOf(next) });
+        await wait(500);
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        expect(request).toHaveBeenCalledTimes(2);
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("lets it go when the chat never opens again", async () => {
+      const q = await openQuestion(async () => ({ ok: true }));
+      try {
+        await q.drop();
+        await q.back({ boundedView: viewOf(["done", ""]) });
+        await wait(9000);
+        expect(q.byId("waiting-card")).toBeUndefined();
+      } finally {
+        await q.close();
+      }
+    });
+
+    it("says an answer is on its way, and takes another if the connection dropped first", async () => {
+      const { DeliveryUnknownError } = await import("../src/net/connection");
+      let fail: (error: Error) => void = () => {};
+      const q = await openQuestion(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      );
+      try {
+        await act(async () => q.byId("answer-1")!.props.onPress());
+        expect(q.status()).toBeUndefined();
+        await wait(600);
+        expect(q.status()).toBe("Sending your answer…");
+        await wait(10_000);
+        expect(q.status()).toContain("hasn’t confirmed");
+        expect(q.byId("answer-1")!.props.disabled).toBe(true);
+        await q.drop();
+        await act(async () => fail(new DeliveryUnknownError()));
+        await q.back({ conversationView: conversationReady });
+        expect(q.status()).toBeUndefined();
+        expect(q.byId("answer-1")!.props.disabled).toBe(false);
+      } finally {
+        await q.close();
+      }
+    });
   });
 
   it("shows the agent working above the composer, ticking, and only with fresh evidence", async () => {
@@ -1155,7 +1827,7 @@ describe("lean session header", () => {
         await act(async () => {
           sent = await input(m.root).props.onSubmitLine("hello", "r1");
         });
-        expect(sent).toBe(false);
+        expect(sent).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
         // The stream's clear and first page for c2 arrive: its rows and its id, together.
         await update({
@@ -1193,6 +1865,7 @@ describe("lean session header", () => {
             .flatMap((n) => n.children.filter((c) => typeof c === "string"))
             .join(" ") ?? null;
         try {
+          await act(async () => m.button("Show chat")!.props.onPress());
           // An empty chat that invites the first message: no banner, no terminal nag.
           expect(texts(m.root)).toContain("Start a conversation with Codex");
           expect(unavailableBanner(m.root)).toHaveLength(0);
@@ -1234,6 +1907,179 @@ describe("lean session header", () => {
         }
       });
 
+    it("lets go of the hidden list once its chat is cleared from Terminal", async () => {
+      const { m, update } = await mountWith(
+        { state: "found", id: "c1", agent: "codex" },
+        streamOf("c1"),
+      );
+      const kept = () =>
+        m.root.container.queryAll((n) => n.props.testID === "conversation-view").length;
+      try {
+        await act(async () => m.button("Show terminal")!.props.onPress());
+        expect(kept()).toBe(1);
+        await update({
+          sessions: [
+            sessionWith({ state: "none", id: "s2", agent: "codex", reason: "not-started" }),
+          ],
+        });
+        expect(kept()).toBe(0);
+      } finally {
+        await m.close();
+      }
+    });
+
+    it("shows a chat resumed after another one, before the session list names it", async () => {
+      const none = { state: "none", id: "s2", agent: "codex", reason: "not-started" };
+      const found = (id: string) => ({ state: "found", id, agent: "codex" });
+      const { m, update } = await mountWith(found("c1"), streamOf("c1"));
+      try {
+        await update({ sessions: [sessionWith(none)] });
+        await update({ sessions: [sessionWith(found("c2"))], conversationView: streamOf("c2") });
+        await update({
+          sessions: [sessionWith({ state: "finding", agent: "codex" })],
+          conversationView: streamOf("c1"),
+        });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        expect(m.root.container.queryAll((n) => n.props.testID === "chat-dimmed")).toHaveLength(0);
+      } finally {
+        await m.close();
+      }
+    });
+
+    it("keeps a cleared chat hidden while its stream starts again", async () => {
+      const none = { state: "none", id: "s2", agent: "codex", reason: "not-started" };
+      const { m, update } = await mountWith(
+        { state: "found", id: "c1", agent: "codex" },
+        streamOf("c1"),
+      );
+      try {
+        await update({ sessions: [sessionWith(none)] });
+        // A new subscription names no chat at first, then still the old one.
+        const opening = streamOf("c1");
+        await update({
+          sessions: [sessionWith({ state: "finding", agent: "codex" })],
+          conversationView: {
+            ...opening,
+            snapshot: { ...opening.snapshot, state: "opening", chat: null, entries: [] },
+          } as never,
+        });
+        await update({ conversationView: streamOf("c1") });
+        expect(conversationViews(m.root)).toHaveLength(0);
+      } finally {
+        await m.close();
+      }
+    });
+
+    it("shows a cleared chat again once it is resumed, through a moment of not knowing", async () => {
+      const found = { state: "found", id: "c1", agent: "codex" };
+      const { m, update } = await mountWith(found, streamOf("c1"));
+      try {
+        await update({
+          sessions: [
+            sessionWith({ state: "none", id: "s2", agent: "codex", reason: "not-started" }),
+          ],
+        });
+        expect(conversationViews(m.root)).toHaveLength(0);
+        await update({ sessions: [sessionWith(found)] });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        await update({ sessions: [sessionWith({ state: "finding", agent: "codex" })] });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        expect(m.root.container.queryAll((n) => n.props.testID === "chat-dimmed")).toHaveLength(0);
+      } finally {
+        await m.close();
+      }
+    });
+
+    it.each(["live stream", "memory"])(
+      "never brings a cleared chat's rows back from its %s",
+      async (from) => {
+        const { conversationCache } = await import("../src/net/conversation-cache");
+        const old = streamOf("c1");
+        const { m, update } = await mountWith({ state: "found", id: "c1", agent: "codex" }, old);
+        try {
+          expect(conversationViews(m.root)).toHaveLength(1);
+          if (from === "memory")
+            conversationCache.keep("f1", "tmux:a", {
+              snapshot: old.snapshot as never,
+              chat: "c1",
+              agent: "codex",
+            });
+          await update({
+            sessions: [
+              sessionWith({ state: "none", id: "s2", agent: "codex", reason: "not-started" }),
+            ],
+          });
+          expect(conversationViews(m.root)).toHaveLength(0);
+          // The first message goes out: the new chat is looked for before the old stream ends.
+          await update({
+            sessions: [
+              sessionWith(
+                from === "memory"
+                  ? { state: "none", agent: "codex", reason: "lookup-limit" }
+                  : { state: "finding", agent: "codex" },
+              ),
+            ],
+            ...(from === "memory" && {
+              conversationView: {
+                ...old,
+                snapshot: { ...old.snapshot, chat: undefined, state: "unavailable", entries: [] },
+              },
+            }),
+          });
+          expect(conversationViews(m.root)).toHaveLength(0);
+        } finally {
+          conversationCache.clear();
+          await m.close();
+        }
+      },
+    );
+
+    it("opens a new agent in Terminal, moves to Chat with its first messages, and stays when cleared", async () => {
+      const empty = {
+        ...conversationReady,
+        snapshot: { ...conversationReady.snapshot, state: "unavailable", entries: [] },
+      };
+      const start = (id: string) => ({
+        state: "none",
+        id,
+        agent: "codex",
+        reason: "not-started",
+      });
+      const { m, update } = await mountWith(start("s1"), empty);
+      try {
+        expect(m.button("Show chat")).toBeDefined();
+        expect(texts(m.root)).not.toContain("Start a conversation with Codex");
+        expect(input(m.root).props.holdReason).toBeNull();
+        await update({
+          sessions: [sessionWith({ state: "found", id: "c1", agent: "codex" })],
+          conversationView: streamOf("c1"),
+        });
+        expect(conversationViews(m.root)).toHaveLength(1);
+        await update({ sessions: [sessionWith(start("s2"))], conversationView: empty });
+        expect(texts(m.root)).toContain("Start a conversation with Codex");
+        expect(m.button("Show terminal")).toBeDefined();
+        // A list that had to leave the session out changes nothing.
+        await update({ sessions: [], sessionsComplete: false });
+        await update({ sessions: [sessionWith(start("s2"))], sessionsComplete: true });
+        expect(texts(m.root)).toContain("Start a conversation with Codex");
+        // A lookup that fails later doesn't bring the cleared chat's rows back.
+        await update({
+          sessions: [sessionWith({ state: "none", agent: "codex", reason: "lookup-limit" })],
+        });
+        expect(unavailableBanner(m.root)).toHaveLength(1);
+        expect(conversationViews(m.root)).toHaveLength(0);
+        await update({ sessions: [sessionWith(start("s2"))] });
+        // Another agent took over between two lists: it has had no chat here.
+        await update({
+          sessions: [sessionWith({ ...start("s3"), agent: "claude" }, { kind: "claude" })],
+        });
+        expect(m.button("Show chat")).toBeDefined();
+        expect(texts(m.root)).not.toContain("Start a conversation with Claude");
+      } finally {
+        await m.close();
+      }
+    });
+
     it("keeps the header's status short and plain for every chat status", async () => {
       const unavailable = {
         ...conversationReady,
@@ -1245,6 +2091,7 @@ describe("lean session header", () => {
       );
       const subtitle = () => headerWords(m.root)[1];
       try {
+        await act(async () => m.button("Show chat")!.props.onPress());
         // A new agent's chat reads like any other: its name and state.
         expect(subtitle()).toBe("Chat · Codex · working");
         await update({
@@ -1277,7 +2124,7 @@ describe("lean session header", () => {
         await act(async () => {
           sent = await input(m.root).props.onSubmitLine("hello", "r1");
         });
-        expect(sent).toBe(false);
+        expect(sent).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
       } finally {
         await m.close();
@@ -1299,7 +2146,7 @@ describe("lean session header", () => {
         await act(async () => {
           sent = await input(m.root).props.onSubmitLine("hello", "r1");
         });
-        expect(sent).toBe(false);
+        expect(sent).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
       } finally {
         await m.close();
@@ -1336,6 +2183,31 @@ describe("lean session header", () => {
         });
         expect(notice()).toBe("New conversation");
       } finally {
+        await m.close();
+      }
+    });
+
+    it("takes the notice of a replaced chat away again, a while after each", async () => {
+      vi.useFakeTimers();
+      const { m, update } = await mountWith({ state: "found", id: "c1", agent: "claude" });
+      const notices = () =>
+        m.root.container.queryAll((n) => n.props.testID === "chat-notice").length;
+      const replaced = (id: string) =>
+        update({
+          sessions: [sessionWith({ state: "found", id, agent: "claude" }, { kind: "claude" })],
+        });
+      try {
+        await replaced("c2");
+        await act(async () => vi.advanceTimersByTime(6_000));
+        expect(notices()).toBe(1);
+        // Another in the meantime says the same, for its own time.
+        await replaced("c3");
+        await act(async () => vi.advanceTimersByTime(6_000));
+        expect(notices()).toBe(1);
+        await act(async () => vi.advanceTimersByTime(4_000));
+        expect(notices()).toBe(0);
+      } finally {
+        vi.useRealTimers();
         await m.close();
       }
     });
@@ -1431,7 +2303,7 @@ describe("lean session header", () => {
           ],
         });
         expect(store.getState().read("f1").toast).toBeFalsy();
-        // An agent starts again: back to Chat by itself.
+        // An agent starts again: its own screen, with Chat a tap away until it has something.
         await update({
           sessions: [
             sessionWith(
@@ -1440,8 +2312,8 @@ describe("lean session header", () => {
             ),
           ],
         });
-        expect(texts(m.root)).toContain("Start a conversation with Claude");
-        expect(m.button("Show terminal")).toBeDefined();
+        expect(layer().props.pointerEvents).toBe("auto");
+        expect(m.button("Show chat")).toBeDefined();
       } finally {
         await m.close();
       }
@@ -1739,6 +2611,54 @@ describe("lean session header", () => {
       expect(tail()).toBeNull();
       await show(["$ npm run lint", "PASS a", "PASS c"]);
       expect(tail()).toEqual(["$ npm run lint"]);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("says once that a chat waits for the connection", async () => {
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+      sessions: [
+        {
+          id: "tmux:a",
+          title: "codex",
+          agent: { kind: "codex" },
+          backend: "tmux",
+          state: "running",
+          chat: { state: "found", id: "c1", agent: "codex" },
+        },
+      ],
+    });
+    const m = await mountSession();
+    const strip = () =>
+      m.root.container.queryAll(
+        (n) =>
+          n.type === "NativePressable" &&
+          String(n.props.accessibilityLabel).startsWith("Connection:"),
+      );
+    const dimmed = () => m.root.container.queryAll((n) => n.props.testID === "chat-dimmed");
+    try {
+      await act(async () =>
+        store.getState().patch("f1", () => ({
+          status: "waiting-direct",
+          transport: { ...directTransport, route: "relay", phase: "connecting" },
+          conversationView: {
+            ...conversationReady,
+            snapshot: { ...conversationReady.snapshot, state: "checking" },
+          } as never,
+        })),
+      );
+      await vi.waitFor(() => expect(strip()).toHaveLength(1), { timeout: 6000 });
+      expect(dimmed()).toHaveLength(1);
+      expect(texts(m.root)).not.toContain("Checking…");
+      // Connected again, the chat may still be opening: now that is what there is to say.
+      await act(async () =>
+        store.getState().patch("f1", () => ({ status: "online", transport: directTransport })),
+      );
+      expect(strip()).toHaveLength(0);
+      expect(texts(m.root)).toContain("Checking…");
     } finally {
       await m.close();
     }
@@ -2073,6 +2993,54 @@ describe("lean session header", () => {
     }
   });
 
+  it("keeps the same list under a covering screen, until its rows expire", async () => {
+    const { conversationCache } = await import("../src/net/conversation-cache");
+    const { default: Session } = await import("../app/c/[fp]/s/[sid]");
+    const { __FocusContext } = (await import("expo-router")) as unknown as {
+      __FocusContext: import("react").Context<{
+        focused: boolean;
+        params: { fp: string; sid: string };
+      }>;
+    };
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+    });
+    const root = createRoot();
+    const render = (focused: boolean) =>
+      act(async () =>
+        root.render(
+          createElement(
+            __FocusContext.Provider,
+            { value: { focused, params: { fp: "f1", sid: sidToRoute("tmux:a") } } },
+            createElement(Session),
+          ),
+        ),
+      );
+    try {
+      await render(true);
+      const [list] = conversationViews(root);
+      expect(list).toBeDefined();
+      // A file opens over it: the connection keeps the rows and ends the stream.
+      await render(false);
+      await act(async () => {
+        conversationCache.keep("f1", "tmux:a", {
+          snapshot: conversationReady.snapshot as never,
+          chat: "chat-1",
+          agent: "codex",
+        });
+        store.getState().patch("f1", () => ({ conversationView: undefined }));
+      });
+      // The very same one, so its scroll and open cards are as they were.
+      expect(conversationViews(root)).toEqual([list]);
+      await act(async () => conversationCache.clear());
+      expect(conversationViews(root)).toHaveLength(0);
+    } finally {
+      await act(async () => root.unmount());
+      conversationCache.clear();
+    }
+  });
+
   it("shows the terminal for search from Chat, then returns to Chat", async () => {
     await seedSession({ hello: conversationHello, conversationView: conversationReady });
     const m = await mountSession();
@@ -2110,16 +3078,19 @@ describe("lean session header", () => {
     try {
       // The header says it in a few words; the banner says why.
       expect(headerWords(m.root).join(" ")).toContain("Chat unavailable");
-      expect(texts(m.root)).toContain("Can’t show this Codex session’s full history yet.");
+      // On the screen as it opens, where it stays: not a message that shows for a moment.
+      expect(texts(m.root)).toContain(
+        "Can’t show this Codex session’s full history yet. Set up Codex on your computer in Shellbell’s Settings, or run “shellbell agents setup”. Then restart Codex.",
+      );
       act(() => m.button("Session actions")?.props.onPress?.());
       act(() => m.button("Chat")?.props.onPress?.());
-      expect(store.getState().byComputer.f1?.toast).toContain("shellbell agents setup");
+      expect(store.getState().byComputer.f1?.toast).toBeUndefined();
     } finally {
       await m.close();
     }
   });
 
-  it("keeps the terminal and composer mounted beneath Conversation and gives it independent status", async () => {
+  it("keeps the composer mounted beneath Conversation and gives it independent status", async () => {
     const { store } = await seedSession({
       hello: conversationHello,
       conversationView: conversationReady,
@@ -2128,8 +3099,8 @@ describe("lean session header", () => {
     const { connectionManager } = await import("../src/net/manager");
     const lease = vi.mocked(connectionManager.claimView).mock.results[0]!.value;
     try {
-      expect(m.screen()).toBeDefined();
-      expect(m.screen()?.props.inputReady).toBe(false);
+      // No terminal is started under a chat that hasn't been left for it.
+      expect(m.screen()).toBeUndefined();
       const layer = m.root.container.queryAll((n) => n.props.testID === "terminal-layer")[0]!;
       expect(layer.props).toMatchObject({
         pointerEvents: "none",
@@ -2140,9 +3111,7 @@ describe("lean session header", () => {
       expect(
         m.root.container.queryAll((n) => n.type === "InputBar")[0]?.props.terminalControls,
       ).toBeUndefined();
-      expect(m.root.container.queryAll((n) => n.props.testID === "conversation-view")).toHaveLength(
-        1,
-      );
+      expect(conversationViews(m.root)).toHaveLength(1);
       const flat = m.root.container.queryAll((n) => n.type === "FlatList")[0]!;
       act(() => (flat.props.onEndReached as () => void)());
       expect(lease.requestOlderConversation).toHaveBeenCalledOnce();
@@ -2162,11 +3131,52 @@ describe("lean session header", () => {
       act(() => m.button("Session actions")?.props.onPress?.());
       act(() => m.button("Terminal")?.props.onPress?.());
       expect(lease.setConversation).toHaveBeenLastCalledWith(false);
-      expect(m.root.container.queryAll((n) => n.props.testID === "conversation-view")).toHaveLength(
-        0,
-      );
+      expect(conversationViews(m.root)).toHaveLength(0);
       expect(m.screen()).toBeDefined();
       expect(m.root.container.queryAll((n) => n.type === "InputBar")).toHaveLength(1);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it("keeps Chat's list under Terminal, untouched and out of reach, until its chat is over", async () => {
+    const { store } = await seedSession({
+      hello: conversationHello,
+      conversationView: conversationReady,
+    });
+    const m = await mountSession();
+    const list = () => m.root.container.queryAll((n) => n.type === "FlatList")[0];
+    const choose = async (label: string) => {
+      await act(async () => m.button("Session actions")?.props.onPress?.());
+      await act(async () => m.button(label)?.props.onPress?.());
+    };
+    try {
+      const before = list();
+      expect(before).toBeDefined();
+      await choose("Terminal");
+      // The very same list: its scroll place and opened cards live in it.
+      expect(list()).toBe(before);
+      expect(chatLayer(m.root)?.props).toMatchObject({
+        pointerEvents: "none",
+        accessibilityElementsHidden: true,
+        importantForAccessibility: "no-hide-descendants",
+      });
+      const drawn = conversationRenders.count;
+      await act(async () =>
+        store.getState().patch("f1", (c) => ({ boundedView: { ...c.boundedView! } })),
+      );
+      expect(conversationRenders.count).toBe(drawn);
+      await choose("Chat");
+      expect(list()).toBe(before);
+      expect(conversationViews(m.root)).toHaveLength(1);
+      // Turning Chat off on the computer takes the hidden rows away too.
+      await choose("Terminal");
+      await act(async () =>
+        store.getState().patch("f1", () => ({
+          hello: { ...conversationHello, conversationEnabled: false } as never,
+        })),
+      );
+      expect(list()).toBeUndefined();
     } finally {
       await m.close();
     }
@@ -2186,9 +3196,7 @@ describe("lean session header", () => {
           hello: { ...conversationHello, conversationEnabled: false } as never,
         }));
       });
-      expect(m.root.container.queryAll((n) => n.props.testID === "conversation-view")).toHaveLength(
-        0,
-      );
+      expect(conversationViews(m.root)).toHaveLength(0);
       expect(
         m.root.container.queryAll((n) => n.props.testID === "terminal-layer")[0]?.props
           .pointerEvents,
@@ -2218,6 +3226,38 @@ describe("lean session header", () => {
       expect(m.button("Switch to reading view")).toBeUndefined();
     } finally {
       await m.close();
+    }
+  });
+
+  it("says when keys sent to the terminal are held up, not while typing goes through", async () => {
+    vi.useFakeTimers();
+    const { store } = await seedSession();
+    const m = await mountSession();
+    const pending = (...ages: number[]) =>
+      act(async () => {
+        const now = Date.now();
+        store.getState().patch("f1", () => ({
+          pendingInputs: Object.fromEntries(
+            ages.map((age) => [`k${now - age}`, { at: now - age, sessionId: "tmux:a" }]),
+          ),
+        }));
+      });
+    const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+    try {
+      // Steady typing: always a key on its way, none of them old.
+      for (let i = 0; i < 5; i++) {
+        await pending(0);
+        await wait(900);
+        expect(headerWords(m.root)[1]).toBe("Codex · idle");
+      }
+      await pending(500, 0);
+      await wait(1600);
+      expect(headerWords(m.root)[1]).toBe("Waiting for your computer · Codex · idle");
+      await pending();
+      expect(headerWords(m.root)[1]).toBe("Codex · idle");
+    } finally {
+      await m.close();
+      vi.useRealTimers();
     }
   });
 
@@ -2275,7 +3315,7 @@ describe("lean session header", () => {
           .map((n) => n.children),
       );
       expect(words).toContain("Connecting directly");
-      expect(words).toContain("Establishing WebRTC. Terminal paused.");
+      expect(words).toContain("Paused while it finds a direct path to your computer.");
       expect(words).not.toContain("relay temporarily");
       await act(async () => m.button("Close connection details")!.props.onPress());
       expect(sheet()).toBeUndefined();
@@ -2301,7 +3341,10 @@ describe("lean session header", () => {
           transport: { ...directTransport, route: "relay", phase: "connecting" },
         })),
       );
-      expect(strip()).toHaveLength(1);
+      // A short reconnect neither moves nor dims the screen, though input is held already.
+      expect(strip()).toHaveLength(0);
+      expect(m.root.container.queryAll((n) => n.type === "StatusOverlay")).toHaveLength(0);
+      await vi.waitFor(() => expect(strip()).toHaveLength(1), { timeout: 6000 });
       expect(strip()[0]!.props.accessibilityLabel).toBe("Connection: Connecting directly");
       expect(m.button("Use encrypted relay temporarily")).toBeUndefined();
       // Typing hides the banner; the header title still opens the same details.
@@ -2343,6 +3386,16 @@ describe("search and selection from the session menu", () => {
       await act(async () => m.button("Terminal mouse")!.props.onPress());
       expect(m.screen()!.props.mouseMode).toBe(true);
       expect(lease.setRawStream).toHaveBeenLastCalledWith(false);
+      // A short reconnect leaves the mouse on and the screen as it is, but no click is sent.
+      const { useConnectionsStore } = await import("../src/store/connections");
+      await act(async () =>
+        useConnectionsStore.getState().patch("f1", () => ({ status: "waiting-direct" })),
+      );
+      expect(m.screen()!.props.mouseMode).toBe(true);
+      await act(async () =>
+        useConnectionsStore.getState().patch("f1", () => ({ status: "online" })),
+      );
+      expect(m.screen()!.props.mouseMode).toBe(true);
       await act(async () => m.button("Session actions")!.props.onPress());
       await act(async () => m.button("Terminal mouse")!.props.onPress());
       expect(lease.setRawStream).toHaveBeenLastCalledWith(true);
@@ -2463,6 +3516,7 @@ describe("mounted focused session route", () => {
         revision: vi.fn(() => ({})),
         conversationRevision: vi.fn(() => ({})),
         setConversation: vi.fn(),
+        readPlace: vi.fn(),
         requestOlderConversation: vi.fn(() => false),
         refreshConversation: vi.fn(() => false),
         release: vi.fn(),
@@ -2594,7 +3648,7 @@ describe("mounted focused session route", () => {
         await act(async () => {
           accepted = await input().props.onSubmitLine("界".repeat(20_000), "oversized");
         });
-        expect(accepted).toBe(false);
+        expect(accepted).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
         // Keys and drafts completed with Tab go out as exact terminal bytes, not through xterm.
         expect(input().props.onTerminalInput("git ch\t")).toBe(true);
@@ -2605,11 +3659,31 @@ describe("mounted focused session route", () => {
           data: "git ch\t",
         });
         connection.request.mockClear();
+        const { NotSentError } = await import("../src/net/connection");
+        for (const [reply, outcome] of [
+          [() => Promise.resolve({ type: "ack", reqId: "tab", ok: true }), true],
+          [() => Promise.resolve({ type: "ack", reqId: "tab", ok: false }), false],
+          [() => Promise.reject(new NotSentError()), "not-sent"],
+          [() => Promise.reject(new DeliveryUnknownError()), "delivery-unknown"],
+        ] as const) {
+          connection.request.mockImplementationOnce(reply as never);
+          await act(async () => {
+            accepted = await input().props.onTypeDraft("git ch\t", "tab");
+          });
+          expect(accepted).toBe(outcome);
+          expect(connection.request).toHaveBeenLastCalledWith({
+            type: "input.terminal",
+            reqId: "tab",
+            sessionId: "tmux:a",
+            data: "git ch\t",
+          });
+        }
+        connection.request.mockClear();
         connection.online = false;
         await act(async () => {
           accepted = await input().props.onSubmitLine("keep this", "offline");
         });
-        expect(accepted).toBe(false);
+        expect(accepted).toBe("not-sent");
         expect(connection.request).not.toHaveBeenCalled();
       } finally {
         await act(async () => root.unmount());
@@ -2631,6 +3705,7 @@ describe("mounted focused session route", () => {
       revision: () => ({}),
       conversationRevision: () => ({}),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(),
       refreshConversation: vi.fn(),
       release: vi.fn(),
@@ -2755,6 +3830,7 @@ describe("mounted focused session route", () => {
       revision: () => ({}),
       conversationRevision: () => ({}),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(),
       refreshConversation: vi.fn(),
       release: vi.fn(),
@@ -2856,6 +3932,7 @@ describe("mounted focused session route", () => {
       revision: vi.fn(() => ({})),
       conversationRevision: vi.fn(() => ({})),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(() => false),
       refreshConversation: vi.fn(() => false),
       release: vi.fn(),
@@ -2940,6 +4017,7 @@ describe("mounted focused session route", () => {
     await show("tmux:a");
     expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:a", {
       conversation: false,
+      raw: true,
     });
     expect(thirdLease.setConversation).not.toHaveBeenCalledWith(true);
     await act(async () => {
@@ -2962,6 +4040,7 @@ describe("mounted focused session route", () => {
       revision: vi.fn(() => ({})),
       conversationRevision: vi.fn(() => ({})),
       setConversation: vi.fn(),
+      readPlace: vi.fn(),
       requestOlderConversation: vi.fn(() => false),
       refreshConversation: vi.fn(() => false),
       release: vi.fn(),
@@ -3022,8 +4101,10 @@ describe("mounted focused session route", () => {
       });
     };
     await render(true);
+    // No chat offered by this computer, so its terminal shows: raw bytes from the first ask.
     expect(connectionManager.claimView).toHaveBeenCalledWith("f1", "tmux:a", {
       conversation: true,
+      raw: true,
     });
     const view = root.container.queryAll((node) => node.type === "ScreenView")[0];
     expect(view).toBeDefined();
@@ -3066,6 +4147,7 @@ describe("mounted focused session route", () => {
     // tmux:b runs no agent, so it opens in Terminal and asks for no conversation.
     expect(connectionManager.claimView).toHaveBeenLastCalledWith("f1", "tmux:b", {
       conversation: false,
+      raw: true,
     });
     await act(async () => {
       root.unmount();

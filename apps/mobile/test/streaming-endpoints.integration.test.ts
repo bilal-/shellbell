@@ -25,10 +25,11 @@ import { fakeNativeDirectHub } from "../../agent/test/fakes/native-direct-hub.js
 import { waitFor } from "../../agent/test/fakes/wait.js";
 import { loadPairSecret } from "../src/identity/keys";
 import { ComputerConnection } from "../src/net/connection";
-import { BACKGROUND_GRACE_MS, connectionManager } from "../src/net/manager";
+import { connectionManager } from "../src/net/manager";
 import { useComputersStore } from "../src/store/computers";
 import { useConnectionsStore } from "../src/store/connections";
 
+vi.mock("../src/net/short-absence", () => ({ shortAbsence: null }));
 vi.mock("react-native", () => {
   let currentState = "active";
   const listeners: Array<(state: string) => void> = [];
@@ -1098,29 +1099,22 @@ describe("encrypted service and focused mobile usage cycles", () => {
     await waitFor(() => agent.connectedPhones[0]?.viewed === null);
   });
 
-  it("drops foreground demand and restores the desired route after AppState resumes", async () => {
+  it("keeps the open terminal running through a look at another app", async () => {
     const native = (await import("react-native")) as unknown as {
       __setAppState: (state: string) => void;
     };
     const lease = connectionManager.claimView(computerFp, "iterm2:S1");
     try {
       await waitFor(() => agent.connectedPhones[0]?.viewed === "iterm2:S1");
-      const generation = connectionManager.get(computerFp)?.handshakeGeneration;
+      const connection = connectionManager.get(computerFp);
+      const generation = connection?.handshakeGeneration;
       native.__setAppState("background");
-      // The connection outlives the grace period's start, then closes when it ends.
-      expect(connectionManager.get(computerFp)).toBeDefined();
-      await waitFor(
-        () => connectionManager.get(computerFp) === undefined,
-        BACKGROUND_GRACE_MS + 3000,
-      );
-      await waitFor(() => agent.connectedPhones.length === 0);
-      expect(lease.revision()).toBeNull();
+      // A look at another app: the route and the terminal both stay as they were.
+      await new Promise((done) => setTimeout(done, 2500));
+      expect(agent.connectedPhones[0]?.viewed).toBe("iterm2:S1");
       native.__setAppState("active");
-      await waitFor(() => connectionManager.get(computerFp)?.online === true, 10_000);
-      await waitFor(() => agent.connectedPhones[0]?.viewed === "iterm2:S1", 10_000);
-      expect(connectionManager.get(computerFp)?.handshakeGeneration).toBeGreaterThanOrEqual(
-        generation ?? 0,
-      );
+      expect(connectionManager.get(computerFp)).toBe(connection);
+      expect(connection?.handshakeGeneration).toBe(generation);
       await waitFor(
         () =>
           useConnectionsStore.getState().read(computerFp).boundedView?.snapshot.status === "live",

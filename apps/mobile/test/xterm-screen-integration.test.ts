@@ -3,6 +3,7 @@ import { createRoot } from "test-renderer";
 import { expect, it, vi } from "vitest";
 import type { TerminalFrame, TerminalVtMessage } from "../src/terminal/bridge";
 
+const typingIn = vi.hoisted(() => ({ current: null as object | null }));
 const baseProps = {
   cols: 80,
   fontSize: 14,
@@ -99,6 +100,20 @@ it("keeps no permanent Search / Select / Copy toolbar above the terminal", async
   }
 });
 
+it("gives a physical keyboard back to the terminal when search closes", async () => {
+  const m = await mountTerminal({ hardwareKeyboard: true, inputReady: true, searchOpen: true });
+  try {
+    await m.message({ type: "ready", document: "doc" });
+    await m.render({ searchOpen: true });
+    scripts.length = 0;
+    await act(async () => m.button("Close terminal search")!.props.onPress());
+    await m.render({ searchOpen: false });
+    expect(m.commands().map((command) => command.type)).toEqual(["clear-search", "focus"]);
+  } finally {
+    await m.close();
+  }
+});
+
 it("opens search on request and keeps it, and the WebView, while typing", async () => {
   const onSearchOpenChange = vi.fn();
   const m = await mountTerminal({ onSearchOpenChange });
@@ -112,8 +127,11 @@ it("opens search on request and keeps it, and the WebView, while typing", async 
     expect(m.button("Find in loaded terminal history")).toBeDefined();
     expect(m.button("Close terminal search")).toBeDefined();
     expect(m.web()).toBe(web);
+    // The terminal's first page, as when search opens it from Chat: search stays open.
     await m.message({ type: "ready", document: "doc" });
+    expect(onSearchOpenChange).not.toHaveBeenCalled();
     // A renderer reload drops xterm's search state, so the panel closes with it.
+    await m.message({ type: "ready", document: "doc" });
     expect(onSearchOpenChange).toHaveBeenLastCalledWith(false);
     scripts.length = 0;
     await act(async () => m.button("Close terminal search")!.props.onPress());
@@ -225,6 +243,7 @@ it("drives touch selection from the screen and reports long-press, selection and
   const m = await mountTerminal({ onSelectingChange, onSelectionChange, onCopied });
   try {
     await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
     scripts.length = 0;
     await m.render({ selecting: true });
     expect(m.commands()).toEqual([{ type: "select", enabled: true, document: "doc" }]);
@@ -264,6 +283,11 @@ const nativeRenders = vi.hoisted(() => ({ count: 0 }));
 const openURL = vi.hoisted(() => vi.fn(async (_url: string) => {}));
 const appState = vi.hoisted(() => ({ currentState: "active", listener: (_state: string) => {} }));
 vi.mock("react-native", () => ({
+  AccessibilityInfo: {
+    addEventListener: () => ({ remove() {} }),
+    isScreenReaderEnabled: async () => false,
+  },
+  Platform: { OS: "android" },
   Linking: { openURL },
   Modal: "Modal",
   AppState: {
@@ -281,7 +305,9 @@ vi.mock("react-native", () => ({
   },
   View: "View",
   Text: "Text",
-  TextInput: "TextInput",
+  TextInput: Object.assign((props: object) => createElement("TextInput", props), {
+    State: { currentlyFocusedInput: () => typingIn.current },
+  }),
   Pressable: "Pressable",
   ScrollView: "ScrollView",
   useWindowDimensions: () => ({ width: 390, height: 800 }),
@@ -525,11 +551,42 @@ it("keeps the renderer's own error instead of reporting it stopped responding", 
     vi.useRealTimers();
   }
 });
+it("takes a physical keyboard's keys back after a pause, but not from Chat or an open search", async () => {
+  const m = await mountTerminal({ hardwareKeyboard: true, inputReady: true });
+  const focuses = () => m.commands().filter((command) => command.type === "focus").length;
+  try {
+    await m.message({ type: "ready", document: "doc" });
+    scripts.length = 0;
+    await m.render({ inputReady: false });
+    expect(focuses()).toBe(0);
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(1);
+    await m.render({ covered: true, inputReady: false });
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(1);
+    await m.render({ covered: false });
+    expect(focuses()).toBe(2);
+    await m.render({ searchOpen: true, inputReady: false });
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(2);
+    await m.render({ searchOpen: false });
+    expect(focuses()).toBe(3);
+    // A reconnect while someone types in a sheet leaves them there.
+    typingIn.current = {};
+    await m.render({ inputReady: false });
+    await m.render({ inputReady: true });
+    expect(focuses()).toBe(3);
+  } finally {
+    typingIn.current = null;
+    await m.close();
+  }
+});
 vi.mock("react-native-webview", () => ({
   WebView: forwardRef(function Boundary(props, ref) {
     nativeRenders.count++;
     useImperativeHandle(ref, () => ({
       injectJavaScript: (script: string) => scripts.push(script),
+      requestFocus() {},
     }));
     return createElement("WebView", props);
   }),
@@ -700,10 +757,6 @@ it("keeps viewport feedback out of repaint frames and restores the latest anchor
       expect(frames()).toHaveLength(1);
     }
     await act(async () => web().props.onRenderProcessGone());
-    const reload = root.container.queryAll(
-      (node) => node.type === "Text" && node.props.children === "Reload terminal renderer",
-    )[0]!;
-    await act(async () => reload.parent!.props.onPress());
     await message({ type: "ready", document: "second" });
     expect(frames()).toHaveLength(2);
     expect(frames()[1]).toMatchObject({ initialAnchor: "old:9", document: "second", revision: 1 });
@@ -952,6 +1005,322 @@ it.each([false, true])(
   },
 );
 
+it("doesn't run a search that was closed before the page could take it", async () => {
+  const m = await mountTerminal({ searchOpen: true });
+  try {
+    scripts.length = 0;
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await act(async () => m.button("Close terminal search")!.props.onPress());
+    await m.render({ searchOpen: false });
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    expect(m.commands().filter((command) => command.type === "search")).toEqual([]);
+  } finally {
+    await m.close();
+  }
+});
+
+it("holds an early search while raw output is still to come, over rows kept from before", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    // The page will start over with the raw output: searched now, the result would be thrown away.
+    expect(searches()).toHaveLength(0);
+    // An older computer sends snapshots after all: searched once they are drawn.
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("searches the rows it kept once raw output isn't to come after all", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    expect(searches()).toHaveLength(0);
+    // The connection dropped, or the screen can't be sent: nothing more is drawn.
+    await m.render({ awaitingRaw: false });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("waits for the rows that came instead of raw output before searching them", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    // Snapshots came, in the same render that says raw output isn't to come: their frame is
+    // sent first, and the search waits for it to be drawn.
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("puts a later early search off too, after one put off was closed", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  const field = () =>
+    m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+  try {
+    scripts.length = 0;
+    await act(async () => field().props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    // Put off for the second frame, then closed before that is drawn.
+    await act(async () => m.button("Close terminal search")!.props.onPress());
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(0);
+    // Opened again on the same page, with raw output awaited again and snapshots coming again:
+    // put off again for their frame, not run a frame early.
+    await m.render({ searchOpen: true, awaitingRaw: true });
+    scripts.length = 0;
+    await act(async () => field().props.onChangeText("PERM"));
+    await m.render({ fontSize: 16 });
+    await m.render({ awaitingRaw: false, fontSize: 17 });
+    await m.message({ type: "ack", document: "doc", revision: 3 });
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc", revision: 4 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("puts an early search off again on a page loaded again", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  const field = () =>
+    m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+  try {
+    scripts.length = 0;
+    await act(async () => field().props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    // Put off for the second frame; the page is loaded again before that is drawn.
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    await m.message({ type: "ready", document: "doc2" });
+    scripts.length = 0;
+    await act(async () => field().props.onChangeText("PERMS"));
+    await m.render({ fontSize: 16 });
+    await m.message({ type: "ack", document: "doc2", revision: 1 });
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc2", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("keeps an early search waiting through frames drawn while raw output is still to come", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    // Another frame of what was kept, sent with the first one's reply: raw is still awaited.
+    await m.render({ fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    // Snapshots come instead while that frame is being drawn.
+    await m.render({ awaitingRaw: false, fontSize: 16 });
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    // Their frame went with this reply: searched before it is drawn, its rows would be missed.
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc", revision: 3 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("puts an early search off for a frame sent with the first one's reply", async () => {
+  const m = await mountTerminal({ searchOpen: true, awaitingRaw: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    scripts.length = 0;
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    // Snapshots came instead, while the empty first frame was still being drawn.
+    await m.render({ awaitingRaw: false, fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    expect(searches()).toHaveLength(0);
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("runs a search typed early once a raw terminal has its screen, not on the empty page", async () => {
+  const { VtLog } = await import("../src/net/mobile-screen-stream");
+  const log = new VtLog(1, 80, 24, new TextEncoder().encode("seed"));
+  scripts.length = 0;
+  const m = await mountTerminal({ vt: { log, length: 0 }, searchOpen: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    // Drawn, but with nothing in it yet: searched now, it would only say the history changed.
+    expect(searches()).toHaveLength(0);
+    const seed = JSON.parse(
+      scripts
+        .find((value) => value.startsWith("window.shellbellVt("))!
+        .slice("window.shellbellVt(".length, -");true;".length),
+    ) as TerminalVtMessage;
+    await m.message({
+      type: "vt-status",
+      document: "doc",
+      epoch: seed.epoch,
+      alternate: false,
+      cursorLine: "$ ",
+      cursorY: 0,
+      rows: ["$ "],
+    });
+    expect(searches()).toHaveLength(1);
+    expect(searches()[0]).toMatchObject({ text: "PERM", document: "doc" });
+    // From then on a search runs as it is typed.
+    await act(async () => field.props.onChangeText("PERMS"));
+    expect(searches()).toHaveLength(2);
+  } finally {
+    await m.close();
+  }
+});
+
+it("holds a search for raw output that replaced what this page had drawn", async () => {
+  const { VtLog } = await import("../src/net/mobile-screen-stream");
+  const seed = (id: number) => new VtLog(id, 80, 24, new TextEncoder().encode("seed"));
+  const first = seed(1);
+  scripts.length = 0;
+  const m = await mountTerminal({ vt: { log: first, length: 0 }, searchOpen: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  const latest = () =>
+    JSON.parse(
+      scripts
+        .filter((value) => value.startsWith("window.shellbellVt("))
+        .at(-1)!
+        .slice("window.shellbellVt(".length, -");true;".length),
+    ) as TerminalVtMessage;
+  const status = () => {
+    const sent = latest();
+    return m.message({
+      type: "vt-status",
+      document: "doc",
+      epoch: sent.epoch,
+      alternate: false,
+      cursorLine: "$ ",
+      cursorY: 0,
+      rows: ["$ "],
+    });
+  };
+  try {
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    await status();
+    // History starts over on the same page: its screen is to be drawn again.
+    const before = latest();
+    await m.message({
+      type: "vt-ack",
+      document: "doc",
+      sequence: before.sequence,
+      epoch: before.epoch,
+    });
+    await m.render({ vt: { log: seed(2), length: 0 } });
+    expect(latest().epoch).not.toBe(before.epoch);
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    expect(searches()).toHaveLength(0);
+    await status();
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+it("runs a search kept back by a fault once snapshots have taken its place", async () => {
+  const { VtLog } = await import("../src/net/mobile-screen-stream");
+  const log = new VtLog(1, 80, 24, new TextEncoder().encode("seed"));
+  scripts.length = 0;
+  const m = await mountTerminal({ vt: { log, length: 0 }, searchOpen: true });
+  const searches = () => m.commands().filter((command) => command.type === "search");
+  try {
+    await m.message({ type: "ready", document: "doc" });
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("PERM"));
+    const sent = JSON.parse(
+      scripts
+        .filter((value) => value.startsWith("window.shellbellVt("))
+        .at(-1)!
+        .slice("window.shellbellVt(".length, -");true;".length),
+    ) as TerminalVtMessage;
+    await m.message({
+      type: "vt-error",
+      document: "doc",
+      sequence: sent.sequence,
+      epoch: sent.epoch,
+      reason: "checkpoint-missing",
+    });
+    expect(m.words()).toContain("Terminal history needs a fresh starting point");
+    // Snapshots are shown instead; their frame's reply ends the fault.
+    await m.render({ vt: null, fontSize: 15 });
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(m.words()).not.toContain("Terminal history needs a fresh starting point");
+    expect(searches()).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
 it("keeps the raw watchdog when a snapshot model is coalesced away", async () => {
   vi.useFakeTimers();
   const { VtLog } = await import("../src/net/mobile-screen-stream");
@@ -1002,7 +1371,9 @@ it.each(["onRenderProcessGone", "onContentProcessDidTerminate", "onError", "runt
       expect(onVtError).toHaveBeenCalledExactlyOnceWith(log, "renderer");
       expect(log.isRestoring).toBe(true);
       expect(log.hasRetained).toBe(true);
-      expect(m.words()).toContain("Reload terminal renderer");
+      // Stopped by the system, it starts again by itself; a page that failed waits for a tap.
+      const stopped = event === "onRenderProcessGone" || event === "onContentProcessDidTerminate";
+      expect(m.words().includes("Reload terminal renderer")).toBe(!stopped);
     } finally {
       await m.close();
       log.dispose();
@@ -1067,9 +1438,9 @@ it("offers Reload again after a native crash followed by a rejected restore, the
     await m.message({ type: "ack", document: "original", revision: 1 });
     log.apply(0);
     await act(async () => m.web().props.onRenderProcessGone());
-    expect(reload()).toBeDefined();
+    expect(reload()).toBeUndefined();
     for (const document of ["retry-one", "retry-two"]) {
-      await act(async () => reload()!.parent!.props.onPress());
+      if (document === "retry-two") await act(async () => reload()!.parent!.props.onPress());
       await m.message({ type: "ready", document });
       await m.message({ type: "ack", document, revision: 1 });
       const script = scripts.filter((value) => value.startsWith("window.shellbellVt(")).at(-1)!;
@@ -1106,5 +1477,104 @@ it("sends the terminal page its font once the page has loaded", async () => {
     expect(scripts).toContain("window.shellbellFont(null);true;");
   } finally {
     await m.close();
+  }
+});
+
+it("leaves a terminal the system stopped under Chat to the screen, and doesn't start it again", async () => {
+  const onStoppedCovered = vi.fn();
+  const m = await mountTerminal({ covered: true, onStoppedCovered });
+  try {
+    await m.message({ type: "ready", document: "one" });
+    const web = m.web();
+    await act(async () => web.props.onRenderProcessGone());
+    expect(onStoppedCovered).toHaveBeenCalledOnce();
+    // Not loaded again: the same page, stopped, until the screen lets it go.
+    expect(m.words()).toContain("Reload terminal renderer");
+  } finally {
+    await m.close();
+  }
+});
+
+it("turns selection on in a terminal opened for it, once its first page is there", async () => {
+  const onSelectingChange = vi.fn();
+  const m = await mountTerminal({ selecting: true, searchOpen: true, onSelectingChange });
+  try {
+    scripts.length = 0;
+    await m.message({ type: "ready", document: "doc" });
+    expect(onSelectingChange).not.toHaveBeenCalled();
+    // The page takes commands once it has drawn its first frame, which a raw stream makes it
+    // wait for: told before, it would hear nothing and the selection never start.
+    const select = { type: "select", enabled: true, document: "doc" };
+    expect(m.commands()).not.toContainEqual(select);
+    const field = m.root.container.queryAll(
+      (node) => node.props.accessibilityLabel === "Find in loaded terminal history",
+    )[0]!;
+    await act(async () => field.props.onChangeText("err"));
+    await act(async () => field.props.onChangeText("erro"));
+    expect(m.commands()).toEqual([]);
+    await m.message({ type: "ack", document: "doc", revision: 1 });
+    expect(m.commands()).toContainEqual(select);
+    // A search typed meanwhile ran then too, the latest of it.
+    const searches = m.commands().filter((command) => command.type === "search");
+    expect(searches).toHaveLength(1);
+    expect(searches[0]).toMatchObject({ text: "erro", direction: "next", document: "doc" });
+    // Once: a later frame doesn't turn it on again.
+    scripts.length = 0;
+    await m.render({ rows: [...baseProps.rows] });
+    await m.message({ type: "ack", document: "doc", revision: 2 });
+    expect(m.commands()).not.toContainEqual(select);
+  } finally {
+    await m.close();
+  }
+});
+
+it("lets go of a terminal that stopped too often to start again, once Chat covers it", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const onStoppedCovered = vi.fn();
+  const m = await mountTerminal({ onStoppedCovered });
+  const stop = () => act(async () => m.web().props.onRenderProcessGone());
+  try {
+    await m.message({ type: "ready", document: "one" });
+    await stop();
+    await m.message({ type: "ready", document: "two" });
+    // Again within the minute: it waits for a tap, in sight.
+    await stop();
+    expect(m.words()).toContain("Reload terminal renderer");
+    expect(onStoppedCovered).not.toHaveBeenCalled();
+    await m.render({ covered: true });
+    expect(onStoppedCovered).toHaveBeenCalledOnce();
+  } finally {
+    await m.close();
+    vi.useRealTimers();
+  }
+});
+
+it("starts a stopped terminal again by itself, once the app is in front, but not in a loop", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const m = await mountTerminal({});
+  const stop = () => act(async () => m.web().props.onRenderProcessGone());
+  const stopped = () => m.words().includes("Reload terminal renderer");
+  try {
+    await m.message({ type: "ready", document: "one" });
+    appState.currentState = "background";
+    await stop();
+    expect(stopped()).toBe(true);
+    appState.currentState = "active";
+    await act(async () => appState.listener("active"));
+    expect(stopped()).toBe(false);
+    await m.message({ type: "ready", document: "two" });
+    await stop();
+    expect(stopped()).toBe(true);
+    // Back too soon: it still waits, and nothing times out a page that isn't there.
+    await act(async () => appState.listener("active"));
+    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(m.words()).toContain("Terminal renderer was stopped by the system");
+    vi.setSystemTime(Date.now() + 60_000);
+    await act(async () => appState.listener("active"));
+    expect(stopped()).toBe(false);
+  } finally {
+    appState.currentState = "active";
+    await m.close();
+    vi.useRealTimers();
   }
 });

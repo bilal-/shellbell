@@ -2770,6 +2770,64 @@ remains an explicit hardening task.
 }
 ```
 
+### `question.screen`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "question.screen"
+    },
+    "reqId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "screen": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "cursorY": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "rows": {
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "cursorY",
+            "rows"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "waiting": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "type",
+    "reqId",
+    "screen"
+  ],
+  "additionalProperties": false
+}
+```
+
 ### `event`
 
 ```json
@@ -3660,6 +3718,37 @@ remains an explicit hardening task.
 }
 ```
 
+### `question.read`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "question.read"
+    },
+    "reqId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "sessionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "type",
+    "reqId",
+    "sessionId"
+  ],
+  "additionalProperties": false
+}
+```
+
 ### `stream.subscribe`
 
 ```json
@@ -4225,6 +4314,7 @@ remains an explicit hardening task.
                 "resize",
                 "reconnect",
                 "refresh",
+                "fill",
                 "overflow",
                 "herdr-idle",
                 "source-gap"
@@ -4763,7 +4853,7 @@ remains an explicit hardening task.
     "retainedCount": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 2000
+      "maximum": 20000
     }
   },
   "required": [
@@ -5375,7 +5465,8 @@ remains an explicit hardening task.
       "type": "string",
       "enum": [
         "text",
-        "image"
+        "image",
+        "pdf"
       ]
     },
     "mime": {

@@ -1,5 +1,6 @@
 import { Pressable, Text } from "react-native";
 import { tokens } from "../theme/tokens";
+import { useLiveRegion } from "../ui/announce";
 import { CheckIn, Fade } from "./motion";
 import type { SendReceipt } from "./receipt";
 
@@ -18,6 +19,8 @@ export function ReceiptView({
   receipt: SendReceipt;
   onDismiss: () => void;
 }) {
+  const spoken = receipt.state === "sent" ? `${receipt.text}, confirmed` : receipt.text;
+  useLiveRegion(receipt.state === "sending" ? null : spoken);
   return (
     // At the right of the chat's column, not of a tablet's whole width.
     <Fade
@@ -25,20 +28,20 @@ export function ReceiptView({
         alignSelf: "center",
         alignItems: "flex-end",
         width: "100%",
-        maxWidth: tokens.readingWidth,
+        maxWidth: tokens.messageWidth,
       }}
     >
       <Pressable
         testID="send-receipt"
         accessibilityRole="button"
-        accessibilityLabel={receipt.state === "sent" ? `${receipt.text}, confirmed` : receipt.text}
+        accessibilityLabel={spoken}
         accessibilityHint="Dismisses this message"
         accessibilityLiveRegion="polite"
         onPress={onDismiss}
         style={{
-          minHeight: 32,
+          minHeight: 44,
           maxWidth: "100%",
-          paddingHorizontal: 14,
+          paddingHorizontal: 12,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "flex-end",

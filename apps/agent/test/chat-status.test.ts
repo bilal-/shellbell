@@ -49,7 +49,7 @@ function fixture(overrides: Partial<ChatStatusOptions> = {}) {
     viewed: new Set<string>(),
     references: new Map<string, ConversationReference | null>(),
   };
-  let ids = 0;
+  const names: string[] = [];
   const reference = vi.fn(async (sessionId: string) => state.references.get(sessionId) ?? null);
   const locate = vi.fn(async (value: { agent: string; value: string }) =>
     candidate({ ...value, kind: "id", owner: "" } as ConversationReference),
@@ -63,7 +63,11 @@ function fixture(overrides: Partial<ChatStatusOptions> = {}) {
     reference,
     locator: { locate },
     changed,
-    newId: () => `chat-${++ids}`,
+    // In the order they are first asked for.
+    nameOf: (chat) => {
+      if (!names.includes(chat)) names.push(chat);
+      return `chat-${names.indexOf(chat) + 1}`;
+    },
     ...overrides,
   });
   return { state, status, reference, locate, changed };
@@ -379,7 +383,8 @@ describe("chat status", () => {
     f.status.update([{ id: "herdr:a", agent: { kind: "claude" } }]);
     expect(f.status.status("herdr:a")).toEqual({ state: "finding", agent: "claude" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(f.status.status("herdr:a")).toEqual({ state: "found", id: "chat-2", agent: "claude" });
+    // It came back to the same conversation, which is still that chat.
+    expect(f.status.status("herdr:a")).toEqual({ state: "found", id: "chat-1", agent: "claude" });
     f.status.update([]);
     expect(f.status.status("herdr:a")).toBeUndefined();
     f.status.close();
@@ -596,6 +601,7 @@ describe("chat status lookups", () => {
       active: () => true,
       viewed: () => false,
       supported: () => true,
+      nameOf: () => "chat",
       reference: async () => claude(),
       locator: new TranscriptLocator({
         roots: { claude: [projects], codex: [join(dir, "codex")] },

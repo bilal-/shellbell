@@ -34,6 +34,8 @@ vi.mock("react-native", async () => {
   return {
     View,
     Text: "NativeText",
+    // A phone: too narrow for the session list to sit beside a session.
+    useWindowDimensions: () => ({ width: 400, height: 800 }),
     Pressable: "NativePressable",
     ScrollView: React.forwardRef<unknown, { children?: import("react").ReactNode }>(
       (props, ref) => {
@@ -47,6 +49,7 @@ vi.mock("react-native", async () => {
       props.visible ? React.createElement("Modal", props) : null,
     ActivityIndicator: "ActivityIndicator",
     StyleSheet: { create: <T>(styles: T) => styles, absoluteFill: {} },
+    AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
     Platform: { OS: "android" },
     BackHandler: {
       addEventListener: (_event: string, handler: () => boolean) => {

@@ -36,7 +36,13 @@ it("lists this platform's libraries and finds them by name", async () => {
   await act(async () => root.render(createElement(Licenses)));
   const list = () => root.container.queryAll((n) => n.type === "SectionList")[0]!;
   const titles = () => list().props.sections.map((s: { title: string }) => s.title);
-  expect(titles()).toEqual(["Terminal", "JavaScript libraries", "Android libraries"]);
+  expect(titles()).toEqual(["Terminal", "PDF viewer", "JavaScript libraries", "Android libraries"]);
+  // The PDF library's own notice and those of what is bundled with it, and nothing left out.
+  const pdf = list().props.sections[1].data[0].text as string;
+  for (const words of ["pdfjs-dist 6.5.438", "Apache License", "Foxit", "LICENSE_OPENJPEG"])
+    expect(pdf).toContain(words);
+  // The fonts under the GPL are not shipped, so their licence isn't either.
+  expect(pdf).not.toContain("LIBERATION");
   // The search box sits in the list's header.
   const search = list().props.ListHeaderComponent.props.children[1];
   await act(async () => search.props.onChangeText("webrtc"));

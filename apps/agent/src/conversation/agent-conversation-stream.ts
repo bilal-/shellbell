@@ -16,8 +16,8 @@ import type {
   ConversationSnapshot,
   TranscriptPageAnchor,
 } from "./transcript-document.js";
+import { type ConversationEntry, transcriptText } from "./transcript-entries.js";
 import type { TranscriptFollower, TranscriptPoll } from "./transcript-follower.js";
-import { type ConversationEntry, transcriptText } from "./transcript-record.js";
 
 type Row = { local: string; id: string; hash: string };
 
@@ -58,7 +58,8 @@ function shortStep(row: Projected): Projected {
   bytes.fill(0);
   return { ...row, entry, hash };
 }
-const HISTORY_ANCESTORS = 4096;
+/** Claude branch nodes remembered across older pages: several per row the phone can keep. */
+export const HISTORY_ANCESTORS = 131_072;
 /** While idle, how often the follower's cheap change check runs without an early wake. */
 export const CONVERSATION_IDLE_CHECK_MS = 1000;
 /** First retry after missing identity proof; doubles up to `CONVERSATION_RETRY_MS`. */
@@ -81,6 +82,11 @@ type Pending = {
   ancestors?: readonly Readonly<{ id: string; start: number }>[];
 };
 export interface AgentConversationOptions {
+  /**
+   * Keys the pairing of calls, results and jobs. The same one for each subscription lets a phone
+   * that reconnects recognise the rows it kept.
+   */
+  pairingKey?: Uint8Array;
   subscriptionId: string;
   sessionId: string;
   now(): number;
@@ -123,6 +129,8 @@ export class AgentConversationStream {
   private projectionClipped = false;
   private snapshot: Readonly<ConversationSnapshot> | null = null;
   private snapshotCurrent = false;
+  /** Newer lines were waiting in the file when the last older page was read. */
+  private tailWaits = false;
   private discontinuity = 0;
   private pending: Pending | null = null;
   private cursor: Cursor | null = null;
@@ -160,13 +168,13 @@ export class AgentConversationStream {
   private shown: AgentTranscriptReference | null = null;
   private unlinkedHistory = false;
   private readonly historicalBranch = new Map<string, number>();
-  /** Keys the pairing of calls, results and jobs for this subscription alone. */
-  private readonly pairingKey = randomBytes(32);
+  private readonly pairingKey: Uint8Array;
 
   constructor(options: AgentConversationOptions) {
     if (!StreamIdSchema.safeParse(options.subscriptionId).success)
       throw new TypeError("Invalid conversation subscription");
     this.options = { ...options };
+    this.pairingKey = options.pairingKey ?? randomBytes(32);
     this.lastSourceAt = options.now();
     this.status("checking");
   }
@@ -363,8 +371,7 @@ export class AgentConversationStream {
         !this.pending &&
         this.cursor?.anchor &&
         follower.older &&
-        this.applied[0]?.local === this.cursor.local &&
-        this.projection.findIndex((row) => row.local === this.cursor!.local) <= 0
+        this.pagesFromFile()
       ) {
         const result = await follower.older(this.cursor.anchor);
         if (!current() || this.follower !== follower) return;
@@ -410,6 +417,7 @@ export class AgentConversationStream {
             return;
           }
           this.unlinkedHistory ||= result.history === "unlinked";
+          this.tailWaits = result.behind === true;
           this.lastSourceAt = this.options.now();
           this.authorizedUntil = this.options.now() + 200;
           // An older page says nothing about the newest end, so the last proof's word stands;
@@ -432,7 +440,7 @@ export class AgentConversationStream {
             });
             const request = this.history;
             const first = this.applied[0]!;
-            const page = this.page(rows, "prepend", first.id, request.requestId);
+            const page = this.page(rows, "prepend", first.id, request.requestId, undefined, true);
             if (!page.length) this.finishHistory("unavailable");
             else
               this.queue(
@@ -605,10 +613,14 @@ export class AgentConversationStream {
         return;
       }
       if (result.status === "catching-up") {
-        if (this.options.now() - this.reproving.since >= CONVERSATION_LIMITS.progressMs) {
+        if (result.pending) {
+          // Still reading: a window past screenshots takes many reads, each with its own proof.
+          this.reproving.since = this.options.now();
+          this.due = this.options.now();
+        } else if (this.options.now() - this.reproving.since >= CONVERSATION_LIMITS.progressMs) {
           this.reproving = null;
           this.invalidate("changed");
-        } else if (result.pending) this.due = this.options.now();
+        }
         return;
       }
       this.reproving = null;
@@ -639,8 +651,10 @@ export class AgentConversationStream {
       }
       return;
     }
-    if (this.branch?.kind === "claude") {
-      const previous = this.branch.nodes.at(-1);
+    // Before the phone has confirmed its first page, that page's branch is the one to hold to.
+    const held = this.branch ?? this.pending?.branch;
+    if (held?.kind === "claude") {
+      const previous = held.nodes.at(-1);
       if (
         snapshot.branch.kind !== "claude" ||
         !previous ||
@@ -656,7 +670,7 @@ export class AgentConversationStream {
         this.invalidate(evicted ? "skipped" : "changed");
         return;
       }
-      const prior = new Map(this.branch.nodes.map((node) => [node.id, node.start] as const));
+      const prior = new Map(held.nodes.map((node) => [node.id, node.start] as const));
       if (
         snapshot.branch.nodes.some(
           (node) =>
@@ -712,11 +726,12 @@ export class AgentConversationStream {
     this.snapshot = this.projectionClipped ? { ...snapshot, history: "truncated" } : snapshot;
     this.snapshotCurrent = true;
     // Older pages start from an anchor only the reader that gave it accepts: the fresh reader
-    // anchors the phone's oldest row again, or the phone asks for no older page from it.
-    if (reproved && this.cursor) {
-      const anchor = this.follower?.anchor?.(snapshot.revision, this.cursor.local) ?? null;
-      this.cursor = anchor ? { ...this.cursor, anchor } : null;
-    }
+    // anchors the phone's oldest row again, or takes over the old anchor when the phone has
+    // paged back past what it holds. Failing both, the phone asks for no older page from it.
+    if (reproved && this.cursor) this.cursor = this.cursorAgain(snapshot.revision, this.cursor);
+    // A page still on its way brings its own place to go on from.
+    if (reproved && this.pending?.cursor)
+      this.pending.cursor = this.cursorAgain(snapshot.revision, this.pending.cursor);
     this.caughtUp = result.caughtUp;
     if (!this.generation) this.generation = this.id();
     const reference = this.follower?.reference;
@@ -734,7 +749,8 @@ export class AgentConversationStream {
       this.options.wake();
     } else {
       this.authorizedUntil = 0;
-      this.due = this.options.now() + CONVERSATION_IDLE_CHECK_MS;
+      // Mid-burst, what was just read may show nothing new, such as an image: read straight on.
+      this.due = this.options.now() + (result.caughtUp ? CONVERSATION_IDLE_CHECK_MS : 0);
     }
   }
 
@@ -828,6 +844,28 @@ export class AgentConversationStream {
     return { at, rows: this.projection.slice(start, end), after: at };
   }
 
+  /** A cursor as the reader in use now can go on from it, or null when nothing older can come. */
+  private cursorAgain(revision: number, cursor: Cursor): Cursor | null {
+    const prior = cursor.anchor;
+    const anchor =
+      this.follower?.anchor?.(revision, cursor.local) ??
+      (prior && this.follower?.adopt?.(prior) ? prior : null);
+    // Rows held here before it need no anchor.
+    const held = this.projection.findIndex((row) => row.local === cursor.local) > 0;
+    return anchor || held ? { ...cursor, anchor } : null;
+  }
+
+  /** The phone's oldest row is as old as the rows held here, so older ones come from the file. */
+  private pagesFromFile(): boolean {
+    const oldest = this.cursor?.local;
+    return (
+      !!this.cursor?.anchor &&
+      !!this.follower?.older &&
+      this.applied[0]?.local === oldest &&
+      this.projection.findIndex((row) => row.local === oldest) <= 0
+    );
+  }
+
   private prepare(): void {
     if (this.pending || !this.snapshot?.branch || !this.generation) return;
     if (
@@ -835,7 +873,8 @@ export class AgentConversationStream {
     ) {
       this.queueControl(this.readyStatus());
     }
-    if (this.history) {
+    // A page the file holds stays asked for while newer rows go out; the next pass reads it.
+    if (this.history && !this.pagesFromFile()) {
       const request = this.history;
       const first = this.applied[0];
       const index = this.projection.findIndex((row) => row.local === first?.local);
@@ -891,16 +930,32 @@ export class AgentConversationStream {
     anchor?: string | null,
     requestId?: string,
     after?: string | null,
+    physical = false,
   ): Projected[] {
     const rows: Projected[] = [];
     const newestFirst = operation !== "patch";
+    const empty = this.message(operation, [], anchor, requestId, "0".repeat(22), after);
+    // The list's own header is a byte longer once it holds more than 23 rows.
+    let bytes = encodeCbor(empty).byteLength + 1;
     for (let i = 0; i < Math.min(source.length, CONVERSATION_LIMITS.entriesPerBatch); i++) {
       const whole = source[newestFirst ? source.length - i - 1 : i]!;
       const row = operation === "reset" ? shortStep(whole) : whole;
-      const next = newestFirst ? [row, ...rows] : [...rows, row];
-      const batch = this.message(operation, next, anchor, requestId, "0".repeat(22), after);
-      if (encodeCbor(batch).byteLength > CONVERSATION_LIMITS.batchBytes) break;
-      rows.splice(0, rows.length, ...next);
+      bytes += encodeCbor(row.entry).byteLength;
+      if (bytes > CONVERSATION_LIMITS.batchBytes) break;
+      rows.push(row);
+    }
+    if (newestFirst) {
+      rows.reverse();
+      // Best to begin where the file can be read on from: the rows held here before it may be
+      // gone by the time the phone asks. Not at the cost of most of the page, though.
+      const follower = this.follower;
+      if (!physical && follower?.anchor && this.snapshot && rows.length < source.length) {
+        const { revision } = this.snapshot;
+        const first = rows
+          .slice(0, Math.ceil(rows.length / 2))
+          .findIndex((row) => follower.anchor!(revision, row.local) !== null);
+        if (first > 0) rows.splice(0, first);
+      }
     }
     return rows;
   }
@@ -1031,6 +1086,9 @@ export class AgentConversationStream {
     if (pending.cursor !== undefined) this.cursor = pending.cursor;
     if (this.applied[0]?.local !== this.cursor?.local) this.cursor = null;
     if (pending.batch.operation === "prepend") {
+      // Scrolling back page after page must not hold up what the agent writes meanwhile.
+      if (this.tailWaits) this.snapshotCurrent = false;
+      this.tailWaits = false;
       this.lastHistory = pending.batch.requestId!;
       this.lastHistoryResult = null;
       this.history = null;
@@ -1176,6 +1234,7 @@ export class AgentConversationStream {
     this.projectionClipped = false;
     this.snapshot = null;
     this.snapshotCurrent = false;
+    this.tailWaits = false;
     this.pending = null;
     this.cursor = null;
     this.history = null;

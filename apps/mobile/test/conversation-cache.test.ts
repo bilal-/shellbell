@@ -27,6 +27,23 @@ const kept = (text = "Hello") => ({
 afterEach(() => vi.useRealTimers());
 
 describe("kept conversations", () => {
+  it("tells a screen showing kept rows when they come and go", () => {
+    vi.useFakeTimers();
+    const cache = new ConversationCache();
+    const seen: (string | undefined)[] = [];
+    const stop = cache.subscribe(() => seen.push(cache.peek("f1", "tmux:a")?.chat));
+    cache.keep("f1", "tmux:a", kept());
+    vi.advanceTimersByTime(CONVERSATION_KEEP_MS);
+    expect(seen).toEqual(["c1", undefined]);
+    cache.keep("f1", "tmux:a", kept());
+    cache.clear();
+    expect(seen).toEqual(["c1", undefined, "c1", undefined]);
+    stop();
+    cache.keep("f1", "tmux:a", kept());
+    expect(seen).toHaveLength(4);
+    cache.clear();
+  });
+
   it("keep only the few sessions left most recently", () => {
     const cache = new ConversationCache();
     for (const id of ["a", "b", "c", "d", "e"]) cache.keep("f1", `tmux:${id}`, kept(id));

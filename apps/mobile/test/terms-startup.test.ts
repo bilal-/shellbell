@@ -21,7 +21,12 @@ vi.mock("expo-sqlite/kv-store", async () => ({
   default: (await import("./helpers/consent-storage")).consentStorage,
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.1.0" } } }));
-vi.mock("expo-device", () => ({ deviceName: "Test phone" }));
+vi.mock("expo-device", () => ({
+  deviceName: "Test phone",
+  brand: "Google",
+  deviceType: 1,
+  DeviceType: { TABLET: 2 },
+}));
 vi.mock("expo-linking", () => ({
   addEventListener: () => ({ remove: vi.fn() }),
   getInitialURL: async () => null,

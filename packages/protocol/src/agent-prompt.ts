@@ -13,8 +13,31 @@ export interface PromptScreen {
   lines: readonly Line[];
 }
 
-function lineText(line: Line | undefined): string {
+export function lineText(line: Line | undefined): string {
   return line ? line.r.map((run) => run.t).join("") : "";
+}
+
+/** A screen from plain rows, as a raw stream's terminal reports them. */
+export function textScreen(rows: readonly string[], cursorY: number): PromptScreen {
+  return { cursor: { x: 0, y: cursorY }, lines: rows.map((t) => ({ r: [{ t }] })) };
+}
+
+/** `Password:`, `[sudo] password for me:`, `Enter passphrase for key '…':`, `Passcode:`. */
+const SECRET_PROMPT = /\bpass(?:word|phrase|code)\b[^:]*:\s*$/i;
+
+/** Whether a row, such as the cursor's, ends with a password-like prompt. */
+export function textAsksForSecret(text: string | null | undefined): boolean {
+  return typeof text === "string" && SECRET_PROMPT.test(text);
+}
+
+/** A password is asked for where typing would land: the cursor's row, or the last with text. */
+export function asksForSecret(screen: PromptScreen): boolean {
+  let last = screen.lines.length - 1;
+  while (last > 0 && lineText(screen.lines[last]).trim() === "") last--;
+  return (
+    textAsksForSecret(lineText(screen.lines[screen.cursor.y])) ||
+    textAsksForSecret(lineText(screen.lines[last]))
+  );
 }
 
 /** One choice of an agent's numbered menu, with its explicit reply key when shown. */
@@ -644,6 +667,8 @@ function yesNoDialog(v: ReturnType<typeof view>): PromptDialog | null {
 
 export function promptDialog(screen: PromptScreen | undefined): PromptDialog | null {
   if (!screen || screen.lines.length === 0) return null;
+  // A menu can still show above a password prompt: that is no question to read out or answer.
+  if (asksForSecret(screen)) return null;
   const v = view(screen);
   const { raws, all, from, to, rows } = v;
   const found = menus(rows);

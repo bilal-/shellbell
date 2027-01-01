@@ -25,7 +25,12 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("expo-application", () => ({ nativeApplicationVersion: "0.1.0", nativeBuildVersion: "4" }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "99.0.0" } } }));
-vi.mock("expo-device", () => ({ deviceName: "Fold 7" }));
+vi.mock("expo-device", () => ({
+  deviceName: "Fold 7",
+  brand: "Google",
+  deviceType: 1,
+  DeviceType: { TABLET: 2 },
+}));
 vi.mock("expo-router", () => ({ Link: "Link" }));
 vi.mock("../src/ui/ShellbellMark", () => ({ ShellbellMark: "ShellbellMark" }));
 vi.mock("../src/identity/keys", () => ({
@@ -82,7 +87,9 @@ it("shows the installed version and preserves the chosen font size while automat
     expect(button("Decrease font size").props.accessibilityState.disabled).toBe(true);
     expect(text()).toContain("Auto");
     expect(text()).toContain("does not wrap text");
-    expect(text()).toContain("Tap Read in a session");
+    // Named as the session's menu names it.
+    expect(text()).toContain("tap ••• and choose Reading view");
+    expect(text()).toContain("tap the keyboard button in the command field");
     expect(useUiStore.getState().fontSize).toBe(15);
     await act(async () => fitSwitch().props.onValueChange(false));
     expect(button("Increase font size").props.disabled).toBe(false);
@@ -90,6 +97,18 @@ it("shows the installed version and preserves the chosen font size while automat
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it("calls the computer a computer, whatever kind it is", async () => {
+  const root = createRoot();
+  await act(async () => root.render(createElement(SettingsScreen)));
+  const words = root.container
+    .queryAll((node) => node.type === "Text")
+    .flatMap((node) => node.children.filter((child) => typeof child === "string"))
+    .join(" ");
+  expect(words).toContain("Keeps your computer’s layout");
+  expect(words).not.toMatch(/laptop/i);
+  await act(async () => root.unmount());
 });
 
 it("turns App Lock off only after a warning and the phone's own authentication", async () => {
@@ -134,5 +153,21 @@ it("turns App Lock off only after a warning and the phone's own authentication",
     expect(text()).toContain("Anyone who can open this phone");
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("marks the chosen lock delay as checked, the way a screen reader reads a radio", async () => {
+  useAppLock.setState({ enabled: true, available: true } as never);
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(SettingsScreen)));
+    const radios = root.container.queryAll((node) => node.props.accessibilityRole === "radio");
+    expect(radios.length).toBeGreaterThan(1);
+    expect(radios.map((node) => node.props.accessibilityState.checked).filter(Boolean)).toEqual([
+      true,
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    useAppLock.setState(LOCK_DEFAULTS as never);
   }
 });

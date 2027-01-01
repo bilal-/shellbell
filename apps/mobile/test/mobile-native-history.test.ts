@@ -41,7 +41,7 @@ function nativeTerminal() {
   terminals.push(term);
   return { term, serializer };
 }
-function harness(accepted = extensions, failHidden = false) {
+function harness(accepted = extensions, failHidden = false, onChange?: () => void) {
   let now = 0,
     serial = 0,
     at = 0;
@@ -59,6 +59,7 @@ function harness(accepted = extensions, failHidden = false) {
       controls.push(message);
       return true;
     },
+    onChange: () => onChange?.(),
   });
   const sender = new StreamSender({
     subscriptionId: SUB,
@@ -223,6 +224,37 @@ function harness(accepted = extensions, failHidden = false) {
 }
 
 describe("native phone history delivery and presentation", () => {
+  it("hands the screens no new snapshot for a drawn piece that changes nothing they show", async () => {
+    const seen = new Set<unknown>();
+    let told = 0;
+    const h: ReturnType<typeof harness> = harness(extensions, false, () => {
+      told++;
+      seen.add(h.mobile.snapshot);
+    });
+    h.seed();
+    await h.settle();
+    // A fast command: the page is still drawing one piece when the next ones come, so each
+    // piece it reports drawn leaves it behind as before, until the last.
+    let offset = 0;
+    for (let n = 0; n < 40; n++) {
+      const chunk = bytes(`line ${n}\r\n`.repeat(2000));
+      h.offer({ kind: "vt", generation: 1, offset }, chunk);
+      offset += chunk.length;
+      h.bridge.present(h.log);
+    }
+    seen.clear();
+    told = 0;
+    const behind = h.mobile.snapshot;
+    expect(behind.output?.state).toBe("catching-up");
+    await h.settle();
+    expect(h.log.renderedOffset).toBe(h.log.receivedOffset);
+    expect(h.mobile.snapshot.output?.state).toBe("live");
+    // Told of every piece drawn, as before; handed something new only when it caught up.
+    expect(told).toBeGreaterThan(2);
+    seen.delete(behind);
+    expect(seen.size).toBe(1);
+  });
+
   it.each(["resize", "refresh"] as const)(
     "retains explicit refresh intent when a previously queued %s divider arrives first",
     async (reason) => {
@@ -538,5 +570,56 @@ describe("native phone history delivery and presentation", () => {
     expect(h.mobile.snapshot.historyStatus).toBe("reset");
     expect(h.mobile.requestOlder()).toBe(false);
     expect(lines(h.shown)[0]).toBe("wrong");
+  });
+  describe("a fill behind a short first seed", () => {
+    const fill = {
+      generation: 2,
+      capture: "N".repeat(22),
+      disposition: "replace",
+      reason: "fill",
+      historyBefore: 2,
+      historyRows: 4,
+      historyProof: nativeHistoryProof(20, ["old2", "old3", "new4", "new5"])!,
+    } as const;
+    const fillText = seedText.replace("new4", "old2\r\nold3\r\nnew4");
+
+    it("adds older rows without a notice, and leaves a reader where they were", async () => {
+      const h = harness();
+      h.seed();
+      await h.settle();
+      h.shown.scrollToLine(1);
+      const top = () =>
+        h.shown.buffer.active.getLine(h.shown.buffer.active.viewportY)!.translateToString(true);
+      expect(top()).toBe("new5");
+      h.seed(fill, fillText);
+      await h.settle();
+      expect(lines(h.shown).slice(0, 4)).toEqual(["old2", "old3", "new4", "new5"]);
+      expect(top()).toBe("new5");
+      expect(h.owner.notice).toBeUndefined();
+      expect(h.mobile.snapshot.status).toBe("live");
+      expect(h.log.olderBefore).toBe(2);
+    });
+
+    it("follows the end when the reader was there", async () => {
+      const h = harness();
+      h.seed();
+      await h.settle();
+      h.seed(fill, fillText);
+      await h.settle();
+      expect(h.shown.buffer.active.viewportY).toBe(h.shown.buffer.active.baseY);
+    });
+
+    it("is taken while a page of older rows is still being drawn", async () => {
+      const h = harness();
+      h.seed();
+      await h.settle();
+      h.page(h.request());
+      expect(h.log.isRestoring).toBe(true);
+      h.seed(fill, fillText);
+      await h.settle();
+      expect(h.mobile.snapshot.error).toBeUndefined();
+      expect(h.mobile.snapshot.status).toBe("live");
+      expect(lines(h.shown).slice(0, 4)).toEqual(["old2", "old3", "new4", "new5"]);
+    });
   });
 });

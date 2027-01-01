@@ -74,6 +74,8 @@ export class RetainedTerminal {
         if (this.subscription && this.contains(this.subscription, log)) this.applied?.(log);
       },
     });
+    // Live again: it is no longer on snapshots, as after Reading view or a terminal let go of.
+    if (this.replaced === "snapshots") this.replaced = undefined;
     if (meta.disposition === "replace" && meta.reason === "refresh")
       this.replaced = "history-refresh";
     return this.current;

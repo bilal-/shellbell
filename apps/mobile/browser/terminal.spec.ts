@@ -1158,6 +1158,34 @@ for (const renderer of ["normal", "dom"] as const) {
       ),
     ).toBe(inputs.length);
   });
+  test(`${renderer}: a physical keyboard types again after a pause or a selection`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    const typing = () =>
+      page.evaluate(() => document.activeElement?.className.includes("xterm-helper-textarea"));
+    for (const raw of [false, true]) {
+      const rows = live();
+      const state = raw
+        ? { vt: true, order: [], upsert: [], cursor: null }
+        : { order: rows.map((row) => row.key), upsert: rows };
+      const keys = { ...state, hardwareKeyboard: true };
+      await frame(page, { ...keys, inputReady: false });
+      expect(await typing()).toBe(false);
+      await frame(page, keys);
+      expect(await typing()).toBe(true);
+      await command(page, { type: "select", enabled: true });
+      expect(await typing()).toBe(false);
+      await command(page, { type: "select", enabled: false });
+      expect(await typing()).toBe(true);
+      // Chat has the keyboard while it covers the terminal.
+      await frame(page, { ...keys, inputReady: false, covered: true });
+      await frame(page, { ...keys, covered: true });
+      expect(await typing()).toBe(false);
+      await frame(page, keys);
+      expect(await typing()).toBe(true);
+    }
+  });
   test(`${renderer}: pasted commands use one input event with their submit key`, async ({
     page,
   }) => {
@@ -1376,6 +1404,54 @@ for (const renderer of ["normal", "dom"] as const) {
       )
       .toEqual(["日本"]);
   });
+  test(`${renderer}: reports its screen less often under Chat, but a lone change at once`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, cursor: null, covered: true });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const result = await page.evaluate(async (document) => {
+      const statuses = () => window.__terminalEvents.filter((e) => e.type === "vt-status");
+      const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      let sequence = 0;
+      const send = async (text: string, reset?: { cols: number; rows: number }) => {
+        const n = ++sequence;
+        window.shellbellVt({
+          document,
+          sequence: n,
+          data: btoa(text),
+          ...(reset ? { reset } : {}),
+        });
+        while (!window.__terminalEvents.some((e) => e.type === "vt-ack" && e.sequence === n))
+          await pause(2);
+      };
+      await send("\x1b[2J\x1b[Hready ", { cols: 60, rows: 10 });
+      await pause(600);
+      const before = statuses().length;
+      const started = performance.now();
+      await send("question");
+      while (statuses().length === before) await pause(2);
+      const alone = performance.now() - started;
+      await pause(400);
+      const from = statuses().length;
+      const streaming = performance.now();
+      while (performance.now() - streaming < 1000) await send(".");
+      const during = statuses().length - from;
+      // On a line of its own: after enough dots the word would wrap and the cursor's line hold
+      // only its last letter.
+      await send("\r\nend");
+      await pause(500);
+      return { alone, during, last: statuses().at(-1)?.cursorLine };
+    }, document);
+    expect(result.alone).toBeLessThan(200);
+    expect(result.during).toBeGreaterThanOrEqual(2);
+    expect(result.during).toBeLessThanOrEqual(6);
+    // The last state always arrives, however the output stopped.
+    expect(result.last).toContain("end");
+  });
+
   test(`${renderer}: a reply queued in raw mode is not typed after switching to snapshots`, async ({
     page,
   }) => {
@@ -1960,6 +2036,382 @@ for (const renderer of ["normal", "dom"] as const) {
       expect(await page.locator(".xterm").count()).toBe(1);
     });
   }
+
+  test(`${renderer}: a reconnect keeps the last picture up while the terminal is rebuilt`, async ({
+    page,
+    browserName,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    let sequence = 0;
+    const send = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+    ) =>
+      page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: ++sequence,
+        epoch,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    // The cursor stays hidden, so two pictures of the same text are the same.
+    const words = Array.from({ length: 8 }, (_, row) => `kept row ${row} ########`).join("\r\n");
+    const seed = `\x1b[?25l${words}`;
+    const size = { cols: 40, rows: 10 };
+    const none = { bytes: 0, rows: 0, dropped: false };
+    await send(1, "", { kind: "restore", ...size, history: none });
+    await send(1, seed, { kind: "seed", complete: true });
+    const stills = page.locator("[data-still]");
+    await expect(stills).toHaveCount(0);
+    const terminal = page.locator(".xterm-screen").first();
+    // The picture once the rows are painted: on a loaded machine the canvas can be a frame behind.
+    let before = await terminal.screenshot();
+    await expect
+      .poll(async () => {
+        const again = await terminal.screenshot();
+        const settled = again.equals(before);
+        before = again;
+        return settled;
+      })
+      .toBe(true);
+
+    await send(2, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await expect(stills).toHaveCount(1);
+    // WebKit on Linux, which no phone runs, copies a canvas a shade off: there the copy must
+    // hold the rows' ink, and everywhere else it is the same picture to the pixel.
+    if (browserName === "webkit" && process.platform === "linux") {
+      const inked = await stills.evaluate((still) => {
+        let marks = 0;
+        for (const canvas of Array.from(still.querySelectorAll("canvas"))) {
+          const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+          for (let at = 0; at < pixels.data.length; at += 4)
+            if (pixels.data[at + 3]! > 0 && pixels.data[at]! + pixels.data[at + 1]! > 200) marks++;
+        }
+        return still.querySelectorAll("canvas").length === 0 ? -1 : marks;
+      });
+      expect(inked === -1 || inked > 500).toBe(true);
+    } else expect((await terminal.screenshot()).equals(before)).toBe(true);
+    await send(2, seed, { kind: "seed", complete: true });
+    await expect(stills).toHaveCount(0);
+    // The same rows drawn again; Linux WebKit draws them a shade off the first time's.
+    if (!(browserName === "webkit" && process.platform === "linux"))
+      expect((await terminal.screenshot()).equals(before)).toBe(true);
+
+    // A rebuild that fails must not leave an old picture over the terminal.
+    await send(3, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await expect(stills).toHaveCount(1);
+    await send(3, "", { kind: "seed", complete: "no" as never });
+    await expect(stills).toHaveCount(0);
+  });
+
+  test(`${renderer}: an update during a rebuild leaves a tall terminal where it was`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    let sequence = 0;
+    const send = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+    ) =>
+      page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: ++sequence,
+        epoch,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const size = { cols: 40, rows: 80 };
+    const none = { bytes: 0, rows: 0, dropped: false };
+    const seed = Array.from({ length: 80 }, (_, row) => `row ${row}`).join("\r\n");
+    const top = () => page.evaluate(() => window.document.querySelector("#container")!.scrollTop);
+    await send(1, "", { kind: "restore", ...size, history: none });
+    await send(1, seed, { kind: "seed", complete: true });
+    const end = await top();
+    expect(end).toBeGreaterThan(100);
+
+    await send(2, "", { kind: "restore", ...size, history: none });
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null, inputReady: false });
+    expect(await top()).toBe(end);
+    await page.setViewportSize({ width: 390, height: 640 });
+    await page.waitForTimeout(100);
+    expect(await top()).toBeGreaterThan(100);
+    await send(2, seed, { kind: "seed", complete: true });
+    const resized = await top();
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    expect(await top()).toBe(resized);
+    expect(resized).toBeGreaterThan(100);
+  });
+
+  test(`${renderer}: a rebuild right behind another keeps the picture up`, async ({ page }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 10 };
+    const none = { bytes: 0, rows: 0, dropped: false };
+    let sequence = 0;
+    const message = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+    ) =>
+      ({
+        document,
+        sequence: ++sequence,
+        epoch,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      }) as TerminalVtMessage;
+    // Sent from inside the page, so nothing is drawn between the end of one and the next.
+    const send = (messages: TerminalVtMessage[]) =>
+      page.evaluate(async (all) => {
+        for (const one of all) await window.shellbellVt(one);
+      }, messages);
+    await send([
+      message(1, "", { kind: "restore", ...size, history: none }),
+      message(1, "kept", { kind: "seed", complete: true }),
+      message(2, "", { kind: "capture", ...size, stitch: "reconnect" }),
+      message(2, "kept", { kind: "seed", complete: true }),
+      message(3, "", { kind: "capture", ...size, stitch: "reconnect" }),
+    ]);
+    const stills = page.locator("[data-still]");
+    // Longer than the first rebuild waits for a drawing.
+    await page.waitForTimeout(400);
+    await expect(stills).toHaveCount(1);
+    await send([message(3, "kept", { kind: "seed", complete: true })]);
+    await expect(stills).toHaveCount(0);
+  });
+
+  test(`${renderer}: reaching the top after a reconnect is reported, though no page can join`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 10 };
+    const text = Array.from({ length: 60 }, (_, row) => `kept row ${row}`).join("\r\n");
+    const steps: [number, string, NonNullable<TerminalVtMessage["checkpoint"]>][] = [
+      [1, "", { kind: "restore", ...size, history: { bytes: 0, rows: 0, dropped: false } }],
+      [1, text, { kind: "seed", complete: true }],
+      [2, "", { kind: "capture", ...size, stitch: "reconnect" }],
+      [2, text, { kind: "seed", complete: true }],
+    ];
+    for (const [index, [epoch, data, checkpoint]] of steps.entries())
+      await page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: index + 1,
+        epoch,
+        data: Buffer.from(data).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older"));
+    expect(await older()).toEqual([]);
+    await page.locator(".xterm-screen").first().hover();
+    for (let turn = 0; turn < 40; turn++) await page.mouse.wheel(0, -60);
+    await expect.poll(older).toMatchObject([{ joinable: false }]);
+  });
+
+  test(`${renderer}: a reconnect neither asks for older lines nor undoes the reader's scroll`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 10 };
+    const long = Array.from({ length: 60 }, (_, row) => `kept row ${row}`).join("\r\n");
+    let sequence = 0;
+    const send = (
+      epoch: number,
+      text: string,
+      checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>,
+      jump = false,
+    ) =>
+      page.evaluate(
+        async ({ message, jump }) => {
+          const done = window.shellbellVt(message);
+          if (jump) window.shellbellJumpToLive();
+          await done;
+        },
+        {
+          jump,
+          message: {
+            document,
+            sequence: ++sequence,
+            epoch,
+            data: Buffer.from(text).toString("base64"),
+            checkpoint,
+          } as TerminalVtMessage,
+        },
+      );
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older").length);
+    const following = () =>
+      page.evaluate(
+        () =>
+          window.__terminalEvents.filter((event) => event.type === "viewport").at(-1)?.following,
+      );
+    const none = { bytes: 0, rows: 0, dropped: false };
+    await send(1, "", { kind: "restore", ...size, history: none });
+    // Everything fits: there is nowhere to scroll, yet scrolling up still asks.
+    await send(1, "short", { kind: "seed", complete: true });
+    await page.locator(".xterm-screen").first().hover();
+    await page.mouse.wheel(0, -60);
+    await expect.poll(older).toBe(1);
+
+    await send(2, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await send(2, long, { kind: "seed", complete: true });
+    for (let turn = 0; turn < 40; turn++) await page.mouse.wheel(0, -60);
+    await expect.poll(older).toBe(2);
+    // A tap at the top, then a reconnect that puts the reader back there.
+    await page.locator("#terminal").dispatchEvent("pointerdown", { pointerType: "mouse" });
+    await send(3, "", { kind: "capture", ...size, stitch: "reconnect" });
+    await send(3, long, { kind: "seed", complete: true });
+    expect(await following()).toBe(false);
+    expect(await older()).toBe(2);
+
+    await send(4, "", { kind: "capture", ...size, stitch: "reconnect" }, true);
+    await send(4, long, { kind: "seed", complete: true });
+    await expect.poll(following).toBe(true);
+  });
+
+  test(`${renderer}: one long scroll to the first line of a grid taller than the window asks for older lines`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 500, height: 400 });
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    const size = { cols: 40, rows: 60 };
+    const long = Array.from({ length: 90 }, (_, row) => `kept row ${row}`).join("\r\n");
+    const none = { bytes: 0, rows: 0, dropped: false };
+    const steps: [string, NonNullable<TerminalVtMessage["checkpoint"]>][] = [
+      ["", { kind: "restore", ...size, history: none }],
+      [long, { kind: "seed", complete: true }],
+    ];
+    for (const [index, [data, checkpoint]] of steps.entries())
+      await page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: index + 1,
+        epoch: 1,
+        data: Buffer.from(data).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older").length);
+    const top = () => page.locator("#container").evaluate((element) => element.scrollTop);
+    expect(await top()).toBeGreaterThan(100);
+    await page.mouse.move(100, 200);
+    // Never a pause long enough to count as a second scroll.
+    for (let turn = 0; turn < 60; turn++) await page.mouse.wheel(0, -60);
+    await expect.poll(top).toBe(0);
+    await expect.poll(older).toBe(1);
+    // Coasting on after a stop just short of the top is the same scroll.
+    await page.locator("#container").evaluate((element) => {
+      element.scrollTop = 10;
+    });
+    await page.waitForTimeout(250);
+    await page.mouse.wheel(0, -9.5);
+    await page.mouse.wheel(0, -9.5);
+    await expect.poll(older).toBe(2);
+    // Down again: the history first, then the rest of the grid, back to live.
+    const following = () =>
+      page.evaluate(
+        () =>
+          window.__terminalEvents.filter((event) => event.type === "viewport").at(-1)?.following,
+      );
+    expect(await following()).toBe(false);
+    await page.mouse.wheel(0, 60);
+    expect(await top()).toBe(0);
+    for (let turn = 0; turn < 60; turn++) await page.mouse.wheel(0, 60);
+    await expect.poll(top).toBeGreaterThan(100);
+    await expect.poll(following).toBe(true);
+    expect(await older()).toBe(2);
+  });
+
+  test(`${renderer}: only scrolling up past the first line asks for older lines`, async ({
+    page,
+  }) => {
+    await open(page, renderer === "dom");
+    await frame(page, { vt: true, order: [], upsert: [], cursor: null });
+    const document = await page.evaluate(
+      () => window.__terminalEvents.find((event) => event.type === "ready")!.document,
+    );
+    let sequence = 0;
+    const send = (text: string, checkpoint: NonNullable<TerminalVtMessage["checkpoint"]>) =>
+      page.evaluate((message) => window.shellbellVt(message), {
+        document,
+        sequence: ++sequence,
+        epoch: 1,
+        data: Buffer.from(text).toString("base64"),
+        checkpoint,
+      } as TerminalVtMessage);
+    const older = () =>
+      page.evaluate(() => window.__terminalEvents.filter((event) => event.type === "older").length);
+    const wheel = (init: { deltaX?: number; deltaY: number; ctrlKey?: boolean }) =>
+      page
+        .locator(".xterm-screen")
+        .first()
+        .evaluate(
+          (element, init) =>
+            element.dispatchEvent(
+              new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init }),
+            ),
+          init,
+        );
+    const drag = (by: number) =>
+      page
+        .locator(".xterm-screen")
+        .first()
+        .evaluate((element, by) => {
+          const box = element.getBoundingClientRect();
+          const touch = (type: string, y: number) => {
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            const point = { identifier: 1, clientX: box.x + 20, clientY: y };
+            Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [point] });
+            element.dispatchEvent(event);
+          };
+          touch("touchstart", box.y + 40);
+          for (let step = 1; step <= 4; step++) touch("touchmove", box.y + 40 + (by * step) / 4);
+          touch("touchend", 0);
+        }, by);
+    const none = { bytes: 0, rows: 0, dropped: false };
+    await send("", { kind: "restore", cols: 40, rows: 10, history: none });
+    await send("short", { kind: "seed", complete: true });
+
+    await wheel({ deltaX: 60, deltaY: -1 });
+    await wheel({ deltaY: -60, ctrlKey: true });
+    await wheel({ deltaY: 60 });
+    await drag(-30);
+    expect(await older()).toBe(0);
+    // Straight after scrolling down, without a pause.
+    await wheel({ deltaY: -60 });
+    expect(await older()).toBe(1);
+    await drag(30);
+    await expect.poll(older).toBe(2);
+    // A full-screen program is always at its top.
+    await send("\x1b[?1049h", { kind: "tail" });
+    await drag(30);
+    await page.waitForTimeout(100);
+    expect(await older()).toBe(2);
+  });
 
   test(`${renderer}: retained raw history stays searchable through reseed and reload`, async ({
     page,

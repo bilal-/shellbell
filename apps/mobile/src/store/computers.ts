@@ -21,6 +21,8 @@ interface ComputersState {
   computers: Computer[];
   hydrated: boolean;
   hydrate: () => void;
+  /** The saved list for certain: read again if the last read failed, and thrown if it still does. */
+  known: () => Computer[];
   add: (c: Computer) => void;
   remove: (fp: string) => void;
   update: (fp: string, patch: Partial<Computer>) => void;
@@ -30,26 +32,55 @@ function persist(list: Computer[]) {
   Storage.setItemSync(KEY, JSON.stringify(list));
 }
 
+/** The saved list; one that isn't a list is none. Throws while storage can't be read. */
+function saved(): Computer[] {
+  const raw = Storage.getItemSync(KEY);
+  if (!raw) return [];
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list) ? (list as Computer[]) : [];
+  } catch {
+    return [];
+  }
+}
+/** The last read failed: what is shown isn't what is saved, and must not be written over it. */
+let unread = false;
+
 export const useComputersStore = create<ComputersState>((set, get) => ({
   computers: [],
   hydrated: false,
   hydrate: () => {
-    const raw = Storage.getItemSync(KEY);
-    set({ computers: raw ? (JSON.parse(raw) as Computer[]) : [], hydrated: true });
+    // Storage that can't be read just now shows as no computers, so the app still opens. The
+    // saved ones are still there: they are read again before anything is written.
+    try {
+      set({ computers: saved(), hydrated: true });
+      unread = false;
+    } catch {
+      set({ computers: [], hydrated: true });
+      unread = true;
+    }
+  },
+  known: () => {
+    if (unread) get().hydrate();
+    if (unread) throw new Error("Saved computers can't be read right now. Try again.");
+    return get().computers;
   },
   add: (c) => {
-    if (get().computers.some((existing) => existing.fp === c.fp && existing.removing))
+    const saved = get().known();
+    if (saved.some((existing) => existing.fp === c.fp && existing.removing))
       throw new Error("Finish unpairing before replacing this computer");
     const list = [...get().computers.filter((x) => x.fp !== c.fp), c];
     persist(list);
     set({ computers: list });
   },
   remove: (fp) => {
+    if (unread) return;
     const list = get().computers.filter((x) => x.fp !== fp);
     persist(list);
     set({ computers: list });
   },
   update: (fp, patch) => {
+    if (unread) return;
     const list = get().computers.map((x) => (x.fp === fp ? { ...x, ...patch } : x));
     persist(list);
     set({ computers: list });
@@ -63,6 +94,8 @@ interface UiPersisted {
   fitWidth: boolean;
   /** Each computer's last chosen list, by fingerprint. */
   sessionViews: Record<string, SessionListView>;
+  /** Whether the session list shows beside a session on a wide screen; null follows the width. */
+  sidebar: boolean | null;
 }
 
 interface UiState extends UiPersisted {
@@ -75,6 +108,7 @@ interface UiState extends UiPersisted {
    *  gesture only ends once), and called unconditionally by the settings stepper. */
   commitFontSize: () => void;
   setFitWidth: (b: boolean) => void;
+  setSidebar: (shown: boolean) => void;
   setSessionView: (fp: string, view: SessionListView) => void;
 }
 
@@ -85,13 +119,14 @@ function persistUi(s: UiPersisted) {
       fontSize: s.fontSize,
       fitWidth: s.fitWidth,
       sessionViews: s.sessionViews,
+      sidebar: s.sidebar,
     }),
   );
 }
 
 export const MIN_FONT_SIZE = 5;
 export const MAX_FONT_SIZE = 24;
-const UI_DEFAULTS: UiPersisted = { fontSize: 12, fitWidth: false, sessionViews: {} };
+const UI_DEFAULTS: UiPersisted = { fontSize: 12, fitWidth: false, sessionViews: {}, sidebar: null };
 
 export const useUiStore = create<UiState>((set, get) => ({
   ...UI_DEFAULTS,
@@ -113,6 +148,7 @@ export const useUiStore = create<UiState>((set, get) => ({
               ),
             )
           : {},
+      sidebar: typeof init.sidebar === "boolean" ? init.sidebar : null,
       hydrated: true,
     });
   },
@@ -123,6 +159,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   commitFontSize: () => persistUi(get()),
   setFitWidth: (b) => {
     set({ fitWidth: b });
+    persistUi(get());
+  },
+  setSidebar: (sidebar) => {
+    set({ sidebar });
     persistUi(get());
   },
   setSessionView: (fp, view) => {

@@ -25,6 +25,13 @@ function firebase(id: string) {
   return file;
 }
 describe("personal mobile build configuration", () => {
+  it("leaves Android's newer Back handling off until Android 13 to 15 are covered", async () => {
+    // Turned on, Back reaches the app's own handlers (ending a terminal selection, going back
+    // in a web page) only on Android 16: React Native registers for it there alone, and on
+    // Android 13 to 15 Back would leave the screen instead. It needs a handler of our own first.
+    expect((await build({})).android?.predictiveBackGestureEnabled).not.toBe(true);
+  });
+
   it("uses the component version even when the supplied Expo base differs", () => {
     const config = mobileConfig({ ...base.expo, version: "9.9.9" } as ExpoConfig, {});
     expect(config.version).toBe(appPackage.version);

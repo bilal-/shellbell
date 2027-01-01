@@ -5,7 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 
-vi.mock("react-native", () => ({ Text: "Text", View: "View", Pressable: "Pressable" }));
+vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+  Text: "Text",
+  View: "View",
+  Pressable: "Pressable",
+}));
 vi.mock("../src/conversation/motion", () => ({
   BreathingDot: "BreathingDot",
   CheckIn: (props: { children?: unknown }) =>
@@ -58,7 +64,7 @@ describe("the activity bar's clock", () => {
 });
 
 describe("the strips above the composer on a tablet", () => {
-  const column = { width: "100%", maxWidth: tokens.readingWidth, alignSelf: "center" };
+  const column = { width: "100%", maxWidth: tokens.messageWidth, alignSelf: "center" };
 
   it("keeps the activity bar's words in the chat's column, its tint edge to edge", async () => {
     const root = createRoot();

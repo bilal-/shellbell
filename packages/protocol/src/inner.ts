@@ -47,6 +47,10 @@ export const RunSchema = z.object({
   n: z.number().int().min(0).max(4096).optional(),
 });
 export const LineSchema = z.object({ r: z.array(RunSchema).max(2048), w: z.boolean().optional() });
+/** The most rows, and UTF-8 bytes of them, in one `question.screen`: well inside one message. */
+export const QUESTION_ROWS = 1000;
+export const QUESTION_BYTES = 48_000;
+
 export const CursorSchema = z.object({ x: z.number().int(), y: z.number().int() });
 
 export const CapabilitiesSchema = z.object({
@@ -246,7 +250,8 @@ export const SessionChatSchema = z
     /** `finding`: lookup pending. `found`: a located conversation, not yet read. */
     state: z.enum(["finding", "found", "none"]),
     /**
-     * Random per conversation; a new value means a different conversation. With `found`, and
+     * Opaque, and the same for as long as it is the same conversation, also after the computer's
+     * service restarts; another value means a different conversation. With `found`, and
      * with `none` + `not-started`, where it names the running agent whose first message starts
      * the conversation. Input from Chat names it in `expect.chat` either way.
      */
@@ -426,6 +431,13 @@ const screenCommon = {
  */
 /** In `hello.features`: this computer sends `alive` on the direct route. */
 export const ALIVE_FEATURE = "alive-v1";
+/** In `hello.features`: this computer answers a phone's `alive` with its own at once. */
+export const ALIVE_ECHO_FEATURE = "alive-echo-v1";
+/**
+ * In `hello.features`: when the phone's direct route moves to another network, this computer
+ * follows it. Others keep sending on the old network until that goes away.
+ */
+export const ROUTE_MOVE_FEATURE = "route-move-v1";
 /** How often a computer sends `alive`. */
 export const ALIVE_INTERVAL_MS = 5000;
 
@@ -492,7 +504,8 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   // Sent every `ALIVE_INTERVAL_MS` on the direct route. A phone that stops hearing anything
   // knows the computer stopped answering, say because it went to sleep, while the route itself
-  // still looks open. Older phones skip a message they can't read.
+  // still looks open. Older phones skip a message they can't read. A phone back from the
+  // background sends one too, and the answer shows that its kept route still works.
   z.object({ type: z.literal("alive") }),
   SessionsMessageSchema,
   z.object({
@@ -516,6 +529,20 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
     before: z.number().int().nonnegative(),
     lines: z.array(LineSchema).max(200),
     oldestAvailable: z.number().int().nonnegative(),
+  }),
+  /**
+   * computer -> phone: the screen `question.read` asked for, as plain rows; null without a whole
+   * question on it, or when it is too large for one message. `waiting` says whether that screen
+   * shows the agent waiting for an answer at all, as a question too long to send still does; it
+   * is left out when the screen couldn't be read.
+   */
+  z.object({
+    type: z.literal("question.screen"),
+    reqId,
+    screen: z
+      .object({ cursorY: z.number().int(), rows: z.array(z.string()).max(QUESTION_ROWS) })
+      .nullable(),
+    waiting: z.boolean().optional(),
   }),
   EventMessageSchema,
   z.object({
@@ -591,6 +618,8 @@ export const InnerMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session.create"), reqId, in: CreateWhereSchema }),
   z.object({ type: z.literal("session.focus"), reqId, sessionId: SidSchema }),
   z.object({ type: z.literal("snapshot.get"), reqId, sessionId: SidSchema }),
+  /** phone -> computer: the question on a waiting agent's screen, for Chat. Read-only. */
+  z.object({ type: z.literal("question.read"), reqId, sessionId: SidSchema }),
   ...StreamMessageSchema.options,
   ...ConversationMessageSchema.options,
   ...WebMessageSchema.options,

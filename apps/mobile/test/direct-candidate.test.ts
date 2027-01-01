@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { candidateForNative } from "../src/net/direct/candidate";
-import { createDirectPeer } from "../src/net/direct/peer";
+import { createDirectPeer, DISCONNECTED_GRACE_MS } from "../src/net/direct/peer";
 
 const native = vi.hoisted(() => {
   const channel = { close: vi.fn(), addEventListener: vi.fn(), binaryType: "arraybuffer" };
@@ -17,12 +17,15 @@ const native = vi.hoisted(() => {
       addEventListener: vi.fn(),
       close: vi.fn(),
     },
+    /** The latest peer, whose state a test moves. */
+    last: null as null | { connectionState: string; onconnectionstatechange: () => void },
   };
 });
 vi.mock("react-native-webrtc", () => ({
   RTCPeerConnection: class {
     constructor() {
       Object.assign(this, native.peer);
+      native.last = this as never;
     }
   },
   RTCSessionDescription: class {
@@ -101,5 +104,39 @@ describe("native ICE candidate locators", () => {
       /ambiguous/,
     );
     peer.close();
+  });
+});
+
+describe("a route that loses touch", () => {
+  const move = (state: string) => {
+    native.last!.connectionState = state;
+    native.last!.onconnectionstatechange();
+  };
+  it("survives a brief disconnection, fails a lasting one, and fails at once when WebRTC does", async () => {
+    vi.useFakeTimers();
+    try {
+      const seen = events();
+      const peer = await createDirectPeer(seen);
+      move("connected");
+      move("disconnected");
+      vi.advanceTimersByTime(DISCONNECTED_GRACE_MS - 1);
+      move("connected");
+      vi.advanceTimersByTime(DISCONNECTED_GRACE_MS * 2);
+      expect(seen.closed).not.toHaveBeenCalled();
+      move("disconnected");
+      vi.advanceTimersByTime(DISCONNECTED_GRACE_MS);
+      expect(seen.closed).toHaveBeenCalledOnce();
+      peer.close();
+
+      const failed = events();
+      const other = await createDirectPeer(failed);
+      move("disconnected");
+      move("failed");
+      expect(failed.closed).toHaveBeenCalledOnce();
+      other.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

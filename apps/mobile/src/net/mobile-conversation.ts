@@ -1,4 +1,5 @@
 import {
+  bytesEqual,
   CONVERSATION_LIMITS,
   type ConversationBatch,
   type ConversationMessage,
@@ -8,9 +9,8 @@ import {
   encodeCbor,
   SidSchema,
   StreamIdSchema,
-  sha256,
-  toBase64Url,
 } from "@shellbell/protocol";
+import { lineUp, rekeyed, sameRow } from "./kept-rows";
 
 export interface MobileConversationOptions {
   subscriptionId: string;
@@ -19,7 +19,27 @@ export interface MobileConversationOptions {
   newRequestId: () => string;
   /** One actual direct envelope; peer delivery must be queued until this synchronous call returns. */
   send: (message: ConversationMessage) => boolean;
+  /**
+   * The rows this session showed before the route or subscription was replaced. They stay on
+   * screen, and the first page of the same chat carries on from them.
+   */
+  carried?: CarriedConversation | null;
+  /** How much one view keeps in memory; the protocol's own ceiling unless a caller lowers it. */
+  limits?: { readonly entries: number; readonly bytes: number };
 }
+/** Rows on screen and the chat they belong to, handed from one subscription to the next. */
+export interface CarriedConversation {
+  readonly entries: readonly Readonly<ConversationWireEntry>[];
+  readonly chat: string;
+  /** What was known to lie above them; rows kept elsewhere don't say, and more may. */
+  readonly history?: MobileConversationSnapshot["history"];
+}
+/** Waits before an older page that failed is asked for again without the owner's help. */
+const HISTORY_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
+/** After those, how often the messages missing in the middle of the chat are asked for again. */
+const GAP_RETRY_MS = 30_000;
+/** Fresh generations asked for when the computer lost the place older pages continue from. */
+const HISTORY_REFRESHES = 2;
 export interface MobileConversationSnapshot {
   readonly state: "checking" | "ready" | "disabled" | "unavailable" | "ended";
   readonly entries: readonly Readonly<ConversationWireEntry>[];
@@ -40,46 +60,37 @@ export interface MobileConversationSnapshot {
    * session list's, so it always matches the rows on screen.
    */
   readonly chat?: string | null;
+  /**
+   * Set while the rows are kept from before a reconnect or recovery: the chat they belong to.
+   * They are for reading only, since `chat` is null until the computer names it again.
+   */
+  readonly heldChat?: string | null;
 }
 type Retained = { entry: Readonly<ConversationWireEntry>; bytes: number };
 type Entry = Readonly<ConversationWireEntry>;
-/** Two rows the computer sent, perhaps in different generations, show the same thing. */
-function sameRow(a: Entry, b: Entry): boolean {
-  const { id: _a, ...left } = a;
-  const { id: _b, ...right } = b;
-  const keys = Object.keys(left).sort();
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every(
-      (key) =>
-        JSON.stringify((left as Record<string, unknown>)[key]) ===
-        JSON.stringify((right as Record<string, unknown>)[key]),
-    )
-  );
-}
+/** How many older pages are loaded to join kept rows to a new first page further down. */
+const GAP_PAGES = 16;
+/** The id of the row that stands for messages not loaded yet; it is not one of them. */
+export const GAP_ID = "loading-between";
+/** Stands where messages are not loaded yet between kept rows and the new first page. */
+const GAP_ROW: Entry = Object.freeze({
+  id: GAP_ID,
+  kind: "status",
+  text: "Messages in between are still loading",
+});
+/** The same place, once asking a few times brought nothing. */
+const GAP_LATE_ROW: Entry = Object.freeze({
+  ...GAP_ROW,
+  text: "Messages in between haven’t loaded yet. Still trying.",
+});
 /**
- * How many rows of `held` lie above `page`, a new generation's first page of the same chat: the
- * page's first rows follow on from them. Null when the page doesn't line up with them. A row the
- * first page shortens may differ, so the first few page rows are each tried as the match.
+ * Rows to keep for later: with messages missing in the middle, only the newer ones, which the next
+ * first page carries on from. Without the marker the two halves would read as one conversation.
  */
-function above(held: readonly Entry[], page: readonly Entry[]): number | null {
-  let best: { run: number; above: number } | null = null;
-  for (let first = 0; first < Math.min(4, page.length); first++)
-    for (let at = first; at < held.length; at++) {
-      let run = 0;
-      while (
-        at + run < held.length &&
-        first + run < page.length &&
-        sameRow(held[at + run]!, page[first + run]!)
-      )
-        run++;
-      // The overlap runs to the end of the held rows, or at least two rows in.
-      if (!run || (at + run < held.length && run < 2)) continue;
-      if (!best || run > best.run || (run === best.run && at - first > best.above))
-        best = { run, above: at - first };
-    }
-  return best && best.above > 0 ? best.above : null;
-}
+export const withoutGap = (entries: readonly Entry[]): readonly Entry[] => {
+  const gap = entries.findIndex((entry) => entry.id === GAP_ID);
+  return gap < 0 ? entries : entries.slice(gap + 1);
+};
 type HistoryRequest = {
   id: string;
   cursor: string;
@@ -89,9 +100,17 @@ type HistoryRequest = {
   obsolete: boolean;
 };
 
+/** What the chat shows once the computer cleared it: a reason not named here brings a new page. */
+function stateAfterClear(reason: string): MobileConversationSnapshot["state"] {
+  return reason === "disabled" || reason === "ended" || reason === "unavailable"
+    ? reason
+    : "checking";
+}
+
 /** Memory-only, one route/session. A clear acknowledgement gates the next generation. */
 export class MobileConversation {
   private readonly options: MobileConversationOptions;
+  private readonly limits: { readonly entries: number; readonly bytes: number };
   private started = false;
   private closed = false;
   private sending = false;
@@ -101,7 +120,7 @@ export class MobileConversation {
   private generation: string | null = null;
   private retiredGeneration: string | null = null;
   private revision = 0;
-  private lastBatch: { id: string; hash: string } | null = null;
+  private lastBatch: ConversationBatch | null = null;
   private lastClear: string | null = null;
   private pendingClear: { id: string } | null = null;
   private barrier = false;
@@ -124,46 +143,96 @@ export class MobileConversation {
    * (recovery or a changed-source clear), and the chat they showed: kept until the next first page
    * says whether it carries on from them.
    */
-  private held: { entries: readonly Entry[]; chat: string } | null = null;
+  private held: CarriedConversation | null = null;
   /**
    * Rows of `held` above the new generation's first page. Shown above it once the generation's
    * ready status names the same chat, while older pages load them again, one page at a time.
+   * `gap` is set while that page starts below them all, as after a long time away: how many more
+   * pages may be loaded to reach them.
    */
-  private older: { entries: readonly Entry[]; chat: string; confirmed: boolean } | null = null;
+  private older: {
+    entries: readonly Entry[];
+    chat: string;
+    history?: MobileConversationSnapshot["history"];
+    confirmed: boolean;
+    gap?: number;
+  } | null = null;
+  /**
+   * The row already on screen for a row of this generation, by its id here. A new generation
+   * names the same rows afresh; keeping the shown ids keeps the list where the owner left it.
+   */
+  private aliases = new Map<string, Entry>();
+  private renamed = new WeakMap<Entry, Entry>();
+  /** The size of a kept row, measured once. */
+  private readonly keptSizes = new WeakMap<Entry, number>();
+  private historyRetry: { deadline: number } | null = null;
+  private historyFailures = 0;
+  private historyRefreshes = 0;
+  /** How many rows showed when the place was last lost: loading that many again is no progress. */
+  private lostWith: number | null = null;
+  /** The computer lost the place older pages continue from, and only the owner asks again. */
+  private placeLost = false;
   private shown: {
     entries: readonly Entry[];
-    older: readonly Entry[];
+    older: readonly Entry[] | null;
+    gap: Entry | null;
     view: readonly Entry[];
   } | null = null;
 
-  constructor(options: MobileConversationOptions) {
-    this.options = { ...options };
+  constructor({ carried, ...options }: MobileConversationOptions) {
+    // The carried rows are kept only as `held`: let go of there, they must be gone.
+    this.options = options;
+    this.limits = options.limits ?? {
+      entries: CONVERSATION_LIMITS.retainedEntries,
+      bytes: CONVERSATION_LIMITS.retainedBytes,
+    };
     if (
       !StreamIdSchema.safeParse(this.options.subscriptionId).success ||
       !SidSchema.safeParse(this.options.sessionId).success ||
       this.time() === null
     )
       throw new TypeError("Invalid conversation view");
+    if (carried?.entries.length) this.held = { ...carried };
+  }
+
+  /** The rows on screen for the subscription that replaces this one, if they name their chat. */
+  carry(): CarriedConversation | null {
+    if (this.closed || this.state === "disabled" || this.state === "ended") return null;
+    const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
+    const entries = withoutGap(this.view());
+    return entries.length && chat ? { entries, chat, history: this.above() } : null;
   }
 
   get snapshot(): Readonly<MobileConversationSnapshot> {
+    const holding = this.holding();
     return Object.freeze({
-      state: this.state,
+      // Rows kept through a reconnect or recovery stay readable rather than giving way to a notice.
+      state: holding ? "ready" : this.state,
       entries: this.view(),
-      history: this.history,
-      historyStatus: this.historyStatus,
+      heldChat: holding ? this.held!.chat : this.unconfirmedGap() ? this.older!.chat : null,
+      history: this.above(),
+      // With no room for another page nothing more loads, whether or not one was asked for.
+      historyStatus:
+        this.historyStatus === "idle" &&
+        this.cursor &&
+        !this.hasHistoryRoom() &&
+        !this.unconfirmedGap() &&
+        this.above() !== "complete"
+          ? "limit"
+          : this.historyStatus,
       caughtUp: this.caughtUp,
       notice: this.notice,
-      reason: this.reason,
+      reason: holding ? null : this.reason,
       queued: this.queued,
       chat: this.chat,
       canRequestOlder:
         !this.closed &&
         this.state === "ready" &&
-        !!this.cursor &&
+        !this.unconfirmedGap() &&
         this.retained.length > 0 &&
-        (!this.pendingHistory || this.pendingHistory.timedOut) &&
-        this.hasHistoryRoom(),
+        this.hasHistoryRoom() &&
+        (this.canFindPlace() ||
+          (!!this.cursor && (!this.pendingHistory || this.pendingHistory.timedOut))),
     });
   }
 
@@ -215,8 +284,9 @@ export class MobileConversation {
     switch (value.type) {
       case "conversation.clear": {
         if (value.clearId !== this.lastClear) {
-          // A changed source may be the same chat proved again: its rows are kept to reconcile.
-          if (value.reason === "changed") this.hold();
+          // A changed source may be the same chat proved again, and one that skipped ahead is:
+          // its rows are kept to reconcile.
+          if (value.reason === "changed" || value.reason === "skipped") this.hold();
           else this.held = null;
           this.discard();
           this.barrier = true;
@@ -224,15 +294,9 @@ export class MobileConversation {
           this.refreshRetry = null;
           this.lastClear = value.clearId;
           this.pendingClear = { id: value.clearId };
-          this.state =
-            value.reason === "disabled"
-              ? "disabled"
-              : value.reason === "ended"
-                ? "ended"
-                : value.reason === "unavailable"
-                  ? "unavailable"
-                  : "checking";
-          this.notice = value.reason === "skipped" ? "skipped" : null;
+          this.state = stateAfterClear(value.reason);
+          // Kept rows show where some are missing, and those load by themselves.
+          this.notice = value.reason === "skipped" && !this.held ? "skipped" : null;
           this.reason = value.reason === "unavailable" ? "source" : null;
         }
         const pending = this.pendingClear;
@@ -246,14 +310,7 @@ export class MobileConversation {
           this.barrier = false;
           this.recovering = false;
           this.refreshRetry = null;
-          this.state =
-            value.reason === "disabled"
-              ? "disabled"
-              : value.reason === "ended"
-                ? "ended"
-                : value.reason === "unavailable"
-                  ? "unavailable"
-                  : "checking";
+          this.state = stateAfterClear(value.reason);
         }
         return true;
       }
@@ -294,26 +351,35 @@ export class MobileConversation {
       case "conversation.history.end": {
         const pending = this.pendingHistory;
         if (value.generation !== this.generation || value.requestId !== pending?.id) return false;
+        this.pendingHistory = null;
         if (pending.obsolete) {
-          this.pendingHistory = null;
           this.historyStatus = "limit";
           return true;
         }
-        this.older = null;
         if (value.reason === "changed") {
-          this.pendingHistory = null;
           this.cursor = null;
+          this.historyRetry = null;
           this.historyStatus = "unavailable";
+          // The computer lost the place to continue from. A fresh generation finds it again, and
+          // the rows on screen stay while it does.
+          this.lostWith = Math.max(this.lostWith ?? 0, this.view().length);
+          if (this.chat && this.historyRefreshes < HISTORY_REFRESHES) {
+            this.historyRefreshes++;
+            this.recover(true);
+          } else {
+            this.placeLost = true;
+            this.dropGap();
+          }
           return true;
         }
         if (value.reason === "complete") {
-          this.pendingHistory = null;
+          this.older = null;
           this.cursor = null;
           this.history = "complete";
           this.historyStatus = "idle";
         } else {
-          pending.timedOut = true;
-          this.historyStatus = "unavailable";
+          // The computer repeats its answer to a request id, so trying again takes a new one.
+          this.failHistory();
         }
         return true;
       }
@@ -324,6 +390,11 @@ export class MobileConversation {
   }
 
   requestOlder(): boolean {
+    if (this.canFindPlace() && this.hasHistoryRoom()) {
+      // A fresh generation finds the place again; the rows on screen stay while it does.
+      this.recover(true);
+      return true;
+    }
     if (
       this.closed ||
       !this.started ||
@@ -338,6 +409,7 @@ export class MobileConversation {
       return false;
     }
     if (this.pendingHistory && !this.pendingHistory.timedOut) return false;
+    this.historyRetry = null;
     const now = this.time();
     if (now === null) {
       this.recover();
@@ -380,7 +452,7 @@ export class MobileConversation {
     });
     if (!sent && this.pendingHistory === pending) {
       pending.timedOut = true;
-      this.historyStatus = "unavailable";
+      this.failHistory();
     }
     return sent;
   }
@@ -399,16 +471,45 @@ export class MobileConversation {
       now >= this.pendingHistory.deadline
     ) {
       this.pendingHistory.timedOut = true;
-      this.historyStatus = "unavailable";
+      this.failHistory();
     }
+    if (this.historyRetry && now >= this.historyRetry.deadline) {
+      this.historyRetry = null;
+      if (!this.requestOlder() && !this.historyRetry) this.dropGap();
+    }
+  }
+
+  /** Nothing loads the messages in between any more: the rows above them can't be joined. */
+  private dropGap(): void {
+    if (this.older?.gap !== undefined) this.older = null;
+  }
+
+  /** An older page didn't come: say so, and ask again shortly, a bounded number of times. */
+  private failHistory(): void {
+    this.historyStatus = "unavailable";
+    // With messages missing in the middle it keeps asking, slowly: the rows above them are what
+    // the owner is reading, and a connection that stalled must not take them away.
+    const wait =
+      HISTORY_RETRY_MS[this.historyFailures] ??
+      (this.older?.gap !== undefined ? GAP_RETRY_MS : undefined);
+    const now = this.time();
+    if (wait === undefined || now === null) {
+      this.historyRetry = null;
+      this.dropGap();
+      return;
+    }
+    this.historyFailures++;
+    this.historyRetry = { deadline: now + wait };
   }
 
   nextDeadline(): number | null {
     if (this.closed) return null;
     const history =
       this.pendingHistory && !this.pendingHistory.timedOut ? this.pendingHistory.deadline : null;
-    const refresh = this.refreshRetry?.deadline ?? null;
-    return history === null ? refresh : refresh === null ? history : Math.min(history, refresh);
+    const deadlines = [history, this.refreshRetry?.deadline, this.historyRetry?.deadline].filter(
+      (value): value is number => typeof value === "number",
+    );
+    return deadlines.length ? Math.min(...deadlines) : null;
   }
 
   refresh(): void {
@@ -458,15 +559,13 @@ export class MobileConversation {
 
   private apply(batch: ConversationBatch): boolean {
     if (this.state === "disabled" || this.state === "ended") return false;
-    const encoded = encodeCbor(batch);
-    const hash = toBase64Url(sha256(encoded));
-    encoded.fill(0);
     if (
       this.generation === batch.generation &&
       this.revision === batch.revision &&
-      this.lastBatch?.id === batch.batchId
+      this.lastBatch?.batchId === batch.batchId
     ) {
-      if (this.lastBatch.hash !== hash) {
+      // A batch sent again must be the same one; only then is comparing them worth the time.
+      if (!bytesEqual(encodeCbor(this.lastBatch), encodeCbor(batch))) {
         this.recover();
         return false;
       }
@@ -490,7 +589,7 @@ export class MobileConversation {
       const index =
         batch.anchor === null
           ? -1
-          : this.retained.findIndex(({ entry }) => entry.id === batch.anchor);
+          : this.retained.findLastIndex(({ entry }) => entry.id === batch.anchor);
       if (
         (batch.anchor === null && this.retained.length !== 0 && batch.after === undefined) ||
         (batch.anchor !== null && index < 0)
@@ -500,7 +599,7 @@ export class MobileConversation {
       }
       retained = this.retained.slice(0, index + 1);
       if (batch.after !== undefined && batch.after !== null) {
-        const after = this.retained.findIndex(({ entry }) => entry.id === batch.after);
+        const after = this.retained.findLastIndex(({ entry }) => entry.id === batch.after);
         if (after <= index) {
           this.recover();
           return false;
@@ -522,7 +621,7 @@ export class MobileConversation {
         // The live tail evicted this page's anchor while the request was in flight.
         // Account for the applied batch without joining across the missing boundary.
         this.revision = batch.revision;
-        this.lastBatch = { id: batch.batchId, hash };
+        this.lastBatch = batch;
         this.pendingHistory = null;
         this.historyStatus = "limit";
         this.acknowledge(batch);
@@ -530,8 +629,10 @@ export class MobileConversation {
       }
       retained = [...this.retained];
     }
-    const ids = new Set([...retained, ...suffix].map(({ entry }) => entry.id));
-    if (batch.entries.some((entry) => ids.has(entry.id))) {
+    // Looked up by the batch's few ids, not by an index of a long chat rebuilt for every batch.
+    const ids = new Set(batch.entries.map((entry) => entry.id));
+    const taken = ({ entry }: Retained) => ids.has(entry.id);
+    if (ids.size && (retained.some(taken) || suffix.some(taken))) {
       this.recover();
       return false;
     }
@@ -548,10 +649,7 @@ export class MobileConversation {
         : [...retained, ...incoming, ...suffix];
     let bytes = combined.reduce((total, row) => total + row.bytes, 0);
     let first = 0;
-    while (
-      combined.length - first > CONVERSATION_LIMITS.retainedEntries ||
-      bytes > CONVERSATION_LIMITS.retainedBytes
-    )
+    while (combined.length - first > this.limits.entries || bytes > this.limits.bytes)
       bytes -= combined[first++]!.bytes;
     this.retained = combined.slice(first);
     this.retainedBytes = bytes;
@@ -561,11 +659,10 @@ export class MobileConversation {
       // it, once the generation names the same chat.
       const held = this.held;
       this.held = null;
-      const count = held ? above(held.entries, this.entries) : null;
-      this.older =
-        held && count
-          ? { entries: held.entries.slice(0, count), chat: held.chat, confirmed: false }
-          : null;
+      // Nothing joins until the ready status names the chat: two chats can meet at a common row.
+      this.older = held && { ...held, confirmed: false, gap: GAP_PAGES };
+    } else if (batch.operation === "prepend" && this.older?.gap !== undefined) {
+      this.older = this.join(this.older, this.older.gap - 1);
     } else if (batch.operation === "prepend" && this.older) {
       // The page loaded again: those rows are the generation's own now, if they are the same.
       const kept = this.older.entries;
@@ -574,15 +671,30 @@ export class MobileConversation {
       const same = page
         .slice(page.length - overlap)
         .every((entry, index) => sameRow(entry, kept[kept.length - overlap + index]!));
+      if (same)
+        page.slice(page.length - overlap).forEach((entry, index) => {
+          this.aliases.set(entry.id, kept[kept.length - overlap + index]!);
+        });
       this.older =
         same && overlap < kept.length
-          ? { ...this.older, entries: kept.slice(0, kept.length - overlap) }
-          : null;
+          ? {
+              ...this.older,
+              entries: rekeyed(
+                kept.slice(0, kept.length - overlap),
+                page
+                  .slice(page.length - overlap)
+                  .map((entry, index) => [kept[kept.length - overlap + index], entry] as const),
+              ),
+            }
+          : same
+            ? null
+            : // One of them changed or moved while away: they meet around it.
+              this.join(this.older, 0, page.length);
     }
     if (first > 0) this.older = null;
     this.generation = batch.generation;
     this.revision = batch.revision;
-    this.lastBatch = { id: batch.batchId, hash };
+    this.lastBatch = batch;
     this.state = "ready";
     this.reason = null;
     this.recovering = false;
@@ -592,10 +704,19 @@ export class MobileConversation {
     if (batch.operation === "prepend") {
       this.pendingHistory = null;
       this.historyStatus = "idle";
+      this.historyRetry = null;
+      this.historyFailures = 0;
+      // While kept rows are still loading again, a place lost each time must not refresh forever.
+      // Nor may a page that only brings back what showed before the place was lost.
+      if (!this.older && (this.lostWith === null || this.view().length > this.lostWith)) {
+        this.historyRefreshes = 0;
+        this.lostWith = null;
+      }
     }
     if (first > 0) {
       this.notice = "evicted";
       this.cursor = null;
+      this.placeLost = false;
       this.history = "unloaded";
       this.historyStatus = "limit";
       if (this.pendingHistory && this.pendingHistory.anchor !== this.retained[0]?.entry.id) {
@@ -605,14 +726,51 @@ export class MobileConversation {
     }
     this.acknowledge(batch);
     if (batch.operation === "prepend") this.restoreOlder();
+    // The ready status can come before the first page it is about.
+    else if (batch.operation === "reset" && this.chat !== null) this.confirmOlder();
+    this.capOlder();
     return true;
+  }
+
+  /**
+   * The kept rows above this generation's own, which take the ids of kept rows they show again.
+   * Null when none are, or when they don't meet within `pages` more pages.
+   * `again` is how many of the first rows are a page loaded again.
+   */
+  private join(kept: CarriedConversation, pages: number, again = 0): MobileConversation["older"] {
+    const line = lineUp(kept.entries, this.entries);
+    if (!line) return pages > 0 ? { ...kept, confirmed: true, gap: pages } : null;
+    this.entries.forEach((entry, index) => {
+      const before = line.rowOf(index);
+      if (before && before.kind === entry.kind) this.aliases.set(entry.id, before);
+    });
+    if (!line.above) return null;
+    const left = kept.entries.slice(0, line.above);
+    // Of a page loaded `again`, a row that moved down into it is shown there, not twice. Only of
+    // that page: a new message can repeat an old one word for word.
+    this.entries.slice(0, again).forEach((entry, index) => {
+      const before = line.rowOf(index);
+      if (before && sameRow(before, entry)) return;
+      const moved = left.findLastIndex((row) => sameRow(row, entry));
+      if (moved >= 0) left.splice(moved, 1);
+    });
+    const above = rekeyed(
+      left,
+      this.entries.map((entry, index) => [line.rowOf(index), entry] as const),
+    );
+    return { entries: above, chat: kept.chat, history: kept.history, confirmed: true };
+  }
+
+  /** Kept rows with a gap below them, of a chat this generation has not yet named as its own. */
+  private unconfirmedGap(): boolean {
+    return this.older?.gap !== undefined && !this.older.confirmed;
   }
 
   /** Keeps the rows on screen to reconcile the next generation with. */
   private hold(): void {
-    const entries = this.view();
-    const chat = this.older?.chat ?? this.chat;
-    if (entries.length && chat) this.held = { entries, chat };
+    const entries = withoutGap(this.view());
+    const chat = this.older?.chat ?? this.chat ?? this.held?.chat;
+    if (entries.length && chat) this.held = { entries, chat, history: this.above() };
   }
 
   /** The generation's ready status names its chat: kept rows show only above the same one. */
@@ -621,27 +779,118 @@ export class MobileConversation {
     if (!older || older.confirmed) return;
     if (this.chat !== older.chat) {
       this.older = null;
+      this.aliases = new Map();
+      this.renamed = new WeakMap();
+      this.shown = null;
       return;
     }
-    this.older = { ...older, confirmed: true };
+    this.older = this.join(older, GAP_PAGES);
     this.restoreOlder();
+    this.capOlder();
+  }
+
+  /**
+   * Kept rows count against the same limits as the generation's own: the oldest go first. Without
+   * this, each return to a busy chat would add a page to rows that were never let go.
+   */
+  private capOlder(): void {
+    const older = this.older;
+    // Not before the chat is named and its rows lined up: until then the first page's rows may
+    // be kept ones, counted twice.
+    if (!older?.confirmed || !older.entries.length) return;
+    const room = this.limits.entries - this.retained.length;
+    let bytes = this.limits.bytes - this.retainedBytes;
+    // Counted from the newest kept row up, stopping at the first that doesn't fit.
+    let first = older.entries.length;
+    while (first > 0 && older.entries.length - first < room) {
+      bytes -= this.keptBytes(older.entries[first - 1]!);
+      if (bytes < 0) break;
+      first--;
+    }
+    if (first === 0) return;
+    // With none left there is nothing for the pages in between to reach.
+    this.older =
+      first === older.entries.length
+        ? null
+        : { ...older, entries: older.entries.slice(first), history: "unloaded" };
+  }
+
+  private keptBytes(entry: Entry): number {
+    let size = this.keptSizes.get(entry);
+    if (size === undefined) {
+      const bytes = encodeCbor(entry);
+      size = bytes.byteLength;
+      bytes.fill(0);
+      this.keptSizes.set(entry, size);
+    }
+    return size;
   }
 
   /** Asks for the next older page while kept rows above the generation's own remain. */
   private restoreOlder(): void {
     if (!this.older?.confirmed || this.pendingHistory) return;
-    if (!this.requestOlder() && !this.pendingHistory) this.older = null;
+    if (this.requestOlder() || this.pendingHistory) return;
+    // At the very beginning, kept rows from before it aren't this chat's any more. Short of it,
+    // those already joined stay: only what a gap separates can't be shown.
+    if (this.history === "complete") this.older = null;
+    else this.dropGap();
   }
 
-  /** The rows on screen: kept older rows, once confirmed, above the generation's own. */
+  /** What lies above the first row on screen, as far as anybody has said. */
+  private above(): MobileConversationSnapshot["history"] {
+    const kept = this.holding() ? this.held : this.older?.entries.length ? this.older : null;
+    return kept ? (kept.history ?? "unloaded") : this.history;
+  }
+
+  /**
+   * Kept rows are all there is to show: no generation has sent its first page yet. A ready status
+   * may come before that page; the rows stay unless it names another chat.
+   */
+  private holding(): boolean {
+    return (
+      !!this.held &&
+      this.generation === null &&
+      !this.closed &&
+      (this.state === "checking" ||
+        (this.state === "unavailable" && this.recovering) ||
+        (this.state === "ready" && (this.chat === null || this.chat === this.held.chat)))
+    );
+  }
+
+  /** The rows on screen: kept older rows above the generation's own, under the ids shown before. */
   private view(): readonly Entry[] {
-    const older = this.older?.confirmed ? this.older.entries : null;
-    if (!older?.length) return this.entries;
+    if (this.holding()) return this.held!.entries;
+    const older = this.older?.entries ?? null;
+    if (older && this.unconfirmedGap()) return older;
+    const gap =
+      this.older?.gap === undefined
+        ? null
+        : this.historyFailures > HISTORY_RETRY_MS.length
+          ? GAP_LATE_ROW
+          : GAP_ROW;
+    if (!older?.length && this.aliases.size === 0) return this.entries;
     const shown = this.shown;
-    if (shown?.entries === this.entries && shown.older === older) return shown.view;
-    const view = Object.freeze([...older, ...this.entries]);
-    this.shown = { entries: this.entries, older, view };
+    if (shown?.entries === this.entries && shown.older === older && shown.gap === gap)
+      return shown.view;
+    const view = Object.freeze([
+      ...(older ?? []),
+      ...(gap ? [gap] : []),
+      ...this.entries.map((entry) => this.alias(entry)),
+    ]);
+    this.shown = { entries: this.entries, older, gap, view };
     return view;
+  }
+
+  private alias(entry: Entry): Entry {
+    const before = this.aliases.get(entry.id);
+    if (!before) return entry;
+    let named = this.renamed.get(entry);
+    if (!named) {
+      const same = before.link === entry.link && before.job === entry.job && sameRow(before, entry);
+      named = same ? before : Object.freeze({ ...entry, id: before.id });
+      this.renamed.set(entry, named);
+    }
+    return named;
   }
 
   private acknowledge(batch: ConversationBatch): void {
@@ -708,19 +957,28 @@ export class MobileConversation {
     this.queued = Object.freeze([]);
     this.chat = null;
     this.cursor = null;
+    this.placeLost = false;
     this.history = "complete";
     this.historyStatus = "idle";
     this.caughtUp = null;
     this.pendingHistory = null;
     this.older = null;
     this.shown = null;
+    this.aliases = new Map();
+    this.renamed = new WeakMap();
+    this.historyRetry = null;
+    this.historyFailures = 0;
+  }
+
+  /** Whether asking for a fresh generation can find the lost place and keep the rows on screen. */
+  private canFindPlace(): boolean {
+    return this.placeLost && this.chat !== null && !this.closed && this.state === "ready";
   }
 
   private hasHistoryRoom(): boolean {
     return (
-      this.retained.length + CONVERSATION_LIMITS.entriesPerBatch <=
-        CONVERSATION_LIMITS.retainedEntries &&
-      this.retainedBytes + CONVERSATION_LIMITS.envelopeBytes <= CONVERSATION_LIMITS.retainedBytes
+      this.retained.length + CONVERSATION_LIMITS.entriesPerBatch <= this.limits.entries &&
+      this.retainedBytes + CONVERSATION_LIMITS.envelopeBytes <= this.limits.bytes
     );
   }
 

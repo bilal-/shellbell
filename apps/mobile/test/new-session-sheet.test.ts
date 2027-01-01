@@ -9,8 +9,9 @@ const native = vi.hoisted(() => ({
   keyboard: false,
   width: 390,
   height: 844,
+  fontScale: 1,
   size: { cols: 54, rows: 40 },
-  listeners: new Map<string, () => void>(),
+  listeners: new Map<string, (event: { endCoordinates: { height: number } }) => void>(),
 }));
 vi.mock("../src/terminal/new-session-size", () => ({ newSessionSize: () => native.size }));
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -30,18 +31,26 @@ vi.mock("expo-router", async () => {
     },
   };
 });
+vi.mock("expo-sqlite/kv-store", () => ({
+  default: { getItemSync: () => null, setItemSync() {} },
+}));
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
   ActivityIndicator: "ActivityIndicator",
   Modal: "Modal",
   Keyboard: {
     isVisible: () => native.keyboard,
     dismiss: vi.fn(),
-    addListener: (name: string, fn: () => void) => {
+    addListener: (name: string, fn: (event: { endCoordinates: { height: number } }) => void) => {
       native.listeners.set(name, fn);
       return { remove: () => native.listeners.delete(name) };
     },
   },
-  useWindowDimensions: () => ({ width: native.width, height: native.height }),
+  useWindowDimensions: () => ({
+    width: native.width,
+    height: native.height,
+    fontScale: native.fontScale,
+  }),
   TextInput: "TextInput",
   Pressable: "Pressable",
   ScrollView: "ScrollView",
@@ -55,6 +64,8 @@ vi.mock("react-native-keyboard-controller", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 24, bottom: 34 }),
 }));
+
+const keyboard = (height: number) => ({ endCoordinates: { height } });
 
 function advertise(names: string[]) {
   useConnectionsStore.getState().patch("computer", () => ({
@@ -106,6 +117,7 @@ describe("new session picker", () => {
     native.keyboard = false;
     native.width = 390;
     native.height = 844;
+    native.fontScale = 1;
     native.size = { cols: 54, rows: 40 };
     screen.focused = true;
     useConnectionsStore.setState({ byComputer: {} });
@@ -268,11 +280,31 @@ describe("new session picker", () => {
     try {
       expect(m.button("iTerm2").props.disabled).toBe(true);
       expect(m.button("New tmux window")).toBeUndefined();
-      expect(m.text()).toContain("Open iTerm2 and enable its Python API on your computer.");
+      expect(m.text()).toContain(
+        "Open iTerm2 on your Mac, then turn on Settings → General → Magic → Enable Python API.",
+      );
       expect(m.text()).toContain(
         "No terminal app on your computer can show a new session yet. Install iTerm2 or Ghostty there, or update Shellbell on your computer.",
       );
       expect(m.text()).not.toContain("future-backend");
+    } finally {
+      await m.unmount();
+    }
+  });
+
+  it("doesn't ask a Linux computer to choose among terminals it can't open", async () => {
+    useConnectionsStore.getState().patch("computer", () => ({
+      status: "online",
+      hello: {
+        backends: [],
+        terminalSetup: [{ name: "tmux", connected: false, issue: "not-installed" }],
+      } as never,
+    }));
+    const m = await mount();
+    try {
+      expect(m.button("iTerm2")).toBeUndefined();
+      expect(m.text()).not.toContain("Choose a terminal");
+      expect(m.text()).toContain("New sessions can't be opened from your phone on a Linux");
     } finally {
       await m.unmount();
     }
@@ -370,7 +402,11 @@ describe("new session picker", () => {
     try {
       await m.choose("iTerm2");
       await act(async () => m.button("Create tab").props.onPress());
-      expect(m.text()).toContain("Could not create a session");
+      // Names the app that was asked, and nothing a newcomer has no setting for.
+      expect(m.text()).toContain(
+        "Could not open a new iTerm2 session. Check that iTerm2 is open on your computer, then try again.",
+      );
+      expect(m.text()).not.toContain("API");
       expect(m.onCreated).not.toHaveBeenCalled();
       expect(m.onClose).not.toHaveBeenCalled();
       await act(async () => m.button("Create tab").props.onPress());
@@ -394,7 +430,7 @@ describe("new session picker", () => {
       expect(m.text()).toContain(
         "The terminal window could not open on your computer, so the new session was closed.",
       );
-      expect(m.text()).not.toContain("Could not create a session");
+      expect(m.text()).not.toContain("Could not open a new");
       expect(m.onCreated).not.toHaveBeenCalled();
     } finally {
       await m.unmount();
@@ -537,6 +573,28 @@ describe("new session picker", () => {
     }
   });
 
+  it("scrolls its buttons away when the keyboard leaves no room for the size fields", async () => {
+    advertise(["iterm2"]);
+    native.width = 1280;
+    native.height = 800;
+    const m = await mount();
+    const inScroll = () =>
+      m.root.container
+        .queryAll((n) => n.type === "ScrollView")
+        .some((n) => n.queryAll((c) => c.props.accessibilityLabel === "Create window").length > 0);
+    try {
+      await m.choose("iTerm2");
+      await m.choose("Custom");
+      expect(inScroll()).toBe(false);
+      await act(async () => native.listeners.get("keyboardDidShow")?.(keyboard(376)));
+      expect(inScroll()).toBe(true);
+      await act(async () => native.listeners.get("keyboardDidHide")?.(keyboard(0)));
+      expect(inScroll()).toBe(false);
+    } finally {
+      await m.unmount();
+    }
+  });
+
   it("refreshes Fit phone after rotating with the custom keyboard open", async () => {
     advertise(["iterm2"]);
     connection.request.mockResolvedValue({ ok: true, sessionId: "iterm2:new" });
@@ -546,7 +604,7 @@ describe("new session picker", () => {
       await m.choose("Custom");
       await act(async () => {
         native.keyboard = true;
-        native.listeners.get("keyboardDidShow")?.();
+        native.listeners.get("keyboardDidShow")?.(keyboard(300));
       });
       native.width = 844;
       native.height = 390;
@@ -565,7 +623,7 @@ describe("new session picker", () => {
       expect(m.button("Create window").props.disabled).toBe(true);
       await act(async () => {
         native.keyboard = false;
-        native.listeners.get("keyboardDidHide")?.();
+        native.listeners.get("keyboardDidHide")?.(keyboard(0));
       });
       await m.choose("Create window");
       expect(connection.request.mock.calls[0]![0].in.initialSize).toEqual({ cols: 110, rows: 24 });
@@ -620,7 +678,7 @@ describe("new session picker", () => {
         await m.choose("Custom");
         await act(async () => {
           native.keyboard = true;
-          native.listeners.get("keyboardDidShow")?.();
+          native.listeners.get("keyboardDidShow")?.(keyboard(300));
         });
         vi.mocked(Keyboard.dismiss).mockClear();
         if (action === "backdrop") await m.choose("Dismiss new session");

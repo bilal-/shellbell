@@ -26,6 +26,14 @@ describe("chat status", () => {
     expect(hold({ chat: undefined })).toBe("Opening Claude’s chat…");
   });
 
+  it("says it is waiting to reconnect, not opening, while the connection is paused", () => {
+    expect(hold({ dimmed: true, paused: true })).toBe("Waiting to reconnect…");
+    expect(hold({ chat: undefined, paused: true })).toBe("Waiting to reconnect…");
+    // A chat that can take a message still does; the question card still comes first.
+    expect(hold({ paused: true })).toBeNull();
+    expect(hold({ waiting: true, paused: true })).toBe("Answer the question above");
+  });
+
   it("names a replaced chat", () => {
     expect(chatSwitchNotice({ agent: "claude" }, { agent: "codex" })).toBe("Now Codex");
     expect(chatSwitchNotice({ agent: "claude" }, { agent: "claude" })).toBe("New conversation");

@@ -10,18 +10,34 @@ import { candidateForNative } from "./candidate";
 import { verifyRemoteDtlsFingerprint } from "./fingerprint";
 import { directRouteStats } from "./route-stats";
 
+/**
+ * How long a route that reports `disconnected` may take to come back. WebRTC reports it after a
+ * few missed checks, as when Wi-Fi drops for a moment or the app resumes, and usually recovers by
+ * itself; the computer's engine waits about thirty seconds for the same silence.
+ */
+export const DISCONNECTED_GRACE_MS = 8000;
+
 /** Native binary, reliable and ordered channel; no media capture permissions. */
 export const createDirectPeer = async (
   events: NativeDirectEvents,
   iceServers: DirectIceServer[] = directIceServers(),
 ): Promise<NativeDirectPeer> => {
   const { RTCPeerConnection, RTCSessionDescription } = await import("react-native-webrtc");
-  const peer = new RTCPeerConnection({ iceServers });
+  // Keeps looking for paths, so a route can move to Wi-Fi instead of dying with mobile data.
+  // Android only: the iOS library ignores it.
+  const config = { iceServers, continualGatheringPolicy: "gather_continually" };
+  const peer = new RTCPeerConnection(config);
   const channel = peer.createDataChannel("shellbell-v2", { ordered: true });
   channel.binaryType = "arraybuffer";
   let closed = false;
   let remoteSdp: string | undefined;
+  let recovering: ReturnType<typeof setTimeout> | null = null;
+  const settled = () => {
+    if (recovering) clearTimeout(recovering);
+    recovering = null;
+  };
   const fail = () => {
+    settled();
     if (!closed) events.closed();
   };
   peer.addEventListener("icecandidate", (event) => {
@@ -30,12 +46,15 @@ export const createDirectPeer = async (
       events.candidate(c.candidate, c.sdpMid ?? null, c.sdpMLineIndex ?? null);
   });
   peer.onconnectionstatechange = () => {
-    if (
-      peer.connectionState === "failed" ||
-      peer.connectionState === "closed" ||
-      peer.connectionState === "disconnected"
-    )
-      fail();
+    const state = peer.connectionState;
+    if (state === "failed" || state === "closed") fail();
+    else if (state === "connected") settled();
+    else if (state === "disconnected" && !recovering && !closed)
+      recovering = setTimeout(() => {
+        recovering = null;
+        // Timers stop with a suspended app, so this can run late: ask for the state now.
+        if (peer.connectionState !== "connected") fail();
+      }, DISCONNECTED_GRACE_MS);
   };
   channel.onopen = () => {
     if (!closed) events.open();
@@ -100,6 +119,7 @@ export const createDirectPeer = async (
     close() {
       if (closed) return;
       closed = true;
+      settled();
       channel.close();
       peer.close();
     },

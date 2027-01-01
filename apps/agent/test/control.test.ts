@@ -426,6 +426,41 @@ describe("control socket", () => {
     await server.stop();
   });
 
+  it("closes the code a pairing client opened when that client goes away", async () => {
+    const sock = newSock();
+    const closePairing = vi.fn();
+    const server = new ControlServer(
+      sock,
+      { ...fakeAgent(), closePairing } as never,
+      createLogger({ stdout: false }),
+    );
+    await server.start();
+    const session = await new Promise<{ close: () => void }>((resolve) => {
+      const opened = controlPairSession(sock, {
+        onOpen: () => resolve(opened),
+        onRequest: async () => false,
+        onClose: () => {},
+        onError: (e) => {
+          throw e;
+        },
+      });
+    });
+    expect(server.hasPairClients).toBe(true);
+    session.close();
+    await vi.waitFor(() => expect(closePairing).toHaveBeenCalled());
+    expect(server.hasPairClients).toBe(false);
+    // A client that didn't ask for that keeps the old way: its code outlives its connection.
+    closePairing.mockClear();
+    const plain = createConnection(sock);
+    await new Promise<void>((resolve) => plain.once("connect", () => resolve()));
+    plain.write(`${JSON.stringify({ cmd: "pair-open" })}\n`);
+    await new Promise<void>((resolve) => plain.once("data", () => resolve()));
+    plain.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(closePairing).not.toHaveBeenCalled();
+    await server.stop();
+  });
+
   it("streams pair-open requests, resolves pairingConfirm on confirm, and emits closed", async () => {
     const sock = newSock();
     const server = new ControlServer(sock, fakeAgent() as never, createLogger({ stdout: false }));

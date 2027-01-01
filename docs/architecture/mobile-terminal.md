@@ -101,6 +101,10 @@ mapped through the kept rows or into the seed; a reader at the bottom stays ther
 Older native paging stays off after a stitch because the joined buffer carries no
 native proof. An explicit **Refresh history** still replaces every phone row.
 
+A `fill` seed replaces a short first seed and carries every row it had. The phone takes it
+without a request or a notice, and a reader who scrolled up keeps the same distance from the
+end. The page never works out where the end is during a rebuild, when its rows are empty.
+
 Reload replays history, seed, and tail instead of guessing partial parser state.
 The bridge sends one acknowledged message at a time, at most 256 KiB. Document,
 source, epoch, and operation identities fence stale replies. A reconnect preserves
@@ -280,7 +284,8 @@ history. Above it, a keys row sends at once and stays in short panes; its right
 edge fades while more keys lie beyond it. A shell session's row starts ^C, Tab,
 arrows, Esc, Enter; a session whose `agent` is reported (Claude Code, Codex)
 starts Esc, arrows, Enter, Shift-Tab, 1, 2, 3, ^C, and its bar reads "Message
-Codex…" with Return starting a new line; Send submits the whole message once,
+Codex…" with Return starting a new line (on a physical keyboard Return sends, and
+Shift+Return starts the line); Send submits the whole message once,
 as one `input.paste` with submit where the backend has `terminalPaste`. Esc and
 ^C are tinted amber. While the session is `blocked` and the command bar is in
 use, the keys row keeps its height and changes what it leads with: a `Waiting`
@@ -305,6 +310,20 @@ n as single keys; agent sessions show no reply chips, since their keys row alrea
 covers them. Older hosts and
 Reading view keep the command bar and keys without Live keys. No local echo is
 invented while the host is catching up.
+
+On Android a patch to `react-native-keyboard-controller` (`patches/`) keeps the
+screen above the keyboard after the app was away. The library stops following
+the keyboard while a native modal is open, and App Lock's cover is one that can
+open and close within a frame as the app returns. The patch listens for the
+close before anything can cause it, then asks the main window where the keyboard
+is. When upgrading the library, leave with the keyboard open and return, several
+times, before dropping it.
+
+The same patch makes the library's `dismiss` work while the focused field is being removed, as
+when a question being answered on the phone is answered at the computer. The library looked the
+field up before switching to the UI thread; gone by then, Android refuses the request and still
+reports success. Unit tests can't show this: try it on an emulator several times, because it
+depends on timing.
 
 ## Extension boundary
 

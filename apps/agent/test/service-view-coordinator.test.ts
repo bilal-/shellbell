@@ -793,7 +793,7 @@ it("expires a refused bounded transfer while native capture stays quiet", async 
     subscriptionId: SUB_A,
     code: "stalled",
   });
-  expect(vi.getTimerCount()).toBe(1);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("does not let an old stop tail shut down a restart from a watched callback", async () => {
@@ -822,7 +822,7 @@ it("clears the coordinator wakeup immediately when the last bounded view closes"
   lease.receive({ type: "stream.subscribe", subscriptionId: SUB_A, sessionId: SID }, 100);
   expect(vi.getTimerCount()).toBe(2);
   lease.receive({ type: "stream.cancel", subscriptionId: SUB_A }, 100);
-  expect(vi.getTimerCount()).toBe(1);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("contains malformed current controls whose schema access throws", () => {
@@ -1244,6 +1244,53 @@ it("streams a vt subscription's seed and output when the backend streams its own
 
   lease.close();
   expect(source.close).toHaveBeenCalled();
+});
+
+it("sends less history after a seed that a slow connection couldn't finish", async () => {
+  const sources: (EventEmitter & { start: ReturnType<typeof vi.fn> })[] = [];
+  native.capabilities = { ...native.capabilities, vtStream: true };
+  native.openVtStream = vi.fn(() => {
+    const source = Object.assign(new EventEmitter(), {
+      start: vi.fn(async () => {}),
+      reseed: vi.fn(async () => {}),
+      close: vi.fn(),
+    });
+    sources.push(source);
+    return source as unknown as VtSource;
+  });
+  const conn = connection();
+  const lease = coordinator.attach("slow", conn.value);
+  const open = (subscriptionId: string) => {
+    lease.receive({ type: "stream.subscribe", subscriptionId, sessionId: SID, mode: "vt" }, 100);
+    const source = sources.at(-1)!;
+    source.emit("seed", { generation: 1, cols: 80, rows: 24, data: "x".repeat(200_000) });
+    return source.start.mock.calls[0]![0];
+  };
+  expect(open(SUB_A)).toBe(2000);
+  // Part of it arrives, always within the time for one step, but never all of it in time.
+  for (let second = 0; second < 16; second++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    if (second % 4 === 3 && lease.viewedSessionId === SID)
+      lease.receive({ type: "stream.ack", subscriptionId: SUB_A, through: (second + 1) / 4 }, 100);
+  }
+  expect(lease.viewedSessionId).toBeNull();
+  expect(open(SUB_B)).toBe(500);
+  // The phone giving up first is the same slow connection.
+  await vi.advanceTimersByTimeAsync(4900);
+  lease.receive({ type: "stream.ack", subscriptionId: SUB_B, through: 1 }, 100);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(open(SUB_A)).toBe(125);
+  // Closed at once by the owner says nothing about the connection.
+  await vi.advanceTimersByTimeAsync(100);
+  expect(open(SUB_B)).toBe(125);
+  // A new connection starts with all of it.
+  lease.close();
+  const again = coordinator.attach("slow", connection().value);
+  again.receive(
+    { type: "stream.subscribe", subscriptionId: SUB_A, sessionId: SID, mode: "vt" },
+    100,
+  );
+  expect(sources.at(-1)!.start).toHaveBeenCalledWith(2000);
 });
 
 it("keeps sending snapshots when a vt subscriber's backend cannot stream bytes", async () => {

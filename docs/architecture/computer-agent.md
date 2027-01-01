@@ -232,8 +232,10 @@ resyncs after any tab opens or closes, keeps the chat and its id until a second 
 agrees; the resync settling retries at once. No conversation
 contents are read and nothing is cached: a `found` status is a hint, and every
 read, delivery and input proves ownership again. Each conversation (the agent's
-native session id or transcript path) gets a random `id` that is never derived from
-native IDs. The native owner is not part of it: a renewed native watch, such as every
+native session id or transcript path) gets an `id` for that session
+that shows nothing of the native ID: a keyed hash (`src/conversation/chat-names.ts`) whose key
+comes from the computer's own identity and never leaves it. It is the same after the service
+restarts or updates, so a phone keeps its rows and its place. The native owner is not part of it: a renewed native watch, such as every
 Herdr pane's after any tab opens or closes, starts a new ownership generation for
 readers but keeps the chat's `id`, so the phone keeps its rows while they reload. A
 Chat stream whose proof is missing, however long, keeps the phone's rows, older pages
@@ -493,8 +495,11 @@ summary into the conversation it replaced; the summary row stays collapsed betwe
 them. Only the boundary's own `logicalParentUuid` counts, and the selected leaf's
 session ID still has to match. Codex requires its canonical first `session_meta`
 record at byte zero; inherited later metadata cannot establish or change that
-identity. A history base in another file and subagent history ordinal boundaries
-are unsupported; the projector does not label those partial files complete. A
+identity. Going back to an earlier message, or forking, makes Codex start another file whose
+`history_base` names an earlier file and the byte it goes on from. `codex-lineage.ts` finds those
+files and `TranscriptFile` reads them as one: the newest file's own header, the earlier files up
+to those bytes, then the rest of its own. When one is missing the chat stays unsupported, as are
+subagent history ordinal boundaries; the projector does not label partial files complete. A
 paginated file with no history base holds its whole conversation and reads like a
 legacy file, except that it has no user-message events: there, a user record counts
 as a typed prompt only when its retained source is the user and it carries an input
@@ -806,9 +811,16 @@ locally evicted cannot join across that gap. Failed or unanswered refreshes retr
 with bounded delays; stale subscription traffic cannot reopen a view.
 
 Conversation has its own connection state and a plain selectable message list.
-The terminal renderer remains mounted and sized underneath it for output,
-secret-prompt facts and applied progress. Hidden xterm input is disabled and
-blurred; the composer continues to send terminal input. Explicit Terminal,
+Until the owner first looks at the terminal, none is started: the session
+subscribes for screen snapshots, and Conversation reads the question card, the
+live tail and secret-prompt facts from those. The first look at Terminal, search,
+selection or mouse starts the renderer and the raw stream, and from then on it
+stays mounted underneath Conversation. If the system stops the renderer while it
+is covered, the phone lets it go and returns to snapshots until the terminal is
+looked at again; Reading view takes it down the same way. While a renderer
+starts, the question card asks the computer for its reading of the screen
+rather than trust the snapshot kept from before. Hidden xterm input is disabled and blurred; the composer
+continues to send terminal input. Explicit Terminal,
 Reading, search, selection and mouse choices stop Conversation collection. An
 automatic consent/error fallback preserves the control owner long enough to
 acknowledge clearing. Device checks must still establish scrolling behavior and
@@ -831,8 +843,18 @@ in first.
 rows. `vt` transfers then carry the pane's bytes, batched while a transfer is in
 flight. Window names that shells send to tmux (`ESC k name ESC \`) are removed
 first, as tmux removes them; xterm.js would print them as text. A phone more than 256 KiB behind gets a fresh `vt-state` once the screen
-lane is free rather than a replay. The first seed carries up to 2,000 history
-lines, and the service halves that until it fits one 512 KiB transfer. A resize
+lane is free rather than a replay. A seed carries up to 2,000 history lines,
+and the service halves that until it fits one 512 KiB transfer.
+
+A phone sees nothing until a whole seed has arrived, so a phone that keeps no rows and
+negotiated native history gets a short first seed: the screen and 100 lines. The time until
+its last acknowledgement says how much the connection can carry in four seconds. Once the
+phone reports that seed applied, one `replace` seed with reason `fill` brings that much
+history, or none follows when it would be less than twice what the phone has. Live output
+waits behind the fill, hence the limit. A stream that stalled on a seed starts the next one
+with fewer lines and no fill.
+
+A resize
 reseeds after layout changes settle. The seed cannot recreate state tmux does not
 report: the current colours, character sets, the active screen's saved cursor, a
 pending wrap at the right margin, or tabs written under different tab stops. The
@@ -1082,8 +1104,12 @@ closes when the screen shows none, and the turn's own state behind it shows. A
 question never seen, such as a dialog too tall for the pane, stays open. Questions
 Shellbell can't read off the screen, such as an MCP form, are never closed that way.
 Without a live, proven file, the terminal's reports pass through unchanged; in tmux
-and iTerm2, which report no agent state, the hook is the only source and the state
-returns to unknown when it goes.
+and iTerm2, which report no agent state, the hook is the only source of work and finished
+turns, and the state returns to unknown when it goes. While no hook speaks there, such as
+before agent setup, [`screen-questions.ts`](../../apps/agent/src/screen-questions.ts)
+reads Claude's screen on its changes, at most once a second, and says only that a whole
+dialog on it waits for an answer. It never says working or finished, so the quiet-screen
+ring still covers the end of a turn.
 
 Antigravity says whether it still works through hooks too, once agent setup added
 Shellbell's named `shellbell` hook to `~/.gemini/config/hooks.json` (`agy-hook.ts`;

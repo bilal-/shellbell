@@ -16,6 +16,18 @@ export function terminalNeedsAttention(setup: TerminalSetup): boolean {
   );
 }
 
+/**
+ * What to show someone looking for a terminal: every one that needs attention and, while none is
+ * connected, iTerm2 with its Python API off. That is how iTerm2 comes, so it is the likely reason
+ * nothing shows; beside a working terminal it may be a choice, and stays quiet.
+ */
+export function terminalsToSetUp(setup: readonly TerminalSetup[]): TerminalSetup[] {
+  const noneConnected = !setup.some((entry) => entry.connected);
+  return setup.filter(
+    (entry) => terminalNeedsAttention(entry) || (noneConnected && entry.issue === "api-off"),
+  );
+}
+
 export type TerminalSetupSurface = "mac-app" | "command-line" | "phone";
 
 const LABELS: Record<string, string> = { iterm2: "iTerm2", tmux: "tmux", herdr: "Herdr" };
@@ -24,16 +36,22 @@ const LABELS: Record<string, string> = { iterm2: "iTerm2", tmux: "tmux", herdr: 
  * One status line and, when there is something to do, one instruction. `surface` decides where
  * the instruction sends the user: a button in the Mac app, a command, or back to the Mac.
  * `noneUsable` is set when the Mac has no usable terminal (`noUsableMacTerminal`), so a missing
- * terminal is not called optional beside the message asking for one.
+ * terminal is not called optional beside the message asking for one. `device` is what the app
+ * calls what it runs on, such as `iPad`; the computer, which can't know, says `phone`.
  */
 export function terminalSetupText(
   setup: TerminalSetup,
   surface: TerminalSetupSurface,
-  options: { noneUsable?: boolean } = {},
+  options: { noneUsable?: boolean; device?: string } = {},
 ): { status: string; fix?: string } {
   const name = LABELS[setup.name] ?? setup.name;
   if (setup.connected && !setup.issue) return { status: "Connected. Ready for your paired phone." };
   if (surface === "phone") {
+    if (setup.issue === "api-off")
+      return {
+        status: `Your ${options.device ?? "phone"} can't see ${name} yet.`,
+        fix: "In iTerm2 on your Mac, open Settings → General → Magic and turn on Enable Python API. Then open Shellbell → Settings → Terminals there and connect iTerm2.",
+      };
     return terminalNeedsAttention(setup)
       ? {
           status: `${name} needs one more step on your Mac.`,
@@ -125,12 +143,14 @@ export function noUsableMacTerminal(setup: readonly TerminalSetup[]): boolean {
 }
 
 /** Why Apple's Terminal is not enough, and what to install instead. */
-export function noUsableMacTerminalText(surface: TerminalSetupSurface): {
+export function noUsableMacTerminalText(
+  surface: TerminalSetupSurface,
+  device = "phone",
+): {
   status: string;
   fix: string;
 } {
-  const why =
-    "Apple's Terminal only lets other apps see plain text and type whole lines, which isn't enough to use a terminal from your phone, so Shellbell can't use it by itself.";
+  const why = `Apple's Terminal only lets other apps see plain text and type whole lines, which isn't enough to use a terminal from your ${surface === "phone" ? device : "phone"}, so Shellbell can't use it by itself.`;
   if (surface === "phone")
     return {
       status: "Your Mac needs iTerm2, tmux or Herdr.",
@@ -147,14 +167,22 @@ export function noUsableMacTerminalText(surface: TerminalSetupSurface): {
   };
 }
 
+/** A list that names tmux but not iTerm2 is a Linux computer; anything else is treated as a Mac. */
+export function linuxTerminalSetup(setup: readonly TerminalSetup[] = []): boolean {
+  return (
+    setup.some((entry) => entry.name === "tmux") && !setup.some((entry) => entry.name === "iterm2")
+  );
+}
+
 /**
- * Which terminals a phone can show, for when the one someone looks for is missing. A list that
- * names tmux but not iTerm2 is a Linux computer; anything else is treated as a Mac.
+ * Which terminals a phone can show, for when the one someone looks for is missing. `device` is
+ * what the app calls what it runs on.
  */
-export function visibleTerminalsText(setup: readonly TerminalSetup[] = []): string {
-  const linux =
-    setup.some((entry) => entry.name === "tmux") && !setup.some((entry) => entry.name === "iterm2");
-  return linux
-    ? "Your phone shows terminals running inside tmux. Start tmux in a terminal on your computer to see it here."
-    : "Your phone shows iTerm2 tabs and terminals running inside tmux or Herdr. Other apps' tabs, such as Terminal or Ghostty, appear only when tmux or Herdr runs inside them.";
+export function visibleTerminalsText(
+  setup: readonly TerminalSetup[] = [],
+  device = "phone",
+): string {
+  return linuxTerminalSetup(setup)
+    ? `Your ${device} shows terminals running inside tmux. Start tmux in a terminal on your computer to see it here.`
+    : `Your ${device} shows iTerm2 tabs and terminals running inside tmux or Herdr. Other apps' tabs, such as Terminal or Ghostty, appear only when tmux or Herdr runs inside them.`;
 }

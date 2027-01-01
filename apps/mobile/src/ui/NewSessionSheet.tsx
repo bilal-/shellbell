@@ -9,14 +9,15 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { DeliveryUnknownError } from "../net/connection";
+import { DeliveryUnknownError, NotSentError } from "../net/connection";
 import { connectionManager } from "../net/manager";
+import { NOT_SENT_TOAST } from "../net/toasts";
 import { useCloseWhenHidden } from "../security/screen-hidden";
+import { noteCreated } from "../sessions/created";
 import { useConnectionsStore } from "../store/connections";
 import { customTerminalSize } from "../terminal/initial-size";
 import { newSessionSize } from "../terminal/new-session-size";
@@ -28,13 +29,17 @@ import {
   sessionCreationGroups,
 } from "../util/backends";
 import { announceCreated } from "../util/creation-notice";
+import { DEVICE } from "../util/device-word";
 import { AppIcon } from "./AppIcon";
 import { useFocusScope } from "./focus-scope";
+import { LiveText } from "./LiveText";
+import { useSplitView } from "./split-view";
+import { useTextScale } from "./text-scale";
 
 export const CONNECTION_DROPPED_TEXT =
   "Connection dropped before the computer answered. Check your computer, then try again.";
 
-type SizeMode = "phone" | "custom" | "default";
+type SizeMode = "fit" | "custom" | "default";
 const launchKey = (backend: string, host?: string) => `${backend}:${host ?? "default"}`;
 const groupsFor = (
   hello: ReturnType<typeof useConnectionsStore.getState>["byComputer"][string]["hello"],
@@ -45,6 +50,7 @@ const groupsFor = (
     hello?.backendCatalog,
     hello?.sessionLaunchTargets,
     hello?.sessionLaunchIssues,
+    hello?.terminalSetup,
   );
 
 export function NewSessionSheet({
@@ -61,8 +67,11 @@ export function NewSessionSheet({
   const hidden = useCloseWhenHidden(visible, onClose);
   const conn = useConnectionsStore((s) => s.byComputer[fp]);
   const insets = useSafeAreaInsets();
-  const window = useWindowDimensions();
+  // The size a session gets is the pane it opens in, not the whole window.
+  const { detail: window } = useSplitView();
+  const textScale = useTextScale();
   const [keyboardVisible, setKeyboardVisible] = useState(Keyboard.isVisible());
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const openContext = useMemo(() => ({ fp, visible }), [fp, visible]);
   const latestContext = useRef(openContext);
   latestContext.current = openContext;
@@ -76,7 +85,7 @@ export function NewSessionSheet({
   const [sizeMode, setSizeMode] = useState<SizeMode>("default");
   /** The owner picked the app, rather than keeping the one preselected for them. */
   const [appPicked, setAppPicked] = useState(false);
-  const [phoneSize, setPhoneSize] = useState(() => newSessionSize(insets));
+  const [fitSize, setFitSize] = useState(() => newSessionSize(insets));
   const [cols, setCols] = useState("");
   const [rows, setRows] = useState("");
   const connected = conn?.status === "online" && conn.transport?.ready !== false;
@@ -86,8 +95,8 @@ export function NewSessionSheet({
     (entry) => launchKey(entry.backend, entry.host) === destination,
   );
   const size =
-    sizeMode === "phone"
-      ? phoneSize
+    sizeMode === "fit"
+      ? fitSize
       : sizeMode === "custom"
         ? customTerminalSize(cols, rows)
         : undefined;
@@ -99,12 +108,19 @@ export function NewSessionSheet({
     Boolean(launch) &&
     sizeValid &&
     !creating &&
-    !(sizeMode === "phone" && keyboardVisible);
-  const compact = window.height < 500;
+    !(sizeMode === "fit" && keyboardVisible);
+  // The buttons scroll with the rest where they would leave the fields no room.
+  const compact = window.height - keyboardHeight < 500 * textScale;
 
   useEffect(() => {
-    const shown = Keyboard.addListener("keyboardDidShow", () => setKeyboardVisible(true));
-    const hidden = Keyboard.addListener("keyboardDidHide", () => setKeyboardVisible(false));
+    const shown = Keyboard.addListener("keyboardDidShow", ({ endCoordinates }) => {
+      setKeyboardVisible(true);
+      setKeyboardHeight(endCoordinates.height);
+    });
+    const hidden = Keyboard.addListener("keyboardDidHide", () => {
+      setKeyboardVisible(false);
+      setKeyboardHeight(0);
+    });
     return () => {
       shown.remove();
       hidden.remove();
@@ -124,7 +140,7 @@ export function NewSessionSheet({
     if (!visible || keyboardVisible || Keyboard.isVisible()) return;
     // Capture the reading area before the custom-size keyboard opens. Rotation
     // and window changes refresh the estimate; typing cannot shrink it.
-    setPhoneSize(
+    setFitSize(
       newSessionSize(
         {
           top: insets.top,
@@ -150,8 +166,8 @@ export function NewSessionSheet({
     if (creating) return;
     Keyboard.dismiss();
     if (mode === "custom" && sizeMode !== "custom") {
-      setCols(String(size?.cols ?? phoneSize?.cols ?? 80));
-      setRows(String(size?.rows ?? phoneSize?.rows ?? 24));
+      setCols(String(size?.cols ?? fitSize?.cols ?? 80));
+      setRows(String(size?.rows ?? fitSize?.rows ?? 24));
     }
     setSizeMode(mode);
     setError(null);
@@ -184,7 +200,9 @@ export function NewSessionSheet({
       setError("Choose an available terminal app before creating a session.");
       return;
     }
-    if (!sizeValid || (sizeMode === "phone" && keyboardVisible)) return;
+    if (!sizeValid || (sizeMode === "fit" && keyboardVisible)) return;
+    /** The app asked to open it, by the name its row shows. */
+    const app = selected.hostLabel || backendLabel(selected.backend, current.hello?.backendCatalog);
     creationPending.current = true;
     const focused = focus.start();
     const requestContext = openContext;
@@ -208,7 +226,7 @@ export function NewSessionSheet({
       if (!ack.ok || !ack.sessionId) {
         setError(
           creationErrorText(ack.error) ??
-            "Could not create a session. Check the terminal app and its local API on your computer.",
+            `Could not open a new ${app} session. Check that ${app} is open on your computer, then try again.`,
         );
         return;
       }
@@ -219,14 +237,18 @@ export function NewSessionSheet({
         openedIn: ack.openedIn,
       });
       // The person moved on meanwhile; the session exists and appears in its list.
-      if (focused()) onCreated(ack.sessionId);
+      if (!focused()) return;
+      noteCreated(fp, ack.sessionId);
+      onCreated(ack.sessionId);
     } catch (failure) {
       if (latestContext.current !== requestContext) return;
       // Never retried automatically: the computer may already have opened the window.
       setError(
-        failure instanceof DeliveryUnknownError
-          ? CONNECTION_DROPPED_TEXT
-          : "No response from your computer. Check the session list before trying again; a session may have been created.",
+        failure instanceof NotSentError
+          ? NOT_SENT_TOAST
+          : failure instanceof DeliveryUnknownError
+            ? CONNECTION_DROPPED_TEXT
+            : "No response from your computer. Check the session list before trying again; a session may have been created.",
       );
     } finally {
       creationPending.current = false;
@@ -334,7 +356,9 @@ export function NewSessionSheet({
             >
               {!engine ? (
                 <>
-                  <Text style={styles.detail}>Choose a terminal, then where to open it.</Text>
+                  {groups.length > 0 && (
+                    <Text style={styles.detail}>Choose a terminal, then where to open it.</Text>
+                  )}
                   {connected && !groups.some((entry) => entry.available) && (
                     <Text style={styles.detail}>
                       {noDesktopSessionText(conn?.hello?.terminalSetup)}
@@ -394,9 +418,9 @@ export function NewSessionSheet({
                     );
                   })}
                   {!launch && (
-                    <Text accessibilityLiveRegion="polite" style={styles.detail}>
+                    <LiveText style={styles.detail}>
                       This launch option is no longer available. Choose another app or go back.
-                    </Text>
+                    </LiveText>
                   )}
                   <Text style={styles.detail}>
                     {explicit
@@ -419,7 +443,7 @@ export function NewSessionSheet({
                   <View style={styles.sizeChoices}>
                     {(
                       [
-                        ["phone", "Fit phone"],
+                        ["fit", `Fit ${DEVICE}`],
                         ["custom", "Custom"],
                         ["default", "Computer default"],
                       ] as const
@@ -434,6 +458,9 @@ export function NewSessionSheet({
                         style={[styles.sizeChoice, sizeMode === mode && styles.selected]}
                       >
                         <Text style={styles.choiceText}>{label}</Text>
+                        {sizeMode === mode && (
+                          <AppIcon name="check" color={tokens.accents.emerald} />
+                        )}
                       </Pressable>
                     ))}
                   </View>
@@ -479,31 +506,26 @@ export function NewSessionSheet({
                       <Text style={styles.detail}>The terminal app may adjust this size.</Text>
                     </View>
                   ) : sizeMode === "custom" ? (
-                    <Text accessibilityLiveRegion="polite" style={styles.error}>
-                      Use {limits.minCols}–{limits.maxCols} columns and {limits.minRows}–
-                      {limits.maxRows} rows.
-                    </Text>
-                  ) : sizeMode === "phone" ? (
+                    <LiveText style={styles.error}>
+                      {`Use ${limits.minCols}–${limits.maxCols} columns and ${limits.minRows}–${limits.maxRows} rows.`}
+                    </LiveText>
+                  ) : sizeMode === "fit" ? (
                     <Text style={styles.detail}>
-                      Phone size is unavailable. Choose Custom or Computer default.
+                      {`A size that fits this ${DEVICE} is unavailable. Choose Custom or Computer default.`}
                     </Text>
                   ) : null}
                   <Text style={styles.detail}>
-                    {sizeMode === "phone"
+                    {sizeMode === "fit"
                       ? size && (size.cols === limits.minCols || size.rows === limits.minRows)
                         ? "Closest supported fit. Your font size or screen height may still require scrolling."
-                        : "Sized for this phone’s reading area with the keyboard closed."
+                        : `Sized for this ${DEVICE}’s reading area with the keyboard closed.`
                       : sizeMode === "custom"
                         ? "Width and height in text cells. Wider windows may need sideways scrolling."
                         : "Uses the terminal app’s window size on your computer."}
                   </Text>
                 </>
               )}
-              {error && (
-                <Text accessibilityLiveRegion="polite" style={styles.error}>
-                  {error}
-                </Text>
-              )}
+              {error && <LiveText style={styles.error}>{error}</LiveText>}
               {compact && actions}
             </ScrollView>
             {!compact && actions}
@@ -580,7 +602,9 @@ const styles = StyleSheet.create({
     borderRadius: tokens.radius.sm,
     minHeight: 48,
     paddingHorizontal: 12,
-    justifyContent: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   choiceText: { color: tokens.text, fontSize: 14 },
   dimensions: { flexDirection: "row", gap: 12 },

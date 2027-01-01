@@ -1,3 +1,4 @@
+import type { ReadingPlace } from "../conversation/reading-place";
 import type { MobileConversationSnapshot } from "./mobile-conversation";
 
 /** How long a left session's conversation stays in memory, so going back is instant. */
@@ -13,6 +14,8 @@ export interface KeptConversation {
   /** The chat the rows belong to (`SessionInfo.chat.id`); they never show for another one. */
   readonly chat: string | undefined;
   readonly agent: string | undefined;
+  /** Where the owner was in it. */
+  readonly place?: ReadingPlace | undefined;
 }
 
 interface Entry extends KeptConversation {
@@ -30,13 +33,14 @@ const key = (fp: string, sessionId: string) => JSON.stringify([fp, sessionId]);
  */
 export class ConversationCache {
   private readonly kept = new Map<string, Entry>();
+  private readonly listeners = new Set<() => void>();
 
   keep(fp: string, sessionId: string, kept: KeptConversation): void {
     if (kept.snapshot.entries.length === 0) return;
     this.drop(key(fp, sessionId));
     const id = key(fp, sessionId);
     const timer = setTimeout(() => {
-      if (this.kept.get(id)?.timer === timer) this.kept.delete(id);
+      if (this.kept.get(id)?.timer === timer) this.drop(id);
     }, CONVERSATION_KEEP_MS);
     this.kept.set(id, { ...kept, timer });
     // A Map keeps insertion order, and keeping again re-inserts: the first entries are oldest.
@@ -44,7 +48,14 @@ export class ConversationCache {
       if (this.kept.size <= CONVERSATIONS_KEPT) break;
       this.drop(oldest);
     }
+    this.changed();
   }
+
+  /** Calls back whenever what is kept changes, so a screen showing it lets go of it in step. */
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
 
   peek(fp: string, sessionId: string): KeptConversation | null {
     return this.kept.get(key(fp, sessionId)) ?? null;
@@ -79,6 +90,11 @@ export class ConversationCache {
     if (!entry) return;
     clearTimeout(entry.timer);
     this.kept.delete(id);
+    this.changed();
+  }
+
+  private changed(): void {
+    for (const listener of [...this.listeners]) listener();
   }
 }
 

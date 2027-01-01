@@ -105,6 +105,144 @@ describe("session title persistence", () => {
     expect(lookupSessionTitle("fp1", "s0", st)?.title).toBe("title0");
     expect(lookupSessionTitle("fp1", "s599", st)).toBeUndefined();
   });
+
+  it("keeps the parsed book in memory instead of re-reading storage on every sessions message", () => {
+    const backing = new Map<string, string>();
+    let reads = 0;
+    let writes = 0;
+    const storage: TitleStorage = {
+      getItemSync: (k) => {
+        reads++;
+        return backing.get(k) ?? null;
+      },
+      setItemSync: (k, v) => {
+        writes++;
+        backing.set(k, v);
+      },
+    };
+    saveSessionTitles("fp1", [s("s1", "claude", "herdr")], storage);
+    expect(reads).toBe(1);
+    expect(writes).toBe(1);
+    for (let i = 0; i < 50; i++) {
+      saveSessionTitles("fp1", [s("s1", "claude", "herdr")], storage);
+      expect(lookupSessionTitle("fp1", "s1", storage)?.title).toBe("claude");
+    }
+    expect(reads).toBe(1);
+    expect(writes).toBe(1);
+  });
+
+  it("ignores agent spinner-only title changes while keeping on-disk titles accurate for background pushes", () => {
+    const backing = new Map<string, string>();
+    let reads = 0;
+    let writes = 0;
+    const foreground: TitleStorage = {
+      getItemSync: (k) => {
+        reads++;
+        return backing.get(k) ?? null;
+      },
+      setItemSync: (k, v) => {
+        writes++;
+        backing.set(k, v);
+      },
+    };
+    // Simulates a cold background push task reading the persisted SQLite kv-store fresh from disk.
+    const coldBackgroundReader = (): TitleStorage => ({
+      getItemSync: (k) => backing.get(k) ?? null,
+      setItemSync: (k, v) => void backing.set(k, v),
+    });
+
+    const frames = [
+      "⠋ Fix login | shellbell",
+      "⠙ Fix login | shellbell",
+      "⠹ Fix login | shellbell",
+      "⠸ Fix login | shellbell",
+      "✳ Fix login | shellbell",
+      "✶ Fix login | shellbell",
+      "✻ Fix login | shellbell",
+      "✽ Fix login | shellbell",
+      "✢ Fix login | shellbell",
+      "· Fix login | shellbell",
+      "* Fix login | shellbell",
+      "◐ Fix login | shellbell",
+      "◓ Fix login | shellbell",
+      "◑ Fix login | shellbell",
+      "◒ Fix login | shellbell",
+      "● ⠋ Fix login | shellbell",
+      "Fix login | shellbell ⠋",
+      "Fix login | shellbell",
+    ];
+    const codexFrames = [
+      "[ ⠋ ] Action Required | Review PR | shellbell",
+      "[ ⠙ ] Action Required | Review PR | shellbell",
+      "[ ! ] Action Required | Review PR | shellbell",
+      "[ . ] Action Required | Review PR | shellbell",
+      "⠋ [ ! ] Action Required | Review PR | shellbell",
+      "● [ ⠹ ] Action Required | Review PR | shellbell",
+    ];
+
+    // First sighting writes both sessions immediately to disk.
+    saveSessionTitles(
+      "fp1",
+      [s("s1", frames[0]!, "herdr"), s("s2", codexFrames[0]!, "tmux")],
+      foreground,
+    );
+    expect(reads).toBe(1);
+    expect(writes).toBe(1);
+    expect(lookupSessionTitle("fp1", "s1", coldBackgroundReader())).toEqual({
+      title: "Fix login | shellbell",
+      backend: "herdr",
+    });
+    expect(lookupSessionTitle("fp1", "s2", coldBackgroundReader())).toEqual({
+      title: "Action Required | Review PR | shellbell",
+      backend: "tmux",
+    });
+
+    // 50 spinner-only updates do 0 reads and 0 writes.
+    for (let i = 0; i < 50; i++) {
+      saveSessionTitles(
+        "fp1",
+        [
+          s("s1", frames[i % frames.length]!, "herdr"),
+          s("s2", codexFrames[i % codexFrames.length]!, "tmux"),
+        ],
+        foreground,
+      );
+    }
+    expect(reads).toBe(1);
+    expect(writes).toBe(1);
+
+    // A new session arriving alongside spinning sessions is written to disk at once.
+    saveSessionTitles(
+      "fp1",
+      [
+        s("s1", "⠦ Fix login | shellbell", "herdr"),
+        s("s2", "[ . ] Action Required | Review PR | shellbell", "tmux"),
+        s("s3", "✻ Deploy check", "iterm2"),
+      ],
+      foreground,
+    );
+    expect(reads).toBe(1);
+    expect(writes).toBe(2);
+    expect(lookupSessionTitle("fp1", "s3", coldBackgroundReader())).toEqual({
+      title: "Deploy check",
+      backend: "iterm2",
+    });
+
+    // A real title change writes immediately as well.
+    saveSessionTitles(
+      "fp1",
+      [
+        s("s1", "⠧ Ship release | shellbell", "herdr"),
+        s("s2", "[ ! ] Action Required | Review PR | shellbell", "tmux"),
+        s("s3", "✻ Deploy check", "iterm2"),
+      ],
+      foreground,
+    );
+    expect(writes).toBe(3);
+    expect(lookupSessionTitle("fp1", "s1", coldBackgroundReader())?.title).toBe(
+      "Ship release | shellbell",
+    );
+  });
 });
 
 /**

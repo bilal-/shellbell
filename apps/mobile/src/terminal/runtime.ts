@@ -13,6 +13,7 @@ import { TERMINAL_BUFFER_LIMIT, TerminalBuffer } from "./buffer";
 import type { TerminalCommand } from "./controls";
 import { terminalWebUrl } from "./links";
 import { TerminalSelection } from "./selection";
+import { TerminalStill } from "./still";
 import { bindTouchScroll } from "./touchScroll";
 import { resetVtTerminal } from "./vt-checkpoint";
 import { type HiddenVtTerminal, VtRenderer } from "./vt-renderer";
@@ -140,6 +141,7 @@ let activeSearch: Extract<TerminalCommand, { type: "search" }> | null = null;
  */
 let vtMode = false;
 let vtRebuilding = false;
+const still = new TerminalStill();
 const vtRenderer = new VtRenderer(
   term,
   serialize,
@@ -148,14 +150,27 @@ const vtRenderer = new VtRenderer(
   () => {
     // Called only after the renderer accepts the reset/capture/restore command.
     vtRebuilding = true;
+    gesture = false;
     selection.cancelDrag();
     term.clearSelection();
     search.clearDecorations();
     post({ type: "search-pending" });
+    // Under Chat nobody sees the terminal, and drawing it is not free.
+    if (!frame?.covered) return still.hold(term);
   },
   () => createHiddenTerminal(),
 );
 let vtStatusScheduled = false;
+/** The wait before a report under Chat, which ends when Chat does. */
+let vtStatusTimer: ReturnType<typeof setTimeout> | undefined;
+/** A report fell in the middle of a write: it goes as soon as one ends. */
+let vtStatusOwed = false;
+let vtStatusAt = 0;
+/**
+ * How far apart screen reports are while Chat covers the terminal. A change after a quiet
+ * moment still goes at once, so a question an agent asks shows without delay.
+ */
+const COVERED_STATUS_MS = 250;
 let lastVtStatus = "";
 /** Raw writes xterm has not parsed yet; their replies stay blocked after leaving raw mode. */
 let vtWritesPending = 0;
@@ -187,31 +202,46 @@ function vtOccupiedRows() {
  */
 function postVtStatus() {
   if (vtStatusScheduled) return;
+  if (vtStatusOwed) {
+    reportVtStatus();
+    return;
+  }
   vtStatusScheduled = true;
-  requestAnimationFrame(() => {
+  const report = () => {
+    vtStatusTimer = undefined;
     vtStatusScheduled = false;
-    if (!vtMode || !vtRenderer.statusReady) return;
-    const active = term.buffer.active;
-    const rows = Array.from({ length: Math.min(term.rows, 200) }, (_, y) =>
-      (active.getLine(active.baseY + y)?.translateToString(true) ?? "").slice(0, 512),
-    );
-    const status = {
-      type: "vt-status",
-      epoch: vtRenderer.renderEpoch,
-      historyDropped: vtRenderer.historyDropped,
-      historyLimited: vtRenderer.historyLimited,
-      historyRows: term.buffer.normal.baseY,
-      nativeHistoryValid: vtRenderer.nativeHistoryValid,
-      alternate: active.type === "alternate",
-      cursorLine: rows[active.cursorY] ?? "",
-      cursorY: active.cursorY,
-      rows,
-    };
-    const key = JSON.stringify(status);
-    if (key === lastVtStatus) return;
-    lastVtStatus = key;
-    post(status);
-  });
+    reportVtStatus();
+  };
+  const wait = frame?.covered ? vtStatusAt + COVERED_STATUS_MS - performance.now() : 0;
+  if (wait > 0) vtStatusTimer = setTimeout(report, wait);
+  else requestAnimationFrame(report);
+}
+function reportVtStatus() {
+  // Steady output leaves a write under way at almost every frame, so a report that waited for
+  // the next quiet one would not come until the output stopped.
+  vtStatusOwed = vtMode && !vtRenderer.statusReady;
+  if (!vtMode || vtStatusOwed) return;
+  const active = term.buffer.active;
+  const rows = Array.from({ length: Math.min(term.rows, 200) }, (_, y) =>
+    (active.getLine(active.baseY + y)?.translateToString(true) ?? "").slice(0, 512),
+  );
+  const status = {
+    type: "vt-status",
+    epoch: vtRenderer.renderEpoch,
+    historyDropped: vtRenderer.historyDropped,
+    historyLimited: vtRenderer.historyLimited,
+    historyRows: term.buffer.normal.baseY,
+    nativeHistoryValid: vtRenderer.nativeHistoryValid,
+    alternate: active.type === "alternate",
+    cursorLine: rows[active.cursorY] ?? "",
+    cursorY: active.cursorY,
+    rows,
+  };
+  const key = JSON.stringify(status);
+  if (key === lastVtStatus) return;
+  lastVtStatus = key;
+  vtStatusAt = performance.now();
+  post(status);
 }
 const terminalBusy = () => painting || (vtMode && vtRenderer.rebuilding);
 let selection = new TerminalSelection(term, surface, terminalBusy);
@@ -305,18 +335,22 @@ function liveScrollTarget() {
     ),
   );
 }
-function scrolled() {
+/** During a rebuild the rows say nothing about where the end is; the rebuild's own end follows. */
+function followLive() {
+  if (vtMode && vtRenderer.rebuilding) return;
+  container.scrollTop = liveScrollTarget();
+}
+function scrolled(up = true) {
   viewport();
-  if (
-    !painting &&
-    !navigating &&
-    gesture &&
-    term.buffer.active.viewportY === 0 &&
-    (!vtMode || vtRenderer.nativeHistoryValid)
-  ) {
-    gesture = false;
-    post({ type: "older" });
-  }
+  // A rebuild puts the reader back where they were; that is not them reaching the top.
+  if (painting || navigating || vtRebuilding || !gesture || !up) return;
+  // On a grid taller than the window its first line can still be out of sight.
+  if (term.buffer.active.viewportY !== 0 || container.scrollTop > 1) return;
+  // A full-screen program is always at its top, and has no older lines to ask for.
+  if (term.buffer.active.type !== "normal") return;
+  gesture = false;
+  // Reaching the top is worth telling even where pages can't be joined: a refresh is offered.
+  post({ type: "older", joinable: !vtMode || vtRenderer.nativeHistoryValid });
 }
 function bindScrolling() {
   return bindTouchScroll(term, surface, container, {
@@ -573,6 +607,7 @@ window.shellbellCommand = (command) => {
     case "select":
       touchScrolling.cancel();
       selection.enable(command.enabled);
+      if (!command.enabled && keyboardInput()) term.focus();
       return;
     case "copy": {
       if (terminalBusy() || vtWritesPending > 0) {
@@ -707,6 +742,7 @@ window.shellbellReceive = async (next) => {
     // Switching between raw and snapshot output: neither may build on the other's screen.
     vtMode = false;
     await vtRenderer.reset();
+    still.drop();
     vtRebuilding = false;
     search.clearDecorations();
     post({ type: "search-reset" });
@@ -721,15 +757,28 @@ window.shellbellReceive = async (next) => {
       term.options.scrollback = TERMINAL_BUFFER_LIMIT;
     }
   }
+  const uncovered = frame?.covered === true && !next.covered;
+  const typing = keyboardInput() && !frame?.covered;
   frame = next;
+  // A pause takes a physical keyboard's focus away, so the end of one gives it back.
+  const typingAgain = !typing && keyboardInput() && !next.covered;
   revision = next.revision;
   if (vtMode) {
+    if (uncovered) {
+      if (vtStatusTimer !== undefined) {
+        clearTimeout(vtStatusTimer);
+        vtStatusTimer = undefined;
+        vtStatusScheduled = false;
+      }
+      reportVtStatus();
+    }
     try {
       term.options.disableStdin = !next.inputReady;
       if (!keyboardInput() && document.activeElement === helper) helper?.blur();
+      if (typingAgain) term.focus();
       term.options.screenReaderMode = next.screenReader === true;
       layout();
-      if (wasFollowing) container.scrollTop = liveScrollTarget();
+      if (wasFollowing) followLive();
       painting = false;
       viewport();
       post({ type: "ack", revision });
@@ -813,7 +862,7 @@ window.shellbellReceive = async (next) => {
     selection.refresh();
     viewport();
     post({ type: "ack", revision });
-    if (next.hardwareKeyboard && next.inputReady && !oldOrder.length) term.focus();
+    if (typingAgain || (keyboardInput() && !oldOrder.length)) term.focus();
   } catch {
     painting = false;
     post({ type: "error" });
@@ -826,7 +875,7 @@ window.shellbellVt = async (message) => {
     !(message.checkpoint?.kind === "restore" && message.checkpoint.nativePage);
   if (writesVisible) vtWritesPending++;
   try {
-    await vtRenderer.receive(message);
+    if (!(await vtRenderer.receive(message))) still.drop();
   } finally {
     if (writesVisible) vtWritesPending--;
   }
@@ -847,6 +896,7 @@ window.shellbellVt = async (message) => {
     selection.refresh();
     viewport();
     postVtStatus();
+    void still.release(term);
   }
 };
 window.shellbellJumpToLive = () => {
@@ -856,6 +906,8 @@ window.shellbellJumpToLive = () => {
   container.scrollTop = liveScrollTarget();
   viewport();
 };
+// Before xterm's scrollbar acts on it, and even where that keeps the event to itself.
+surface.addEventListener("pointerdown", () => (gesture = true), { passive: true, capture: true });
 let pointer: {
   id: number;
   x: number;
@@ -869,7 +921,6 @@ let pointer: {
 surface.addEventListener(
   "pointerdown",
   (event) => {
-    gesture = true;
     pointer =
       frame?.mouse && !selection.enabled && event.isTrusted && !painting
         ? {
@@ -949,6 +1000,46 @@ container.addEventListener(
   },
   { passive: true },
 );
+/** A wheel turn that scrolls lines, rather than panning sideways or zooming the page. */
+function scrollsLines(event: WheelEvent) {
+  return (
+    Math.abs(event.deltaY) > Math.abs(event.deltaX) &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey
+  );
+}
+// xterm takes every wheel turn over it, so a grid taller than the window would never move. As a
+// finger does, reach the grid's own hidden rows first going up, and after its history going down.
+container.addEventListener(
+  "wheel",
+  (event) => {
+    if (!scrollsLines(event)) return;
+    const up = event.deltaY < 0;
+    const { viewportY, baseY } = term.buffer.active;
+    // With mouse tracking on, xterm never scrolls its history for a wheel, so don't wait for it.
+    if (!up && viewportY !== baseY && term.modes.mouseTrackingMode === "none") return;
+    const lines = event.deltaMode === WheelEvent.DOM_DELTA_LINE;
+    const unit = lines
+      ? surface.querySelector(".xterm-screen")!.getBoundingClientRect().height / term.rows
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        ? container.clientHeight
+        : 1;
+    const before = container.scrollTop;
+    container.scrollTop = before + event.deltaY * unit;
+    if (container.scrollTop === before) return;
+    // A last fraction of a pixel would count as reaching the first line twice.
+    if (up && container.scrollTop <= 1) container.scrollTop = 0;
+    event.preventDefault();
+    event.stopPropagation();
+    touchScrolling.cancel();
+    gesture = true;
+    wheeledAt = event.timeStamp;
+    scrolled(up);
+    selection.refresh();
+  },
+  { passive: false, capture: true },
+);
 container.addEventListener(
   "wheel",
   (event) => {
@@ -956,13 +1047,7 @@ container.addEventListener(
     // outside xterm, so its wheel accumulator and history limits remain the owner.
     if (surface.contains(event.target as Node)) return;
     // The outer viewport owns horizontal panning and browser zoom gestures.
-    if (
-      Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
-      event.shiftKey ||
-      event.ctrlKey ||
-      event.metaKey
-    )
-      return;
+    if (!scrollsLines(event)) return;
     const screen = surface.querySelector(".xterm-screen");
     if (!screen) return;
     event.preventDefault();
@@ -989,10 +1074,25 @@ container.addEventListener(
   },
   { passive: false },
 );
+/** A pause this long between wheel events starts a new scroll rather than coasting on. */
+const WHEEL_PAUSE_MS = 200;
+let wheeledAt = Number.NEGATIVE_INFINITY;
+surface.addEventListener(
+  "wheel",
+  (event) => {
+    // Before xterm scrolls, and even where it keeps the event to itself.
+    gesture = true;
+    if (event.deltaY >= 0 || !scrollsLines(event)) return;
+    const fresh = event.timeStamp - wheeledAt > WHEEL_PAUSE_MS;
+    wheeledAt = event.timeStamp;
+    // Already at the oldest line nothing moves, so xterm reports no scroll.
+    if (fresh && term.modes.mouseTrackingMode === "none") scrolled();
+  },
+  { passive: true, capture: true },
+);
 surface.addEventListener(
   "wheel",
   () => {
-    gesture = true;
     // Read after xterm's wheel handler, before another parser task can finish
     // and auto-follow over the reader's explicit scroll decision.
     queueMicrotask(viewport);
@@ -1053,7 +1153,7 @@ new ResizeObserver(() => {
       resizeScheduled = false;
       const wasFollowing = following;
       layout();
-      if (wasFollowing) container.scrollTop = liveScrollTarget();
+      if (wasFollowing) followLive();
       selection.refresh();
       viewport();
     });

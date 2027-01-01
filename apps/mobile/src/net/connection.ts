@@ -1,4 +1,5 @@
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
   authMessage,
@@ -19,11 +20,13 @@ import {
   type InnerMessage,
   type InnerMessageLoose,
   type InnerMessageLooseOf,
+  type InnerMessageOf,
   isWebChargedType,
   type NativeDirectFactory,
   NOTIFICATION_FEATURE,
   parseCtrlLoose,
   parseInnerLoose,
+  ROUTE_MOVE_FEATURE,
   type RoutableEnvelope,
   randomBytes,
   relayWsUrl,
@@ -43,12 +46,33 @@ import { PageIcons } from "../web/page-icons";
 import { WebSession } from "../web/web-session";
 
 export type FileReply = FileMessageOf<"file.data"> | FileMessageOf<"file.error">;
+type QuestionReply = InnerMessageOf<"question.screen">;
+/** A read-only request and the replies that answer it. */
+type ReadRequest = InnerMessageOf<"file.read"> | InnerMessageOf<"question.read">;
+type ReadReply = FileReply | QuestionReply;
 
 export class DeliveryUnknownError extends Error {
   constructor() {
     super("delivery unknown: the connection closed before an ack arrived");
     this.name = "DeliveryUnknownError";
   }
+}
+
+/** The phone itself refused the message, so none of it left: sending it again can't run it twice. */
+export class NotSentError extends Error {
+  constructor() {
+    super("not sent: the connection did not take the message");
+    this.name = "NotSentError";
+  }
+}
+
+interface PendingRequest {
+  promise: Promise<InnerMessageLooseOf<"ack">>;
+  resolve: (a: InnerMessageLooseOf<"ack">) => void;
+  reject: (e: Error) => void;
+  /** Still being handed to the route, which can go down (`dropped`) while refusing it. */
+  admitting: boolean;
+  dropped?: boolean;
 }
 
 type WsLike = {
@@ -112,10 +136,28 @@ export interface ConnectionOptions {
 
 const LEASE_MS = 60_000;
 const KEEPALIVE_MS = 30_000;
+/** The relay answers a ping at once; without an answer in this long, its socket is dead. */
+export const RELAY_ANSWER_MS = 12_000;
 /** Three missed `alive` messages: the computer stopped answering, say because it slept. */
 const QUIET_MS = 3 * ALIVE_INTERVAL_MS;
 const DIRECT_RECOVERY_MS = QUIET_MS + ALIVE_INTERVAL_MS;
 const QUIET_CHECK_MS = 1000;
+/** After the app comes back, a computer that sends `alive` is heard within this or the route died. */
+const RESUME_PROBE_MS = ALIVE_INTERVAL_MS + 1500;
+/** As above for a computer that answers when asked, with time for a phone's radio to wake up. */
+const RESUME_ECHO_MS = 3000;
+/** The same on a move to another network, with the app in front and the radio awake. */
+const MOVED_ECHO_MS = 1500;
+/** The relay's own answer to a ping sent as the app comes back. */
+const RESUME_RELAY_ANSWER_MS = 4000;
+/** Dialling the relay and signing in take about a second; longer than this, the path is dead. */
+/** A dial not answered within this long is taken for stuck once the internet is back. */
+export const STUCK_DIAL_MS = 2000;
+export const SIGN_IN_MS = 12_000;
+/** Signed in this long, a drop is a fault of the moment: the first retry comes soon after it. */
+export const STEADY_MS = 10_000;
+/** Doublings of the wait after failed secure sessions: at most 8 s, as the relay itself answers. */
+const BOOTSTRAP_BACKOFF_STEPS = 3;
 
 /** Mirrors apps/agent/src/relay-client.ts: these mean the config will never work. */
 const PERMANENT_AUTH_FAIL: Record<string, ErrorKind | undefined> = {
@@ -152,23 +194,21 @@ export class ComputerConnection {
   private networkPaused = false;
   private retryNotBefore = 0;
   private attempt = 0;
+  /** Secure sessions that failed since the last good one: the relay answered, the computer didn't. */
+  private bootstrapFailures = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private signInTimer: ReturnType<typeof setTimeout> | null = null;
+  private signedInAt = 0;
   private keepalive: ReturnType<typeof setInterval> | null = null;
+  private answerTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private minFrameMs = 125;
-  private readonly pending = new Map<
-    string,
-    {
-      promise: Promise<InnerMessageLooseOf<"ack">>;
-      resolve: (a: InnerMessageLooseOf<"ack">) => void;
-      reject: (e: Error) => void;
-    }
-  >();
+  private readonly pending = new Map<string, PendingRequest>();
 
-  /** File pieces asked for, by request id; a route change fails them like any request. */
-  private readonly fileReads = new Map<
+  /** Read-only requests by id; a route change fails them like any request. */
+  private readonly reads = new Map<
     string,
-    { resolve: (reply: FileReply) => void; reject: (e: Error) => void }
+    { resolve: (reply: ReadReply) => void; reject: (e: Error) => void }
   >();
 
   private readonly notificationEnrollment: NotificationEnrollment;
@@ -176,10 +216,24 @@ export class ComputerConnection {
   private notificationHelloGeneration = -1;
   /** Whether this session's computer said it sends `alive`; older ones never do. */
   private sendsAlive = false;
+  private echoesAlive = false;
+  private followsMoves = false;
   private heardAt = 0;
+  /** While away: when the computer was last heard from, and the longest silence before that. */
+  private awayHeard = { at: 0, silentMs: 0 };
+  /** When the relay last said anything on the present socket, or that socket was dialled. */
+  private relayHeardAt = 0;
+  /** Whether the relay has said anything on the present socket. */
+  private relayHeard = false;
+  /** The socket dialled in place of a stuck one when the internet came back, if any. */
+  private recoveryDial: WsLike | null = null;
   private quietCheckedAt = 0;
   private quietWatch: ReturnType<typeof setInterval> | null = null;
   private quiet = false;
+  /** The app is in the background: the route stays, but this phone needs its pushes. */
+  private away = false;
+  /** Set when the app came back: silence past this means the kept route is dead. */
+  private probeBy: number | null = null;
   private web: WebSession | null = null;
 
   constructor(private readonly o: ConnectionOptions) {
@@ -262,14 +316,14 @@ export class ComputerConnection {
   }
 
   pendingReqIds(): string[] {
-    return [...this.pending.keys()];
+    return [...this.pending].filter(([, p]) => !p.admitting).map(([id]) => id);
   }
 
   connect(): void {
     // Mirrors relay-client.ts's `start()`: a no-op while a socket already exists / is dialling.
     if (!this.stopped) return;
     this.stopped = false;
-    this.attempt = 0;
+    this.attempt = this.bootstrapFailures = 0;
     this.open();
   }
 
@@ -289,12 +343,108 @@ export class ComputerConnection {
     socket?.close(1000, "network changed");
     this.setStatus("offline", { offlineReason: "network", lostReqIds });
     if (available) {
-      if (Date.now() >= this.retryNotBefore) this.attempt = 0;
+      if (Date.now() >= this.retryNotBefore) this.attempt = this.bootstrapFailures = 0;
       this.open();
     }
   }
 
+  /**
+   * The phone came back to Wi-Fi with the direct route up. Mobile data stays for a while, and
+   * WebRTC moves the route across before it goes. So keep it and check that it answers, with a
+   * relay connection on the new network ready to recover it. False when there is no such route
+   * to keep.
+   */
+  networkMoved(): boolean {
+    if (this.stopped || this.networkPaused || this.status !== "online") return false;
+    if (this.activeRoute !== "direct" || !this.echoesAlive || !this.followsMoves) return false;
+    if (!this.send({ type: "alive" })) return false;
+    this.probeBy = Date.now() + MOVED_ECHO_MS;
+    this.clearTimers();
+    const socket = this.ws;
+    this.ws = null;
+    this.relayAuthed = false;
+    this.endpoint?.relayLost();
+    socket?.close(1000, "network changed");
+    if (Date.now() >= this.retryNotBefore) this.attempt = this.bootstrapFailures = 0;
+    this.open();
+    return true;
+  }
+
+  /** The internet is back on the same network: the waits its absence built up no longer apply. */
+  internetBack(): void {
+    if (this.stopped || Date.now() < this.retryNotBefore) return;
+    this.attempt = this.bootstrapFailures = 0;
+    const socket = this.ws;
+    if (socket) {
+      // Dialled while the internet was away and not heard from since: on that dead path it
+      // would sit out the rest of the sign-in wait. One just dialled is left to finish.
+      // One dial in place of a stuck one, and that one is left its whole time to sign in:
+      // a signal that comes and goes would otherwise cut off every dial to a slow relay.
+      if (this.relayHeard || socket === this.recoveryDial) return;
+      if (Date.now() - this.relayHeardAt < STUCK_DIAL_MS) return;
+      this.ws = null;
+      socket.close(4000, "internet back");
+      this.open();
+      this.recoveryDial = this.ws;
+      return;
+    }
+    if (!this.reconnectTimer) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.open();
+  }
+
+  /** Away, or back but not yet heard from: what is known may be from before. */
+  get confirming(): boolean {
+    return this.away || this.probeBy !== null;
+  }
+
+  /**
+   * The app left the screen or came back, with the connection kept. Away, the phone gives up its
+   * relay lease at once so pushes reach it; back, it checks that the kept route still answers.
+   */
+  setAway(away: boolean): void {
+    if (this.away === away) return;
+    this.away = away;
+    if (away) this.awayHeard = { at: Date.now(), silentMs: 0 };
+    this.probeBy = null;
+    if (away) {
+      if (this.relayAuthed) this.sendLease();
+      return;
+    }
+    // Recovering a lost direct route needs the relay, so find out about both at once.
+    if (this.relayAuthed) this.pingRelay(RESUME_RELAY_ANSWER_MS);
+    if (this.status !== "online") return;
+    const asked = this.echoesAlive && this.send({ type: "alive" });
+    this.probeBy = Date.now() + (asked ? RESUME_ECHO_MS : RESUME_PROBE_MS);
+  }
+
+  /**
+   * The longest the computer went unheard since the app left the screen, or null when that can't
+   * tell. Android stops timers for an app in the background but can still deliver messages, so
+   * this, not the timers, shows whether it lived. iOS runs the app for up to a second before it
+   * says it is active, long enough to be recovering already: then the relay's last word counts.
+   */
+  get silentWhileAway(): number | null {
+    if (!this.away) return null;
+    if (this.status !== "online") {
+      if (!this.ws) return null;
+      const silent = Date.now() - this.relayHeardAt;
+      // Dialled before the app was suspended again and never answered: that socket is dead.
+      return this.relayHeard || silent < RESUME_RELAY_ANSWER_MS ? silent : Number.POSITIVE_INFINITY;
+    }
+    if (!this.sendsAlive) return null;
+    return Math.max(this.awayHeard.silentMs, Date.now() - this.awayHeard.at);
+  }
+
+  /** Stopped for good, as when unpaired: starting over would only lose the reason. */
+  get failed(): boolean {
+    return this.status === "error";
+  }
+
   close(reason: "background" | "user" = "user"): void {
+    this.away = false;
+    this.probeBy = null;
     this.pageIcons.clear();
     this.stopped = true;
     this.clearTimers();
@@ -368,18 +518,19 @@ export class ComputerConnection {
       resolve = res;
       reject = rej;
     });
-    const record = { promise, resolve, reject };
+    const record: PendingRequest = { promise, resolve, reject, admitting: true };
     this.pending.set(reqId, record);
     let admitted = false;
     try {
       admitted = this.send(msg);
     } catch {
-      // Local serialization or socket failure has the same unknown delivery result.
+      // Encoding failed before anything was handed to the route.
     }
-    if (!admitted && this.pending.get(reqId) === record) {
-      this.pending.delete(reqId);
-      reject(new DeliveryUnknownError());
-    }
+    record.admitting = false;
+    if (!admitted) {
+      if (this.pending.get(reqId) === record) this.pending.delete(reqId);
+      reject(new NotSentError());
+    } else if (record.dropped) reject(new DeliveryUnknownError());
     return promise;
   }
 
@@ -391,10 +542,25 @@ export class ComputerConnection {
     request: Omit<FileMessageOf<"file.read">, "type" | "reqId">,
     timeoutMs = 20_000,
   ): Promise<FileReply> {
-    const reqId = this.newReqId();
-    return new Promise<FileReply>((resolve, reject) => {
+    return this.read<FileReply>(
+      { type: "file.read", reqId: this.newReqId(), ...request },
+      timeoutMs,
+    );
+  }
+
+  /** The screen of an agent that waits, as the computer reads it. Rejects like `readFile`. */
+  readQuestion(sessionId: string, timeoutMs = 3000): Promise<QuestionReply> {
+    return this.read<QuestionReply>(
+      { type: "question.read", reqId: this.newReqId(), sessionId },
+      timeoutMs,
+    );
+  }
+
+  private read<T extends ReadReply>(request: ReadRequest, timeoutMs: number): Promise<T> {
+    const { reqId } = request;
+    return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.fileReads.delete(reqId)) reject(new DeliveryUnknownError());
+        if (this.reads.delete(reqId)) reject(new DeliveryUnknownError());
       }, timeoutMs);
       const settle =
         <T>(done: (value: T) => void) =>
@@ -402,14 +568,17 @@ export class ComputerConnection {
           clearTimeout(timer);
           done(value);
         };
-      this.fileReads.set(reqId, { resolve: settle(resolve), reject: settle(reject) });
+      this.reads.set(reqId, {
+        resolve: settle(resolve as (reply: ReadReply) => void),
+        reject: settle(reject),
+      });
       let admitted = false;
       try {
-        admitted = this.send({ type: "file.read", reqId, ...request });
+        admitted = this.send(request);
       } catch {
         // The same as not admitted.
       }
-      if (!admitted && this.fileReads.delete(reqId)) {
+      if (!admitted && this.reads.delete(reqId)) {
         clearTimeout(timer);
         reject(new DeliveryUnknownError());
       }
@@ -487,11 +656,18 @@ export class ComputerConnection {
   private startQuietWatch(): void {
     this.stopQuietWatch();
     this.heardAt = this.quietCheckedAt = Date.now();
+    // A route made while away is judged from its own start.
+    this.awayHeard = { at: this.heardAt, silentMs: 0 };
     this.quietWatch = setInterval(() => {
       const now = Date.now();
       // Timers stop while the phone sleeps or the app is away; that silence is the phone's own.
       if (now - this.quietCheckedAt > 3 * QUIET_CHECK_MS) this.heardAt = now;
       this.quietCheckedAt = now;
+      if (this.sendsAlive && this.probeBy !== null && now >= this.probeBy) {
+        this.probeBy = null;
+        this.endpoint?.interruptDirect();
+        return;
+      }
       const silentFor = now - this.heardAt;
       if (!this.sendsAlive || this.status !== "online" || silentFor < QUIET_MS) return;
       this.setQuiet(true);
@@ -503,11 +679,17 @@ export class ComputerConnection {
   private stopQuietWatch(): void {
     if (this.quietWatch) clearInterval(this.quietWatch);
     this.quietWatch = null;
+    this.probeBy = null;
     this.setQuiet(false);
   }
 
   private heard(): void {
     this.heardAt = Date.now();
+    const { at, silentMs } = this.awayHeard;
+    this.awayHeard = { at: this.heardAt, silentMs: Math.max(silentMs, this.heardAt - at) };
+    const confirmed = this.probeBy !== null;
+    this.probeBy = null;
+    if (confirmed && this.relayAuthed) this.sendLease();
     this.setQuiet(false);
   }
 
@@ -539,13 +721,24 @@ export class ComputerConnection {
     const sock = ws;
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.relayHeardAt = Date.now();
+    this.relayHeard = false;
+    this.armSignIn(sock);
     if (this.activeRoute !== "direct") this.setStatus("connecting");
     ws.onopen = () => {
-      if (this.ws !== sock) return;
+      if (this.ws !== sock) {
+        // Android can miss a close sent before the socket was registered; one that opens after
+        // it was given up is closed here, so it doesn't sit beside its replacement.
+        sock.close(4000, "superseded");
+        return;
+      }
       if (this.activeRoute !== "direct") this.setStatus("auth");
     };
     ws.onmessage = (ev) => {
       if (this.ws !== sock) return;
+      this.relayHeardAt = Date.now();
+      this.relayHeard = true;
+      this.relayAnswered();
       const data = ev.data;
       if (typeof data === "string") return;
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer);
@@ -602,9 +795,12 @@ export class ComputerConnection {
   }
 
   /** A positive lease cancels and suppresses this phone's pushes, so hold one only while the
-   *  phone is online and can receive in-app notices; a v2 phone is online only on direct. */
+   *  phone is online and can receive in-app notices; a v2 phone is online only on direct, and
+   *  one whose app is in the background is not looking. A kept route not yet heard from may be
+   *  dead, and a notice sent on it lost. */
   private sendLease(): void {
-    this.sendCtrl({ type: "lease", ttlMs: this.status === "online" ? LEASE_MS : 0 });
+    const attentive = this.status === "online" && !this.confirming;
+    this.sendCtrl({ type: "lease", ttlMs: attentive ? LEASE_MS : 0 });
   }
 
   private sendCtrl(body: CtrlMessageLoose): void {
@@ -629,10 +825,15 @@ export class ComputerConnection {
       }
       case "auth-ok": {
         this.relayAuthed = true;
+        if (this.signInTimer) clearTimeout(this.signInTimer);
+        this.signInTimer = null;
+        this.signedInAt = Date.now();
         this.ice = new IceServerCache();
         if (m.iceServers) this.ice.update(m.iceServers, m.iceExpiresInMs ?? 0, Date.now());
         this.retryNotBefore = 0;
-        this.attempt = 0;
+        // Signing in proves the relay, not the computer: without this, a computer that never
+        // completes its part is dialled again every second for as long as the app is open.
+        this.attempt = Math.min(this.bootstrapFailures, BOOTSTRAP_BACKOFF_STEPS);
         this.minFrameMs = m.minFrameMs;
         this.notificationRelayCapable = m.features?.includes(NOTIFICATION_FEATURE) ?? false;
         this.sendLease();
@@ -640,13 +841,7 @@ export class ComputerConnection {
         if (this.heldPushToken) this.sendPushToken(this.heldPushToken);
         else this.refreshPushToken();
         this.keepalive = setInterval(() => {
-          const socket = this.ws;
-          if (socket?.readyState !== 1) return;
-          try {
-            socket.send("ping");
-          } catch {
-            // Best effort, like the lease below; close/error owns reconnect state.
-          }
+          if (!this.pingRelay()) return;
           this.sendLease();
           // A live TURN-relayed peer keeps its credentials; keep the next ones ready before expiry.
           this.refreshIceIfDue();
@@ -765,6 +960,8 @@ export class ComputerConnection {
           this.dispatchInner(inner, frameBytes);
         },
         routeChanged: (route) => {
+          // The computer answers again, so a drop from here on is a first one.
+          if (route) this.attempt = this.bootstrapFailures = 0;
           // Page streams don't survive a route change; the page reloads when it's back.
           this.closeWeb();
           const lost = this.pendingReqIds();
@@ -788,12 +985,19 @@ export class ComputerConnection {
         failure: (stage) => {
           console.info("SHELLBELL_TRANSPORT_FAILURE", stage);
           if (stage === "direct") return;
+          if (stage === "bootstrap") {
+            const sock = this.ws;
+            // The endpoint reports this from inside its own poll, which must finish first.
+            if (sock) queueMicrotask(() => this.dropRelay(sock, "v2 bootstrap failed"));
+            // Terminals don't use the relay while the direct route works.
+            if (this.activeRoute === "direct") return;
+            this.bootstrapFailures += 1;
+          }
           const lost = this.pendingReqIds();
           this.failPending();
           this.resetSession();
           this.setStatus("handshake", { lostReqIds: lost });
           if (stage === "recovery" && this.relayAuthed) this.endpoint?.begin();
-          else if (stage === "bootstrap") this.ws?.close(4000, "v2 bootstrap failed");
         },
       });
     if (this.activeRoute === "direct") return;
@@ -803,7 +1007,11 @@ export class ComputerConnection {
   }
 
   private dispatchInner(inner: InnerMessageLoose, envelopeBytes: number): void {
-    if (inner.type === "hello") this.sendsAlive = inner.features?.includes(ALIVE_FEATURE) ?? false;
+    if (inner.type === "hello") {
+      this.sendsAlive = inner.features?.includes(ALIVE_FEATURE) ?? false;
+      this.echoesAlive = inner.features?.includes(ALIVE_ECHO_FEATURE) ?? false;
+      this.followsMoves = inner.features?.includes(ROUTE_MOVE_FEATURE) ?? false;
+    }
     if (inner.type === "alive") return;
     if (inner.type === "hello" && this.notificationHelloGeneration !== this.generation) {
       this.notificationHelloGeneration = this.generation;
@@ -826,10 +1034,14 @@ export class ComputerConnection {
       this.notificationEnrollment.acknowledge(inner.generation)
     )
       this.refreshPushToken();
-    if (inner.type === "file.data" || inner.type === "file.error") {
-      const read = this.fileReads.get(inner.reqId);
+    if (
+      inner.type === "file.data" ||
+      inner.type === "file.error" ||
+      inner.type === "question.screen"
+    ) {
+      const read = this.reads.get(inner.reqId);
       if (read) {
-        this.fileReads.delete(inner.reqId);
+        this.reads.delete(inner.reqId);
         read.resolve(inner);
       }
       return;
@@ -884,7 +1096,9 @@ export class ComputerConnection {
     if (this.relayTestPaused) return;
     const min = this.o.backoffMinMs ?? 1000;
     const max = this.o.backoffMaxMs ?? 30_000;
-    const base = Math.min(max, min * 2 ** this.attempt);
+    // A connection that had been working is most likely to work again at once.
+    const steady = this.attempt === 0 && Date.now() - this.signedInAt >= STEADY_MS;
+    const base = steady ? min / 4 : Math.min(max, min * 2 ** this.attempt);
     // 4413/4429 mean we were too loud: advance the attempt counter but never reset it elsewhere.
     if (!KEEP_BACKOFF_CLOSE.has(code) || this.attempt === 0) {
       this.attempt = Math.min(this.attempt + 1, 10);
@@ -899,22 +1113,79 @@ export class ComputerConnection {
     this.notificationEnrollment.cancel();
     this.notificationHelloGeneration = -1;
     this.sendsAlive = false;
+    this.echoesAlive = false;
+    this.followsMoves = false;
   }
 
   private failPending(): void {
     for (const [id, p] of this.pending) {
       this.pending.delete(id);
-      p.reject(new DeliveryUnknownError());
+      // A refused send can take the route down with it; `request` then knows which error is true.
+      if (p.admitting) p.dropped = true;
+      else p.reject(new DeliveryUnknownError());
     }
-    for (const [id, read] of this.fileReads) {
-      this.fileReads.delete(id);
+    for (const [id, read] of this.reads) {
+      this.reads.delete(id);
       read.reject(new DeliveryUnknownError());
     }
   }
 
+  /** Bounds dialling and signing in: a socket on a dead path can otherwise hang for a minute. */
+  private armSignIn(sock: WsLike): void {
+    if (this.signInTimer) clearTimeout(this.signInTimer);
+    this.signInTimer = setTimeout(() => {
+      this.dropRelay(sock, "sign-in timeout");
+    }, SIGN_IN_MS);
+  }
+
+  /** Leaves a relay socket at once: on a dead path its own close event can take minutes. */
+  private dropRelay(sock: WsLike, reason: string): void {
+    if (this.ws !== sock) return;
+    this.ws = null;
+    sock.close(4000, reason);
+    this.onDown(1006);
+  }
+
+  /** False when the relay's socket isn't open. */
+  private pingRelay(answerMs = RELAY_ANSWER_MS): boolean {
+    const socket = this.ws;
+    if (socket?.readyState !== 1) return false;
+    try {
+      // A wait begun before the app went away says nothing about now.
+      if (answerMs !== RELAY_ANSWER_MS) this.relayAnswered();
+      this.awaitAnswer(socket, answerMs);
+      socket.send("ping");
+    } catch {
+      this.relayAnswered();
+      // Best effort, like the lease; close/error owns reconnect state.
+    }
+    return true;
+  }
+
+  /** Closes a relay socket that takes our pings but answers nothing: its path is gone. */
+  private awaitAnswer(sock: WsLike, answerMs: number): void {
+    if (this.answerTimer) return;
+    const due = Date.now() + answerMs;
+    this.answerTimer = setTimeout(() => {
+      this.answerTimer = null;
+      if (this.ws !== sock) return;
+      // Fired late, the phone was asleep: an answer may be waiting, so the next ping decides.
+      if (Date.now() - due > 3 * QUIET_CHECK_MS) return;
+      this.dropRelay(sock, "relay not answering");
+    }, answerMs);
+  }
+
+  private relayAnswered(): void {
+    if (this.answerTimer) clearTimeout(this.answerTimer);
+    this.answerTimer = null;
+  }
+
   private clearTimers(): void {
+    this.relayAnswered();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.keepalive) clearInterval(this.keepalive);
+    if (this.signInTimer) clearTimeout(this.signInTimer);
+    this.signInTimer = null;
     this.reconnectTimer = null;
     this.keepalive = null;
   }

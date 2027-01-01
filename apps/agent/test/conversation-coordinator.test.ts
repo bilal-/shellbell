@@ -600,4 +600,28 @@ describe("a chat's own id on its rows", () => {
     expect(chatId).toHaveBeenCalledWith("herdr:a", expect.objectContaining(reference));
     expect(ready).toMatchObject({ chat: "chat-of-these-rows", queued: [{ text: "Next" }] });
   });
+
+  it("gives a phone that subscribes again the same pairing keys", async () => {
+    const f = fixture();
+    const linked = (): TranscriptPoll => ({
+      ...(f.snapshot() as Extract<TranscriptPoll, { status: "snapshot" }>),
+      snapshot: {
+        ...(f.snapshot() as Extract<TranscriptPoll, { status: "snapshot" }>).snapshot,
+        entries: [{ id: "private-row", kind: "tool-call", text: "Bash", link: "toolu_secret" }],
+      } as never,
+    });
+    const keys: (string | undefined)[] = [];
+    for (const name of ["a", "b"]) {
+      f.polls.push(linked(), linked());
+      const phone = f.route(name);
+      phone.subscribe();
+      await vi.advanceTimersByTimeAsync(1000);
+      const batch = phone.frames.find((frame) => frame.type === "conversation.batch");
+      keys.push(batch?.type === "conversation.batch" ? batch.entries[0]?.link : undefined);
+      phone.lease.close();
+    }
+    expect(keys[0]).toMatch(/^[\w-]{16}$/);
+    expect(keys[1]).toBe(keys[0]);
+    f.coordinator.close();
+  });
 });

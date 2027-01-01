@@ -104,6 +104,8 @@ export class VtRenderer {
   private replacing = false;
   private first: ReturnType<CheckpointTerminal["registerMarker"]>;
   private reader: ReturnType<CheckpointTerminal["registerMarker"]>;
+  /** Rows between a scrolled-up reader and the end, kept while everything is replaced. */
+  private readerFromEnd: number | null = null;
   private hidden: {
     surface: HiddenVtTerminal;
     addedRows: number;
@@ -120,7 +122,7 @@ export class VtRenderer {
     private visibleSerializer: HistorySerializer,
     private readonly document: string,
     private readonly post: (event: VtRendererEvent) => void,
-    private readonly beforeRebuild: () => void = () => {},
+    private readonly beforeRebuild: () => void | Promise<void> = () => {},
     private readonly createHidden?: () => HiddenVtTerminal,
   ) {}
 
@@ -272,7 +274,8 @@ export class VtRenderer {
         this.mode = "legacy";
         this.replacing = true;
         this.clearReader();
-        this.beforeRebuild();
+        await this.beforeRebuild();
+        if (!active()) return;
         await restoreVtHistory(this.term, emptyHistory(), message.reset.cols, message.reset.rows);
         if (!active()) return;
       } else if (this.mode !== "legacy") throw new RenderFailure("invalid-transfer");
@@ -291,6 +294,9 @@ export class VtRenderer {
         )
           throw new RenderFailure("invalid-transfer");
         if (this.mode !== "live") throw new RenderFailure("checkpoint-missing");
+        // The reader can still move while the last picture is taken, so look where they are after it.
+        await this.beforeRebuild();
+        if (!active()) return;
         const buffer = this.term.buffer.active;
         const readingPosition =
           buffer.type === "normal" && buffer.viewportY < buffer.baseY
@@ -301,7 +307,6 @@ export class VtRenderer {
         this.clearReader();
         this.mode = "seed";
         this.stage = null;
-        this.beforeRebuild();
         const stitch = command.stitch ? { screen: 0 } : undefined;
         const history = await checkpointVtHistory(
           this.term,
@@ -401,11 +406,18 @@ export class VtRenderer {
           this.nativeAnchorLost = false;
           this.hiddenSeedVerified = false;
         } else if (this.hidden) throw new RenderFailure("invalid-transfer");
+        const live = this.mode === "live";
         this.clearMarker();
         this.mode = "history";
         this.replacing = false;
         this.clearReader();
-        if (!this.hidden) this.beforeRebuild();
+        if (!this.hidden) {
+          await this.beforeRebuild();
+          if (!active()) return;
+          const { active: shown } = this.term.buffer;
+          if (live && shown.type === "normal" && shown.viewportY < shown.baseY)
+            this.readerFromEnd = shown.baseY - shown.viewportY;
+        }
         this.dropped = history.dropped;
         this.stage = {
           cols: command.cols,
@@ -480,6 +492,8 @@ export class VtRenderer {
           this.mode = "live";
           if (this.reader && this.term.buffer.active.type === "normal")
             this.term.scrollToLine(this.reader.isDisposed ? 0 : this.reader.line);
+          else if (this.readerFromEnd !== null && this.term.buffer.active.type === "normal")
+            this.term.scrollToLine(Math.max(0, this.term.buffer.normal.baseY - this.readerFromEnd));
           this.clearReader();
           this.trackFirst();
         }
@@ -657,6 +671,7 @@ export class VtRenderer {
   private clearReader(): void {
     this.reader?.dispose();
     this.reader = undefined;
+    this.readerFromEnd = null;
   }
   private clearMarker(): void {
     this.seedAlternateEntry?.dispose();

@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { codexDays } from "./codex-lineage.js";
 
 /**
  * Codex 0.166 and later run every session inside one shared background process, so the hook
@@ -116,12 +117,6 @@ function firstLine(path: string): string | null {
   } finally {
     closeSync(fd);
   }
-}
-
-function localDay(time: number): string {
-  const date = new Date(time);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return join(String(date.getFullYear()), pad(date.getMonth() + 1), pad(date.getDate()));
 }
 
 export interface CodexThreadsOptions {
@@ -278,13 +273,9 @@ export class CodexThreads {
   }
 
   private readMeta(id: string): SessionMeta | null {
-    // Codex's IDs are UUIDv7: the first twelve hex digits are when the session started, and
-    // Codex files it under that local day. A day either side allows for a clock change.
-    if (id[14] !== "7") return null;
-    const started = Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
     const sessions = join(this.home, "sessions");
-    for (const offset of [0, -1, 1]) {
-      const dir = join(sessions, localDay(started + offset * 24 * 60 * 60 * 1000));
+    for (const day of codexDays(id)) {
+      const dir = join(sessions, day);
       let names: string[];
       try {
         names = readdirSync(dir);

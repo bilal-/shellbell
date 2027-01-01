@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { formatFingerprint, terminalNeedsAttention, terminalSetupText } from "@shellbell/protocol";
+import { formatFingerprint, terminalSetupText } from "@shellbell/protocol";
 import { Command, Option } from "commander";
 import qrcode from "qrcode-terminal";
 import pkg from "../package.json" with { type: "json" };
@@ -36,6 +36,7 @@ import {
   macApplicationInstalled,
   macApplicationLauncher,
   waitForBackend,
+  waitForITerm,
 } from "./backends/session-startup.js";
 import {
   ghosttyWindowLauncher,
@@ -44,11 +45,7 @@ import {
   type TerminalWindowLauncher,
 } from "./backends/terminal-launch.js";
 import { type StartTmuxOptions, startTmuxBackend } from "./backends/tmux/start.js";
-import {
-  BackendUnavailable,
-  NotShownOnComputer,
-  type TerminalSetupReport,
-} from "./backends/types.js";
+import { BackendUnavailable, type TerminalSetupReport } from "./backends/types.js";
 import { type BackgroundStatus, createBackground, ensureLinuxHost } from "./background.js";
 import {
   addBackgroundCommands,
@@ -219,7 +216,24 @@ export function pairValidUntil(expiresAt: number): string {
   return new Date(expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function printQr(qrText: string, expiresAt: number): void {
+/**
+ * What follows the QR for a phone that can't scan it. The code as text is the QR's own content,
+ * and it stays in the window's scrollback where a picture of blocks doesn't read as anything, so
+ * it is printed only when asked for; otherwise one line says how to ask.
+ */
+export function pairCodeLines(qrText: string, asText: boolean): string[] {
+  if (!asText) return ["  No camera? Run `shellbell pair --code` for a code to paste instead.", ""];
+  return [
+    "  No camera? Copy the whole line below, then choose Paste code instead in the app:",
+    "",
+    // At the left edge, and with no space in it: where the window wraps the line, the copy can
+    // gain a break and an indent, and the phone can take those out only if none is the code's own.
+    qrText.replaceAll(" ", "\\u0020"),
+    "",
+  ];
+}
+
+function printQr(qrText: string, expiresAt: number, asText?: boolean): void {
   // Above the code, so a stale code on screen is obvious before anyone scans it.
   console.log(`  Valid until ${pairValidUntil(expiresAt)}\n`);
   qrcode.generate(qrText, { small: true }, (qr) => {
@@ -230,6 +244,8 @@ function printQr(qrText: string, expiresAt: number): void {
         .join("\n"),
     );
     console.log("");
+    // Only `shellbell pair` says whether to; the first-run code keeps to the QR.
+    if (asText !== undefined) for (const line of pairCodeLines(qrText, asText)) console.log(line);
   });
 }
 
@@ -278,15 +294,18 @@ export async function socketAlive(sockPath: string): Promise<boolean> {
  */
 export function chooseConfirm(
   box: { server: ControlServer | null },
-  yes: boolean,
+  /** Accept without asking; a function says so request by request. */
+  yes: boolean | (() => boolean),
   askYesNoFn: (phoneFp: string, name: string) => Promise<boolean>,
   interactive = true,
 ): (phoneFp: string, name: string) => Promise<boolean> {
   return async (phoneFp, name) => {
     if (box.server?.hasNativePairOwner) return box.server.nativePairingConfirm(phoneFp, name);
     if (!interactive) return false;
-    if (yes) return true;
+    // Before this process's own --yes: that was said for the code it showed, not for one a
+    // later `shellbell pair` opened through it, whose own window answers for it.
     if (box.server?.hasPairClients) return box.server.pairingConfirm(phoneFp, name);
+    if (typeof yes === "function" ? yes() : yes) return true;
     return askYesNoFn(phoneFp, name);
   };
 }
@@ -367,7 +386,7 @@ export interface BuildAgentDeps {
 export async function buildAgent(
   log: Logger,
   relayOverride?: string,
-  yes = false,
+  yes: boolean | (() => boolean) = false,
   deps: BuildAgentDeps = {},
 ) {
   const p = deps.paths ?? selectAgentPaths();
@@ -538,19 +557,7 @@ export async function buildAgent(
   const readyITerm = async () => {
     await itermLauncher?.start();
     await firstConnect();
-    const issue = itermAccess?.issue;
-    if (
-      issue &&
-      !registry.connected().some((backend) => backend.name === "iterm2") &&
-      terminalNeedsAttention({ name: "iterm2", connected: false, issue })
-    ) {
-      const { status, fix } = terminalSetupText(
-        { name: "iterm2", connected: false, issue },
-        "phone",
-      );
-      throw new NotShownOnComputer(`${status} ${fix ?? ""}`.trim());
-    }
-    await waitForBackend(registry, "iterm2");
+    await waitForITerm(registry, () => itermAccess?.issue);
   };
   const terminalWindows: readonly TerminalWindowLauncher[] = deps.terminalWindows ?? [
     ...(ghosttyLauncher ? [ghosttyLauncher] : []),
@@ -920,7 +927,7 @@ function backgroundDeps(): BackgroundCommandDeps {
     afterInstall: async () => {
       if (!process.stdin.isTTY) return;
       const { p } = ctx();
-      if (loadPairings(p).length === 0) await pairWithRunningShellbell(false);
+      if (loadPairings(p).length === 0) await pairWithRunningShellbell(false, false);
     },
     otherCopyRunning: terminalCopyAnswers,
     appOwned: appRunsShellbell,
@@ -928,7 +935,7 @@ function backgroundDeps(): BackgroundCommandDeps {
 }
 
 /** Pairs a phone through the Shellbell that already answers here, and says how it ended. */
-async function pairWithRunningShellbell(yes: boolean): Promise<number> {
+async function pairWithRunningShellbell(yes: boolean, asText: boolean): Promise<number> {
   const { p, cfg } = ctx();
   const { fp } = loadOrCreateIdentity(p);
   let running: { process?: { serviceInstance?: string | null } } | undefined;
@@ -942,7 +949,7 @@ async function pairWithRunningShellbell(yes: boolean): Promise<number> {
     const session = controlPairSession(p.sock, {
       onOpen: (qrText, expiresAt) => {
         printPairHeader(cfg, fp);
-        printQr(qrText, expiresAt);
+        printQr(qrText, expiresAt, asText);
       },
       onRequest: async (phoneFp, name) => {
         const accept = yes || (await askPairPhone(phoneFp, name));
@@ -982,11 +989,14 @@ async function pairWithRunningShellbell(yes: boolean): Promise<number> {
  * background. After a phone pairs, it keeps running until Ctrl-C instead of quietly stopping. */
 async function pairInThisWindow(
   yes: boolean,
+  asText: boolean,
   opts: { relay?: string },
   selected: Paths,
 ): Promise<void> {
   const { p, log } = ctx(selected);
   let paired = false;
+  /** While the code this command itself showed is open: --yes was said for that code only. */
+  let ownCode = false;
   let expire: ReturnType<typeof setTimeout> | undefined;
   let built: Awaited<ReturnType<typeof buildAgent>> | undefined;
   const stop = (code: number) =>
@@ -998,9 +1008,10 @@ async function pairInThisWindow(
           built.stopBackendDetectors,
         ).catch(() => process.exit(1))
       : process.exit(code);
-  built = await buildAgent(log, opts.relay, yes, {
+  built = await buildAgent(log, opts.relay, () => yes && ownCode, {
     paths: p,
     onPairingClosed: (reason) => {
+      ownCode = false;
       if (reason !== "paired") {
         if (!paired) {
           console.log("  pairing window closed");
@@ -1025,8 +1036,9 @@ async function pairInThisWindow(
   }
   agent.start();
   const { qrText, expiresAt } = agent.openPairing();
+  ownCode = true;
   printPairHeader(cfg, fp);
-  printQr(qrText, expiresAt);
+  printQr(qrText, expiresAt, asText);
   releaseOutput();
   expire = setTimeout(() => stop(0), 5 * 60_000 + 1000);
   let stopping = false;
@@ -1084,20 +1096,28 @@ program
   .command("pair")
   .description("pair a phone: shows a QR code to scan with the Shellbell app")
   .option("--yes", "auto-accept requests (unsafe on shared screens)")
-  .action(async (o: { yes?: boolean }) => {
+  .option("--code", "also print the code as text, to paste into the app on a phone that can't scan")
+  .action(async (o: { yes?: boolean; code?: boolean }) => {
     const opts = program.opts<{ relay?: string; json?: boolean }>();
     const yes = Boolean(o.yes);
+    const asText = Boolean(o.code);
+    if (asText && yes) {
+      // The text can be copied out of this window long after; with no one asked, it alone pairs.
+      console.error("  --code can't be used with --yes: a pasted code needs your approval here.");
+      process.exitCode = 2;
+      return;
+    }
     if (appRunsShellbell()) return;
     const p = thisComputer();
     if (await shellbellAnswers(p)) {
-      process.exitCode = await pairWithRunningShellbell(yes);
+      process.exitCode = await pairWithRunningShellbell(yes, asText);
       return;
     }
     const state = await backgroundState();
     const deps = backgroundDeps();
     if (state?.installed) {
       if ((await startBackground(deps, Boolean(opts.json))) === 0)
-        process.exitCode = await pairWithRunningShellbell(yes);
+        process.exitCode = await pairWithRunningShellbell(yes, asText);
       else process.exitCode = 2;
       return;
     }
@@ -1105,7 +1125,7 @@ program
       console.log("\n  Shellbell isn't running in the background on this computer yet.");
       if (await askYesNo(OFFER_BACKGROUND, 120_000, true)) {
         const code = await installBackground({ ...deps, afterInstall: undefined }, false);
-        process.exitCode = code === 0 ? await pairWithRunningShellbell(yes) : code;
+        process.exitCode = code === 0 ? await pairWithRunningShellbell(yes, asText) : code;
         return;
       }
     } else if (!process.stdin.isTTY)
@@ -1113,7 +1133,7 @@ program
         "  Shellbell isn't running in the background, so this pairing lasts only while this command runs. Run `shellbell install` first.",
       );
     await prepareThisComputer(p);
-    await pairInThisWindow(yes, opts, p);
+    await pairInThisWindow(yes, asText, opts, p);
   });
 
 const TERMINAL_NAMES: Record<string, string> = { iterm2: "iTerm2", tmux: "tmux", herdr: "Herdr" };

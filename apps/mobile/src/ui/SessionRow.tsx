@@ -12,13 +12,14 @@ import { statePill } from "../util/session-state";
 import type { SessionType } from "../util/session-types";
 import { AppIcon } from "./AppIcon";
 import { Pill } from "./Pill";
+import { useLargeText } from "./text-scale";
 
 /** Matches the subtitle's 12 pt line so an agent row and a folder row are the same height. */
 const SUBTITLE_LINE = 16;
 
 /**
  * One session in a computer's list: project as the title, then the agent and its task or the
- * home-relative folder. Both lines truncate with an ellipsis; the pills never shrink.
+ * home-relative folder. Both lines truncate with an ellipsis, later at large text sizes.
  */
 function typePill(type: SessionType) {
   return (
@@ -40,6 +41,8 @@ export function SessionRow({
   filterable,
   onFilter,
   onDetails,
+  compact = false,
+  selected = false,
 }: {
   session: SessionInfoLoose;
   /** The terminal's display name, for the row's spoken label. */
@@ -61,8 +64,15 @@ export function SessionRow({
   onFilter?: (type: SessionType) => void;
   /** Opens the session's details sheet from the (i) at the end of the row. */
   onDetails?: () => void;
+  /** In a narrow column: the state joins the pills under the title, which keeps its width. */
+  compact?: boolean;
+  /** Open beside the list. */
+  selected?: boolean;
 }) {
   const pill = status ?? statePill(session.state);
+  const large = useLargeText();
+  /** The state and place join the pills under the title, which keeps the row's width. */
+  const stacked = compact || large;
   const full = sessionSubtitle(session);
   // The agent's pill names it already; the line under the title keeps the task, or the folder.
   const subtitle =
@@ -73,20 +83,41 @@ export function SessionRow({
           return text ? { ...full, text } : undefined;
         })()
       : full;
+  const filters = onFilter
+    ? [types?.terminal, types?.runs].filter((type) => type && filterable?.(type) !== false)
+    : [];
   return (
     <Pressable
       accessibilityRole="button"
+      // iOS reads the row as one button and never reaches the ones inside it.
+      accessibilityActions={[
+        ...(onDetails ? [{ name: "details", label: "Details" }] : []),
+        ...filters.map((type) => ({
+          name: `filter:${type!.kind}`,
+          label: `Show only ${type!.label}`,
+        })),
+      ]}
+      onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+        if (actionName === "details") onDetails?.();
+        const type = filters.find((type) => actionName === `filter:${type!.kind}`);
+        if (type) onFilter?.(type);
+      }}
       accessibilityLabel={sessionAccessibilityLabel(session, {
         backend,
         // An unrecognised state reads as its own words, so the Agents list's label is spoken.
         state: status?.label ?? session.state,
         unread,
+        place,
+        active: session.isFocusedOnMac,
       })}
       accessibilityHint={hint}
+      accessibilityState={selected ? { selected } : undefined}
       onPress={onPress}
       style={{
         opacity: dim ? 0.55 : 1,
         paddingVertical: 10,
+        ...(compact && { paddingHorizontal: 8, marginHorizontal: -8 }),
+        ...(selected && { backgroundColor: tokens.surface2, borderRadius: tokens.radius.sm }),
         borderBottomColor: tokens.border,
         borderBottomWidth: 1,
         flexDirection: "row",
@@ -94,16 +125,32 @@ export function SessionRow({
         gap: 10,
       }}
     >
+      {selected ? (
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 10,
+            bottom: 10,
+            width: 3,
+            borderRadius: 2,
+            backgroundColor: tokens.text,
+          }}
+        />
+      ) : null}
       <View
         style={{
           width: 8,
           height: 8,
           borderRadius: 4,
-          backgroundColor: session.isFocusedOnMac ? accent : tokens.textFaint,
+          // Filled or hollow, so the active one doesn't rest on colour alone.
+          ...(session.isFocusedOnMac
+            ? { backgroundColor: accent }
+            : { borderWidth: 1.5, borderColor: tokens.textFaint }),
         }}
       />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={{ color: tokens.text, fontSize: 15 }} numberOfLines={1}>
+        <Text style={{ color: tokens.text, fontSize: 15 }} numberOfLines={large ? 2 : 1}>
           {sessionTitle(session)}
         </Text>
         {subtitle ? (
@@ -123,16 +170,18 @@ export function SessionRow({
                 lineHeight: SUBTITLE_LINE,
                 flexShrink: 1,
               }}
-              numberOfLines={1}
+              numberOfLines={large ? 2 : 1}
               ellipsizeMode="tail"
             >
               {subtitle.text}
             </Text>
           </View>
         ) : null}
-        {types ? (
-          <View style={{ flexDirection: "row", gap: 4, marginTop: 4 }}>
-            {[types.terminal, types.runs].map((type) => {
+        {types || (stacked && (pill || (place && !compact))) ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
+            {stacked && pill ? <Pill tone={pill.tone} text={pill.label} /> : null}
+            {stacked && !compact && place ? <Pill tone="muted" text={place} /> : null}
+            {[compact && types?.runs ? null : types?.terminal, types?.runs].map((type) => {
               if (!type) return null;
               const pill = typePill(type);
               return onFilter && filterable?.(type) !== false ? (
@@ -152,8 +201,8 @@ export function SessionRow({
           </View>
         ) : null}
       </View>
-      {place ? <Pill tone="muted" text={place} /> : null}
-      {pill ? <Pill tone={pill.tone} text={pill.label} /> : null}
+      {place && !stacked ? <Pill tone="muted" text={place} /> : null}
+      {pill && !stacked ? <Pill tone={pill.tone} text={pill.label} /> : null}
       {unread ? (
         <View
           style={{

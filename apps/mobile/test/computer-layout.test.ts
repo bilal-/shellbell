@@ -11,12 +11,18 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => ({ fp: "computer" }),
   useRouter: () => ({ dismissTo }),
 }));
-vi.mock("react-native", () => ({ Pressable: "Pressable" }));
+vi.mock("react-native", () => ({
+  Pressable: "Pressable",
+  View: "View",
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
+}));
+vi.mock("../src/sessions/SessionSidebar", () => ({ SessionSidebar: "SessionSidebar" }));
 vi.mock("../src/web/links", () => ({
   LocalLinkContext: { Provider: (props: { children: unknown }) => props.children },
   openLocalLink: vi.fn(),
 }));
 vi.mock("../src/store/computers", () => ({
+  useUiStore: (select: (state: unknown) => unknown) => select({ sidebar: null }),
   useComputersStore: (select: (state: unknown) => unknown) =>
     select({ computers: [{ fp: "computer", name: "Test computer" }] }),
 }));

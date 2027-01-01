@@ -8,7 +8,7 @@ import {
   type V2SecureSession,
   type V2SessionContext,
 } from "../src/session-v2.js";
-import { encodeV2RoutePayload } from "../src/session-v2-route-wire.js";
+import { encodeV2RoutePayload, V2_ROUTE_LIMITS } from "../src/session-v2-route-wire.js";
 import { V2RouteCoordinator } from "../src/session-v2-routes.js";
 
 const computerFp = "a".repeat(26);
@@ -318,6 +318,17 @@ describe("authenticated paired route ownership", () => {
       f.pump();
       expect(f.received.computer).toEqual([]);
       expect(() => f.stage(2)).toThrow(/generation|reused/i);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("outlasts any number of reconnects, and still refuses a recent session again", () => {
+    const f = fixture();
+    try {
+      for (let session = 2; session < 2 + V2_ROUTE_LIMITS.wireSessions + 20; session++)
+        f.recover(session);
+      expect(() => f.recover(100)).toThrow("reused");
     } finally {
       f.close();
     }

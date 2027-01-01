@@ -5,7 +5,13 @@ import { tokens } from "../theme/tokens";
 import { withoutBidi } from "../util/bidi";
 import { LocalLinkContext } from "../web/link-context";
 import { refuseLink } from "../web/refused";
-import { type FileTarget, fileLinkTarget, findLinks, type LinkOptions } from "./links";
+import {
+  type ChatLink,
+  type FileTarget,
+  fileLinkTarget,
+  findLinks,
+  type LinkOptions,
+} from "./links";
 
 /** Opens a file the agent named in the in-app viewer; set by the session's screen. */
 export interface FileOpener extends LinkOptions {
@@ -93,13 +99,14 @@ export function useFileTarget(target: string, literal = false): FileTarget | nul
   );
 }
 
-/** Whether `text` shows any link here. */
-export function useHasLinks(text: string): boolean {
+/** Links in `text` that can open here: web addresses, and file paths when a session can open them. */
+export function useLinks(text: string): readonly ChatLink[] {
   const files = useContext(FileLinkContext);
   const relative = files?.relative ?? false;
+  const canOpenFiles = files !== null;
   return useMemo(
-    () => findLinks(text, { relative }).some((link) => link.kind === "web" || files),
-    [text, relative, files],
+    () => findLinks(text, { relative }).filter((link) => link.kind === "web" || canOpenFiles),
+    [text, relative, canOpenFiles],
   );
 }
 
@@ -107,12 +114,22 @@ export function useHasLinks(text: string): boolean {
  * `text` with its web addresses and file paths as links, for inside a `Text`. Plain text where
  * nothing is found, so a long output costs one scan.
  */
-export function Linked({ text, style }: { text: string; style?: object }): ReactNode {
+export function Linked({
+  text,
+  links: parsed,
+  style,
+}: {
+  text: string;
+  links?: readonly ChatLink[];
+  style?: object;
+}): ReactNode {
   const files = useContext(FileLinkContext);
   const relative = files?.relative ?? false;
+  const canOpenFiles = files !== null;
   const links = useMemo(
-    () => findLinks(text, { relative }).filter((link) => link.kind === "web" || files),
-    [text, relative, files],
+    () =>
+      parsed ?? findLinks(text, { relative }).filter((link) => link.kind === "web" || canOpenFiles),
+    [parsed, text, relative, canOpenFiles],
   );
   if (!links.length) return text;
   const parts: ReactNode[] = [];

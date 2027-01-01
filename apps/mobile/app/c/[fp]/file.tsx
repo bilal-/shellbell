@@ -1,16 +1,17 @@
-import { Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
   Image,
-  Pressable,
   ScrollView,
   Text,
   useWindowDimensions,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { FileTarget } from "../../../src/conversation/links";
+import { FileProblem } from "../../../src/files/FileProblem";
 import {
   canRetry,
   type DisplayRow,
@@ -18,14 +19,23 @@ import {
   type FileLoad,
   fileErrorText,
   fileLines,
+  fileWaitingText,
   formatSize,
   loadFile,
   wrapsByDefault,
 } from "../../../src/files/file-load";
+import { pageKind } from "../../../src/files/file-page";
+import { openFile } from "../../../src/files/open-file";
+import { HtmlPage, MarkdownPage } from "../../../src/files/PageFile";
+import { PdfPage } from "../../../src/files/PdfPage";
+import { useFileLoad } from "../../../src/files/useFileLoad";
 import { connectionManager } from "../../../src/net/manager";
 import { useAppLock } from "../../../src/security/app-lock";
 import { useUiStore } from "../../../src/store/computers";
 import { FONT, tokens } from "../../../src/theme/tokens";
+import { Choice } from "../../../src/ui/Choice";
+import { useSplitView } from "../../../src/ui/split-view";
+import { TextButton } from "../../../src/ui/TextButton";
 import { sidFromRoute } from "../../../src/util/routes";
 import { computerName } from "../../../src/web/links";
 
@@ -43,13 +53,23 @@ function decodeParam(value: string | undefined): string {
   }
 }
 
+/** A page file as it is meant to be read, or as it was written. */
+const VIEWS = [
+  { value: "page", text: "Rendered" },
+  { value: "source", text: "Raw" },
+] as const;
+
 const baseName = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) || path;
 
 /**
- * A file the agent named, read-only: text in the terminal's font with line numbers, jumping to
- * the line the link gave, or a picture fit to the screen. Loaded piece by piece from the
+ * A file the agent named, read-only: Markdown and HTML rendered, with Raw beside it in the header;
+ * other text in the terminal's font with line numbers, jumping to the line the link gave; or a
+ * picture fit to the screen; or a PDF, its pages drawn on the phone. Loaded piece by piece from the
  * computer over the session's own route; nothing is kept once the screen closes.
  */
+const NO_BYTES = new Uint8Array(0);
+const NBSP = "\u00a0";
+
 export default function FileScreen() {
   const params = useLocalSearchParams<{ fp: string; sid: string; path: string; line?: string }>();
   const { fp } = params;
@@ -58,8 +78,6 @@ export default function FileScreen() {
   const path = useMemo(() => decodeParam(params.path), [params.path]);
   const line = params.line ? Number(params.line) : undefined;
   const name = computerName(fp);
-  const [load, setLoad] = useState<FileLoad | null>(null);
-  const [attempt, setAttempt] = useState(0);
   // A link can open this screen while App Lock is on, under the lock screen: nothing is read
   // from the computer until the phone is unlocked. A file already shown stays, as Terminal does.
   const locked = useAppLock((s) => s.locked);
@@ -67,33 +85,71 @@ export default function FileScreen() {
   useEffect(() => {
     if (!locked) setUnlocked(true);
   }, [locked]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` reloads on Try again.
+  const { load, setLoad, percent, read, again, tries, waiting } = useFileLoad(
+    fp,
+    sid,
+    path,
+    unlocked,
+  );
+  /** The PDF page in view, and how many there are. */
+  const [pdfPage, setPdfPage] = useState<{ page: number; pages: number } | null>(null);
+  const onPdfPage = useCallback(
+    (page: number, pages: number) => setPdfPage(pages ? { page, pages } : null),
+    [],
+  );
+  /** A picture that came whole and can't be drawn. */
+  const [broken, setBroken] = useState(false);
+  /** A PDF with text the viewer can't draw. */
+  const [pdfPartial, setPdfPartial] = useState(false);
+  const onPdfPartial = useCallback(() => setPdfPartial(true), []);
+  /** A PDF's bytes are in its page by now: the copy here is let go, its size kept. */
+  const onPdfTaken = useCallback(
+    () =>
+      setLoad((was) =>
+        was?.ok && was.file.kind === "pdf"
+          ? { ok: true, file: { ...was.file, bytes: NO_BYTES } }
+          : was,
+      ),
+    [setLoad],
+  );
+  // What was said of the file before belongs to that load.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each load starts these over.
   useEffect(() => {
     if (!unlocked) return;
-    let cancelled = false;
-    setLoad(null);
-    const connection = connectionManager.get(fp);
-    if (!connection?.online) {
-      setLoad({ ok: false, error: "offline" });
-      return;
-    }
-    void loadFile(
-      (request) => connection.readFile(request),
-      sid,
-      path,
-      () => cancelled,
-    ).then((result) => {
-      if (!cancelled) setLoad(result);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [fp, sid, path, attempt, unlocked]);
+    setPdfPage(null);
+    setPdfPartial(false);
+    setBroken(false);
+  }, [fp, sid, path, tries, unlocked]);
 
   const shownPath = load?.ok ? load.file.path : path;
   const [wrap, setWrap] = useState(() => wrapsByDefault(path));
   const text = load?.ok && load.file.kind === "text" ? load.file : null;
+  const page = text ? pageKind(text.path) : null;
+  // A link to a line means the source; so does a page cut short, which may not draw at all.
+  const [picked, setPicked] = useState<"page" | "source" | null>(null);
+  const cutPage = page === "html" && !!text?.truncated;
+  // Another file, or another line of this one, starts from its own default view.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the place opened is what resets it.
+  useEffect(() => {
+    setPicked(null);
+    setWrap(wrapsByDefault(path));
+  }, [fp, sid, path, line]);
+  const shows = page ? (picked ?? (line || cutPage ? "source" : "page")) : "source";
+  const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const open = useCallback(
+    (target: FileTarget) => openFile(routerRef.current, fp, sid, target),
+    [fp, sid],
+  );
+  const loadBeside = useCallback(
+    async (beside: string, cancelled?: () => boolean): Promise<FileLoad> => {
+      if (!connectionManager.get(fp)?.online) return { ok: false, error: "offline" };
+      return loadFile(read, sid, beside, cancelled);
+    },
+    [fp, sid, read],
+  );
+  const Page = page === "html" ? HtmlPage : MarkdownPage;
 
   return (
     <View style={{ flex: 1, backgroundColor: tokens.bg }}>
@@ -102,18 +158,20 @@ export default function FileScreen() {
           title: baseName(shownPath),
           headerRight: text
             ? () => (
-                <Pressable
-                  accessibilityRole="switch"
-                  accessibilityLabel="Wrap long lines"
-                  accessibilityState={{ checked: wrap }}
-                  onPress={() => setWrap((value) => !value)}
-                  hitSlop={8}
-                  style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }}
-                >
-                  <Text style={{ color: wrap ? tokens.text : tokens.textMuted, fontSize: 15 }}>
-                    {wrap ? "Wrap: on" : "Wrap: off"}
-                  </Text>
-                </Pressable>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  {shows === "source" ? (
+                    <TextButton
+                      role="switch"
+                      label="Wrap long lines"
+                      on={wrap}
+                      text={wrap ? "Wrap: on" : "Wrap: off"}
+                      onPress={() => setWrap((value) => !value)}
+                    />
+                  ) : null}
+                  {page ? (
+                    <Choice label="View" options={VIEWS} value={shows} onChange={setPicked} />
+                  ) : null}
+                </View>
               )
             : undefined,
         }}
@@ -131,8 +189,15 @@ export default function FileScreen() {
           style={{ fontFamily: FONT.regular, fontSize: 12, color: tokens.textMuted }}
         >
           {shownPath}
-          {load?.ok ? ` · ${formatSize(load.file.size)}` : ""}
+          {/* Each kept whole where the line wraps, as it does beside a long path. */}
+          {load?.ok ? ` · ${formatSize(load.file.size).replace(" ", NBSP)}` : ""}
+          {pdfPage ? ` · Page${NBSP}${pdfPage.page}${NBSP}of${NBSP}${pdfPage.pages}` : ""}
         </Text>
+        {pdfPartial ? (
+          <Text style={{ fontSize: 13, color: tokens.accents.amber, marginTop: 4 }}>
+            Some Chinese, Japanese or Korean text in this PDF can’t be shown here yet.
+          </Text>
+        ) : null}
         {text?.truncated ? (
           <Text style={{ fontSize: 13, color: tokens.accents.amber, marginTop: 4 }}>
             File too large, showing the first {TEXT_LIMIT_WORDS}.
@@ -142,35 +207,55 @@ export default function FileScreen() {
       {load === null ? (
         <View
           accessible
-          accessibilityLabel="Loading file"
-          style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
+          accessibilityLabel={percent === null ? "Loading file" : `Loading file, ${percent}%`}
+          style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12 }}
         >
           <ActivityIndicator color={tokens.textMuted} />
+          {percent === null ? null : (
+            <Text style={{ color: tokens.textMuted, fontSize: 14 }}>{percent}%</Text>
+          )}
         </View>
+      ) : waiting ? (
+        // Try again could only fail while the computer is out of reach, and isn't needed after.
+        <FileProblem text={fileWaitingText(name)} />
       ) : !load.ok ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <Text
-            accessibilityRole="alert"
-            style={{ color: tokens.text, fontSize: 16, lineHeight: 23, textAlign: "center" }}
-          >
-            {fileErrorText(load.error, name)}
-          </Text>
-          {canRetry(load.error) ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setAttempt((value) => value + 1)}
-              style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 16 }}
-            >
-              <Text style={{ color: tokens.accents.emerald, fontSize: 16 }}>Try again</Text>
-            </Pressable>
-          ) : null}
-        </View>
+        <FileProblem
+          text={fileErrorText(load.error, name)}
+          action="Try again"
+          onAction={canRetry(load.error) ? again : undefined}
+        />
+      ) : load.file.kind === "image" && broken ? (
+        // It is a picture by its first bytes, and came whole: what can't be drawn is the rest.
+        <FileProblem
+          text="This picture can’t be shown. It may be damaged, or still being saved."
+          action="Try again"
+          onAction={again}
+        />
       ) : load.file.kind === "image" ? (
         <Picture
           uri={load.file.uri}
           label={baseName(load.file.path)}
-          onError={() => setLoad({ ok: false, error: "binary" })}
+          onError={() => {
+            setBroken(true);
+            // What couldn't be drawn is let go: megabytes, for a large picture.
+            setLoad((was) =>
+              was?.ok && was.file.kind === "image"
+                ? { ok: true, file: { ...was.file, uri: "" } }
+                : was,
+            );
+          }}
         />
+      ) : load.file.kind === "pdf" ? (
+        <PdfPage
+          key={load.file.path}
+          file={load.file}
+          onPage={onPdfPage}
+          onTaken={onPdfTaken}
+          onPartial={onPdfPartial}
+          onAgain={again}
+        />
+      ) : shows === "page" ? (
+        <Page key={load.file.path} file={load.file} load={loadBeside} onOpen={open} />
       ) : (
         <TextFile text={load.file.text} wrap={wrap} line={line} />
       )}
@@ -180,7 +265,7 @@ export default function FileScreen() {
 
 /** A picture fit to the screen's width; pinch zooms it where the platform's scroll view can. */
 function Picture({ uri, label, onError }: { uri: string; label: string; onError: () => void }) {
-  const { width } = useWindowDimensions();
+  const { width } = useSplitView().detail;
   const insets = useSafeAreaInsets();
   const [ratio, setRatio] = useState<number | null>(null);
   const shown = width - 24;
@@ -209,12 +294,14 @@ function Picture({ uri, label, onError }: { uri: string; label: string; onError:
 
 /** Text with line numbers; the linked line is marked and scrolled to. */
 function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: number }) {
-  const fontSize = useUiStore((s) => s.fontSize);
+  // Rows have a height of their own, so the phone's text size is counted here, not by each Text.
+  const { fontScale } = useWindowDimensions();
+  const fontSize = useUiStore((s) => s.fontSize) * fontScale;
   const insets = useSafeAreaInsets();
   const rowHeight = Math.round(fontSize * ROW);
   const lines = useMemo(() => fileLines(text), [text]);
   const { rows, startOf } = useMemo(() => displayRows(lines), [lines]);
-  const gutter = Math.ceil(String(lines.length).length * fontSize * CELL) + 12;
+  const gutter = Math.ceil(String(lines.length).length * fontSize * CELL) + 15;
   const list = useRef<FlatList<DisplayRow>>(null);
   const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; count: number }>({ count: 0 });
   useEffect(() => () => clearTimeout(retry.current.timer), []);
@@ -247,12 +334,16 @@ function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: nu
         }}
       >
         <Text
+          allowFontScaling={false}
           accessible={false}
           importantForAccessibility="no"
           accessibilityElementsHidden
           style={{
             ...mono,
             width: gutter,
+            // The linked line is marked by a bar too, not by its colour alone.
+            borderLeftWidth: 3,
+            borderLeftColor: marked ? tokens.accents.amber : "transparent",
             paddingRight: 8,
             textAlign: "right",
             color: marked ? tokens.accents.amber : tokens.textFaint,
@@ -261,8 +352,11 @@ function TextFile({ text, wrap, line }: { text: string; wrap: boolean; line?: nu
           {item.line ?? ""}
         </Text>
         <Text
+          allowFontScaling={false}
           selectable
-          accessibilityLabel={item.line ? `Line ${item.line}: ${item.text}` : item.text}
+          accessibilityLabel={
+            item.line ? `${marked ? "Linked line" : "Line"} ${item.line}: ${item.text}` : item.text
+          }
           style={{ ...mono, color: tokens.text, ...(wrap && { flex: 1 }) }}
         >
           {item.text || " "}

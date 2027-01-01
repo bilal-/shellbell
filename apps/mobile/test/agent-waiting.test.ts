@@ -1,7 +1,7 @@
+import { textScreen } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
 import { agentWaiting } from "../src/conversation/waiting";
 import { blockedPrompt } from "../src/input/agentPrompt";
-import { textScreen } from "../src/input/secretPrompt";
 
 const menu = blockedPrompt(textScreen(["Do you want to proceed?", "❯ 1. Yes", "  2. No", ""], 3));
 const plain = blockedPrompt(textScreen(["$ ls", "README.md", "$ "], 2));

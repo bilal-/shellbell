@@ -59,3 +59,8 @@ export function openLocalLink(fp: string, url: string, onCancel?: () => void): b
   ]);
   return true;
 }
+
+/** Whether a frame inside a page may show this: only what the page itself holds. */
+export function frameStays(url: string): boolean {
+  return /^(?:about:(?:blank|srcdoc)(?:[?#]|$)|blob:|data:)/i.test(url);
+}

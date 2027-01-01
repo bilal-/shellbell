@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { tokens } from "../theme/tokens";
 import { AppIcon, type AppIconName } from "../ui/AppIcon";
+import { useLiveRegion } from "../ui/announce";
 import { keyPresentation, type PresentedKey } from "./keyPresentation";
 import { KEY_ROW_HEIGHT } from "./layout";
 import {
@@ -119,6 +120,7 @@ export function QuickKeys({
   onKey,
   onText,
   onPaste,
+  pasteFills = false,
   hostPlatform,
   agent = false,
   onGuide,
@@ -130,6 +132,8 @@ export function QuickKeys({
   onKey: (key: NamedKey) => void;
   onText?: (text: string) => boolean | undefined;
   onPaste: () => void;
+  /** Paste puts the clipboard in the message field to look over, instead of sending it. */
+  pasteFills?: boolean;
   hostPlatform?: HostPlatform;
   /** The session runs a coding agent: its keys (Esc, menus, Shift-Tab, digits) come first. */
   agent?: boolean;
@@ -165,6 +169,7 @@ export function QuickKeys({
   const presented = waiting ? [...usual].sort((a, b) => leading(a) - leading(b)) : usual;
   const scroll = useRef<ScrollView>(null);
   const isWaiting = Boolean(waiting);
+  useLiveRegion(waiting?.label ?? null);
   useEffect(() => {
     if (isWaiting) scroll.current?.scrollTo?.({ x: 0, animated: true });
   }, [isWaiting]);
@@ -355,7 +360,7 @@ export function QuickKeys({
                     if (bytes !== null && onText(bytes) !== false)
                       setModifiers({ ...NO_MODIFIERS });
                   }}
-                  style={keyStyle(keyHeight, disabled, false, 36)}
+                  style={keyStyle(keyHeight, disabled)}
                 >
                   <Text style={{ color: tokens.text, fontSize: 13 }}>
                     {character === " " ? "Space" : character.toUpperCase()}
@@ -366,12 +371,16 @@ export function QuickKeys({
           : null}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Paste to terminal"
-          accessibilityHint="Sends clipboard text to the terminal"
+          accessibilityLabel={pasteFills ? "Paste" : "Paste to terminal"}
+          accessibilityHint={
+            pasteFills
+              ? "Puts clipboard text in the message field"
+              : "Sends clipboard text to the terminal"
+          }
           disabled={disabled}
           accessibilityState={{ disabled }}
           onPress={onPaste}
-          style={keyStyle(keyHeight, disabled, false, 36)}
+          style={keyStyle(keyHeight, disabled)}
         >
           <Text style={{ color: tokens.text, fontSize: 13 }}>Paste</Text>
         </Pressable>

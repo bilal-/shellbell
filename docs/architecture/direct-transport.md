@@ -54,8 +54,9 @@ network change, such as losing Wi-Fi or a VPN. Recovery waits for a reachable
 relay and a fresh direct route. A pause in the phone's own timers resets the
 silence check.
 
-The phone retries native negotiation with jittered exponential backoff, starting
-around five seconds and capped at sixty seconds. Attempts wait for outstanding
+The phone retries native negotiation once within a second, since nothing shows without a
+direct route, then with jittered exponential backoff, starting around five seconds and
+capped at sixty seconds. Attempts wait for outstanding
 input acknowledgements. After thirty-two attempts the phone refreshes the relay
 connection to bound attempt tracking. Native attempts have a fifteen-second
 deadline, and stale callbacks are fenced by attempt ownership.
@@ -94,11 +95,28 @@ reachability probe is added. Android reports system-validated Internet access;
 iOS reports network connectivity, which does not prove Internet access. See the
 [native network API](https://docs.expo.dev/versions/latest/sdk/network/).
 
-A backgrounded phone does not hold connections. When the app leaves the foreground,
-it starts nothing new and closes every connection after a five-second grace period.
-Returning within that time, for example after a share sheet, permission prompt or
-quick app switch, keeps the connections and the open terminal view. A network
-change during the grace period closes them at once.
+A phone keeps its connections, open chat and open terminal for up to sixty seconds after the
+app leaves the screen, so a look at another app returns to the same place. It gives up its
+relay lease at once, so pushes arrive meanwhile. iOS usually suspends the app within seconds; the
+`shellbell-short-absence` module asks it for more time, of which iOS gives about half a minute.
+Android cuts a background app's network within seconds, so on Android 12 and later the
+same module runs an expedited job for those sixty seconds: it does nothing
+itself and shows no notification, but the network stays while it runs. It ends on return, when the
+connections close, or when Android refuses or stops it; the route is then lost as without it.
+On return, a terminal stream is asked for again only if the app was suspended for four seconds
+or more, by when the computer may have closed it for want of acknowledgements. The computer
+drops a route that stays silent for about thirty seconds, so a phone suspended for twenty-five
+seconds or more reconnects as soon as it returns. After a shorter absence it keeps the route
+and expects to hear from the computer within 6.5 seconds; otherwise it starts recovery. A
+signal lost for under 1.5 seconds leaves the routes up; a change of network closes them at
+once. Signing in to the relay has twelve seconds before the phone dials again.
+Control Center, banners and system sheets do not count as leaving.
+
+WebRTC reports `disconnected` after a few missed checks and usually recovers by itself.
+The phone allows it eight seconds before starting recovery; `failed` starts it at once.
+
+Chat keeps the rows already on screen through a reconnect, read-only, and continues from
+them when the new subscription shows the same chat.
 
 This is reconnect-and-resynchronize behavior. A handoff may pause terminal input
 while the new route authenticates; it does not migrate an in-flight request to

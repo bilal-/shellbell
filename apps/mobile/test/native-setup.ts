@@ -12,3 +12,11 @@ vi.mock("expo-local-authentication", () => ({
   supportedAuthenticationTypesAsync: vi.fn(async () => []),
   authenticateAsync: vi.fn(async () => ({ success: false, error: "not_enrolled" })),
 }));
+
+// A phone, so the app's own text says "this phone".
+vi.mock("expo-device", () => ({
+  deviceName: "Test phone",
+  brand: "Google",
+  deviceType: 1,
+  DeviceType: { TABLET: 2 },
+}));

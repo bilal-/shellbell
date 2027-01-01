@@ -18,7 +18,17 @@ vi.mock("react-native", () => ({
   Linking: { openURL },
   StyleSheet: { create: (value: unknown) => value },
 }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
+// The gate's own screen, counted each time it is drawn.
+const gateDrawn = vi.hoisted(() => vi.fn());
+vi.mock("react-native-safe-area-context", async () => {
+  const { createElement } = await import("react");
+  return {
+    SafeAreaView: (props: object) => {
+      gateDrawn();
+      return createElement("SafeAreaView", props);
+    },
+  };
+});
 beforeEach(() => {
   resetConsentStorage();
   vi.clearAllMocks();
@@ -74,6 +84,8 @@ it("skips the prompt on a later launch with the same accepted terms", async () =
   try {
     expect(start).toHaveBeenCalledTimes(1);
     expect(button(root, "Agree")).toBeUndefined();
+    // Not even for a moment: the splash lifts onto the app, not onto the terms.
+    expect(gateDrawn).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
   }

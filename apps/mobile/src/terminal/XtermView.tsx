@@ -9,11 +9,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { AppState, Dimensions, Linking, Pressable, Text, TextInput, View } from "react-native";
+import { AppState, Dimensions, Linking, Pressable, Text, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import { fieldHasKeyboard } from "../input/keyboard-focus";
 import type { StreamDisplayRow } from "../screen/stream-presentation";
 import { tokens } from "../theme/tokens";
-import { AppIcon } from "../ui/AppIcon";
 import { JumpToLiveButton } from "../ui/JumpToLiveButton";
 import { Toast } from "../ui/Toast";
 import { LocalLinkContext } from "../web/link-context";
@@ -25,6 +25,7 @@ import { terminalHtml } from "./gen/document";
 import { initialTerminalSizer } from "./initial-size";
 import { terminalWebUrl } from "./links";
 import { terminalMouseClick } from "./mouse";
+import { TerminalSearch } from "./TerminalSearch";
 import type { VtPendingOperation } from "./vt-bridge";
 import type { VtRenderError } from "./vt-wire";
 
@@ -51,7 +52,8 @@ interface Props {
     topKey: string | null,
     bottomKey: string | null,
   ) => void;
-  onLoadOlder: () => void;
+  /** The reader reached the oldest line; `joinable` when an older page can go above it. */
+  onLoadOlder: (joinable: boolean) => void;
   onRenderer?: (renderer: "webgl" | "dom") => void;
   mouseMode?: boolean;
   liveRows?: number;
@@ -60,6 +62,16 @@ interface Props {
   inputReady?: boolean;
   hardwareKeyboard?: boolean;
   screenReader?: boolean;
+  /** Chat is showing over the terminal. */
+  covered?: boolean;
+  /**
+   * The system stopped the page while something covered it, as Android does first to a web
+   * view out of sight when memory is short. With this given, the page isn't started again: the
+   * screen lets it go until the terminal is looked at.
+   */
+  onStoppedCovered?: () => void;
+  /** Raw output is on its way: the page will start over with it, so a search waits for it. */
+  awaitingRaw?: boolean;
   hideToolbar?: boolean;
   /** Recovery UI overlays terminal rows while search and selection controls stay accessible. */
   statusOverlay?: ReactNode;
@@ -92,6 +104,10 @@ function gapLine(label: string): TerminalRow["line"] {
   return line;
 }
 
+const STOPPED = "Terminal renderer was stopped by the system";
+/** Stopped twice within this long, the terminal waits for a tap instead of restarting itself. */
+const RESTART_AGAIN_MS = 60_000;
+
 /** Offline xterm.js (MIT). Keys stay native; explicit live-cell clicks are validated here. */
 export function XtermView({
   rows,
@@ -110,6 +126,9 @@ export function XtermView({
   inputReady = false,
   hardwareKeyboard = false,
   screenReader = false,
+  covered = false,
+  onStoppedCovered,
+  awaitingRaw = false,
   hideToolbar = false,
   statusOverlay,
   onInput,
@@ -166,16 +185,43 @@ export function XtermView({
   const inputSequence = useRef(0);
   const copyRequest = useRef<string | null>(null);
   const [selected, setSelected] = useState(false);
-  const [query, setQuery] = useState("");
-  const [searchOptions, setSearchOptions] = useState({
-    caseSensitive: false,
-    wholeWord: false,
-    regex: false,
-  });
   const [searchStatus, setSearchStatus] = useState("Search loaded history");
+  /** The page whose terminal has said what is on its screen. */
+  const filled = useRef<{ document: string; log: VtSource } | null>(null);
+  const rawNow = useRef(false);
+  rawNow.current = vt !== null || awaitingRaw;
+  const logNow = useRef<VtSource | null>(null);
+  logNow.current = vt?.log ?? null;
+  /** Whether this page has drawn the raw output it is given now, not one from before. */
+  const rawFilled = useCallback(
+    () =>
+      filled.current !== null &&
+      filled.current.document === document.current &&
+      filled.current.log === logNow.current,
+    [],
+  );
   const command = useCallback(
     (value: TerminalCommand): boolean => {
-      if (!document.current || displayError) return false;
+      if (displayError) return false;
+      // The page takes commands once it has drawn a frame. Selection and a search asked for
+      // before then, as in a terminal opened for them from Chat, are told to it then.
+      // A search waits a little longer on raw output, for the terminal to have its screen: run
+      // on the empty page it would only be told that the history changed.
+      if (
+        (value.type === "select" || value.type === "search") &&
+        (!document.current ||
+          acknowledged.current === 0 ||
+          (value.type === "search" && rawNow.current && !rawFilled()))
+      ) {
+        owed.current[value.type] = value;
+        return true;
+      }
+      // A search closed before it could run isn't run after all.
+      if (value.type === "clear-search") {
+        owed.current.search = undefined;
+        searchPutOff.current = false;
+      }
+      if (!document.current) return false;
       if (["focus", "input", "paste"].includes(value.type) && !inputReady) return false;
       if (value.type === "focus") web.current?.requestFocus();
       if (value.type === "copy") {
@@ -187,11 +233,33 @@ export function XtermView({
       );
       return true;
     },
-    [displayError, inputReady],
+    [displayError, inputReady, rawFilled],
   );
+  // The page takes a physical keyboard's keys only while its web view holds the focus, which a
+  // pause, a search or Chat may have taken.
+  const takeKeys = useRef(() => {});
+  takeKeys.current = () => {
+    if (!fieldHasKeyboard()) command({ type: "focus" });
+  };
+  // An open search has the keys, inside the page as well as outside it.
+  const keysHere = hardwareKeyboard && !searchOpen;
+  const typing = keysHere && inputReady && !covered;
+  useEffect(() => {
+    if (typing) takeKeys.current();
+  }, [typing]);
   useEffect(() => controls?.bind(command), [controls, command]);
   const latestCommand = useRef(command);
   latestCommand.current = command;
+  /** A page has loaded in this terminal before. */
+  const loadedBefore = useRef(false);
+  /** What was asked of a page that couldn't be told yet: the latest of each kind. */
+  const owed = useRef<{ select?: TerminalCommand; search?: TerminalCommand }>({});
+  const searchPutOff = useRef(false);
+  useEffect(() => {
+    if (searchOpen) return;
+    owed.current.search = undefined;
+    searchPutOff.current = false;
+  }, [searchOpen]);
   // xterm keeps touch selection inside the WebView; the screen decides when it is on.
   useEffect(() => {
     latestCommand.current({ type: "select", enabled: selecting });
@@ -237,6 +305,7 @@ export function XtermView({
         // Detach only when a snapshot frame is actually sent to that document.
         if (!frame.vt) {
           vtDocument.current = null;
+          filled.current = null;
           clearTimeout(vtTimeout.current);
           vtBridge.detach();
         }
@@ -264,8 +333,9 @@ export function XtermView({
       liveRows,
       inputReady,
       hostPaste,
-      hardwareKeyboard,
+      hardwareKeyboard: keysHere,
       screenReader,
+      covered,
       vt: raw,
       rows: (raw ? [] : rows).map((row) =>
         row.kind === "gap"
@@ -296,8 +366,9 @@ export function XtermView({
       mouseMode,
       liveRows,
       inputReady,
-      hardwareKeyboard,
+      keysHere,
       screenReader,
+      covered,
       hostPaste,
       raw,
     ],
@@ -305,6 +376,16 @@ export function XtermView({
   useEffect(() => {
     bridge.present(model);
   }, [bridge, model]);
+  // Raw output that isn't to come after all, with nothing more to be drawn: searched as it is.
+  // After the frame above is sent, so that rows which came instead are waited for.
+  // The same once a fault that kept a search back has gone.
+  useEffect(() => {
+    const { search } = owed.current;
+    if (awaitingRaw || displayError || !search) return;
+    if (acknowledged.current === 0 || pending.current !== 0) return;
+    owed.current.search = undefined;
+    latestCommand.current(search);
+  }, [awaitingRaw, displayError]);
   useEffect(() => {
     // The log grows in place; each change arrives as a new `vt` object.
     vtBridge.present(vt?.log ?? null);
@@ -325,7 +406,8 @@ export function XtermView({
     const subscription = AppState.addEventListener("change", (state) => {
       clearTimeout(timeout.current);
       clearTimeout(vtTimeout.current);
-      if (state !== "active") return;
+      // One that failed and waits for a tap has no page to watch: a watchdog would only change why.
+      if (state !== "active" || !restartStopped.current()) return;
       const rawPending = vtBridge.pendingOperation;
       if (rawPending) armVtWatchdog(vtBridge, rawPending);
       if (pending.current) armWatchdog("Terminal renderer stopped responding");
@@ -343,6 +425,7 @@ export function XtermView({
       revision?: number;
       anchor?: string | null;
       following?: boolean;
+      joinable?: unknown;
       topKey?: string | null;
       bottomKey?: string | null;
       url?: unknown;
@@ -387,13 +470,23 @@ export function XtermView({
       copyRequest.current = null;
       setSelected(false);
       onSelectionChange?.(false);
-      onSelectingChange?.(false);
-      onSearchOpenChange?.(false);
+      // A page loaded again has lost its selection and its search. The first page of a terminal
+      // opened for one of them, as from Chat, has them still to come.
+      const first = !loadedBefore.current;
+      loadedBefore.current = true;
+      if (!first) {
+        onSelectingChange?.(false);
+        onSearchOpenChange?.(false);
+      }
       setError(null);
       setVtError(null);
       reportedFailure.current = null;
-      if (hardwareKeyboard && inputReady) web.current?.requestFocus();
+      if (keysHere && inputReady && !fieldHasKeyboard()) web.current?.requestFocus();
       bridge.ready(message.document, initialAnchor);
+      // A page loaded again starts without what was asked of the one before.
+      if (!first) owed.current = {};
+      searchPutOff.current = false;
+      filled.current = null;
       if (message.renderer === "webgl" || message.renderer === "dom")
         onRenderer?.(message.renderer);
       return;
@@ -551,6 +644,21 @@ export function XtermView({
       acknowledged.current = message.revision;
       setError((current) => (current === "Terminal renderer stopped responding" ? null : current));
       bridge.acknowledge(message.document, message.revision);
+      const { select, search } = owed.current;
+      owed.current = {};
+      if (select) latestCommand.current(select);
+      // It waits on while the terminal's screen is still to come. Then once more, for a newer
+      // frame sent with this very reply: searched before that is drawn, its rows would be missed.
+      if (search && rawNow.current && !rawFilled()) {
+        owed.current.search = search;
+      } else if (search && pending.current !== 0 && !searchPutOff.current) {
+        searchPutOff.current = true;
+        owed.current.search = search;
+      } else if (search) {
+        searchPutOff.current = false;
+        // Refused while a fault this reply ends still shows: kept, and run when it has gone.
+        if (!latestCommand.current(search)) owed.current.search = search;
+      }
       if (!model.vt && bridge.isPresented(model)) setVtError(null);
       // Raw bytes may follow only once the WebView has switched to raw mode.
       if (model.vt && bridge.isPresented(model) && vtDocument.current !== message.document) {
@@ -598,6 +706,13 @@ export function XtermView({
         message.historyRows,
         message.nativeHistoryValid,
       );
+      if (logNow.current && !rawFilled()) {
+        filled.current = { document: message.document, log: logNow.current };
+        const { search } = owed.current;
+        owed.current.search = undefined;
+        searchPutOff.current = false;
+        if (search) latestCommand.current(search);
+      }
       onVtStatus?.({
         alternate: message.alternate,
         cursorLine: message.cursorLine.slice(0, 512),
@@ -619,7 +734,7 @@ export function XtermView({
       return;
     }
     if (message.type === "older") {
-      onLoadOlder();
+      onLoadOlder(message.joinable === true);
       return;
     }
     if (
@@ -649,7 +764,43 @@ export function XtermView({
     blockRawRenderer.current();
     setError(message);
   };
-  // The 4 MB offline document is immutable. Frame updates go through the bridge,
+  const restart = () => {
+    clearTimeout(timeout.current);
+    clearTimeout(vtTimeout.current);
+    document.current = null;
+    vtDocument.current = null;
+    bridge.detach();
+    vtBridge.detach();
+    pending.current = 0;
+    setError(null);
+    setVtError(null);
+    reportedFailure.current = null;
+    setReload((value) => value + 1);
+  };
+  // Android stops the page of a terminal hidden under Chat first when memory runs short. Its log
+  // is still here, so it is drawn again by itself; one that keeps stopping waits for a tap.
+  const restartedAt = useRef(Number.NEGATIVE_INFINITY);
+  /** Restarts a stopped page if it may; whether there is a page running or starting now. */
+  const restartStopped = useRef((): boolean => true);
+  restartStopped.current = () => {
+    if (!error) return true;
+    if (error !== STOPPED || AppState.currentState !== "active") return false;
+    if (Date.now() - restartedAt.current < RESTART_AGAIN_MS) return false;
+    restartedAt.current = Date.now();
+    restart();
+    return true;
+  };
+  const stoppedCovered = useRef(onStoppedCovered);
+  stoppedCovered.current = onStoppedCovered;
+  useEffect(() => {
+    if (error !== STOPPED) return;
+    // Out of sight, it would only take back the memory the system just freed.
+    if (covered && stoppedCovered.current) stoppedCovered.current();
+    else restartStopped.current();
+    // Also when it comes to be covered while stopped, as one that had stopped too often to start
+    // again by itself.
+  }, [error, covered]);
+  // The offline document, about 1 MB, is immutable. Frame updates go through the bridge,
   // never through repeated Fabric prop reconciliation of the embedded font/JS.
   // Event dispatch reads fresh callbacks/rows without rebuilding the native view.
   const surface = useMemo(
@@ -674,12 +825,8 @@ export function XtermView({
         keyboardDisplayRequiresUserAction={false}
         hideKeyboardAccessoryView
         automaticallyAdjustContentInsets={false}
-        onContentProcessDidTerminate={() =>
-          surfaceError.current("Terminal renderer was stopped by the system")
-        }
-        onRenderProcessGone={() =>
-          surfaceError.current("Terminal renderer was stopped by the system")
-        }
+        onContentProcessDidTerminate={() => surfaceError.current(STOPPED)}
+        onRenderProcessGone={() => surfaceError.current(STOPPED)}
         onError={() => surfaceError.current("Terminal renderer could not load")}
         onLoadEnd={() => {
           if (!document.current) {
@@ -725,82 +872,12 @@ export function XtermView({
           ) : null}
         </View>
       ) : null}
-      {searchOpen ? (
-        <View style={{ backgroundColor: tokens.surface, padding: 8, gap: 6 }}>
-          <TextInput
-            accessibilityLabel="Find in loaded terminal history"
-            autoFocus
-            value={query}
-            maxLength={256}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder="Find in loaded history"
-            placeholderTextColor={tokens.textMuted}
-            style={{ color: tokens.text, padding: 10, backgroundColor: tokens.bg, borderRadius: 8 }}
-            onChangeText={(text) => {
-              setQuery(text);
-              command({ type: "search", text, direction: "next", ...searchOptions });
-            }}
-          />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
-            {(["caseSensitive", "wholeWord"] as const).map((name) => (
-              <Pressable
-                key={name}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  {
-                    caseSensitive: "Match case",
-                    wholeWord: "Whole word",
-                    regex: "Regular expression",
-                  }[name]
-                }
-                accessibilityState={{ selected: searchOptions[name] }}
-                onPress={() => {
-                  const next = { ...searchOptions, [name]: !searchOptions[name] };
-                  setSearchOptions(next);
-                  command({ type: "search", text: query, direction: "next", ...next });
-                }}
-                style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
-              >
-                <Text
-                  style={{ color: searchOptions[name] ? tokens.accents.emerald : tokens.textMuted }}
-                >
-                  {{ caseSensitive: "Aa", wholeWord: "Word", regex: ".*" }[name]}
-                </Text>
-              </Pressable>
-            ))}
-            {(["previous", "next"] as const).map((direction) => (
-              <Pressable
-                key={direction}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  direction === "next" ? "Next search match" : "Previous search match"
-                }
-                onPress={() =>
-                  command({ type: "search", text: query, direction, ...searchOptions })
-                }
-                style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
-              >
-                <AppIcon name={direction === "next" ? "down" : "up"} />
-              </Pressable>
-            ))}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close terminal search"
-              onPress={() => {
-                onSearchOpenChange?.(false);
-                command({ type: "clear-search" });
-              }}
-              style={{ padding: 12, minHeight: 48, justifyContent: "center" }}
-            >
-              <Text style={{ color: tokens.text }}>Done</Text>
-            </Pressable>
-          </View>
-          <Text accessibilityLiveRegion="polite" style={{ color: tokens.textMuted, fontSize: 12 }}>
-            {searchStatus}
-          </Text>
-        </View>
-      ) : null}
+      <TerminalSearch
+        open={searchOpen}
+        status={searchStatus}
+        command={command}
+        onClose={() => onSearchOpenChange?.(false)}
+      />
       <View style={{ flex: 1, minHeight: 0 }}>
         {surface}
         {statusOverlay ? (
@@ -815,22 +892,7 @@ export function XtermView({
           <Text accessibilityRole="alert" style={{ color: tokens.text }}>
             {displayError}
           </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              clearTimeout(timeout.current);
-              clearTimeout(vtTimeout.current);
-              document.current = null;
-              vtDocument.current = null;
-              bridge.detach();
-              vtBridge.detach();
-              pending.current = 0;
-              setError(null);
-              setVtError(null);
-              reportedFailure.current = null;
-              setReload((value) => value + 1);
-            }}
-          >
+          <Pressable accessibilityRole="button" onPress={restart}>
             <Text style={{ color: tokens.accents.emerald, paddingVertical: 12 }}>
               Reload terminal renderer
             </Text>

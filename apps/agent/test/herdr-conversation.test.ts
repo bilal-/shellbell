@@ -207,7 +207,7 @@ describe("Herdr conversation identity lifetime", () => {
       process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid: 4200, name: "agy" }] },
     }));
     expect((await proof())?.value).toBe(interactive);
-    Reflect.get(backend, "opts").antigravityUnlinkedMs = 0;
+    Reflect.get(Reflect.get(backend, "antigravity"), "opts").unlinkedMs = 0;
     expect((await proof())?.value).toBe(background);
   });
 
@@ -366,7 +366,7 @@ describe("Herdr conversation identity lifetime", () => {
       expect((await proof())?.value).toBe(main);
       // One no conversation created is a new top-level one, once no parent has claimed it for a
       // while: a parent may record its subagent's id only just after the subagent starts.
-      Reflect.get(backend, "opts").antigravityUnlinkedMs = 150;
+      Reflect.get(Reflect.get(backend, "antigravity"), "opts").unlinkedMs = 150;
       pane.agent_session = reports(children[0]!);
       expect((await proof())?.value).toBe(main);
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -432,7 +432,7 @@ describe("Herdr conversation identity lifetime", () => {
       pane.agent_session = reports(chain.at(-1)!);
       expect((await proof())?.value).toBe(main);
       // Nothing bound yet: no ancestor four links up is taken for the top-level conversation.
-      const parents = Reflect.get(backend, "antigravityParents");
+      const parents = Reflect.get(Reflect.get(backend, "antigravity"), "parents");
       expect(await parents.topLevel(chain.at(-1)!)).toEqual({ kind: "unknown" });
       expect(await parents.topLevel(chain[0]!)).toEqual({ kind: "parent", id: main });
       expect(await parents.topLevel(main)).toEqual({ kind: "own" });

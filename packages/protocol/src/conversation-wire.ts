@@ -13,8 +13,9 @@ export const CONVERSATION_LIMITS = {
   textBytes: 16_384,
   detailBytes: 8_192,
   queuedBytes: 262_144,
-  retainedEntries: 2_000,
-  retainedBytes: 4_194_304,
+  /** Enough for a days-long agent thread; the computer tracks only ids and hashes for these. */
+  retainedEntries: 20_000,
+  retainedBytes: 16_777_216,
   progressMs: 5_000,
   /** Messages seen queued for the agent recently, and the characters kept of each. */
   queuedItems: 8,

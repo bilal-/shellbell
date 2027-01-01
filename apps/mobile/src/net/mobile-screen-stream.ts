@@ -92,6 +92,12 @@ export interface MobileStreamSnapshot {
     readonly log: VtLog | VtReplayLog;
     readonly length: number;
     readonly revision?: number;
+    /**
+     * What the log says of itself that a screen shows and that changes while the log stays the
+     * same one: a snapshot that differs only in these is still a new snapshot.
+     */
+    readonly restoring?: boolean;
+    readonly dropped?: boolean;
   };
   readonly continuation?: boolean;
   readonly nativeHistory?: boolean;
@@ -145,6 +151,37 @@ function freezeOwned<T>(value: T): T {
 }
 
 /** Timer-free owner for one bounded subscription; the connection manager drives its clock. */
+/** Whether two snapshots say the same: each part the same, the terminal's and its output's by what they hold. */
+function sameSnapshot(a: MobileStreamSnapshot, b: MobileStreamSnapshot): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof MobileStreamSnapshot>;
+  for (const key of keys) {
+    const before = a[key];
+    const after = b[key];
+    if (before === after) continue;
+    if (key === "vt") {
+      const x = a.vt;
+      const y = b.vt;
+      if (
+        x &&
+        y &&
+        x.log === y.log &&
+        x.length === y.length &&
+        x.revision === y.revision &&
+        x.restoring === y.restoring &&
+        x.dropped === y.dropped
+      )
+        continue;
+    } else if (key === "output") {
+      const x = a.output;
+      const y = b.output;
+      if (x && y && x.state === y.state && x.reason === y.reason && x.replacement === y.replacement)
+        continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 export class MobileScreenStream {
   private readonly subscriptionId: string;
   private readonly sessionId: string;
@@ -818,7 +855,7 @@ export class MobileScreenStream {
         change = { ...change, historyStatus };
       }
     }
-    this.current = Object.freeze({
+    const next: { -readonly [K in keyof MobileStreamSnapshot]: MobileStreamSnapshot[K] } = {
       ...this.current,
       ...change,
       ...(this.terminal ? { output: this.output({ ...this.current, ...change }) } : {}),
@@ -829,7 +866,18 @@ export class MobileScreenStream {
           this.window !== undefined &&
           this.window.snapshot.anchor.subscriptionId !== this.subscriptionId),
       ...(this.window ? { history: this.window.snapshot } : {}),
-    });
+    };
+    const shown = next.vt?.log;
+    if (next.vt && shown instanceof VtReplayLog)
+      next.vt = {
+        ...next.vt,
+        restoring: shown.isRestoring,
+        dropped: shown.history?.dropped === true,
+      };
+    // The terminal's page says it drew each piece it was sent, many times a second in a fast
+    // command, and most of those change nothing a screen shows: the snapshot from before then
+    // stands, the same object, and nothing that reads it draws again.
+    if (!sameSnapshot(this.current, next)) this.current = Object.freeze(next);
   }
 
   private containThenable(result: unknown): void {
@@ -991,6 +1039,8 @@ export class MobileScreenStream {
       const previous = this.vtLog;
       const current =
         previous instanceof VtReplayLog && this.terminal.owns(this.subscriptionId, previous);
+      const fill =
+        this.nativeHistory && current && meta.disposition === "replace" && meta.reason === "fill";
       if (current && meta.generation <= previous.generation) return;
       if ((current || this.advertisedRetained) && meta.disposition === "initial")
         throw new Error("Unexpected empty-buffer seed");
@@ -1001,14 +1051,15 @@ export class MobileScreenStream {
       if (
         meta.disposition === "replace" &&
         meta.reason !== "herdr-idle" &&
-        !(this.nativeHistory && this.nativeRefresh && meta.reason === "refresh")
+        !(this.nativeHistory && this.nativeRefresh && meta.reason === "refresh") &&
+        !fill
       )
         throw new Error("Unqualified terminal replacement");
       if (
         previous instanceof VtReplayLog &&
         (this.terminal.rendererBlocked ||
-          !previous.hasRetained ||
-          previous.isRestoring ||
+          // A fill carries every row it replaces, so it needs nothing from the old copy.
+          (!fill && (!previous.hasRetained || previous.isRestoring)) ||
           (!current && !this.advertisedRetained))
       ) {
         // Do not replace the only native copy while its renderer cannot capture it.

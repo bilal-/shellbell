@@ -4,6 +4,7 @@ import {
   type FileMessageOf,
   fileServedBytes,
 } from "@shellbell/protocol";
+import { base64 } from "../base64";
 
 type FileReply = FileMessageOf<"file.data"> | FileMessageOf<"file.error">;
 export type ReadPiece = (
@@ -25,6 +26,13 @@ export type LoadedFile =
       readonly size: number;
       /** A `data:` address the image view loads, never a remote one. */
       readonly uri: string;
+    }
+  | {
+      readonly kind: "pdf";
+      readonly path: string;
+      readonly size: number;
+      /** The whole file, handed to the PDF page piece by piece. */
+      readonly bytes: Uint8Array;
     };
 
 /** Why the viewer shows a message instead of the file: the computer's reason, or no answer. */
@@ -45,14 +53,15 @@ export function fileErrorText(error: FileLoadError, name: string): string {
     case "denied":
       return `${name} didn’t allow Shellbell to read this file.`;
     case "too-large":
-      return "This picture is too big to show here. Pictures up to 10 MB open in Shellbell.";
+      return "This file is too big to show here. Pictures up to 10 MB and PDFs up to 20 MB open in Shellbell.";
     case "binary":
-      return "Shellbell can only show text files and pictures (PNG, JPEG, GIF and WebP).";
+      return "Shellbell can only show text files, PDFs and pictures (PNG, JPEG, GIF and WebP).";
     case "changed":
       return "The file changed while it was loading. Try again.";
     case "no-folder":
       return "Shellbell doesn’t know which folder this session is in, so it can’t find this file.";
     case "busy":
+      return `${name} is busy reading other files. Try again in a moment.`;
     case "failed":
       return `${name} couldn’t read this file. Try again.`;
     case "offline":
@@ -60,40 +69,32 @@ export function fileErrorText(error: FileLoadError, name: string): string {
   }
 }
 
+/**
+ * For a load the connection ended while the computer still can't be reached: nothing to press,
+ * since the viewer loads the file by itself when the computer is back.
+ */
+export function fileWaitingText(name: string): string {
+  return `Lost the connection to ${name}. This file will load when it’s back.`;
+}
+
 /** Whether trying again can help. */
 export function canRetry(error: FileLoadError): boolean {
   return error === "changed" || error === "busy" || error === "failed" || error === "offline";
 }
 
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 /**
- * Standard base64 for a `data:` address, built in pieces joined once, so a 10 MB picture costs
- * a few large strings rather than millions of small ones.
+ * What has come of a file whose load didn't finish, held by the viewer between tries: the next
+ * one asks only for the pieces still missing, if the file is the same version as before.
  */
-export function base64(bytes: Uint8Array): string {
-  const parts: string[] = [];
-  const PART = 3 * 8192;
-  for (let from = 0; from < bytes.length; from += PART) {
-    const end = Math.min(bytes.length, from + PART);
-    const chars: string[] = [];
-    let i = from;
-    for (; i + 2 < end; i += 3) {
-      const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
-      chars.push(B64[(n >> 18) & 63]! + B64[(n >> 12) & 63]! + B64[(n >> 6) & 63]! + B64[n & 63]!);
-    }
-    if (i < end) {
-      const n = (bytes[i]! << 16) | ((i + 1 < end ? bytes[i + 1]! : 0) << 8);
-      chars.push(
-        B64[(n >> 18) & 63]! +
-          B64[(n >> 12) & 63]! +
-          (i + 1 < end ? B64[(n >> 6) & 63]! : "=") +
-          "=",
-      );
-    }
-    parts.push(chars.join(""));
-  }
-  return parts.join("");
+export interface FileResume {
+  part?: {
+    readonly version: string;
+    readonly kind: string;
+    readonly size: number;
+    readonly bytes: Uint8Array;
+    /** Where each piece that came starts. */
+    readonly got: Set<number>;
+  };
 }
 
 /**
@@ -101,24 +102,47 @@ export function base64(bytes: Uint8Array): string {
  * must come from the same version of the file and fill exactly the range asked for; anything
  * else means it changed under the transfer. A file that changed once, such as a short log just
  * written to, is loaded again from the start before the viewer says so. `cancelled` stops asking
- * for more.
+ * for more. `progress` hears how much has come, for a file of more than one piece. `resume`
+ * keeps what came when the connection failed, and is carried on from when given again.
  */
 export async function loadFile(
   read: ReadPiece,
   sessionId: string,
   path: string,
   cancelled: () => boolean = () => false,
+  progress?: (loaded: number, total: number) => void,
+  resume: FileResume = {},
 ): Promise<FileLoad> {
-  const load = await loadOnce(read, sessionId, path, cancelled);
-  if (load.ok || load.error !== "changed" || cancelled()) return load;
-  return loadOnce(read, sessionId, path, cancelled);
+  let load = await loadOnce(read, sessionId, path, cancelled, progress, resume);
+  if (!load.ok && load.error === "changed" && !cancelled())
+    load = await loadOnce(read, sessionId, path, cancelled, progress, resume);
+  // Kept only for a try that the connection ended: a whole file is the viewer's, and one that
+  // changed or can't be shown has nothing worth carrying on from. Never for text: a long text
+  // file's version says only which file it is, so pieces from before and after a rewrite could
+  // be joined; and text is a megabyte at most, soon read again.
+  if (
+    load.ok ||
+    (load.error !== "offline" && load.error !== "busy") ||
+    resume.part?.kind === "text"
+  )
+    resume.part = undefined;
+  return load;
 }
+
+/** The most the computer sends of a file of each kind. */
+const MOST_BYTES = {
+  text: FILE_LIMITS.textBytes,
+  image: FILE_LIMITS.imageBytes,
+  pdf: FILE_LIMITS.pdfBytes,
+} as const;
 
 async function loadOnce(
   read: ReadPiece,
   sessionId: string,
   path: string,
   cancelled: () => boolean,
+  progress: ((loaded: number, total: number) => void) | undefined,
+  resume: FileResume,
 ): Promise<FileLoad> {
   const piece = FILE_LIMITS.chunkBytes;
   // Reads from a viewer just closed may still hold the computer's slots; wait them out. Null
@@ -139,15 +163,28 @@ async function loadOnce(
   } catch {
     return { ok: false, error: "offline" };
   }
-  if (!first) return { ok: false, error: "offline" };
+  // Closed, or on to another file, while this was asked for: nothing of it is kept or told.
+  if (!first || cancelled()) return { ok: false, error: "offline" };
   if (first.type === "file.error") return { ok: false, error: first.error };
   const served = fileServedBytes(first.kind, first.size);
+  // Room is made for the size the computer states: never for more than it may send.
+  if (served > MOST_BYTES[first.kind]) return { ok: false, error: "too-large" };
   if (first.offset !== 0 || first.bytes.byteLength !== Math.min(piece, served))
     return { ok: false, error: "changed" };
-  const bytes = new Uint8Array(served);
+  const before = resume.part;
+  const same =
+    before?.version === first.version && before.kind === first.kind && before.size === first.size;
+  const bytes = same ? before.bytes : new Uint8Array(served);
+  const got = same ? before.got : new Set<number>();
+  resume.part = { version: first.version, kind: first.kind, size: first.size, bytes, got };
   bytes.set(first.bytes);
+  got.add(0);
+  let loaded = 0;
+  for (const offset of got) loaded += Math.min(piece, served - offset);
+  if (served > piece) progress?.(loaded, served);
   const offsets: number[] = [];
-  for (let offset = piece; offset < served; offset += piece) offsets.push(offset);
+  for (let offset = piece; offset < served; offset += piece)
+    if (!got.has(offset)) offsets.push(offset);
   let failure: FileLoadError | null = null;
   const worker = async () => {
     for (;;) {
@@ -169,7 +206,13 @@ async function loadOnce(
         reply.bytes.byteLength !== length
       )
         failure ??= "changed";
-      else bytes.set(reply.bytes, offset);
+      else {
+        bytes.set(reply.bytes, offset);
+        got.add(offset);
+        loaded += length;
+        // Not for a try that has already failed: the count would go on up, then fall back.
+        if (!failure && !cancelled()) progress?.(loaded, served);
+      }
     }
   };
   await Promise.all(Array.from({ length: FILE_LIMITS.viewerInFlight }, worker));
@@ -185,6 +228,8 @@ async function loadOnce(
         uri: `data:${first.mime};base64,${base64(bytes)}`,
       },
     };
+  if (first.kind === "pdf")
+    return { ok: true, file: { kind: "pdf", path: first.path, size: first.size, bytes } };
   return {
     ok: true,
     file: {

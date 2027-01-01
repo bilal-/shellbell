@@ -78,7 +78,8 @@ submits only on an explicit Send. It sends through the native encrypted
 connection and clears a draft only after host acknowledgement. Pending or
 rejected delivery retains the draft; pending submission blocks repeated taps.
 Tab with a single-line draft sends the draft and Tab as one `input.terminal`
-message for shell completion.
+message for shell completion. The field clears at once; if the computer does not
+acknowledge it, the draft comes back in front of anything typed since.
 
 Live keys is the native text-diff mode for full-screen programs. It needs
 `terminalInput`. Each edit of a small native buffer becomes inserted text or DEL;

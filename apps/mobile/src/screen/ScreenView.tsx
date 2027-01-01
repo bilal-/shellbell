@@ -12,7 +12,10 @@ import type { VtRenderError } from "../terminal/vt-wire";
 import { type VtStatus, XtermView } from "../terminal/XtermView";
 import { tokens } from "../theme/tokens";
 import { JumpToLiveButton } from "../ui/JumpToLiveButton";
+import { LiveText } from "../ui/LiveText";
+import { useLasting } from "../ui/useLasting";
 import { ReadingRow } from "./ReadingRow";
+import { rawToCome } from "./raw-to-come";
 import { projectReadingRows, type ReadingDisplayRow } from "./reading-presentation";
 import { SelectionSheet } from "./SelectionSheet";
 import { type SelectionSnapshot, selectionSnapshot } from "./selection-snapshot";
@@ -44,6 +47,9 @@ export function ScreenView({
   inputReady = false,
   hardwareKeyboard = false,
   screenReader = false,
+  covered = false,
+  onStoppedCovered,
+  rawWanted = false,
   onInput,
   onPaste,
   searchOpen = false,
@@ -78,6 +84,12 @@ export function ScreenView({
   inputReady?: boolean;
   hardwareKeyboard?: boolean;
   screenReader?: boolean;
+  /** Chat is showing over the terminal. */
+  covered?: boolean;
+  /** The system stopped the terminal's page while it was covered; see XtermView. */
+  onStoppedCovered?: () => void;
+  /** Raw output was asked for, whether or not any has come. */
+  rawWanted?: boolean;
   onInput?: (data: string) => boolean;
   onPaste?: (text: string, submit: boolean) => boolean;
   /** Terminal search, opened from the session menu. */
@@ -129,6 +141,8 @@ export function ScreenView({
   const protectHistoryRef = useRef(onProtectHistory);
   protectHistoryRef.current = onProtectHistory;
   const [following, setFollowing] = useState(true);
+  /** The terminal whose oldest line the reader has reached, wanting more. */
+  const [wantedOlder, setWantedOlder] = useState<unknown>(null);
   const [focusedHistoryAction, setFocusedHistoryAction] = useState<string | null>(null);
   const startScale = useRef(fontSizeSetting);
   // Read fresh inside the gesture's worklet-adjacent JS callbacks without forcing the gesture
@@ -229,28 +243,32 @@ export function ScreenView({
     : stream?.status === "closed" && !outputRetrying;
   // Receive/render progress already appears in the fixed-height session header.
   // Adding a catch-up row above visible content would resize the WebView on each batch.
+  const routePaused = stream?.output?.state === "paused" && stream.output.reason === "route";
+  const routePauseShown = useLasting(routePaused);
   const outputStatus = stream?.output
-    ? stream.output.state === "paused"
-      ? `Paused · ${
-          {
-            source: "Waiting for the terminal to respond",
-            applying: "Phone is catching up with output",
-            renderer: "Reload the terminal renderer",
-            route: "Waiting for a direct connection",
-            stalled: "Output delivery stalled",
-            "invalid-transfer": "Invalid output transfer. Retry to start a new subscription",
-            "screen-too-large": "Screen is too large. Resize the terminal or retry",
-            unsupported: "This screen cannot be streamed",
-            "session-gone": "Session ended",
-          }[stream.output.reason ?? "stalled"]
-        }`
-      : stream.output.state === "catching-up"
-        ? displayScreen || vt
-          ? null
-          : "Catching up…"
-        : stream.output.state === "ended"
-          ? "Ended"
-          : null
+    ? routePaused && !routePauseShown
+      ? null
+      : stream.output.state === "paused"
+        ? `Paused · ${
+            {
+              source: "Waiting for the terminal to respond",
+              applying: "Phone is catching up with output",
+              renderer: "Reload the terminal renderer",
+              route: "Waiting for a direct connection",
+              stalled: "Output delivery stalled",
+              "invalid-transfer": "Invalid output transfer. Retry to start a new subscription",
+              "screen-too-large": "Screen is too large. Resize the terminal or retry",
+              unsupported: "This screen cannot be streamed",
+              "session-gone": "Session ended",
+            }[stream.output.reason ?? "stalled"]
+          }`
+        : stream.output.state === "catching-up"
+          ? displayScreen || vt
+            ? null
+            : "Catching up…"
+          : stream.output.state === "ended"
+            ? "Ended"
+            : null
     : outputStopped
       ? {
           stalled: "Output stopped: delivery stalled",
@@ -288,7 +306,13 @@ export function ScreenView({
       stream.screen &&
       stream.screen.scrollbackTotal > stream.history.anchor.before,
   );
+  // A reconnect joins the phone's lines to the new screen and only older ones need a refresh:
+  // worth a row above the terminal once someone looks for them, not after every app switch.
+  const reconnected =
+    rawPresented && vt?.log instanceof VtReplayLog && vt.log.stitch === "reconnect";
+  const refreshUnasked = reconnected && historyStatus === "reset" && wantedOlder !== vt?.log;
   const canRefresh =
+    !refreshUnasked &&
     (!rawPresented || stream?.nativeHistoryRefreshable === true) &&
     (historyReadOnly ||
       newerHistory ||
@@ -320,7 +344,10 @@ export function ScreenView({
         : "Older lines were trimmed to save memory"
       : newerHistory && !historyReadOnly
         ? "Newer lines are available"
-        : (notice ?? "The terminal changed, so older lines stopped loading");
+        : (notice ??
+          (reconnected
+            ? "Lines from before you reconnected may be missing"
+            : "The terminal changed, so older lines stopped loading"));
   const noticeInBar = Boolean(notice) && !hideToolbar && canRefresh && refreshReason === notice;
   const action = (label: string, onPress: () => void) => (
     <Pressable
@@ -355,9 +382,7 @@ export function ScreenView({
         paddingHorizontal: 8,
       }}
     >
-      <Text accessibilityLiveRegion="polite" style={{ color: tokens.text, fontSize: 15 }}>
-        {outputStatus}
-      </Text>
+      <LiveText style={{ color: tokens.text, fontSize: 15 }}>{outputStatus}</LiveText>
       {outputStopped &&
       stream?.error !== "session-gone" &&
       stream?.output?.reason !== "renderer" &&
@@ -469,6 +494,14 @@ export function ScreenView({
             inputReady={inputReady}
             hardwareKeyboard={hardwareKeyboard}
             screenReader={screenReader}
+            covered={covered}
+            onStoppedCovered={onStoppedCovered}
+            awaitingRaw={rawToCome({
+              wanted: rawWanted,
+              shown: Boolean(vt || stream?.screen),
+              retrying: outputRetrying,
+              stream,
+            })}
             onInput={onInput}
             onPaste={onPaste}
             mouseMode={mouseMode && !vt}
@@ -494,8 +527,9 @@ export function ScreenView({
               if (topKey !== null) setBoundaryKey(topKey);
               protectHistoryRef.current?.(anchor);
             }}
-            onLoadOlder={() => {
-              if (canLoad) onLoadOlder();
+            onLoadOlder={(joinable) => {
+              if (canLoad && joinable) onLoadOlder();
+              else if (vt) setWantedOlder(vt.log);
             }}
             searchOpen={searchOpen}
             onSearchOpenChange={onSearchOpenChange}

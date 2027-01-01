@@ -3,6 +3,7 @@ import { act, createElement, Profiler, type ReactNode } from "react";
 import { createRoot } from "test-renderer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Computer from "../app/c/[fp]/index";
+import { SessionList } from "../src/sessions/SessionList";
 import { useChosenModes } from "../src/store/chosen-modes";
 import { useConnectionsStore } from "../src/store/connections";
 
@@ -15,13 +16,15 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ left: 0, right: 0, bottom: 34 }),
 }));
 const actions = vi.hoisted(() => ({
+  said: [] as string[],
   push: vi.fn(),
   connect: vi.fn(),
+  again: vi.fn(),
   focused: true,
   fp: "computer",
 }));
 vi.mock("../src/net/manager", () => ({
-  connectionManager: { get: () => ({ connect: actions.connect }) },
+  connectionManager: { get: () => ({ connect: actions.connect }), readKeysAgain: actions.again },
 }));
 vi.mock("../src/net/unpair-computer", () => ({ unpairComputer: vi.fn() }));
 vi.mock("expo-router", async () => {
@@ -37,7 +40,12 @@ vi.mock("expo-router", async () => {
   };
 });
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
   Platform: { OS: "android" },
+  AccessibilityInfo: {
+    announceForAccessibilityWithOptions: (text: string) => actions.said.push(text),
+  },
   View: "View",
   Text: "Text",
   Pressable: "Pressable",
@@ -100,7 +108,9 @@ vi.mock("../src/store/network", () => ({
 vi.mock("../src/ui/NewSessionSheet", () => ({
   NewSessionSheet: (props: object) => createElement("NewSessionSheet", props),
 }));
-vi.mock("../src/ui/TransportStatus", () => ({ TransportStatus: () => null }));
+vi.mock("../src/ui/TransportStatus", () => ({
+  TransportStatus: (props: object) => createElement("TransportStatus", props),
+}));
 vi.mock("../src/ui/EmptyState", () => ({
   EmptyState: (props: object) => createElement("EmptyState", props),
 }));
@@ -108,6 +118,22 @@ vi.mock("../src/ui/StatusOverlay", () => ({
   StatusOverlay: (props: object) => createElement("StatusOverlay", props),
 }));
 vi.mock("../src/ui/Pill", () => ({ Pill: (props: object) => createElement("Pill", props) }));
+
+it("offers to read a computer's saved pairing again when that failed", async () => {
+  actions.again.mockClear();
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore.getState().patch("computer", () => ({ status: "error", error: "storage" }));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    const empty = root.container.queryAll((node) => node.type === "EmptyState")[0]!;
+    expect(empty.props.action.label).toBe("Retry");
+    await act(async () => empty.props.action.onPress());
+    expect(actions.again).toHaveBeenCalledExactlyOnceWith("computer");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it.each(["relay", "superseded"] as const)(
   "retries %s without sending the user to pairing",
@@ -129,6 +155,132 @@ it.each(["relay", "superseded"] as const)(
     }
   },
 );
+
+it("tells a screen reader what the list turned into by itself, and not what was there on arrival", async () => {
+  actions.said.length = 0;
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "offline", offlineReason: "computer" }));
+  const patch = (next: object) =>
+    act(async () => useConnectionsStore.getState().patch("computer", () => next));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    expect(actions.said).toEqual([]);
+    // The banner says the connection's own state; the list adds only what it has turned into.
+    await patch({ status: "online", sessionsListed: false });
+    expect(actions.said).toEqual(["Loading sessions…"]);
+    await patch({ sessionsListed: true });
+    expect(actions.said[1]).toMatch(/^No terminal sessions yet\./);
+    await patch({
+      sessions: [
+        {
+          id: "tmux:a",
+          backend: "tmux",
+          title: "Work",
+          cols: 80,
+          rows: 24,
+          windowId: "tmux:w",
+          windowNumber: 1,
+        },
+      ],
+    });
+    expect(actions.said[2]).toBe("Sessions loaded.");
+    // Rows that stay through a lost connection are not news.
+    await patch({ status: "offline" });
+    expect(actions.said).toHaveLength(3);
+    await patch({ status: "error", error: "unpaired" });
+    expect(actions.said[3]).toMatch(/was unpaired on the computer\.$/);
+    // A tab the list moved to by itself, as agents arrived, still says the list came.
+    await patch({ status: "online", error: null, sessions: [], sessionsListed: false });
+    actions.said.length = 0;
+    ui.sessionViews = {};
+    await act(async () => root.render(createElement(Computer)));
+    await patch({
+      sessionsListed: true,
+      sessionsComplete: true,
+      sessions: [
+        {
+          id: "tmux:b",
+          backend: "tmux",
+          title: "Work",
+          cols: 80,
+          rows: 24,
+          windowId: "tmux:w",
+          windowNumber: 1,
+          agent: { kind: "claude", state: "working" },
+        },
+      ],
+    });
+    expect(actions.said).toEqual(["Sessions loaded."]);
+    ui.sessionViews = { computer: "terminals" };
+    await act(async () => root.render(createElement(Computer)));
+    // A tab the owner chose is theirs to read, not news.
+    await patch({ status: "online", error: null });
+    actions.said.length = 0;
+    await act(async () => ui.setSessionView("computer", "agents"));
+    await act(async () => root.render(createElement(Computer)));
+    expect(actions.said).toEqual([]);
+    ui.sessionViews = { computer: "terminals" };
+    // Behind another screen it says nothing, nor on coming back to what changed meanwhile.
+    actions.focused = false;
+    await act(async () => root.render(createElement(Computer)));
+    await patch({ sessions: [], sessionsListed: false });
+    await patch({ sessionsListed: true });
+    actions.focused = true;
+    await act(async () => root.render(createElement(Computer)));
+    expect(actions.said).toEqual([]);
+  } finally {
+    actions.focused = true;
+    ui.sessionViews = { computer: "terminals" };
+    await act(async () => root.unmount());
+  }
+});
+
+it("says nothing from a list first drawn behind another screen", async () => {
+  actions.said.length = 0;
+  actions.focused = false;
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore.getState().patch("computer", () => ({ status: "online" }));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    await act(async () =>
+      useConnectionsStore.getState().patch("computer", () => ({ sessionsListed: true })),
+    );
+    expect(actions.said).toEqual([]);
+  } finally {
+    actions.focused = true;
+    await act(async () => root.unmount());
+  }
+});
+
+it("says what to do about an offline computer and a pairing too old to use", async () => {
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "offline", offlineReason: "computer" }));
+  const root = createRoot();
+  try {
+    await act(async () => root.render(createElement(Computer)));
+    const empty = () => root.container.queryAll((node) => node.type === "EmptyState")[0]!;
+    expect(empty().props.text).toMatch(/^Fixture is offline\. Wake it and check that Shellbell/);
+    await act(async () =>
+      useConnectionsStore.getState().patch("computer", () => ({ offlineReason: "relay" })),
+    );
+    expect(empty().props.text).toBe("Connecting…");
+    await act(async () =>
+      useConnectionsStore
+        .getState()
+        .patch("computer", () => ({ status: "error", error: "upgrade-required" })),
+    );
+    expect(empty().props.text).toMatch(/Pair it again/);
+    expect(empty().props.action.label).toBe("Re-pair");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("uses the advertised adapter label in headers and pills, including catalog-only updates", async () => {
   useConnectionsStore.setState({ byComputer: {} });
@@ -181,7 +333,7 @@ it("uses the advertised adapter label in headers and pills, including catalog-on
         .filter((value) => typeof value === "string");
     const pills = () =>
       root.container.queryAll((node) => node.type === "Pill").map((node) => node.props.text);
-    expect(header()).toContain("EXAMPLE TERMINAL · WINDOW 1");
+    expect(header()).toContain("EXAMPLE TERMINAL");
     expect(pills()).toContain("Example Terminal");
     await act(async () =>
       useConnectionsStore.getState().patch("computer", (current) => ({
@@ -194,7 +346,7 @@ it("uses the advertised adapter label in headers and pills, including catalog-on
         } as never,
       })),
     );
-    expect(header()).toContain("RENAMED TERMINAL · WINDOW 1");
+    expect(header()).toContain("RENAMED TERMINAL");
     expect(pills()).toContain("Renamed Terminal");
   } finally {
     await act(async () => root.unmount());
@@ -203,7 +355,9 @@ it("uses the advertised adapter label in headers and pills, including catalog-on
 
 it("closes the new session sheet when the session list loses focus", async () => {
   useConnectionsStore.setState({ byComputer: {} });
-  useConnectionsStore.getState().patch("computer", () => ({ status: "online", sessions: [] }));
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "online", sessions: [], sessionsListed: true }));
   const root = createRoot();
   const render = () => act(async () => root.render(createElement(Computer)));
   const sheet = () => root.container.queryAll((node) => node.type === "NewSessionSheet")[0]!;
@@ -297,7 +451,7 @@ it("names rows by project with the agent's task, else a home-relative folder", a
       rows[1]!.queryAll((n) => n.type === "SymbolView" && n.props.name.ios !== "info.circle"),
     ).toHaveLength(0);
     expect(rows.map((row) => row.props.accessibilityLabel)).toEqual([
-      "shellbell, claude, Relay security for mobile and laptop, Herdr, running",
+      "shellbell, Claude, Relay security for mobile and laptop, Herdr, running",
       "notes, ~/code/notes, tmux, running",
       "zsh, ~/legacy, tmux, running",
     ]);
@@ -313,14 +467,14 @@ it("drops a group heading that only repeats its one row's title", async () => {
   useConnectionsStore.getState().patch("computer", () => ({
     status: "online",
     sessions: [
-      // One session whose heading repeats its title: no heading.
+      // One session whose heading would repeat its title: only the terminal, to set it apart.
       session("herdr:a", { project: "shellbell", windowLabel: "shellbell", windowId: "herdr:w1" }),
       // One session under a different label: heading kept.
       session("herdr:b", { project: "notes", windowLabel: "writing", windowId: "herdr:w2" }),
       // Two sessions under the same label as one title: heading kept.
       session("herdr:c", { project: "books", windowLabel: "books", windowId: "herdr:w3" }),
       session("herdr:d", { project: "books", windowLabel: "books", windowId: "herdr:w3" }),
-      // A window-number heading never matches a title.
+      // A window's number says nothing its one row needs.
       session("tmux:e", { project: "zsh" }),
       // A repeated title still heads its row when it names the app showing it.
       session("herdr:f", {
@@ -337,13 +491,24 @@ it("drops a group heading that only repeats its one row's title", async () => {
     type Node = { children: readonly (Node | string)[] };
     const flat = (node: Node): string =>
       node.children.map((c) => (typeof c === "string" ? c : flat(c))).join("");
-    const headings = root.container
-      .queryAll((n) => n.type === "Text" && n.props.style?.letterSpacing === 1)
-      .map((n) => flat(n as unknown as Node));
+    const nodes = root.container.queryAll(
+      (n) => n.type === "Text" && n.props.style?.letterSpacing === 1,
+    );
+    const headings = nodes.map((n) => flat(n as unknown as Node));
+    // A screen reader moves between them as headings, and hears words, not capitals spelt out.
+    expect(nodes.map((n) => n.props.accessibilityRole)).toEqual(nodes.map(() => "header"));
+    expect(nodes.map((n) => n.props.accessibilityLabel)).toEqual([
+      "Herdr",
+      "Herdr, writing",
+      "Herdr, books",
+      "tmux",
+      "Herdr, web, in Ghostty",
+    ]);
     expect(headings).toEqual([
+      "HERDR",
       "HERDR · writing",
       "HERDR · books",
-      "TMUX · WINDOW 1",
+      "TMUX",
       "HERDR · web · in Ghostty",
     ]);
   } finally {
@@ -417,6 +582,15 @@ it("dims a paused list without a floating pill that repeats the banner", async (
     const overlays = root.container.queryAll((node) => node.type === "StatusOverlay");
     expect(overlays).toHaveLength(1);
     expect(overlays[0]!.props.text).toBeUndefined();
+    // Back in use, then a short reconnect: the list stays as it is, unless waiting won't help.
+    const dims = () => root.container.queryAll((node) => node.type === "StatusOverlay").length;
+    const set = (status: "online" | "waiting-direct" | "error") =>
+      act(async () => useConnectionsStore.getState().patch("computer", () => ({ status })));
+    await set("online");
+    await set("waiting-direct");
+    expect(dims()).toBe(0);
+    await set("error");
+    expect(dims()).toBe(1);
   } finally {
     await act(async () => root.unmount());
   }
@@ -668,10 +842,25 @@ it("explains an empty Agents list, or that it can't see every session", async ()
       const empty = root.container.queryAll((n) => n.type === "EmptyState")[0]!;
       if (complete) {
         expect(empty.props.text).toContain("No agents running");
+        // A terminal is open already: the button shows it, with nothing put over it.
+        expect(empty.props.action.label).toBe("Show terminals");
         await act(async () => empty.props.action.onPress());
         expect(ui.sessionViews.computer).toBe("terminals");
-        const sheet = root.container.queryAll((n) => n.type === "NewSessionSheet")[0]!;
-        expect(sheet.props.visible).toBe(true);
+        const sheet = () => root.container.queryAll((n) => n.type === "NewSessionSheet")[0]!;
+        expect(sheet().props.visible).toBe(false);
+        // With none open, it offers to open one.
+        ui.sessionViews = { computer: "agents" };
+        await act(async () =>
+          useConnectionsStore
+            .getState()
+            .patch("computer", () => ({ sessions: [], sessionsListed: true }) as never),
+        );
+        const none = root.container.queryAll((n) => n.type === "EmptyState")[0]!;
+        expect(none.props.action.label).toBe("Open a terminal");
+        await act(async () => none.props.action.onPress());
+        expect(ui.sessionViews.computer).toBe("terminals");
+        expect(sheet().props.visible).toBe(true);
+        await act(async () => sheet().props.onClose?.());
         ui.sessionViews = { computer: "agents" };
       } else {
         expect(empty.props.text).toContain("Can’t see all sessions");
@@ -729,9 +918,29 @@ describe("which terminals the phone can show", () => {
     return root;
   };
 
+  it("says the list is loading, not empty, until the computer has sent one", async () => {
+    for (const view of ["terminals", "agents"] as const) {
+      ui.sessionViews = { computer: view };
+      const root = await render({});
+      const text = () =>
+        root.container.queryAll((node) => node.type === "EmptyState")[0]!.props.text;
+      try {
+        expect(text()).toBe("Loading sessions…");
+        await act(async () =>
+          useConnectionsStore.getState().patch("computer", () => ({ sessionsListed: true })),
+        );
+        expect(text()).toContain(view === "agents" ? "No agents running" : "No terminal sessions");
+      } finally {
+        await act(async () => root.unmount());
+        ui.sessionViews = { computer: "terminals" };
+      }
+    }
+  });
+
   it("names the terminals a Mac's phone can show when nothing is listed", async () => {
     const root = await render({
       sessions: [],
+      sessionsListed: true,
       hello: { terminalSetup: [{ name: "iterm2", connected: true }, absent("tmux")] } as never,
     });
     try {
@@ -746,7 +955,11 @@ describe("which terminals the phone can show", () => {
   });
 
   it("names only tmux for a Linux computer, and leaves a Mac with nothing usable to its notice", async () => {
-    let root = await render({ sessions: [], hello: { terminalSetup: [absent("tmux")] } as never });
+    let root = await render({
+      sessions: [],
+      sessionsListed: true,
+      hello: { terminalSetup: [absent("tmux")] } as never,
+    });
     try {
       expect(root.container.queryAll((node) => node.type === "EmptyState")[0]!.props.text).toBe(
         "No terminal sessions yet. Your phone shows terminals running inside tmux. Start tmux in a terminal on your computer to see it here.",
@@ -756,6 +969,7 @@ describe("which terminals the phone can show", () => {
     }
     root = await render({
       sessions: [],
+      sessionsListed: true,
       hello: { terminalSetup: [absent("iterm2"), absent("tmux"), absent("herdr")] } as never,
     });
     try {
@@ -1048,7 +1262,7 @@ it("names a row's agent once, in its pill, keeping the task under the title", as
     expect(
       root.container.queryAll((n) => n.type === "Pill" && n.props.text === "Claude"),
     ).toHaveLength(1);
-    expect(rows[0]!.props.accessibilityLabel).toContain("claude, sb-chat-mode");
+    expect(rows[0]!.props.accessibilityLabel).toContain("Claude, sb-chat-mode");
   } finally {
     await act(async () => root.unmount());
   }
@@ -1108,6 +1322,7 @@ describe("per-computer Apps view", () => {
     useConnectionsStore.getState().patch("computer", () => ({
       status: "online",
       sessions: [],
+      sessionsListed: true,
       hello: hello([sous]),
     }));
     const root = createRoot();
@@ -1204,9 +1419,12 @@ describe("per-computer Apps view", () => {
 
   it("hides Apps without transport support even if a saved choice and catalog remain", async () => {
     ui.sessionViews = { computer: "apps" };
-    useConnectionsStore
-      .getState()
-      .patch("computer", () => ({ status: "online", sessions: [], hello: hello([sous], []) }));
+    useConnectionsStore.getState().patch("computer", () => ({
+      status: "online",
+      sessions: [],
+      sessionsListed: true,
+      hello: hello([sous], []),
+    }));
     const root = createRoot();
     await act(async () => root.render(createElement(Computer)));
     try {
@@ -1220,12 +1438,18 @@ describe("per-computer Apps view", () => {
 
   it("does not carry one computer's app catalog into another computer", async () => {
     ui.sessionViews = { computer: "apps", other: "apps" };
-    useConnectionsStore
-      .getState()
-      .patch("computer", () => ({ status: "online", sessions: [], hello: hello([sous]) }));
-    useConnectionsStore
-      .getState()
-      .patch("other", () => ({ status: "online", sessions: [], hello: hello([]) }));
+    useConnectionsStore.getState().patch("computer", () => ({
+      status: "online",
+      sessions: [],
+      sessionsListed: true,
+      hello: hello([sous]),
+    }));
+    useConnectionsStore.getState().patch("other", () => ({
+      status: "online",
+      sessions: [],
+      sessionsListed: true,
+      hello: hello([]),
+    }));
     const root = createRoot();
     await act(async () => root.render(createElement(Computer)));
     try {
@@ -1239,4 +1463,98 @@ describe("per-computer Apps view", () => {
       await act(async () => root.unmount());
     }
   });
+});
+
+it("leaves a paused connection to the session open beside the list", async () => {
+  const root = createRoot();
+  const show = (props: { beside?: boolean; selectedId?: string | null }) =>
+    act(async () =>
+      root.render(createElement(SessionList, { fp: "computer", onOpen: vi.fn(), ...props })),
+    );
+  const banners = () =>
+    root.container.queryAll((n) => n.type === "TransportStatus").map((n) => n.props.pausedOnly);
+  try {
+    await show({ beside: true, selectedId: "tmux:a" });
+    expect(banners()).toEqual([]);
+    // Nothing open beside it, or a screen of its own: nobody else says it.
+    await show({ beside: true, selectedId: null });
+    expect(banners()).toEqual([true]);
+    await show({});
+    expect(banners()).toEqual([false]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("beside a session, opening another one ends a New session sheet left waiting", async () => {
+  useConnectionsStore.setState({ byComputer: {} });
+  useConnectionsStore
+    .getState()
+    .patch("computer", () => ({ status: "online", sessions: [], sessionsListed: true }));
+  const root = createRoot();
+  const list = (selectedId: string | null) =>
+    createElement(SessionList, { fp: "computer", beside: true, selectedId, onOpen: vi.fn() });
+  const sheet = () => root.container.queryAll((node) => node.type === "NewSessionSheet")[0]!;
+  await act(async () => root.render(list(null)));
+  const empty = root.container.queryAll((node) => node.type === "EmptyState")[0]!;
+  await act(async () => empty.props.action.onPress());
+  const before = sheet();
+  expect(before.props.visible).toBe(true);
+  await act(async () => root.render(list("tmux:other")));
+  expect(sheet().props.visible).toBe(false);
+  // Another sheet altogether: one still waiting for its tab can no longer open it here.
+  expect(sheet()).not.toBe(before);
+  await act(async () => root.unmount());
+});
+
+it("beside a session, opening another one brings waiting agents up", async () => {
+  ui.sessionViews = { computer: "agents" };
+  const now = Date.now();
+  const agent = (id: string, project: string, state: string) =>
+    session(id, {
+      project,
+      state,
+      activeAt: now,
+      agent: { kind: "claude", reportsState: true },
+      isFocusedOnMac: project === "alpha",
+    });
+  const show = (betaState: string) =>
+    act(async () => {
+      useConnectionsStore.getState().patch("computer", () => ({
+        status: "online",
+        sessionsComplete: true,
+        sessions: [
+          agent("herdr:a", "alpha", "running"),
+          agent("herdr:b", "beta", betaState),
+        ] as never,
+      }));
+    });
+  useConnectionsStore.setState({ byComputer: {} });
+  await show("running");
+  const root = createRoot();
+  const list = (selectedId: string) =>
+    createElement(SessionList, { fp: "computer", beside: true, selectedId, onOpen: vi.fn() });
+  const rows = () =>
+    root.container.queryAll(
+      (n) => n.type === "Pressable" && typeof n.props.accessibilityHint === "string",
+    );
+  const names = () => rows().map((row) => row.props.accessibilityLabel.split(", ")[0]);
+  try {
+    await act(async () => root.render(list("herdr:a")));
+    expect(names()).toEqual(["alpha", "beta"]);
+    // The active one is heard and has a shape of its own, not only a colour.
+    expect(rows()[0]!.props.accessibilityLabel).toContain("active on your computer");
+    expect(rows()[1]!.props.accessibilityLabel).not.toContain("active on your computer");
+    const hollow = (row: { queryAll: typeof root.container.queryAll }) =>
+      row.queryAll((n) => n.type === "View" && n.props.style?.borderWidth === 1.5).length;
+    expect(rows().map(hollow)).toEqual([0, 1]);
+    // Nothing moves under a finger.
+    await show("blocked");
+    expect(names()).toEqual(["alpha", "beta"]);
+    await act(async () => root.render(list("herdr:other")));
+    expect(names()).toEqual(["beta", "alpha"]);
+  } finally {
+    await act(async () => root.unmount());
+    ui.sessionViews = { computer: "terminals" };
+  }
 });

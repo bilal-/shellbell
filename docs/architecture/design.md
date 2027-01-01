@@ -156,6 +156,25 @@ read still waiting after 15 seconds, under the phone's 20, is answered failed
 and gives its slot back; until the disk answers, that path is refused, and all
 reads are while stuck ones hold three paths.
 
+Markdown and HTML files open as pages, with their source one tap away. Links to a
+line, and HTML past the 1 MB limit, open as source. A Markdown page uses Chat's own
+renderer: its links and pictures are found from the file's folder, and pictures on
+the web are named rather than fetched, so opening one contacts nobody. An HTML page
+is untrusted: it runs in a WebView with no bridge to the app, no kept storage and
+no file access. Its scripts could read what the phone writes into it and send it away:
+a content policy doesn't cover every way out, such as a preconnect or a call between
+browsers (WebRTC). So a page opens with its scripts off, in the WebView and in a policy
+ahead of the file's first character, and with its frames and link hints disabled, until
+the person reading taps Turn on; it then has scripts and the web. It can go somewhere
+else only just after a touch, once for each. A patch to the WebView library (`patches/`)
+makes Android say which frame is going somewhere, and refuse when the app gives no
+answer in 1.5 seconds. Before it loads, the phone writes in the style sheets, scripts and pictures it names, but
+only files of those kinds, by their real paths, in the page's own folder or below;
+a page can't obtain a key or a `.env` by calling it a script, and one at the top of
+the disk gets nothing. Its address is under
+the reserved `file.shellbell.invalid`, so its links come back to the app: a file
+opens in the viewer, and a web address is shown and confirmed first.
+
 ## Threat boundary
 
 | Threat | Intended defense or limit |

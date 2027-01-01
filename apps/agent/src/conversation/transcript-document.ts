@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
 import { CONVERSATION_LIMITS } from "@shellbell/protocol";
-import type { TranscriptAgent } from "./transcript-file.js";
-import { TRANSCRIPT_BATCH_LINES } from "./transcript-jsonl.js";
 import {
   type ConversationEntry,
   TRANSCRIPT_DETAIL_BYTES,
   TRANSCRIPT_PARTIAL_PREFIX,
-  TranscriptHeader,
   type TranscriptNode,
   type TranscriptQueueOperation,
   type TranscriptRecord,
   transcriptSessionId,
   transcriptText,
-} from "./transcript-record.js";
+} from "./transcript-entries.js";
+import type { TranscriptAgent } from "./transcript-file.js";
+import { TRANSCRIPT_BATCH_LINES } from "./transcript-jsonl.js";
+import { TranscriptHeader } from "./transcript-record.js";
 
 export const TRANSCRIPT_DOCUMENT_BYTES = 256 * 1024;
 export const TRANSCRIPT_DOCUMENT_RECORDS = 2048;
@@ -62,6 +62,8 @@ export interface TranscriptPageAnchor {
   readonly entryId: string;
   readonly entryHash: string;
   readonly nodeId: string | null;
+  /** The page ends before this earlier row instead: the rest of one reply too long for a page. */
+  readonly before?: string;
 }
 type Stored = { record: TranscriptRecord; bytes: number };
 /**
@@ -250,6 +252,8 @@ export class TranscriptDocument {
   /** Folded-away links, to the ancestor their chain joins, so a later record naming one still links. */
   private folded = new Map<string, string | null | undefined>();
   private unplacedMain = -1;
+  /** The same for records no longer held, which no later projection can place. */
+  private unplacedGone = -1;
   private coveredThrough = 0;
   private lookups: {
     revision: number;
@@ -289,7 +293,7 @@ export class TranscriptDocument {
     this.bytes = 0;
     this.base = this.through = offset;
     this.coveredThrough = offset;
-    this.unplacedMain = -1;
+    this.unplacedMain = this.unplacedGone = -1;
     this.evicted = false;
     this.queue = [];
     this.requested = -1;
@@ -585,8 +589,42 @@ export class TranscriptDocument {
    * written into records, so a record's fingerprint is the same in every window.
    */
   private parentOf(node: Readonly<TranscriptNode>): string | null | undefined {
-    const parent = node.parent;
-    return parent && this.folded.has(parent) ? this.folded.get(parent) : parent;
+    const through = (id: string) => (this.folded.has(id) ? this.folded.get(id) : id);
+    const parent = node.parent && through(node.parent);
+    if (!parent || !node.kept) return parent;
+    const { main } = this.index();
+    // What a compaction kept can be written again after it: only what is before it is its past.
+    const start = main.get(node.id)?.start ?? Infinity;
+    const isPast = (id: string) => (main.get(id)?.start ?? Infinity) < start;
+    if (isPast(parent)) return parent;
+    const kept = through(node.kept);
+    if (kept && isPast(kept)) return kept;
+    return main.has(parent) ? undefined : parent;
+  }
+  /**
+   * Adds to `dropped` what followed the message a compaction continues from, when the one it
+   * names was never written. The chat went on without those records, so they are no reason to
+   * keep older pages from starting before them.
+   */
+  private leftByCompaction(
+    chain: readonly NodeRecord[],
+    selected: ReadonlySet<string>,
+    main: ReadonlyMap<string, NodeRecord>,
+    dropped: Set<NodeRecord>,
+  ): void {
+    for (let i = 1; i < chain.length; i++) {
+      const boundary = chain[i]!;
+      const from = chain[i - 1]!;
+      if (!boundary.node.kept || boundary.node.parent === from.node.id) continue;
+      const left = new Set([from.node.id]);
+      for (const record of main.values()) {
+        if (record.start <= from.start || record.start >= boundary.start) continue;
+        const parent = this.parentOf(record.node);
+        if (!parent || !left.has(parent) || selected.has(record.node.id)) continue;
+        left.add(record.node.id);
+        dropped.add(record);
+      }
+    }
   }
   private parentRecord(
     node: Readonly<TranscriptNode>,
@@ -624,26 +662,28 @@ export class TranscriptDocument {
     return this.lookups;
   }
 
-  /** Renew a previously issued cut against newly parsed records, including unplaced late tools. */
+  /**
+   * Whether a previously issued cut still holds against newly parsed records. Tool output that
+   * landed after the cut doesn't undo it: its step shows without the output on the older page,
+   * which beats refusing every older page.
+   */
   permits(anchor: Readonly<TranscriptPageAnchor>): boolean {
     if (this.latest?.state !== "ready" || anchor.agent !== this.agent) return false;
-    if (anchor.agent === "claude" && this.unplacedMain >= anchor.end) return false;
+    const { branch } = this.latest;
     if (
-      this.latest.branch?.kind === "claude" &&
-      this.latest.branch.nodes.some(
-        (node) => node.id === anchor.nodeId && node.start !== anchor.start,
-      )
+      branch?.kind === "claude" &&
+      branch.nodes.some((node) => node.id === anchor.nodeId && node.start !== anchor.start)
     )
       return false;
-    if (this.records.some(({ record }) => record.start === anchor.start)) {
-      const current = this.anchor(anchor.entryId);
-      return (
-        current !== null &&
-        current.recordHash === anchor.recordHash &&
-        current.entryHash === anchor.entryHash
-      );
-    }
-    return anchor.end <= (this.records[0]?.record.start ?? this.base);
+    const record = this.records.find(({ record }) => record.start === anchor.start)?.record;
+    if (!record) return anchor.end <= (this.records[0]?.record.start ?? this.base);
+    return (
+      fingerprint(record) === anchor.recordHash &&
+      record.entries.some(
+        (entry) => entry.id === anchor.entryId && fingerprint(entry) === anchor.entryHash,
+      ) &&
+      (branch?.kind !== "claude" || branch.nodes.some((node) => node.id === anchor.nodeId))
+    );
   }
 
   snapshot(anchor?: Readonly<TranscriptPageAnchor>): Readonly<ConversationSnapshot> {
@@ -657,6 +697,9 @@ export class TranscriptDocument {
     }
     this.latest = null;
     this.latestUnanchored = !anchor;
+    // A record without a place now, such as a compaction read before its next message, may have
+    // one in this projection.
+    this.unplacedMain = this.unplacedGone;
     const history: ConversationHistory = this.evicted
       ? "truncated"
       : this.base > 0
@@ -790,6 +833,7 @@ export class TranscriptDocument {
       cursor = parent;
     }
     chain.reverse();
+    this.leftByCompaction(chain, selected, main, dropped);
     const { entries, after } = this.mainEntries(main, chain, selected);
     const emitted = new Set(entries.map((entry) => entry.id));
     for (const record of main.values())
@@ -1118,7 +1162,11 @@ export class TranscriptDocument {
       const first = entries.findIndex(
         (entry) => entry.id !== "unlinked-side" && this.cut(entry, branch) !== null,
       );
-      if (first > 0)
+      // Once the window has been shown, a cut newer than all of that is no place to start: the
+      // phone would have nothing to join the rest to. One reply can fill the window like this.
+      const shown = this.coveredThrough > this.base;
+      const later = first > 0 && (ends.get(entries[first]!.id) ?? Infinity) > this.coveredThrough;
+      if (first > 0 && !(shown && later))
         entries = entries.filter((entry, index) => index >= first || entry.id === "unlinked-side");
     }
     if (state === "ready") {
@@ -1249,6 +1297,6 @@ export class TranscriptDocument {
       record.node?.scope === "main" &&
       (record.node.results.length || record.node.role === "assistant")
     )
-      this.unplacedMain = Math.max(this.unplacedMain, record.start);
+      this.unplacedMain = this.unplacedGone = Math.max(this.unplacedMain, record.start);
   }
 }

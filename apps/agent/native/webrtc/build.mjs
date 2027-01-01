@@ -55,6 +55,9 @@ function download(url, expected, destination) {
 function fetchSources(src, targets) {
   checkout(pins.nodeDatachannel, join(src, "node-datachannel"), false);
   checkout(pins.libdatachannel, join(src, "libdatachannel"), true);
+  // Our own changes to a library, each kept as a patch next to this file.
+  for (const { file, directory } of pins.patches)
+    run("git", ["-C", join(src, directory), "apply", "--whitespace=nowarn", join(here, file)]);
   download(pins.openssl.url, pins.openssl.sha256, join(src, "openssl.tar.gz"));
   // Kitware's own CMake build for each target, rather than whatever the host or image has.
   for (const host of new Set(targets.map((target) => TARGETS[target].cmake))) {

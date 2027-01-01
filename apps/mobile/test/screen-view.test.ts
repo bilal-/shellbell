@@ -87,7 +87,7 @@ describe("older history without a Load older bar", () => {
           if (readingMode) {
             m.find("FlashList").props.onScrollBeginDrag(dragFrom(100));
             m.find("FlashList").props.onStartReached();
-          } else m.find("XtermView").props.onLoadOlder();
+          } else m.find("XtermView").props.onLoadOlder(true);
         });
         expect(m.load).toHaveBeenCalledOnce();
       } finally {
@@ -137,6 +137,8 @@ describe("older history without a Load older bar", () => {
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
+  Platform: { OS: "android" },
   ActivityIndicator: "ActivityIndicator",
   Modal: "Modal",
   Pressable: "Pressable",
@@ -623,7 +625,7 @@ describe("mounted ScreenView with xterm terminal and prose reading", () => {
     async (status) => {
       const m = await mount({ stream: stream(status) });
       try {
-        await act(async () => m.find("XtermView").props.onLoadOlder());
+        await act(async () => m.find("XtermView").props.onLoadOlder(true));
         expect(m.load).toHaveBeenCalledTimes(status === "ready" ? 1 : 0);
       } finally {
         await m.close();
@@ -737,7 +739,11 @@ it("shows recovery and replacement reasons without adding a healthy output bar",
     await m.render({ stream: { ...stream(), output: { state: "catching-up" } } });
     expect(m.words()).not.toContain("Catching up…");
     await m.render({ stream: { ...stream(), output: { state: "paused", reason: "route" } } });
-    expect(m.words()).toContain("Waiting for a direct connection");
+    // A short reconnect leaves the terminal where it is.
+    expect(m.words()).not.toContain("Waiting for a direct connection");
+    await vi.waitFor(() => expect(m.words()).toContain("Waiting for a direct connection"), {
+      timeout: 6000,
+    });
     await act(async () => m.button("Retry output").props.onPress());
     expect(m.retry).toHaveBeenCalledOnce();
     await m.render({
@@ -782,7 +788,11 @@ it.each([false, true])(
         expect(m.root.container.queryAll((node) => node.type === "View")).toHaveLength(views);
       }
       await m.render({ stream: { ...current, output: { state: "paused", reason: "route" } } });
-      expect(m.words()).toContain("Waiting for a direct connection");
+      // A short reconnect leaves the terminal where it is.
+      expect(m.words()).not.toContain("Waiting for a direct connection");
+      await vi.waitFor(() => expect(m.words()).toContain("Waiting for a direct connection"), {
+        timeout: 6000,
+      });
       expect(m.button("Retry output")).toBeDefined();
     } finally {
       await m.close();
@@ -851,10 +861,10 @@ it("loads raw older rows from a top gesture and offers explicit refresh after th
   };
   const m = await mount({ stream: value });
   try {
-    await act(async () => m.find("XtermView").props.onLoadOlder());
+    await act(async () => m.find("XtermView").props.onLoadOlder(true));
     expect(m.load).toHaveBeenCalledOnce();
     await m.render({ stream: { ...value, historyStatus: "loading" } });
-    await act(async () => m.find("XtermView").props.onLoadOlder());
+    await act(async () => m.find("XtermView").props.onLoadOlder(true));
     expect(m.load).toHaveBeenCalledOnce();
     await m.render({ stream: { ...value, historyStatus: "reset" } });
     expect(m.words()).toContain("The terminal changed, so older lines stopped loading");
@@ -863,6 +873,48 @@ it("loads raw older rows from a top gesture and offers explicit refresh after th
     await m.render({ stream: { ...value, historyStatus: "oversized" } });
     expect(m.button("Skip line")).toBeUndefined();
     expect(m.button("Refresh history")).toBeDefined();
+  } finally {
+    await m.close();
+  }
+});
+
+it("offers a refresh after a reconnect only once the reader looks for older lines", async () => {
+  const { VtReplayLog } = await import("../src/terminal/vt-replay-log");
+  const joined = (generation: number) => ({
+    status: "live" as const,
+    historyStatus: "reset" as const,
+    nativeHistory: true,
+    nativeHistoryRefreshable: true,
+    vt: {
+      log: new VtReplayLog(
+        {
+          kind: "vt-seed",
+          generation,
+          cols: 40,
+          rows: 4,
+          capture: "aaaaaaaaaaaaaaaaaaaaaa",
+          disposition: "discontinuity",
+          reason: "reconnect",
+          cursor: "real",
+          alternate: "real",
+        },
+        new TextEncoder().encode("native"),
+      ),
+      length: 1,
+    },
+  });
+  const m = await mount({ stream: joined(1) });
+  try {
+    expect(m.words()).not.toMatch(/older lines|reconnected/);
+    expect(m.button("Refresh history")).toBeUndefined();
+    await act(async () => m.find("XtermView").props.onLoadOlder(false));
+    expect(m.load).not.toHaveBeenCalled();
+    expect(m.words()).toContain("Lines from before you reconnected may be missing");
+    await act(async () => m.button("Refresh history").props.onPress());
+    expect(m.refresh).toHaveBeenCalledOnce();
+    // The next reconnect starts quiet again.
+    await m.render({ stream: joined(2) });
+    expect(m.button("Refresh history")).toBeUndefined();
   } finally {
     await m.close();
   }

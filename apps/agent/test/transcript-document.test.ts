@@ -6,12 +6,12 @@ import {
   TRANSCRIPT_DOCUMENT_RECORDS,
   TranscriptDocument,
 } from "../src/conversation/transcript-document.js";
-import type { TranscriptAgent } from "../src/conversation/transcript-file.js";
 import {
-  decodeTranscriptRecord,
   TRANSCRIPT_DETAIL_BYTES,
   type TranscriptRecord,
-} from "../src/conversation/transcript-record.js";
+} from "../src/conversation/transcript-entries.js";
+import type { TranscriptAgent } from "../src/conversation/transcript-file.js";
+import { decodeTranscriptRecord } from "../src/conversation/transcript-record.js";
 
 const session = "11111111-1111-4111-8111-111111111111";
 vi.mock("node:crypto", { spy: true });
@@ -125,8 +125,131 @@ describe("private physical history anchors", () => {
       expect(f.document.snapshot().entries.at(-1)!.text).toBe("New");
     },
   );
+  it("continues past a compaction that names a message never written", () => {
+    const f = source();
+    const boundary = (named: string) => ({
+      type: "system",
+      subtype: "compact_boundary",
+      uuid: "boundary",
+      parentUuid: null,
+      logicalParentUuid: named,
+      sessionId: session,
+      compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "answer" } },
+    });
+    const before = [
+      message("root", null, "Question"),
+      message("answer", "root", "Answer", "assistant"),
+      message("note", "answer", "Note"),
+    ];
+    const after = message("next", "boundary", "Next", "assistant");
+    f.append(...before, boundary("never-written"), after);
+    expect(f.document.snapshot()).toMatchObject({ state: "ready", history: "complete" });
+    expect(f.document.snapshot().entries.map((entry) => entry.text)).toEqual([
+      "Question",
+      "Answer",
+      "Conversation compacted",
+      "Next",
+    ]);
+    // The message it names wins when the file has it.
+    const g = source();
+    g.append(...before, boundary("note"), after);
+    expect(g.document.snapshot().entries.map((entry) => entry.text)).toContain("Note");
+  });
+
+  it("follows a compaction back, not on to the part it wrote again after itself", () => {
+    const f = source();
+    f.append(
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "not-in-reach",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "tail" } },
+      },
+      message("summary", "boundary", "Summary"),
+      message("tail", "summary", "Kept", "assistant"),
+      message("next", "tail", "Next"),
+    );
+    const { state, entries } = f.document.snapshot();
+    expect(state).toBe("ready");
+    expect(entries.map((entry) => entry.text).slice(-4)).toEqual([
+      "Conversation compacted",
+      "Summary",
+      "Kept",
+      "Next",
+    ]);
+  });
+
+  it("pages back past a compaction that was read before the message after it", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      message("answer", "root", "Answer", "assistant"),
+      message("ask", "answer", "Again"),
+      message("reply", "ask", "Reply", "assistant"),
+      message("note", "reply", "Left behind"),
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "never-written",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "reply" } },
+      },
+    );
+    f.document.snapshot();
+    f.append(message("next", "boundary", "Next", "assistant"));
+    const again = f.document.snapshot().entries.find((entry) => entry.text === "Again")!;
+    expect(f.document.anchor(again.id)).not.toBeNull();
+  });
+
+  it("never follows a compaction on to a message after it, even one it names", () => {
+    const f = source();
+    f.append(
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "tail",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "tail" } },
+      },
+      message("summary", "boundary", "Summary"),
+      message("tail", "summary", "Kept", "assistant"),
+    );
+    expect(f.document.snapshot().state).toBe("ready");
+  });
+
+  it("still pages back past what a compaction left behind", () => {
+    const f = source();
+    f.append(
+      message("root", null, "Question"),
+      message("answer", "root", "Answer", "assistant"),
+      message("ask", "answer", "Again"),
+      message("reply", "ask", "Reply", "assistant"),
+      message("note", "reply", "Left behind"),
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "boundary",
+        parentUuid: null,
+        logicalParentUuid: "never-written",
+        sessionId: session,
+        compactMetadata: { trigger: "auto", preservedSegment: { tailUuid: "reply" } },
+      },
+      message("next", "boundary", "Next", "assistant"),
+    );
+    const { entries } = f.document.snapshot();
+    const again = entries.find((entry) => entry.text === "Again")!;
+    expect(f.document.anchor(again.id)).not.toBeNull();
+  });
+
   it.each([true, false])(
-    "keeps an unsafe cut invalid after eviction (observed before eviction: %s)",
+    "keeps paging from an issued cut when tool output lands after it (observed: %s)",
     (observed) => {
       const f = source();
       const records = [
@@ -150,7 +273,11 @@ describe("private physical history anchors", () => {
       prior.snapshot();
       const previouslyIssued = prior.anchor(records[4]!.entries[0]!.id)!;
       expect(previouslyIssued).toBeTruthy();
-      if (observed) expect(live.permits(previouslyIssued)).toBe(false);
+      if (observed) {
+        // No new cut starts here, but the page already offered from it can still be read.
+        expect(live.permits(previouslyIssued)).toBe(true);
+        expect(live.permits({ ...previouslyIssued, recordHash: "other" })).toBe(false);
+      }
       for (let offset = 0; offset < 2304; offset += 64) {
         live.append(
           Array.from({ length: 64 }, (_, j) => {
@@ -160,7 +287,7 @@ describe("private physical history anchors", () => {
         );
       }
       live.snapshot();
-      expect(live.permits(previouslyIssued)).toBe(false);
+      expect(live.permits(previouslyIssued)).toBe(true);
     },
   );
 

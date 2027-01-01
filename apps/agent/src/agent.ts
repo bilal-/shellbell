@@ -1,9 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { realpathSync } from "node:fs";
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
   answerFits,
+  asksForSecret,
   blockedPrompt,
   bytesForKey,
   CONVERSATION_FEATURE,
@@ -14,6 +16,7 @@ import {
   type Identity,
   type InnerMessage,
   type InnerMessageOf,
+  lineText,
   MAX_PAIRINGS,
   type NativeDirectFactory,
   NOTIFICATION_FEATURE,
@@ -21,9 +24,13 @@ import {
   type PromptAnswer,
   PromptAnswerError,
   type PromptDialog,
+  type PromptScreen,
   pairRevocationIdV2,
   promptDialog,
   promptEvidence,
+  QUESTION_BYTES,
+  QUESTION_ROWS,
+  ROUTE_MOVE_FEATURE,
   type RoutableEnvelope,
   randomBytes,
   type SessionInfo,
@@ -70,12 +77,16 @@ import { NotificationState } from "./notification-state.js";
 import { Notifier } from "./notifier.js";
 import { isPairedRequest, PairedRequestLedger } from "./paired-requests.js";
 import { type PairingCloseReason, PairingManager } from "./pairing.js";
+import { claudeScreen } from "./question-screen.js";
 import { ScreenAgentStates, type ScreenStateTrace } from "./screen-agent-states.js";
+import { ScreenQuestions } from "./screen-questions.js";
 import { V2PhoneLink } from "./v2-phone-link.js";
 import { PageHost } from "./web/page-host.js";
 
 type ConnectedPhoneLink = V2PhoneLink;
 
+import { menuWaiting } from "./agent-busy.js";
+import { chatNames } from "./conversation/chat-names.js";
 import { ChatStatus } from "./conversation/chat-status.js";
 import {
   ConversationCoordinator,
@@ -92,6 +103,26 @@ import { fitSessionList, ProjectNames } from "./session-naming.js";
 import { preservePairProtocolFloor } from "./state-schema.js";
 import { CookieJars } from "./web/cookie-jar.js";
 import { WebHost } from "./web/web-host.js";
+
+/**
+ * Whether a screen shows its agent waiting for an answer: a question, whole or not, or a menu
+ * with its top cut off. Nothing is said of a screen that couldn't be read, or of one asking for
+ * a password, where a menu left above is no question; the phone's own reading decides those.
+ */
+function questionWaiting(screen: PromptScreen | null): { waiting?: boolean } {
+  if (screen === null || screen.lines.length === 0 || asksForSecret(screen)) return {};
+  return { waiting: promptEvidence(blockedPrompt(screen)) !== null || menuWaiting(screen) };
+}
+
+/** A screen with a whole question on it, as text; none for any other, or one asking for a password. */
+function questionScreen(screen: PromptScreen | null) {
+  if (screen === null || promptDialog(screen) === null) return null;
+  const rows = screen.lines.map(lineText);
+  // Each row costs up to three bytes more in the message than its text.
+  const bytes = rows.reduce((sum, row) => sum + Buffer.byteLength(row) + 3, 0);
+  if (rows.length > QUESTION_ROWS || bytes > QUESTION_BYTES) return null;
+  return { cursorY: screen.cursor.y, rows };
+}
 
 /** Minimum interval between `pairings.json` writes triggered purely by `lastSeenAt` churn. */
 const LAST_SEEN_SAVE_THROTTLE_MS = 60_000;
@@ -181,6 +212,7 @@ export class Agent {
   private readonly dialogs: DialogWatch;
   /** Agent states read off the screen for terminals that report none (tmux, iTerm2). */
   private readonly screenStates: ScreenAgentStates;
+  private readonly screenQuestions: ScreenQuestions;
   /** Tells the dialog watch when an agent's transcript says a question may be on screen. */
   private readonly questions: QuestionWatch;
   /** Claude Code's own word on its state, from its hooks, ahead of the terminal's screen reads. */
@@ -206,6 +238,8 @@ export class Agent {
   private readonly screenFailures = new Map<string, string>();
   /** Each paired phone's file reads, bounded per phone across its links. */
   private readonly fileReads = new Map<string, FileReads>();
+  /** The capture under way for each session whose question a phone asked to read. */
+  private readonly questionCaptures = new Map<string, Promise<Screen | null>>();
   /** Every phone's file reads share these, so they can't take all of Node's file threads. */
   private readonly fileSlots = new ReadSlots();
   /** When screen activity last caused a session list, so activity times stay roughly current. */
@@ -341,6 +375,7 @@ export class Agent {
       },
     });
     this.chat = new ChatStatus({
+      nameOf: chatNames(o.identity),
       enabled: () => this.agentConversationsEnabled,
       active: () => this.viewLeases.size > 0,
       viewed: (id) => [...this.viewLeases.values()].some((v) => v.lease.viewedSessionId === id),
@@ -385,6 +420,15 @@ export class Agent {
       defers: (id, agent) => agent === "agy" && !!this.agyHooks?.speaks(id),
       dialogShown: (id) => this.safe("screen-states", () => this.dialogs.onHookChanged(id)),
     });
+    this.screenQuestions = new ScreenQuestions({
+      applies: (id) => {
+        const name = o.registry.nameOf(id);
+        return name === "tmux" || name === "iterm2";
+      },
+      defers: (id) => this.claudeHooks?.hookState(id) != null,
+      read: (id) => this.screenWithin(id, SCREEN_STATE_MS),
+      deliver: (e) => this.safe("screen-questions", () => this.agentState(e)),
+    });
     this.agyHooks = o.agyStateDir
       ? new AgyHookStates({
           dir: o.agyStateDir,
@@ -414,7 +458,7 @@ export class Agent {
           reference: (id, signal) => o.registry.conversationReference(id, signal),
           dialogShown: async (id) => {
             const screen = await this.screenWithin(id, DIALOG_SCREEN_MS);
-            return screen === null ? null : promptDialog(screen) !== null;
+            return screen === null ? null : claudeScreen(screen);
           },
           // And the other way round.
           deliver: (e) =>
@@ -427,6 +471,7 @@ export class Agent {
               )
                 return;
               this.agentState(e);
+              this.screenQuestions.onHookState(e.sessionId, e.state);
             }),
         })
       : null;
@@ -591,6 +636,7 @@ export class Agent {
     this.relay.stop();
     this.dialogs.stop();
     this.screenStates.stop();
+    this.screenQuestions.stop();
     this.questions.stop();
     this.claudeHooks?.stop();
     this.agyHooks?.stop();
@@ -955,7 +1001,15 @@ export class Agent {
   private helloMessage(backends = this.o.registry.connected()): InnerMessageOf<"hello"> {
     return {
       type: "hello",
-      features: [NOTIFICATION_FEATURE, CONVERSATION_FEATURE, ALIVE_FEATURE, WEB_FEATURE],
+      features: [
+        NOTIFICATION_FEATURE,
+        CONVERSATION_FEATURE,
+        ALIVE_FEATURE,
+        ALIVE_ECHO_FEATURE,
+        // With TURN off a route may use only the addresses the phone announced at its start.
+        ...(this.o.config.turn === false ? [] : [ROUTE_MOVE_FEATURE]),
+        WEB_FEATURE,
+      ],
       conversationEnabled: this.agentConversationsEnabled,
       agentVersion: this.o.appVersion,
       hostPlatform: hostPlatform(process.platform),
@@ -1068,6 +1122,23 @@ export class Agent {
       if (reply.type === "file.error" && reply.error === "failed")
         this.log.warn("file read failed", { error: reply.error });
       if (this.ownsHandshake(link, generation)) link.send(reply);
+      return;
+    }
+    if (msg.type === "question.read") {
+      const known = this.sessions.some((session) => session.id === msg.sessionId);
+      const screen = known ? await this.questionScreen(msg.sessionId) : null;
+      if (!this.ownsHandshake(link, generation)) return;
+      link.send({
+        type: "question.screen",
+        reqId: msg.reqId,
+        screen: questionScreen(screen),
+        ...questionWaiting(screen),
+      });
+      return;
+    }
+    if (msg.type === "alive") {
+      if (this.ownsHandshake(link, generation) && link.activeRoute === "direct")
+        link.send({ type: "alive" });
       return;
     }
     if (msg.type.startsWith("conversation.")) {
@@ -1226,6 +1297,7 @@ export class Agent {
               start = await this.checkAnswer(msg.sessionId, msg.expect, msg.answer);
             },
           );
+          this.safe("claude-hooks", () => this.claudeHooks?.onAnswered(msg.sessionId));
           return okAck(msg.reqId);
         }
         case "input.mouse":
@@ -1301,6 +1373,7 @@ export class Agent {
       // A pane Antigravity's hook speaks for keeps its state through the terminal's `unknown`.
       else if (!(event.state === "unknown" && this.agyHooks?.speaks(event.sessionId)))
         this.agentState(event);
+      this.screenQuestions.onTerminalState(event.sessionId, event.state);
       return;
     }
     this.events.onBackendEvent(e);
@@ -1309,6 +1382,7 @@ export class Agent {
     switch (e.type) {
       case "screen-changed":
         this.screenStates.onScreenChanged(e.sessionId);
+        this.screenQuestions.onScreenChanged(e.sessionId);
         this.dialogs.onScreenChanged(e.sessionId);
         this.claudeHooks?.onScreenChanged(e.sessionId);
         // Phones sort agents by their last activity; refresh it now and then, not per frame.
@@ -1337,6 +1411,7 @@ export class Agent {
         this.events.forget(e.sessionId);
         this.dialogs.forget(e.sessionId);
         this.screenStates.forget(e.sessionId);
+        this.screenQuestions.forget(e.sessionId);
         this.screenTraces.delete(e.sessionId);
         this.screenFailures.delete(e.sessionId);
         this.questions.forget(e.sessionId);
@@ -1502,6 +1577,37 @@ export class Agent {
   }
 
   /** One screen read within `ms`, or null when it fails or takes longer, which `failed` hears. */
+  /**
+   * A session's screen for a phone that asks what its agent's question says. One capture of a
+   * session at a time: a request that arrives while one is under way waits for that one, so a
+   * phone that asks faster than a slow terminal answers can't pile captures up.
+   */
+  private async questionScreen(sessionId: string): Promise<Screen | null> {
+    let capture = this.questionCaptures.get(sessionId);
+    if (!capture) {
+      const started = Promise.resolve()
+        .then(() => this.o.registry.getScreen(sessionId))
+        .catch(() => null)
+        .finally(() => {
+          if (this.questionCaptures.get(sessionId) === started)
+            this.questionCaptures.delete(sessionId);
+        });
+      capture = started;
+      this.questionCaptures.set(sessionId, started);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        capture,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), ANSWER_SCREEN_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async screenWithin(
     sessionId: string,
     ms: number,
@@ -1620,6 +1726,7 @@ export class Agent {
       this.sessionsPublished = refresh;
       // An agent that left its pane is unknown in this very list, not the next.
       this.screenStates.onSessions(list);
+      this.screenQuestions.onSessions(list);
       // a backend can know a session's state before any event has been processed
       // (herdr's first snapshot reports `blocked` outright). The EventEngine is authoritative once
       // it has an opinion; `"unknown"` is not an opinion.
@@ -1651,6 +1758,9 @@ export class Agent {
       this.stateSeen = seen;
       this.chat.update(this.sessions);
       this.broadcastSessions();
+      // A hook can report on a pane before it is in the list; nothing else would tell them.
+      this.claudeHooks?.settle();
+      this.agyHooks?.settle();
     } catch (err) {
       // Retain only fixed error categories: messages and custom names may contain
       // session titles, command lines or credentials.

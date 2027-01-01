@@ -4,16 +4,7 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import { Link } from "expo-router";
 import { type ReactNode, useEffect, useState } from "react";
-import {
-  Alert,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from "react-native";
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { loadOrCreateIdentity } from "../src/identity/keys";
 import { nativeNotifications, nativeNotificationsAvailable } from "../src/notifications/native";
 import { saveNotificationPrivacy } from "../src/notifications/privacy";
@@ -24,6 +15,8 @@ import { PRIVACY_URL, TERMS_URL } from "../src/store/consent";
 import { tokens } from "../src/theme/tokens";
 import { AppIcon } from "../src/ui/AppIcon";
 import { ShellbellMark } from "../src/ui/ShellbellMark";
+import { Toggle } from "../src/ui/Toggle";
+import { DEVICE } from "../src/util/device-word";
 import vectors from "../src/util/vectors.json";
 
 const REPO_URL = "https://github.com/bilal-/shellbell";
@@ -76,7 +69,7 @@ function AppLockSettings() {
     if (on) return void confirm("Turn on App Lock", () => useAppLock.getState().setEnabled(true));
     Alert.alert(
       "Turn off App Lock?",
-      "Anyone who can open this phone will be able to see and type into the terminals on your paired computers. You turn this off at your own risk.",
+      `Anyone who can open this ${DEVICE} will be able to see and type into the terminals on your paired computers. You turn this off at your own risk.`,
       [
         { text: "Keep On", style: "cancel" },
         {
@@ -94,7 +87,7 @@ function AppLockSettings() {
       <View style={styles.row}>
         <Text style={[styles.text, styles.rowLabel]}>App Lock</Text>
         {method !== null && (
-          <Switch
+          <Toggle
             accessibilityLabel="App Lock"
             value={on}
             disabled={!available || busy}
@@ -104,14 +97,14 @@ function AppLockSettings() {
       </View>
       <Text style={styles.detail}>
         {method === null
-          ? "Checking this phone’s security…"
+          ? `Checking this ${DEVICE}’s security…`
           : !available
-            ? `Set up a ${method.name} on this phone to lock Shellbell.`
+            ? `Set up a ${method.name} on this ${DEVICE} to lock Shellbell.`
             : enabled
               ? `Ask for ${method.name} before anyone can see or type into your terminals.${
                   method.fallback ? ` Your ${method.fallback} also works.` : ""
                 }`
-              : "Off. Anyone who can open this phone can see and control your terminals."}
+              : `Off. Anyone who can open this ${DEVICE} can see and control your terminals.`}
       </Text>
 
       {on && (
@@ -128,7 +121,7 @@ function AppLockSettings() {
                   accessibilityLabel={
                     delay === 0 ? "Lock immediately" : `Lock after ${DELAY_LABELS[delay]}`
                   }
-                  accessibilityState={{ selected }}
+                  accessibilityState={{ checked: selected }}
                   onPress={() => useAppLock.getState().setDelay(delay)}
                   style={[styles.segment, selected && styles.segmentSelected]}
                 >
@@ -226,15 +219,15 @@ export default function SettingsScreen() {
         <SettingsSection title="Terminal display">
           <View style={styles.row}>
             <Text style={[styles.text, styles.rowLabel]}>Scale terminal to fit</Text>
-            <Switch
+            <Toggle
               accessibilityLabel="Scale terminal to fit"
               value={fitWidth}
               onValueChange={setFitWidth}
             />
           </View>
           <Text style={styles.detail}>
-            Automatically scales the font to fit the terminal’s columns. Keeps the laptop’s layout;
-            does not wrap text.
+            Automatically scales the font to fit the terminal’s columns. Keeps your computer’s
+            layout; does not wrap text.
           </Text>
 
           <View style={styles.divider} />
@@ -278,8 +271,8 @@ export default function SettingsScreen() {
           <View style={styles.tip}>
             <Text style={styles.tipTitle}>Want wrapped text?</Text>
             <Text style={styles.detail}>
-              Tap Read in a session. Reading mode wraps text for your phone without changing the
-              laptop’s terminal.
+              In a session, tap ••• and choose Reading view. It wraps text for your {DEVICE} without
+              changing the terminal on your computer.
             </Text>
           </View>
         </SettingsSection>
@@ -290,7 +283,7 @@ export default function SettingsScreen() {
             {hideDetails === null ? (
               <Text style={styles.detail}>Unavailable</Text>
             ) : (
-              <Switch
+              <Toggle
                 accessibilityLabel="Hide notification details"
                 value={hideDetails}
                 disabled={savingPrivacy}
@@ -307,7 +300,7 @@ export default function SettingsScreen() {
 
         <AppLockSettings />
 
-        <SettingsSection title="This phone">
+        <SettingsSection title={`This ${DEVICE}`}>
           <Text style={styles.text}>{Device.deviceName ?? "My phone"}</Text>
           <Text selectable style={styles.detail}>
             {fp ? `Pairing fingerprint: ${formatFingerprint(fp)}` : "Loading pairing identity…"}
@@ -381,8 +374,8 @@ export default function SettingsScreen() {
           </SettingsSection>
         )}
         <Text style={styles.footer}>
-          Type a command and send it, or turn on Live to send each key to vim and other full-screen
-          programs.
+          Type a command and send it, or tap the keyboard button in the command field to send each
+          key as you type it, for vim and other full-screen programs.
         </Text>
       </View>
     </ScrollView>
@@ -392,7 +385,7 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: tokens.bg },
   content: { padding: tokens.space[4], paddingBottom: tokens.space[6], alignItems: "center" },
-  body: { width: "100%", maxWidth: 620, gap: tokens.space[5] },
+  body: { width: "100%", maxWidth: tokens.settingsWidth, gap: tokens.space[5] },
   brand: {
     flexDirection: "row",
     alignItems: "center",

@@ -26,6 +26,23 @@ included alongside the terminal credits in the app.
 Upgrade, verification and rollback instructions:
 [`docs/mobile-terminal-renderer.md`](../../docs/mobile-terminal-renderer.md).
 
+## PDF viewing credits
+
+PDF files are drawn by Mozilla's **PDF.js**: https://github.com/mozilla/pdf.js
+
+- `pdfjs-dist` 6.5.438 — Apache-2.0; installed unchanged from npm and bundled into one offline
+  page by `scripts/build-pdf.mjs`, with its worker run on the page's own thread.
+- Its JBIG2 and JPEG 2000 image decoders (WebAssembly) — BSD-3-Clause and BSD-2-Clause.
+- The Foxit Symbol and Dingbats fonts — BSD-3-Clause.
+
+Left out on purpose: the Liberation fonts PDF.js offers for Helvetica, Times and Courier in PDFs
+that don't embed them. They are GPL-2.0 with exceptions, a licence this app doesn't ship; the
+device's own sans-serif, serif and monospace fonts are drawn instead. Also left out: the
+scripting sandbox (scripts in a PDF are never run) and the CJK character maps.
+
+The full notices are embedded in the app's **Open-source credits** screen by the same script.
+`pnpm -F @shellbell/mobile pdf:check` fails when the generated page is stale.
+
 ## Everything else the app ships
 
 The app's **Open-source credits** screen lists every other library it ships, with each one's

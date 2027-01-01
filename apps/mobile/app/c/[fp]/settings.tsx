@@ -1,13 +1,14 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { RelaySetting } from "../../../src/components/RelaySetting";
-import { connectionManager } from "../../../src/net/manager";
 import { unpairComputer } from "../../../src/net/unpair-computer";
+import { ComputerNotifications } from "../../../src/notifications/ComputerNotifications";
 import { useComputersStore } from "../../../src/store/computers";
 import { useConnectionsStore } from "../../../src/store/connections";
 import { tokens } from "../../../src/theme/tokens";
 import { activeBackends, backendLabel } from "../../../src/util/backends";
+import { DEVICE } from "../../../src/util/device-word";
 
 const ACCENT_KEYS = Object.keys(tokens.accents) as (keyof typeof tokens.accents)[];
 
@@ -54,7 +55,13 @@ export default function ComputerSettings() {
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: tokens.bg }}
-      contentContainerStyle={{ padding: 16, gap: 24 }}
+      contentContainerStyle={{
+        padding: 16,
+        gap: 24,
+        width: "100%",
+        maxWidth: tokens.settingsWidth + 32,
+        alignSelf: "center",
+      }}
       contentInsetAdjustmentBehavior="automatic"
     >
       <View style={{ gap: 4 }}>
@@ -64,7 +71,7 @@ export default function ComputerSettings() {
 
       {backends.length > 0 ? (
         <View style={{ gap: 8 }}>
-          <Text style={{ color: tokens.textMuted, fontSize: 12, letterSpacing: 1 }}>BACKENDS</Text>
+          <Text style={{ color: tokens.textMuted, fontSize: 12, letterSpacing: 1 }}>TERMINALS</Text>
           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
             {backends.map((b) => (
               <View
@@ -111,17 +118,7 @@ export default function ComputerSettings() {
         </View>
       </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <Text style={{ color: tokens.text, fontSize: 15 }}>Notifications for this computer</Text>
-        <Switch
-          accessibilityLabel="Notifications for this computer"
-          value={computer.pushEnabled}
-          onValueChange={(v) => {
-            update(fp, { pushEnabled: v });
-            connectionManager.notifyPushToggle(fp, v);
-          }}
-        />
-      </View>
+      <ComputerNotifications fp={fp} enabled={computer.pushEnabled} />
 
       <View style={{ gap: 8 }}>
         <Pressable
@@ -143,8 +140,8 @@ export default function ComputerSettings() {
           </Text>
         </Pressable>
         <Text style={{ color: tokens.textFaint, fontSize: 12 }}>
-          Removes this computer and its notification keys from this phone. If the computer is
-          unreachable, also remove this phone with `shellbell unpair` there.
+          Removes this computer and its notification keys from this {DEVICE}. If the computer is
+          unreachable, also remove this {DEVICE} with `shellbell unpair` there.
         </Text>
       </View>
     </ScrollView>

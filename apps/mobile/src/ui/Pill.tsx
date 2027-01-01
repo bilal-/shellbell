@@ -19,6 +19,8 @@ export function Pill({ text, tone, color }: PillProps) {
   return (
     <View
       style={{
+        // A long one wraps rather than run past the edge.
+        flexShrink: 1,
         borderWidth: 1,
         borderColor: c,
         borderRadius: 999,

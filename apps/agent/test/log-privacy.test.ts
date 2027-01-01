@@ -166,6 +166,34 @@ describe("Mac service log", () => {
     expect(readFileSync(file, "utf8")).not.toContain(secret);
   });
 
+  it("keeps how a phone's route was made and lost, without the phone or an address", () => {
+    const log = nativeServiceLogger(createLogger({ file, stdout: false }));
+    log.info("v2 direct route", { via: "local", rttMs: 12, setupMs: 600, phone: "abcdef12" });
+    log.warn("v2 transport failed", {
+      stage: "direct",
+      code: "closed",
+      phase: "direct",
+      phone: "abcdef12",
+      address: "192.168.1.5",
+    });
+    log.warn("v2 transport failed", { code: "192.168.1.5", stage: secret });
+    const lines = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.map(({ t: _t, ...rest }) => rest)).toEqual([
+      { level: "info", msg: "v2 direct route", via: "local", rttMs: 12, setupMs: 600 },
+      {
+        level: "warn",
+        msg: "v2 transport failed",
+        stage: "direct",
+        code: "closed",
+        phase: "direct",
+      },
+      { level: "warn", msg: "v2 transport failed" },
+    ]);
+  });
+
   it("keeps screen-state diagnostics only as numbers and short lowercase words", () => {
     const log = nativeServiceLogger(createLogger({ file, stdout: false }));
     log.info("screen state", {

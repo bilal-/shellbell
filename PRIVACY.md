@@ -196,7 +196,8 @@ itself open through Pages.
 ## What your phone stores
 
 The pairing screen decodes QR codes on the phone. Shellbell does not save camera
-frames or upload photographs or video. A pairing code contains the computer's
+frames or upload photographs or video. When you choose Paste code instead, it reads the
+clipboard once, on that press, and keeps what it read only if it is a pairing code. A pairing code contains the computer's
 public identity, relay address and temporary pairing credentials. Keep it private.
 After you confirm the computer, the app uses those credentials to request pairing.
 The relay receives authentication and routing data; the secret used to derive

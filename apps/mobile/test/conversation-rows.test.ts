@@ -103,6 +103,46 @@ describe("conversation rows", () => {
     ]);
   });
 
+  it("hands back the same row for what a new step in the same turn didn't change", () => {
+    // One long turn under a single prompt, as an agent working on its own runs.
+    const turn = [
+      entry("user", "Fix the build"),
+      call("Bash · pnpm test"),
+      result(),
+      entry("assistant", "Tests pass; reading the config."),
+      call("Read · a.ts"),
+    ];
+    const before = conversationRows(turn);
+    const after = conversationRows([...turn, result()], before);
+    expect(after.map((row) => row.kind)).toEqual(["user", "work", "assistant", "work"]);
+    // A list draws a row again only when it is given another one.
+    for (const at of [0, 1, 2]) expect(after[at]).toBe(before[at]);
+    // The step that got its result is a new row, and so is one a later page adds steps to.
+    expect(after[3]).not.toBe(before[3]);
+    const older = conversationRows([call("Read · b.ts"), result(), ...turn.slice(1)], before);
+    expect(older[0]).not.toBe(before[1]);
+    expect(older[0]).toMatchObject({ kind: "work", title: "Read 1 file, ran 1 command" });
+  });
+
+  it("hands back the same steps in a card that gains one", () => {
+    const turn = [
+      entry("user", "Fix the build"),
+      call("Read · a.ts"),
+      result(),
+      call("Read · b.ts"),
+    ];
+    const before = conversationRows(turn);
+    const after = conversationRows([...turn, result(), call("Bash · pnpm test")], before);
+    const steps = (rows: typeof before) => {
+      const row = rows[1]!;
+      return row.kind === "work" ? row.steps : [];
+    };
+    expect(steps(after)).toHaveLength(3);
+    // The step that stands as it did isn't drawn again; the one that got its result is.
+    expect(steps(after)[0]).toBe(steps(before)[0]);
+    expect(steps(after)[1]).not.toBe(steps(before)[1]);
+  });
+
   it("keeps a work row's key when an older page adds earlier steps to it", () => {
     const earlier = [call("Read · a.ts"), result()];
     const shown = [call("Bash · pnpm test"), result(), entry("assistant", "Done.")];
@@ -119,6 +159,21 @@ describe("conversation rows", () => {
       conversationRows([shown[0]!, shown[1]!]),
     );
     expect(new Set(split.map((row) => row.key)).size).toBe(split.length);
+  });
+
+  it("leaves the newer card its key when an older page takes one of its steps", () => {
+    const pair = (text: string, link: string) => [
+      { ...call(text), link },
+      { ...result(), link },
+    ];
+    const [c1, r1] = pair("Read · a.ts", "one");
+    const [c2, r2] = pair("Bash · pnpm test", "two");
+    const said = entry("assistant", "Between");
+    const before = conversationRows([said, r1!, c2!, r2!]);
+    const card = before.find((row) => row.kind === "work")!;
+    const after = conversationRows([c1!, said, r1!, c2!, r2!], before);
+    expect(after.map((row) => row.kind)).toEqual(["work", "assistant", "work"]);
+    expect(after[2]!.key).toBe(card.key);
   });
 
   it("never gives two rows one key, after a prepend and then a message between steps", () => {
@@ -287,7 +342,7 @@ describe("reply Markdown", () => {
       ordered: true,
       items: [
         { marker: "1.", inline: [{ text: "Build" }] },
-        { marker: "2.", inline: [{ text: "Test it" }, { text: " with care" }] },
+        { marker: "2.", inline: [{ text: "Test it with care" }] },
       ],
     });
     expect(blocks[3]).toMatchObject({ items: [{ depth: 0 }, { depth: 1 }] });
@@ -931,4 +986,119 @@ describe("running, background and missing results", () => {
     expect(row.title).toBe("Ran 1 command, managed 1 background task");
     expect(runningJobs(entries)).toBe(0);
   });
+});
+
+describe("rows rebuilt as a chat grows", () => {
+  /** A small seeded generator, so a failure repeats. */
+  const random = (seed: number) => () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const someEntry = (n: number, next: () => number): ConversationWireEntry => {
+    const pick = Math.floor(next() * 10);
+    const link = `l${Math.floor(next() * 12)}`;
+    const job = `j${Math.floor(next() * 5)}`;
+    const id = `e${n}`;
+    if (pick < 2) return { id, kind: "user", text: `Ask ${n}` };
+    if (pick < 4) return { id, kind: "assistant", text: `Reply ${n}` };
+    if (pick === 4)
+      return {
+        id,
+        kind: "tool-call",
+        text: "Plan",
+        style: "checklist",
+        detail: next() < 0.2 ? "" : `x ${n}`,
+      };
+    if (pick === 5) return { id, kind: "group", text: "Thought for 3s" };
+    if (pick < 8) return { id, kind: "tool-call", text: "Bash", ...(next() < 0.8 && { link }) };
+    const state = (["started", "completed", "failed", "stopped"] as const)[Math.floor(next() * 4)]!;
+    return {
+      id,
+      kind: "tool-result",
+      text: "ok",
+      ...(next() < 0.8 && { link }),
+      ...(next() < 0.4 && { job, jobState: state }),
+    } as ConversationWireEntry;
+  };
+
+  it("gives the same rows as building the whole chat afresh, however it changed", () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const next = random(seed);
+      let n = 0;
+      let entries: ConversationWireEntry[] = [];
+      let rows = conversationRows(entries);
+      for (let step = 0; step < 40; step++) {
+        const fresh = () =>
+          Array.from({ length: 1 + Math.floor(next() * 4) }, () => someEntry(n++, next));
+        const change = next();
+        if (change < 0.6) entries = [...entries, ...fresh()];
+        else if (change < 0.8 && entries.length)
+          entries = [...entries.slice(0, -1), { ...entries.at(-1)!, text: `Edited ${step}` }];
+        else if (change < 0.9) entries = [...fresh(), ...entries];
+        else entries = entries.slice(0, Math.floor(entries.length * next()));
+        // The same history without the shortcut: `previous` given as rows it knows nothing about.
+        const whole = conversationRows(entries, [...rows]);
+        rows = conversationRows(entries, rows);
+        expect(rows, `seed ${seed}, step ${step}`).toEqual(whole);
+        expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+      }
+    }
+  });
+
+  it("keeps the very rows of finished turns while a reply is written", () => {
+    const done = Array.from({ length: 40 }, (_, n): ConversationWireEntry[] => [
+      { id: `u${n}`, kind: "user", text: "Ask" },
+      { id: `c${n}`, kind: "tool-call", text: "Bash", link: `k${n}` },
+      { id: `r${n}`, kind: "tool-result", text: "ok", link: `k${n}` },
+    ]).flat();
+    const before = conversationRows([...done, { id: "a", kind: "assistant", text: "Wri" }]);
+    const after = conversationRows(
+      [...done, { id: "a", kind: "assistant", text: "Written" }],
+      before,
+    );
+    const last = after.findLastIndex((row) => row.kind === "user");
+    for (let i = 0; i < last; i++) expect(after[i]).toBe(before[i]);
+    expect(after.at(-1)).toMatchObject({ entry: { text: "Written" } });
+  });
+});
+
+it("reads code indented under a list item, after a blank line and after more code", () => {
+  const blocks = markdownBlocks(
+    "- one\n\n    ```\n    a\n    ```\n\n    ```\n    b\n    ```\nback",
+  );
+  expect(blocks.map((block) => (block.kind === "code" ? block.text : block.kind))).toEqual([
+    "list",
+    "a",
+    "b",
+    "paragraph",
+  ]);
+  // Back at the margin the list is over, and such an indent means nothing again.
+  expect(markdownBlocks("- one\n\nwords\n\n    ```\n    a").some((b) => b.kind === "code")).toBe(
+    false,
+  );
+});
+
+it("ends a list at code on the margin", () => {
+  const source = "- item\n\n```\na\n```\n\n    ```words\n    more";
+  expect(markdownBlocks(source).map((block) => block.kind)).toEqual(["list", "code", "paragraph"]);
+});
+
+it("reads a heading's words without the marks that close it", () => {
+  const text = (source: string) => {
+    const [block] = markdownBlocks(source);
+    return block?.kind === "heading" ? block.inline.map((part) => part.text).join("") : null;
+  };
+  expect(text("## Title ##  ")).toBe("Title");
+  expect(text("# a # b")).toBe("a # b");
+});
+
+it.each([
+  ["a heading", `# a${" ".repeat(50_000)}b`],
+  ["a heading's marks", `# a${"#".repeat(100_000)}b`],
+  ["a table's rule", `| a\n---${" ".repeat(100_000)}x`],
+  ["a wrapped item", `- a\n${"  x\n".repeat(50_000)}`],
+])("stays quick on a long line in %s", (_, source) => {
+  const start = performance.now();
+  markdownBlocks(source);
+  expect(performance.now() - start).toBeLessThan(1500);
 });

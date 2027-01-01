@@ -255,6 +255,35 @@ function codexStatus(rows: readonly string[], at: number, prompt: number): boole
   return false;
 }
 
+const CLAUDE_RULE = /^─{12,}/;
+/** Its prompt mark, or that of its shell and memory modes. */
+const CLAUDE_INPUT = /^[\u276f!#](?:\s|$)/u;
+
+/**
+ * What is typed in Claude Code's input box, or null when the box isn't on the screen. Claude
+ * draws a question in place of the box, so with the box there no question is: a rule at the left
+ * edge, the prompt mark right under it, a rule under the draft, and no dialog's hint below. A
+ * dialog's highlighted choice has no rule right above it and is indented.
+ */
+export function claudeDraft(screen: PromptScreen): string | null {
+  const rows = screen.lines.map((line) =>
+    line.r
+      .map((run) => run.t)
+      .join("")
+      .trimEnd(),
+  );
+  for (let i = rows.length - 1; i > 0; i--) {
+    if (!CLAUDE_INPUT.test(rows[i]!) || !CLAUDE_RULE.test(rows[i - 1]!)) continue;
+    const bottom = rows.findIndex((row, at) => at > i && CLAUDE_RULE.test(row));
+    if (bottom < 0) return null;
+    // Nothing of a dialog below: no hint, which a narrow pane wraps, nor the rule it starts with.
+    const below = rows.slice(bottom + 1).map((row) => row.trim());
+    if (MENU_HINT.test(below.join(" ")) || below.some((row) => CLAUDE_RULE.test(row))) return null;
+    return rows.slice(i, bottom).join("\n").slice(1).trim();
+  }
+  return null;
+}
+
 /** A numbered choice drawn highlighted, with any agent's marker. */
 const MARKED_CHOICE = /^\s*[\u276f\u203a\u25b6\u27a4\u25b8]\s*[1-9][.)]\s+\S/u;
 /** An agent's input row: its prompt mark, then a draft or nothing. */

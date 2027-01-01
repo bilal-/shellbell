@@ -2,6 +2,7 @@ import { Stack } from "expo-router";
 import { useMemo, useState } from "react";
 import { Platform, Pressable, SectionList, Text, TextInput, View } from "react-native";
 import credits from "../src/credits/gen/credits.json";
+import { pdfLicenses } from "../src/files/pdf/gen/document";
 import { terminalLicenses } from "../src/terminal/gen/document";
 import { FONT, tokens } from "../src/theme/tokens";
 
@@ -25,6 +26,17 @@ function shipped(): { title: string; data: Credit[] }[] {
           version: "",
           license: "MIT · OFL-1.1",
           text: terminalLicenses,
+        },
+      ],
+    },
+    {
+      title: "PDF viewer",
+      data: [
+        {
+          name: "PDF.js, its image decoders and the Foxit Symbol and Dingbats fonts",
+          version: "",
+          license: "Apache-2.0 · BSD-3-Clause · BSD-2-Clause",
+          text: pdfLicenses,
         },
       ],
     },

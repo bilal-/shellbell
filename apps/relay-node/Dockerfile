@@ -4,6 +4,8 @@ FROM node:22.23.1-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5
 WORKDIR /build
 RUN corepack enable && corepack prepare pnpm@11.12.0 --activate
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+# The lockfile names the mobile app's patches, so pnpm wants them here too.
+COPY patches ./patches
 COPY packages/protocol/package.json packages/protocol/tsconfig.json ./packages/protocol/
 COPY packages/protocol/src ./packages/protocol/src
 COPY packages/relay-core/package.json packages/relay-core/tsconfig.json ./packages/relay-core/

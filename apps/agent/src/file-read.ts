@@ -13,7 +13,8 @@ import {
 type FileReply = FileMessageOf<"file.data"> | FileMessageOf<"file.error">;
 type ImageType = NonNullable<FileMessageOf<"file.data">["mime"]>;
 
-/** Pictures the phone shows, by extension; anything else is text if it has no NUL bytes. */
+/** Pictures the phone shows, by extension; a `.pdf` is a PDF; anything else is text if it has
+ * no NUL bytes. */
 const IMAGE_TYPES: Readonly<Record<string, ImageType>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -21,6 +22,8 @@ const IMAGE_TYPES: Readonly<Record<string, ImageType>> = {
   ".gif": "image/gif",
   ".webp": "image/webp",
 };
+/** How a PDF starts. Readers allow junk before it; one that needs that isn't shown. */
+const PDF_SIGNATURE = "%PDF-";
 /** How much of a file's start decides whether it is text, as `file` and Git do. */
 const SNIFF_BYTES = 8_192;
 
@@ -191,8 +194,9 @@ export async function readFilePiece(
     if (!stat.isFile()) return fail("not-file");
     if (stat.size > BigInt(Number.MAX_SAFE_INTEGER)) return fail("not-file");
     const size = Number(stat.size);
-    const mime = IMAGE_TYPES[extname(real).toLowerCase()];
-    const kind: FileKind = mime ? "image" : "text";
+    const extension = extname(real).toLowerCase();
+    const mime = IMAGE_TYPES[extension];
+    const kind: FileKind = mime ? "image" : extension === ".pdf" ? "pdf" : "text";
     // Which file this is and, while all of it is shown, its size and last change: a piece from
     // any other version would mix two files. A text file at or past the shown limit is its
     // identity alone, so a log still growing past what the phone shows loads in pieces; a
@@ -203,8 +207,15 @@ export async function readFilePiece(
         : `${stat.dev}-${stat.ino}-${stat.size}-${stat.mtimeNs}`;
     if (request.version !== undefined && request.version !== version) return fail("changed");
     if (kind === "image" && size > FILE_LIMITS.imageBytes) return fail("too-large");
+    if (kind === "pdf" && size > FILE_LIMITS.pdfBytes) return fail("too-large");
     const head = await step(readAt(file, 0, Math.min(SNIFF_BYTES, size)));
-    if (mime ? !isSignature(mime, head) : head.includes(0)) return fail("binary");
+    const known =
+      kind === "pdf"
+        ? String.fromCharCode(...head.subarray(0, PDF_SIGNATURE.length)) === PDF_SIGNATURE
+        : mime
+          ? isSignature(mime, head)
+          : !head.includes(0);
+    if (!known) return fail("binary");
     const end = fileServedBytes(kind, size);
     const from = Math.min(request.offset, end);
     const bytes = await step(readAt(file, from, Math.min(request.length, end - from)));

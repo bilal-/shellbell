@@ -18,6 +18,8 @@ export const FILE_LIMITS = {
   textBytes: 1_048_576,
   /** The largest picture the computer sends at all. */
   imageBytes: 10_485_760,
+  /** The largest PDF the computer sends at all: it is drawn on the phone, and needs all of it. */
+  pdfBytes: 20_971_520,
   /** Reads the computer serves at once per phone; more are answered `busy`. */
   inFlight: 8,
   /**
@@ -28,8 +30,8 @@ export const FILE_LIMITS = {
   viewerInFlight: 3,
 } as const;
 
-/** What the computer made of a file: text to show, or a picture of the given type. */
-export const FileKindSchema = z.enum(["text", "image"]);
+/** What the computer made of a file: text to show, a picture of the given type, or a PDF. */
+export const FileKindSchema = z.enum(["text", "image", "pdf"]);
 export type FileKind = z.infer<typeof FileKindSchema>;
 
 export const FILE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
@@ -38,8 +40,8 @@ export const FileImageTypeSchema = z.enum(FILE_IMAGE_TYPES);
 /**
  * Why a file can't be shown, each with its own plain words on the phone:
  * `missing` no such file; `directory` a folder; `not-file` a device, pipe or socket;
- * `denied` the computer refused to read it; `too-large` a picture over the limit;
- * `binary` neither text nor a picture the phone shows; `changed` it changed between pieces;
+ * `denied` the computer refused to read it; `too-large` a picture or PDF over its limit;
+ * `binary` not text, nor a picture or PDF the phone shows; `changed` it changed between pieces;
  * `no-folder` a relative path in a session whose folder isn't known; `busy` too many reads at
  * once; `failed` anything else.
  */
@@ -101,5 +103,5 @@ export type FileMessageOf<T extends FileMessage["type"]> = Extract<FileMessage, 
 
 /** How many bytes of a file of this kind and size the computer sends. */
 export function fileServedBytes(kind: FileKind, fileSize: number): number {
-  return kind === "image" ? fileSize : Math.min(fileSize, FILE_LIMITS.textBytes);
+  return kind === "text" ? Math.min(fileSize, FILE_LIMITS.textBytes) : fileSize;
 }

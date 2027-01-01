@@ -24,10 +24,14 @@ vi.mock("react-native", async () => {
   return {
     Platform: { OS: "ios" },
     Keyboard: { dismiss: native.dismiss },
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
     View: host("View"),
     Text: host("Text"),
     Pressable: host("Pressable"),
-    TextInput: host("TextInput"),
+    ActivityIndicator: host("ActivityIndicator"),
+    TextInput: Object.assign(host("TextInput"), {
+      State: { currentlyFocusedInput: () => null },
+    }),
     ScrollView: host("ScrollView"),
     Modal: (props: { visible: boolean }) => (props.visible ? createElement("Modal", props) : null),
   };
@@ -69,8 +73,10 @@ vi.mock("../src/net/manager", () => ({
 }));
 
 import { InputBar } from "../src/input/InputBar";
+import { SENDING_SHOWN_MS } from "../src/input/SendButton";
 import { setScreenHidden } from "../src/security/screen-hidden";
 import { useConnectionsStore } from "../src/store/connections";
+import { useDrafts } from "../src/store/drafts";
 import { TerminalControls } from "../src/terminal/controls";
 import { NavigationViewport } from "../src/ui/NavigationViewport";
 
@@ -226,7 +232,7 @@ describe("mounted compact input", () => {
         key: "ctrl-c",
       });
       native.request.mockClear();
-      await act(async () => button("Paste to terminal").props.onPress());
+      await act(async () => button("Paste").props.onPress());
       expect(native.request).not.toHaveBeenCalled();
       expect(field.props.value).toBe("pasted");
       native.request.mockClear();
@@ -255,6 +261,7 @@ describe("mounted compact input", () => {
     native.request.mockClear();
     native.connectionStatus = "online";
     useConnectionsStore.setState({ byComputer: {} });
+    useDrafts.setState({ entries: {} });
   });
 
   it("keeps unsent line drafts through network loss and only sends after explicit submission", async () => {
@@ -427,7 +434,9 @@ describe("mounted compact input", () => {
       expect(commands).not.toHaveBeenCalled();
       expect(native.request).not.toHaveBeenCalled();
       await act(async () => button("Send").props.onPress());
-      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("first\nsecond", "r1");
+      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("first\nsecond", "r1", {
+        onLateOutcome: expect.any(Function),
+      });
       expect(commands).not.toHaveBeenCalled();
       expect(field.props.value).toBe("");
     } finally {
@@ -525,6 +534,250 @@ describe("mounted compact input", () => {
       expect(field.props.value).toBe("one\ntwo");
       expect(commands).not.toHaveBeenCalled();
     } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  describe("a draft completed with Tab that may not have arrived", () => {
+    const mount = async (
+      onTypeDraft: (data: string, reqId: string) => Promise<unknown>,
+      onSubmitLine?: () => Promise<true>,
+    ) => {
+      const root = createRoot();
+      const controls = new TerminalControls();
+      controls.bind(vi.fn(() => true));
+      let id = 0;
+      native.newReqId.mockReset().mockImplementation(() => `id${++id}`);
+      useConnectionsStore.getState().patch("f", () => ({ status: "online", toast: undefined }));
+      await act(async () =>
+        root.render(
+          createElement(InputBar, {
+            fp: "f",
+            sessionId: "tmux:a",
+            accent: "#0f0",
+            showChips: false,
+            terminalControls: controls,
+            onTerminalInput: () => true,
+            onTypeDraft: onTypeDraft as never,
+            onSubmitLine,
+          }),
+        ),
+      );
+      const field = root.container.queryAll((n) => n.type === "TextInput")[0]!;
+      const tabKey = () =>
+        root.container.queryAll(
+          (n) => n.type === "Pressable" && n.props.accessibilityLabel === "Tab",
+        )[0]!;
+      const tab = () => act(async () => tabKey().props.onPress());
+      const type = (value: string) => act(async () => field.props.onChangeText(value));
+      const send = () =>
+        act(async () => {
+          void root.container
+            .queryAll((n) => n.type === "Pressable" && n.props.accessibilityLabel === "Send")[0]!
+            .props.onPress();
+        });
+      const done = async () => {
+        await act(async () => root.unmount());
+        native.newReqId.mockReset().mockReturnValue("r1");
+      };
+      return { field, tab, tabKey, type, send, done };
+    };
+
+    it.each(["not-sent", "delivery-unknown", false])(
+      "brings the draft back in front of what was typed since (%s)",
+      async (outcome) => {
+        let settle!: (value: unknown) => void;
+        const onTypeDraft = vi.fn(
+          () =>
+            new Promise((resolve) => {
+              settle = resolve;
+            }),
+        );
+        const bar = await mount(onTypeDraft);
+        try {
+          await bar.type("git ch");
+          await bar.tab();
+          expect(onTypeDraft).toHaveBeenCalledExactlyOnceWith("git ch\t", "id1");
+          expect(bar.field.props.value).toBe("");
+          await bar.type("eck");
+          await act(async () => settle(outcome));
+          expect(bar.field.props.value).toBe("git check");
+        } finally {
+          await bar.done();
+        }
+      },
+    );
+
+    it("types a draft once for two quick Tabs, before the field has cleared", async () => {
+      const onTypeDraft = vi.fn(async () => true);
+      const bar = await mount(onTypeDraft);
+      try {
+        await bar.type("git ");
+        const press = bar.tabKey().props.onPress;
+        await act(async () => {
+          press();
+          press();
+        });
+        expect(onTypeDraft).toHaveBeenCalledExactlyOnceWith("git \t", "id1");
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("brings two drafts back in the order they were typed", async () => {
+      const settle: ((value: unknown) => void)[] = [];
+      const bar = await mount(() => new Promise((resolve) => settle.push(resolve)));
+      try {
+        await bar.type("cd ");
+        await bar.tab();
+        await bar.type("src");
+        await bar.tab();
+        await bar.type("/app");
+        await act(async () => {
+          for (const done of settle) done("delivery-unknown");
+        });
+        expect(bar.field.props.value).toBe("cd src/app");
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("keeps that order when typing goes on in between, or the later one fails first", async () => {
+      for (const later of [false, true]) {
+        const settle: ((value: unknown) => void)[] = [];
+        const bar = await mount(() => new Promise((resolve) => settle.push(resolve)));
+        try {
+          await bar.type("cd ");
+          await bar.tab();
+          await bar.type("src/");
+          await bar.tab();
+          const [first, second] = later ? [1, 0] : [0, 1];
+          await act(async () => settle[first]!("delivery-unknown"));
+          await bar.type(`${bar.field.props.value}main`);
+          await act(async () => settle[second]!("delivery-unknown"));
+          expect(bar.field.props.value).toBe("cd src/main");
+        } finally {
+          await bar.done();
+        }
+      }
+    });
+
+    it("keeps a corrected draft in front of a later one that comes back", async () => {
+      const settle: ((value: unknown) => void)[] = [];
+      const bar = await mount(() => new Promise((resolve) => settle.push(resolve)));
+      try {
+        await bar.type("gti ");
+        await bar.tab();
+        await bar.type("checkout ");
+        await bar.tab();
+        await bar.type("main");
+        await act(async () => settle[0]!("delivery-unknown"));
+        await bar.type("git main");
+        await act(async () => settle[1]!("delivery-unknown"));
+        expect(bar.field.props.value).toBe("git checkout main");
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("clears a sent line even when a draft comes back while it is being sent", async () => {
+      let failTab!: (value: unknown) => void;
+      let sent!: (value: true) => void;
+      const bar = await mount(
+        () =>
+          new Promise((resolve) => {
+            failTab = resolve;
+          }),
+        () =>
+          new Promise((resolve) => {
+            sent = resolve;
+          }),
+      );
+      try {
+        await bar.type("ls");
+        await bar.tab();
+        await bar.type("pwd");
+        await bar.send();
+        await act(async () => failTab(false));
+        expect(bar.field.props.value).toBe("pwd");
+        await act(async () => sent(true));
+        expect(bar.field.props.value).toBe("ls");
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("gives the same words a new request once the draft was changed", async () => {
+      const onTypeDraft = vi
+        .fn<(data: string, reqId: string) => Promise<unknown>>()
+        .mockResolvedValueOnce("delivery-unknown")
+        .mockResolvedValue(true);
+      const bar = await mount(onTypeDraft);
+      try {
+        await bar.type("git ");
+        await bar.tab();
+        await bar.type("");
+        await bar.type("git ");
+        await bar.tab();
+        expect(onTypeDraft.mock.calls.map(([, reqId]) => reqId)).toEqual(["id1", "id2"]);
+      } finally {
+        await bar.done();
+      }
+    });
+
+    it("repeats an unconfirmed Tab as the same request, and a delivered one as a new request", async () => {
+      const onTypeDraft = vi
+        .fn<(data: string, reqId: string) => Promise<unknown>>()
+        .mockResolvedValueOnce("delivery-unknown")
+        .mockResolvedValue(true);
+      const bar = await mount(onTypeDraft);
+      try {
+        await bar.type("cd ");
+        await bar.tab();
+        expect(bar.field.props.value).toBe("cd ");
+        expect(useConnectionsStore.getState().read("f").toast).toMatch(/not sure/i);
+        await bar.tab();
+        expect(bar.field.props.value).toBe("");
+        await bar.type("cd ");
+        await bar.tab();
+        expect(onTypeDraft.mock.calls.map(([, reqId]) => reqId)).toEqual(["id1", "id1", "id2"]);
+      } finally {
+        await bar.done();
+      }
+    });
+  });
+
+  it("keeps a refused line and its identity without saying it may have run", async () => {
+    const { NotSentError } = await import("../src/net/connection");
+    const root = createRoot();
+    native.newReqId.mockReset().mockReturnValueOnce("first").mockReturnValue("fresh");
+    native.request.mockReset().mockRejectedValueOnce(new NotSentError());
+    native.request.mockResolvedValue({ type: "ack", reqId: "first", ok: true });
+    try {
+      useConnectionsStore.getState().patch("f", () => ({ status: "online", toast: undefined }));
+      await act(async () =>
+        root.render(
+          createElement(InputBar, {
+            fp: "f",
+            sessionId: "fixture",
+            accent: "#0f0",
+            showChips: false,
+          }),
+        ),
+      );
+      const field = root.container.queryAll((node) => node.type === "TextInput")[0]!;
+      await act(async () => field.props.onChangeText("rm old"));
+      await act(async () => field.props.onSubmitEditing());
+      expect(field.props.value).toBe("rm old");
+      expect(useConnectionsStore.getState().read("f").toast).toMatch(/^Not sent/);
+      await act(async () => field.props.onSubmitEditing());
+      expect(native.request.mock.calls.map(([message]) => message.reqId)).toEqual([
+        "first",
+        "first",
+      ]);
+      expect(field.props.value).toBe("");
+    } finally {
+      native.newReqId.mockReset().mockReturnValue("r1");
       await act(async () => root.unmount());
     }
   });
@@ -641,7 +894,7 @@ describe("mounted compact input", () => {
         );
       expect(key("Control C")).toHaveLength(1);
       expect(key("Control C")[0]!.props.style.height).toBe(40);
-      expect(key("Paste to terminal")).toHaveLength(1);
+      expect(key("Paste")).toHaveLength(1);
       expect(key("Escape")).toHaveLength(1);
       expect(native.dismiss).not.toHaveBeenCalled();
       expect(native.request).not.toHaveBeenCalled();
@@ -926,7 +1179,7 @@ describe("input size admission", () => {
     }
   });
 
-  it("retains command composition on older hosts with a hardware keyboard and hides key accessories", async () => {
+  it("retains command composition on older hosts with a hardware keyboard, and the keys it can't type there", async () => {
     const root = createRoot();
     try {
       useConnectionsStore.getState().patch("f", () => ({ status: "online" }));
@@ -948,7 +1201,7 @@ describe("input size admission", () => {
             node.props.accessibilityLabel === "Key guide" ||
             node.props.accessibilityLabel === "Control modifier",
         ),
-      ).toHaveLength(0);
+      ).toHaveLength(2);
     } finally {
       await act(async () => root.unmount());
     }
@@ -986,14 +1239,25 @@ describe("input size admission", () => {
       await act(async () => {
         void button("Send").props.onPress();
       });
-      expect(submitLine).toHaveBeenCalledExactlyOnceWith("retain me", "r1");
+      expect(submitLine).toHaveBeenCalledExactlyOnceWith("retain me", "r1", {
+        onLateOutcome: expect.any(Function),
+      });
       expect(field.props.value).toBe("retain me");
       expect(button("Send").props.disabled).toBe(true);
       await act(async () => {
         void button("Send").props.onPress();
       });
       expect(submitLine).toHaveBeenCalledTimes(1);
+      expect(button("Send").props.accessibilityState.busy).toBe(true);
+      // Only a slow send shows that it is under way; a quick one must not flicker.
+      const turning = () => root.container.queryAll((node) => node.type === "ActivityIndicator");
+      expect(turning()).toHaveLength(0);
+      await act(async () => new Promise((resolve) => setTimeout(resolve, SENDING_SHOWN_MS + 20)));
+      expect(turning()).toHaveLength(1);
+      expect(button("Send").props.style.backgroundColor).not.toBe("#0f0");
       await act(async () => finish(false));
+      expect(turning()).toHaveLength(0);
+      expect(button("Send").props.style.backgroundColor).toBe("#0f0");
       expect(field.props.value).toBe("retain me");
       expect(useConnectionsStore.getState().read("f").history).toEqual([]);
       await act(async () => {
@@ -1013,6 +1277,7 @@ describe("input size admission", () => {
     native.clipboard = "pasted";
     native.connectionStatus = "online";
     useConnectionsStore.setState({ byComputer: {} });
+    useDrafts.setState({ entries: {} });
   });
   it.each(["x".repeat(60_000), "界".repeat(20_000), "x".repeat(65_537)])(
     "keeps oversized clipboard text for review and rejects submission before sending Enter (%#)",
@@ -1032,8 +1297,7 @@ describe("input size admission", () => {
           ),
         );
         const paste = root.container.queryAll(
-          (node) =>
-            node.type === "Pressable" && node.props.accessibilityLabel === "Paste to terminal",
+          (node) => node.type === "Pressable" && node.props.accessibilityLabel === "Paste",
         )[0]!;
         await act(async () => paste.props.onPress());
         expect(native.request).not.toHaveBeenCalled();

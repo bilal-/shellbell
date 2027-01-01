@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   agentActivity,
   antigravityBusy,
+  claudeDraft,
   codexActivity,
   menuWaiting,
   screenActivity,
@@ -513,5 +514,32 @@ describe("menuWaiting", () => {
       expect(screenActivity("agy", screen(lines))).toBe("unknown");
       expect(waiting(lines)).toBe(false);
     });
+  });
+});
+
+describe("claudeDraft", () => {
+  const dir = join(import.meta.dirname, "../../../packages/protocol/test/fixtures/prompt-screens");
+  const screen = (rows: string[]) => ({ lines: rows.map((t) => ({ r: [{ t }] })) }) as never;
+  const claude = readdirSync(dir).filter((name) => name.startsWith("claude-"));
+  // Recorded with no question open; every other Claude recording has one, or is a reply alone.
+  const free = [
+    "claude-2.1.353-bash-denied-scrollback.txt",
+    "claude-2.1.353-user-numbered-list.txt",
+  ];
+
+  it.each(claude)("%s", (name) => {
+    const rows = readFileSync(join(dir, name), "utf8").split("\n");
+    expect(claudeDraft(screen(rows))).toBe(free.includes(name) ? "" : null);
+  });
+
+  it("reads a draft of several lines, and no box still half drawn", () => {
+    expect(claudeDraft(screen(["● Done", RULE, "❯ fix the", "  tests", RULE, "  ? help"]))).toBe(
+      "fix the\n  tests",
+    );
+    expect(claudeDraft(screen(["● Done", RULE, "❯ "]))).toBeNull();
+    expect(claudeDraft(screen([RULE, "❯ 1. Yes", RULE, " esc to cancel"]))).toBeNull();
+    // A hint wrapped in a narrow pane, and an old box above a dialog with its own rule.
+    expect(claudeDraft(screen([RULE, "❯ ", RULE, " tab to amend · esc", " to cancel"]))).toBeNull();
+    expect(claudeDraft(screen([RULE, "❯ ", RULE, "", RULE, " Bash command"]))).toBeNull();
   });
 });

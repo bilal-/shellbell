@@ -1,19 +1,22 @@
 import { Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 import { AppIcon } from "../ui/AppIcon";
+import { useTextScale } from "../ui/text-scale";
 import { agentHarness, agentTextColor } from "./registry";
 
 /** The agent's mark in its brand colour; the generic agent icon for agents not in the registry. */
 export function AgentMark({ kind, size = 14 }: { kind: string | undefined; size?: number }) {
   const harness = agentHarness(kind);
-  if (!harness) return <AppIcon name="agent" size={size - 3} color={tokens.textMuted} />;
+  // The system enlarges the letters; their box keeps up.
+  const box = Math.round(size * useTextScale());
+  if (!harness) return <AppIcon name="agent" size={box - 3} color={tokens.textMuted} />;
   return (
     <View
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden
       style={{
-        minWidth: size,
-        height: size,
+        minWidth: box,
+        height: box,
         paddingHorizontal: harness.mark.length > 1 ? 2 : 0,
         borderRadius: 4,
         backgroundColor: `${harness.color}26`,

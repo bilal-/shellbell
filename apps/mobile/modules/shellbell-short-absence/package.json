@@ -1,0 +1,9 @@
+{
+  "name": "shellbell-short-absence",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keeps the connection through a short absence",
+  "license": "MIT",
+  "author": "Bilal",
+  "homepage": "https://github.com/bilal-/shellbell"
+}

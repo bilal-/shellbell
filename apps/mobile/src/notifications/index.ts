@@ -5,6 +5,7 @@ import Storage from "expo-sqlite/kv-store";
 import * as TaskManager from "expo-task-manager";
 import { Platform } from "react-native";
 import { connectionManager } from "../net/manager";
+import { useComputersStore } from "../store/computers";
 import { useConnectionsStore } from "../store/connections";
 import { tokens } from "../theme/tokens";
 import { notificationIdFor } from "./content";
@@ -116,6 +117,13 @@ export async function ensureChannel(api: NotificationsApi = expoNotificationsApi
   await api.ensureChannel();
 }
 
+/** Whether the system already lets Shellbell notify, so there is nothing to ask. */
+export async function notificationsAllowed(
+  api: NotificationsApi = expoNotificationsApi,
+): Promise<boolean> {
+  return (await api.getPermissions()).granted;
+}
+
 /** Spec 10.8: asked once, after the first successful pairing. `false` if already denied. */
 export async function requestPermissionOnce(
   api: NotificationsApi = expoNotificationsApi,
@@ -172,11 +180,24 @@ export function installTapHandler(
 }
 
 /** Spec 10.8 foreground path: in-app toast + haptic. `unread` is already bumped by the manager. */
-export function showForegroundEvent(fp: string, sessionTitle: string, kind: string): void {
-  const text = foregroundToast(sessionTitle, kind);
+export function showForegroundEvent(
+  fp: string,
+  sessionTitle: string,
+  kind: string,
+  sessionId: string,
+): void {
+  const computers = useComputersStore.getState().computers.filter((c) => !c.removing);
+  // With one computer its name says nothing.
+  const computer = computers.length > 1 && computers.find((c) => c.fp === fp)?.name;
+  const text = foregroundToast(computer ? `${sessionTitle} on ${computer}` : sessionTitle, kind);
   if (text === null) return;
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-  useConnectionsStore.getState().patch(fp, () => ({ toast: text }));
+  // Which terminal it was, as another may hold the same ID by the time of a tap.
+  const instance = connectionManager.sessionInstance(fp, sessionId);
+  useConnectionsStore.getState().patch(fp, () => ({
+    toast: text,
+    toastSession: { text, sessionId, ...(instance && { instance }) },
+  }));
 }
 
 /**

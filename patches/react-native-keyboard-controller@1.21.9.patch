@@ -1,0 +1,195 @@
+diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
+index ef37c24dbd82b8cf70bf09fe349a6f15f0408296..dcb0bcfd34498b6647e85104492983875cc48711 100644
+--- a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
++++ b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
+@@ -172,6 +172,16 @@ class KeyboardAnimationCallback(
+       this.onKeyboardResized(keyboardHeight)
+     }
+ 
++    // A keyboard that belonged to a closed dialog goes without an animation for this window.
++    // An animated change has called `onStart` by the next frame.
++    if (!isSuspended && !isMoving && !isResizeHandledInCallbackMethods && isKeyboardVisible != isKeyboardTakingRoom()) {
++      view.postOnAnimation {
++        if (!isSuspended && !isTransitioning && isKeyboardVisible != isKeyboardTakingRoom()) {
++          report()
++        }
++      }
++    }
++
+     return insets
+   }
+ 
+@@ -388,7 +398,31 @@ class KeyboardAnimationCallback(
+     }
+   }
+ 
++  /** Ends a suspension and reports where the keyboard is now, whatever was missed meanwhile. */
++  fun resume() {
++    isSuspended = false
++    report()
++  }
++
++  /** A floating keyboard is visible but covers nothing at the bottom. */
++  private fun isKeyboardTakingRoom(): Boolean = isKeyboardVisible() && getCurrentKeyboardHeight() > 0
++
++  private fun report() {
++    val keyboardHeight = getCurrentKeyboardHeight()
++    if (isKeyboardTakingRoom()) {
++      isKeyboardVisible = true
++      prevKeyboardHeight = keyboardHeight
++      isTransitioning = false
++      pendingStartEvent = null
++      onKeyboardResized(keyboardHeight)
++    } else {
++      syncKeyboardPosition(0.0, false)
++    }
++  }
++
+   fun destroy() {
++    // A report waiting for the next frame would speak for a window that is gone.
++    isSuspended = true
+     pendingStartEvent = null
+     view.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener)
+     layoutObserver?.destroy()
+diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt b/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
+index a00689bbf20c95fb690b5f7d061881fbd0fbc056..1447aae371c72e8ef14949f9c6c438ef3f3f6d06 100644
+--- a/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
++++ b/android/src/main/java/com/reactnativekeyboardcontroller/modal/ModalAttachedWatcher.kt
+@@ -27,6 +27,8 @@ class ModalAttachedWatcher(
+ ) : EventDispatcherListener {
+   private val uiManager = reactContext.uiManager
+   private val eventDispatcher = reactContext.eventDispatcher
++  /** Open dialogs, oldest first. Only the one on top hears the keyboard. */
++  private val openModals = mutableListOf<KeyboardAnimationCallback>()
+ 
+   override fun onEventDispatch(event: Event<*>) {
+     if (event.eventName != MODAL_SHOW_EVENT) {
+@@ -46,6 +48,10 @@ class ModalAttachedWatcher(
+     }
+ 
+     val dialog = modal.dialog
++    // Closed before its "shown" event arrived: it will never report closing again.
++    if (dialog?.isShowing != true) {
++      return
++    }
+     val window = dialog?.window
+     val rootView = window?.decorView?.rootView as ViewGroup?
+ 
+@@ -64,11 +70,32 @@ class ModalAttachedWatcher(
+ 
+       rootView.addView(eventView)
+ 
++      // Registered before anything below: `syncKeyboardPosition` can make Fabric apply a pending
++      // commit that closes this very dialog, and a listener added after that is never called, so
++      // the main callback would stay suspended and the app would never follow the keyboard again.
++      dialog?.setOnDismissListener {
++        if (!areEventsComingFromOwnWindow) {
++          callback.syncKeyboardPosition()
++        }
++        callback.destroy()
++        eventView.removeSelf()
++        // The closed dialog's own insets always say "hidden"; the keyboard may already be back
++        // under the window below, which got none of its events while it was suspended.
++        if (areEventsComingFromOwnWindow) {
++          val wasOnTop = openModals.lastOrNull() === callback
++          openModals.remove(callback)
++          if (wasOnTop) {
++            (openModals.lastOrNull() ?: this.callback())?.resume()
++          }
++        }
++      }
++
+       if (areEventsComingFromOwnWindow) {
+         // on Android < 12 all events for `WindowInsetsAnimationCallback`
+         // go through main `rootView`, so we don't need to stop main
+         // callback - otherwise keyboard transitions will not be animated
+-        this.callback()?.suspend(true)
++        (openModals.lastOrNull() ?: this.callback())?.suspend(true)
++        openModals.add(callback)
+         // attaching callback to Modal on Android < 12 can cause ghost animations, see: https://github.com/kirillzyusko/react-native-keyboard-controller/pull/718
+         // and overall attaching additional callbacks (if animation events go through the main window) is not necessary
+         ViewCompat.setWindowInsetsAnimationCallback(rootView, callback)
+@@ -85,13 +112,6 @@ class ModalAttachedWatcher(
+         callback.syncKeyboardPosition(0.0, false)
+       }
+ 
+-      dialog?.setOnDismissListener {
+-        callback.syncKeyboardPosition()
+-        callback.destroy()
+-        eventView.removeSelf()
+-        this.callback()?.suspend(false)
+-      }
+-
+       // imitating edge-to-edge mode behavior
+       window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+     }
+diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/modules/KeyboardControllerModuleImpl.kt b/android/src/main/java/com/reactnativekeyboardcontroller/modules/KeyboardControllerModuleImpl.kt
+index 8bffcae86529cfb1ee65a832f3a31c703f4e333c..ea10b52a2742c14d8893bfd1c375891892e37a60 100644
+--- a/android/src/main/java/com/reactnativekeyboardcontroller/modules/KeyboardControllerModuleImpl.kt
++++ b/android/src/main/java/com/reactnativekeyboardcontroller/modules/KeyboardControllerModuleImpl.kt
+@@ -4,6 +4,8 @@ import android.content.Context
+ import android.os.Build
+ import android.view.View
+ import android.view.inputmethod.InputMethodManager
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
+ import com.facebook.react.bridge.Arguments
+ import com.facebook.react.bridge.Promise
+ import com.facebook.react.bridge.ReactApplicationContext
+@@ -45,29 +47,38 @@ class KeyboardControllerModuleImpl(
+     animated: Boolean,
+   ) {
+     val activity = mReactContext.currentActivity
+-    val view: View? = FocusedInputHolder.get()
+ 
+-    if (view != null) {
+-      UiThreadUtil.runOnUiThread {
+-        fun maybeClearFocus() {
+-          if (!keepFocus) {
+-            view.clearFocus()
+-          }
++    UiThreadUtil.runOnUiThread {
++      // Looked up here, not before: a field being removed can leave its window in between.
++      val view: View? = FocusedInputHolder.get()
++
++      if (view == null || !view.isAttachedToWindow) {
++        // The field has gone and left its keyboard up. Android refuses a request made through the
++        // field, and still reports success; the window hides its keyboard without one.
++        activity?.window?.let {
++          WindowCompat.getInsetsController(it, it.decorView).hide(WindowInsetsCompat.Type.ime())
++        }
++        return@runOnUiThread
++      }
++
++      fun maybeClearFocus() {
++        if (!keepFocus) {
++          view.clearFocus()
+         }
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !animated) {
+-          controller.startControlRequest(view) { insetsController ->
+-            insetsController.finish(false)
++      }
++      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !animated) {
++        controller.startControlRequest(view) { insetsController ->
++          insetsController.finish(false)
+ 
+-            view.post {
+-              maybeClearFocus()
+-            }
++          view.post {
++            maybeClearFocus()
+           }
+-        } else {
+-          val imm = activity?.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+-          imm?.hideSoftInputFromWindow(view.windowToken, 0)
+-
+-          maybeClearFocus()
+         }
++      } else {
++        val imm = activity?.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
++        imm?.hideSoftInputFromWindow(view.windowToken, 0)
++
++        maybeClearFocus()
+       }
+     }
+   }

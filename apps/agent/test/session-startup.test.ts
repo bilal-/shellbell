@@ -10,8 +10,9 @@ import {
   macApplicationInstalled,
   macApplicationLauncher,
   waitForBackend,
+  waitForITerm,
 } from "../src/backends/session-startup.js";
-import type { TerminalBackend } from "../src/backends/types.js";
+import { NotShownOnComputer, type TerminalBackend } from "../src/backends/types.js";
 import { createLogger } from "../src/log.js";
 
 const log = createLogger({ stdout: false });
@@ -163,6 +164,40 @@ describe("explicit terminal startup", () => {
     expect(await backend.createSession({ kind: "tab", backend: "herdr" })).toBe("first-terminal");
     expect(request).toHaveBeenCalledWith("workspace.create", { cwd: homedir(), focus: false });
     expect(request).toHaveBeenCalledOnce();
+  });
+});
+
+describe("waiting for iTerm2 on a phone's request", () => {
+  afterEach(() => vi.useRealTimers());
+  const registry = (connected: { name: string }[] = []) =>
+    ({ connected: () => connected, on: () => () => {} }) as unknown as BackendRegistry;
+
+  it("says at once when it needs approval on the computer", async () => {
+    await expect(waitForITerm(registry(), () => "needs-consent", 50)).rejects.toThrow(
+      NotShownOnComputer,
+    );
+  });
+
+  it("waits out an API that reads as off, then says how to turn it on", async () => {
+    vi.useFakeTimers();
+    let settled = false;
+    const waiting = waitForITerm(registry(), () => "api-off", 50).finally(() => {
+      settled = true;
+    });
+    const rejected = expect(waiting).rejects.toThrow("Enable Python API");
+    await vi.advanceTimersByTimeAsync(40);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    await rejected;
+  });
+
+  it("keeps the plain timeout when nothing explains it, and passes once connected", async () => {
+    await expect(waitForITerm(registry(), () => undefined, 5)).rejects.toThrow(
+      "did not become ready",
+    );
+    await expect(
+      waitForITerm(registry([{ name: "iterm2" }]), () => "api-off", 5),
+    ).resolves.toBeUndefined();
   });
 });
 

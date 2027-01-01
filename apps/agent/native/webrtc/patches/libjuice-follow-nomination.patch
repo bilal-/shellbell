@@ -1,0 +1,56 @@
+diff --git a/src/agent.c b/src/agent.c
+index 6d1dcf2..4a6aed7 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -1076,7 +1076,11 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
+ 			// If more than one candidate pair is nominated by the controlling agent, and if the
+ 			// controlled agent accepts multiple nominations requests, the agents MUST produce the
+ 			// selected pairs and use the pairs with the highest priority.
+-			if (!nominated_pair) {
++			// Shellbell: a peer that moved to another network nominates a second pair, often with
++			// the same priority, and no longer listens on the first for long. So when controlled,
++			// follow its latest nomination.
++			if (!nominated_pair || (agent->mode == AGENT_MODE_CONTROLLED &&
++			                        pair == agent->latest_nominated_pair)) {
+ 				nominated_pair = pair;
+ 				selected_pair = pair;
+ 			}
+@@ -1172,6 +1176,8 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
+ 			if (nominated_entry &&
+ 			    nominated_entry->state != AGENT_STUN_ENTRY_STATE_SUCCEEDED_KEEPALIVE) {
+ 				nominated_entry->state = AGENT_STUN_ENTRY_STATE_SUCCEEDED_KEEPALIVE;
++				// Consent was not refreshed while another pair was in use: restart it
++				nominated_pair->consent_expiry = now + CONSENT_TIMEOUT;
+ 				agent_arm_keepalive(agent, nominated_entry);
+ 				atomic_store(&agent->selected_entry, nominated_entry); // for consistency
+ 			}
+@@ -1498,6 +1504,7 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
+ 			if (pair->state == ICE_CANDIDATE_PAIR_STATE_SUCCEEDED) {
+ 				JLOG_DEBUG("Got a nominated pair (controlled)");
+ 				pair->nominated = true;
++				agent->latest_nominated_pair = pair;
+ 			} else if (!pair->nomination_requested) {
+ 				JLOG_DEBUG("Pair nomination requested (controlled)");
+ 				pair->nomination_requested = true;
+@@ -1595,6 +1602,9 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
+ 			if (pair->nomination_requested) {
+ 				JLOG_DEBUG("Got a nominated pair (%s)",
+ 				           agent->mode == AGENT_MODE_CONTROLLING ? "controlling" : "controlled");
++				// Keepalive responses on an earlier nominated pair are not a new nomination
++				if (!pair->nominated)
++					agent->latest_nominated_pair = pair;
+ 				pair->nominated = true;
+ 			}
+ 		} else if (entry->type == AGENT_STUN_ENTRY_TYPE_SERVER) {
+diff --git a/src/agent.h b/src/agent.h
+index bccdde3..7cfcd8a 100644
+--- a/src/agent.h
++++ b/src/agent.h
+@@ -137,6 +137,7 @@ struct juice_agent {
+ 	ice_candidate_pair_t candidate_pairs[MAX_CANDIDATE_PAIRS_COUNT];
+ 	ice_candidate_pair_t *ordered_pairs[MAX_CANDIDATE_PAIRS_COUNT];
+ 	ice_candidate_pair_t *selected_pair;
++	ice_candidate_pair_t *latest_nominated_pair; // controlled only
+ 	int candidate_pairs_count;
+ 
+ 	agent_stun_entry_t entries[MAX_STUN_ENTRIES_COUNT];

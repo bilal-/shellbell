@@ -6,7 +6,8 @@ import {
   type StreamMessage,
   toBase64Url,
 } from "@shellbell/protocol";
-import { AppState, type AppStateStatus } from "react-native";
+import { AppState, type AppStateStatus, Platform } from "react-native";
+import type { ReadingPlace } from "../conversation/reading-place";
 import { loadPairSecret, upgradePairProtocolFloor } from "../identity/keys";
 import { agentName } from "../input/agentPrompt";
 import type { PushToken } from "../notifications/native-token";
@@ -20,37 +21,46 @@ import { useChosenModes } from "../store/chosen-modes";
 import { useComputersStore } from "../store/computers";
 import type { Status } from "../store/connections";
 import { useConnectionsStore } from "../store/connections";
+import { useDrafts } from "../store/drafts";
 import type { VtSource } from "../terminal/vt-bridge";
 import { VtReplayLog } from "../terminal/vt-replay-log";
 import type { VtRenderError } from "../terminal/vt-wire";
 import { sessionTitle } from "../util/session-label";
+import { Absence } from "./absence";
 import type { ConnectionOptions, StatusExtra } from "./connection";
 import { ComputerConnection, type PushTokenInfo } from "./connection";
 import { conversationCache } from "./conversation-cache";
-import { MobileConversation } from "./mobile-conversation";
+import { KeyRetries } from "./key-retries";
+import { type CarriedConversation, MobileConversation, withoutGap } from "./mobile-conversation";
 import { MobileScreenStream, type MobileStreamError } from "./mobile-screen-stream";
 import {
+  knownNetwork,
   type NetworkSnapshot,
   type NetworkSource,
   networkPathChanged,
   UNKNOWN_NETWORK,
 } from "./network-monitor";
 import { RetainedTerminal } from "./retained-terminal";
-import { LOST_INPUT_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
+import { LOST_INPUT_TOAST, SESSION_GONE_TOAST, TERMINAL_REPLACED_TOAST } from "./toasts";
+import { VIEW_RETRY_DELAYS_MS, ViewRetries, type ViewRetryOwner } from "./view-retry";
 
 export { LOST_INPUT_TOAST };
 
-/** Foreground resubscription backoff; subsequent attempts stay capped at thirty seconds. */
-/** How long the app may sit outside "active" before every connection closes (spec 11.3). Android
- *  reports background whenever another activity briefly covers ours (a share sheet, a permission
- *  prompt, a quick app switch); closing at once made each of those a full reconnect. */
-export const BACKGROUND_GRACE_MS = 5000;
+/** How long connections and the open chat outlive the app leaving the screen (spec 11.3), so a
+ *  look at another app comes back to the same place. Pushes resume at once meanwhile. */
+export const BACKGROUND_GRACE_MS = 60_000;
+/** The computer ends a terminal stream whose output goes unacknowledged for five seconds, as when
+ *  the phone suspends the app: a view suspended this long starts again on return. */
+export const STREAM_STALLED_MS = 4000;
+/** The computer drops a route silent for thirty seconds, as when the phone suspends the app. */
+export const ROUTE_LOST_MS = 25_000;
+/** Signal lost for less than this, as in a lift or between cells, leaves the connections be. */
+export const NETWORK_LOSS_MS = 1500;
+/** Longer than a route change goes unreported: the endpoint says so every 100 ms. */
+const ROUTE_SETTLE_MS = 250;
 
 /** A view started from a tap that no screen claims within this long is let go. */
 export const PREOPEN_MS = 3000;
-export const VIEW_RETRY_DELAYS_MS: readonly number[] = [
-  250, 1000, 2000, 5000, 10_000, 20_000, 30_000,
-];
 /** Closes a fresh subscription can heal: the agent sends a full snapshot to every new viewer.
  *  Session-gone, screen-too-large and unsupported are answers, not delivery failures. */
 const RETRYABLE_STREAM_ERRORS: ReadonlySet<MobileStreamError> = new Set(["stalled"]);
@@ -66,7 +76,12 @@ export interface ManagerDeps {
   pushToken: (computerFp: string) => Promise<PushTokenInfo | null>;
   /** Spec 10.8 foreground path. Injected by `_layout.tsx` so this module stays native-free:
    *  importing `src/notifications` here would pull `expo-notifications` into `manager.test.ts`. */
-  onForegroundEvent?: (computerFp: string, sessionTitle: string, kind: string) => void;
+  onForegroundEvent?: (
+    computerFp: string,
+    sessionTitle: string,
+    kind: string,
+    sessionId: string,
+  ) => void;
   /** Spec 2026-09-20 §5: the on-device title store (`kvTitleStorage`), injected by `_layout.tsx`
    *  for the same reason as `onForegroundEvent` above — `sessionTitles.ts` itself stays free of
    *  Expo imports so node tests can import it, and its real backend lives in `src/notifications`,
@@ -78,6 +93,11 @@ export interface ManagerDeps {
 
 export interface FocusedViewLease {
   release(): void;
+  /**
+   * Reads where the owner is in the chat, to keep with its rows. Asked for when they are kept,
+   * which for a session opened from the sidebar is before this screen lets go of it.
+   */
+  readPlace(read: () => ReadingPlace | null): void;
   /** Opaque active subscription/handshake identity for a rendered callback. */
   revision(): object | null;
   conversationRevision(): object | null;
@@ -115,6 +135,9 @@ interface DesiredView {
   instance?: string;
   /** The computer could not stream this session's bytes; snapshots until the view changes. */
   rawUnsupported?: boolean;
+  /** Rows Chat showed when its subscription ended, for the next one to carry on from. */
+  carried?: CarriedConversation;
+  place?: () => ReadingPlace | null;
 }
 interface ActiveView {
   desired: DesiredView;
@@ -129,13 +152,11 @@ interface ActiveView {
   missed?: boolean;
   closeLogged?: boolean;
 }
-interface ViewRetry {
-  token: object;
-  connection: ComputerConnection;
-  generation: number;
-  attempts: number;
-  timer?: ReturnType<typeof setTimeout>;
-}
+const retryOwner = (owner: ActiveView): ViewRetryOwner => ({
+  token: owner.desired.token,
+  connection: owner.connection,
+  generation: owner.generation,
+});
 
 interface ConversationOwner {
   desired: DesiredView;
@@ -173,8 +194,17 @@ class Manager {
   /** Bumped by `closeAll`; a `connectAll` in flight when it changes must not resume as if
    *  still foregrounded (spec 11.3: a backgrounded phone must not hold a connection open). */
   private generation = 0;
-  /** Pending `closeAll("background")` while the app is briefly away; cleared on return. */
-  private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly keyRetries = new KeyRetries(
+    (fp, quiet) =>
+      useConnectionsStore.getState().patch(fp, () => ({
+        status: quiet ? "connecting" : "error",
+        agentOnline: false,
+        error: quiet ? undefined : "storage",
+      })),
+    () => void this.connectAll(),
+  );
+  /** Set while the app is off the screen with its connections kept. */
+  private away: Absence | null = null;
   /** Set (R57) when a computer was skipped/bailed this round and might need a retry once the
    *  app is confirmed active again; consumed only where a `starting` lock actually releases (see
    *  `connectAll`), never eagerly, so a still-in-flight lock is never busy-polled. */
@@ -183,6 +213,9 @@ class Manager {
   private unsubscribeComputers: (() => void) | null = null;
   private unsubscribeNetwork: (() => void) | null = null;
   private network: NetworkSnapshot = UNKNOWN_NETWORK;
+  /** The last network a reading named, kept through readings that name none. */
+  private networkType: string | null = null;
+  private networkLoss: ReturnType<typeof setTimeout> | null = null;
   /** Last push token the relay is known to have per computer (M1): the protocol's `push-token`
    *  requires a non-empty `token` (packages/protocol/src/ctrl.ts), so an "off" toggle after a
    *  fresh fetch fails (permission revoked, transient Expo error) has nothing valid to send
@@ -195,7 +228,7 @@ class Manager {
   private active: ActiveView | null = null;
   private retained: { token: object; window: BoundedHistoryWindow } | null = null;
   /** Bounded automatic recovery budget for the focused view on one handshake generation. */
-  private viewRetry: ViewRetry | null = null;
+  private readonly viewRetry = new ViewRetries();
   private transportReady = new WeakMap<ComputerConnection, boolean>();
   private conversation: ConversationOwner | null = null;
   private preopened: {
@@ -211,7 +244,9 @@ class Manager {
    */
   preopenView(fp: string, sessionId: string): void {
     if (this.desired?.fp === fp && this.desired.sessionId === sessionId) return;
-    const lease = this.claimView(fp, sessionId, { conversation: true });
+    // A found chat opens in Chat, which reads the computer's snapshots: no raw bytes for a
+    // terminal that isn't drawn.
+    const lease = this.claimView(fp, sessionId, { conversation: true, raw: false });
     const desired = this.desired;
     if (!desired) return;
     const timer = setTimeout(() => {
@@ -222,7 +257,15 @@ class Manager {
     this.preopened = { desired, lease, timer };
   }
 
-  claimView(fp: string, sessionId: string, options?: { conversation?: boolean }): FocusedViewLease {
+  /**
+   * `raw`: whether the terminal's raw bytes are wanted from the start. Said here, not after, so
+   * the first subscription is already the right kind.
+   */
+  claimView(
+    fp: string,
+    sessionId: string,
+    options?: { conversation?: boolean; raw?: boolean },
+  ): FocusedViewLease {
     const pre = this.preopened;
     if (pre) {
       clearTimeout(pre.timer);
@@ -234,6 +277,8 @@ class Manager {
         pre.desired.sessionId === sessionId
       ) {
         if (options?.conversation === false) pre.lease.setConversation(false);
+        // The same as a view claimed afresh: raw unless told otherwise.
+        pre.lease.setRawStream(options?.raw !== false);
         return pre.lease;
       }
     }
@@ -242,7 +287,7 @@ class Manager {
       token: {},
       fp,
       sessionId,
-      raw: true,
+      raw: options?.raw !== false,
       conversationWanted: options?.conversation !== false,
       terminal: new RetainedTerminal(fp, sessionId),
       instance: useConnectionsStore
@@ -253,7 +298,7 @@ class Manager {
     this.desired = desired;
     this.retireConversation();
     this.retireActive();
-    this.viewRetry = null;
+    this.viewRetry.forget();
     if (this.desired === desired) {
       this.retained = null;
       this.clearOtherViews(desired);
@@ -270,7 +315,7 @@ class Manager {
         this.retireConversation();
         this.retireActive();
         if (this.desired !== null) return;
-        this.viewRetry = null;
+        this.viewRetry.forget();
         this.retained = null;
         this.clearOtherViews(null);
       },
@@ -284,6 +329,9 @@ class Manager {
         isCurrent() && this.conversation && this.currentConversation(this.conversation)
           ? this.conversation
           : null,
+      readPlace: (read) => {
+        desired.place = read;
+      },
       setConversation: (enabled) => {
         if (!isCurrent()) return;
         desired.conversationWanted = enabled;
@@ -314,7 +362,7 @@ class Manager {
         }
         // A deliberate retry earns a fresh automatic budget for this view.
         const owner = this.active;
-        if (owner) this.retryFor(owner).attempts = 0;
+        if (owner) this.viewRetry.reset(retryOwner(owner));
         return this.refreshView(false);
       },
       protectHistory: (key, expectedRevision) =>
@@ -375,10 +423,14 @@ class Manager {
         if (!isCurrent() || desired.raw === enabled) return;
         desired.raw = enabled;
         desired.blocked = undefined;
-        if (!enabled && desired.terminal.log) desired.terminal.clear("snapshots");
         const owner = this.active;
-        if (owner?.stream && owner.raw !== this.wantsRaw(desired)) this.refreshView(false);
-        else if (!owner) this.reconcileView();
+        // With a subscription still feeding it, the log goes when that is replaced: one kept
+        // after all, the switch taken back before it could be made, still needs it.
+        if (!owner?.stream && !enabled && desired.terminal.log) desired.terminal.clear("snapshots");
+        if (!owner) this.reconcileView();
+        else if (owner.stream && owner.raw !== this.wantsRaw(desired) && !this.refreshView(false))
+          // The route was between two paths just then, and may settle with no word of it.
+          setTimeout(() => isCurrent() && this.reconcileView(), ROUTE_SETTLE_MS);
       },
     };
   }
@@ -395,11 +447,24 @@ class Manager {
       .read(fp)
       .sessions.find((entry) => entry.id === sessionId);
     conversationCache.keep(fp, sessionId, {
-      snapshot,
+      snapshot: { ...snapshot, entries: withoutGap(snapshot.entries) },
       // The chat these rows' own stream named, never a newer one the list already shows.
-      chat: snapshot.chat ?? undefined,
+      // Rows kept from before a reconnect name theirs apart, until the stream does.
+      chat: snapshot.chat ?? snapshot.heldChat ?? undefined,
       agent: session?.agent?.kind ?? session?.chat?.agent,
+      place: owner.desired.place?.() ?? undefined,
     });
+  }
+
+  /** Nothing covers the app, or only for a moment, such as Control Center or a system sheet. */
+  private get foreground(): boolean {
+    const state = AppState.currentState;
+    return this.away ? state === "active" : state === "active" || state === "inactive";
+  }
+
+  /** The open chat still follows its agent. */
+  private get following(): boolean {
+    return this.foreground || this.away !== null;
   }
 
   private wantsRaw(desired: DesiredView): boolean {
@@ -410,7 +475,7 @@ class Manager {
     if (expectedRevision === undefined) return true;
     const owner = this.active;
     if (!owner && this.desired?.blocked && expectedRevision === this.desired.token)
-      return this.conns.get(this.desired.fp)?.online === true && AppState.currentState === "active";
+      return this.conns.get(this.desired.fp)?.online === true && this.following;
     return (
       owner !== null &&
       expectedRevision !== null &&
@@ -460,7 +525,7 @@ class Manager {
       this.helloGenerations.get(owner.connection) === owner.generation &&
       owner.connection.online &&
       this.transportReady.get(owner.connection) !== false &&
-      AppState.currentState === "active"
+      this.following
     );
   }
 
@@ -485,6 +550,8 @@ class Manager {
     this.conversation = null;
     if (!old) return;
     if (old.timer) clearTimeout(old.timer);
+    const carried = old.view.carry();
+    if (carried) old.desired.carried = carried;
     old.view.close();
     useConnectionsStore
       .getState()
@@ -526,7 +593,7 @@ class Manager {
       !connection?.online ||
       this.helloGenerations.get(connection) !== connection.handshakeGeneration ||
       this.transportReady.get(connection) === false ||
-      AppState.currentState !== "active" ||
+      !this.following ||
       !hello?.features?.includes(CONVERSATION_FEATURE)
     ) {
       this.retireConversation();
@@ -541,6 +608,7 @@ class Manager {
       if (hello.conversationEnabled !== true) {
         existing.ownerEnabled = false;
         existing.retryAt = undefined;
+        desired.carried = undefined;
         existing.view.disable();
       } else if (!existing.view.subscribed && existing.retryAt === undefined)
         this.startConversation(existing);
@@ -558,7 +626,7 @@ class Manager {
       !connection.online ||
       this.helloGenerations.get(connection) !== connection.handshakeGeneration ||
       this.transportReady.get(connection) === false ||
-      AppState.currentState !== "active" ||
+      !this.following ||
       !freshHello?.features?.includes(CONVERSATION_FEATURE) ||
       freshHello.conversationEnabled !== true
     )
@@ -566,7 +634,13 @@ class Manager {
     const generation = connection.handshakeGeneration;
     const subscriptionId = toBase64Url(randomBytes(16));
     let owner: ConversationOwner;
+    const kept = conversationCache.peek(desired.fp, desired.sessionId);
+    const carried =
+      desired.carried ??
+      (kept?.chat ? { entries: kept.snapshot.entries, chat: kept.chat } : undefined);
+    desired.carried = undefined;
     const view = new MobileConversation({
+      carried,
       subscriptionId,
       sessionId: desired.sessionId,
       now: () => Date.now(),
@@ -629,7 +703,7 @@ class Manager {
       owner.connection.handshakeGeneration === owner.generation &&
       owner.connection.online &&
       this.transportReady.get(owner.connection) !== false &&
-      AppState.currentState === "active"
+      this.following
     );
   }
 
@@ -642,26 +716,6 @@ class Manager {
     );
   }
 
-  /** The retry record for this owner's view and handshake; a different one starts afresh. */
-  private retryFor(owner: ActiveView): ViewRetry {
-    const retry = this.viewRetry;
-    if (
-      retry?.token === owner.desired.token &&
-      retry.connection === owner.connection &&
-      retry.generation === owner.generation
-    )
-      return retry;
-    if (retry?.timer) clearTimeout(retry.timer);
-    const fresh = {
-      token: owner.desired.token,
-      connection: owner.connection,
-      generation: owner.generation,
-      attempts: 0,
-    };
-    this.viewRetry = fresh;
-    return fresh;
-  }
-
   private retryRemaining(owner: ActiveView): boolean {
     const log = owner.desired.terminal.log;
     return (
@@ -672,43 +726,42 @@ class Manager {
     );
   }
 
-  private clearRetryTimer(): void {
-    const retry = this.viewRetry;
-    if (retry?.timer) clearTimeout(retry.timer);
-    if (retry) retry.timer = undefined;
-  }
-
   /** Spend one attempt and resubscribe now, keeping the history window like "Retry output". */
   private retryNow(owner: ActiveView): void {
-    const retry = this.retryFor(owner);
+    const retry = retryOwner(owner);
+    // The run is this owner's from here, whether or not a try is spent.
+    if (!this.viewRetry.isFor(retry)) this.viewRetry.reset(retry);
     const log = owner.desired.terminal.log;
     if (log && (!log.hasRetained || log.isRestoring)) return;
-    retry.attempts = Math.min(retry.attempts + 1, VIEW_RETRY_DELAYS_MS.length - 1);
+    this.viewRetry.spend(retry);
     this.refreshView(false);
   }
 
   private scheduleRetry(owner: ActiveView): void {
-    const retry = this.retryFor(owner);
-    if (retry.timer) return;
-    retry.timer = setTimeout(
-      () => {
-        retry.timer = undefined;
-        if (
-          this.viewRetry === retry &&
-          this.active === owner &&
-          this.current(owner) &&
-          this.retryRemaining(owner)
-        )
-          this.retryNow(owner);
-      },
-      VIEW_RETRY_DELAYS_MS[Math.min(retry.attempts, VIEW_RETRY_DELAYS_MS.length - 1)],
-    );
+    this.viewRetry.schedule(retryOwner(owner), () => {
+      if (this.active === owner && this.current(owner) && this.retryRemaining(owner))
+        this.retryNow(owner);
+    });
+  }
+
+  /** The computer went silent and is heard again: a wait built up by that silence ends now. */
+  private answeringAgain(conn: ComputerConnection): void {
+    const owner = this.active;
+    if (!this.viewRetry.started || !conn.online || owner?.connection !== conn) return;
+    if (!this.current(owner)) return;
+    const retry = retryOwner(owner);
+    const waiting = this.viewRetry.isFor(retry) && this.viewRetry.waiting;
+    // Also with a try under way: if that one fails, the next must not wait as if still silent.
+    this.viewRetry.reset(retry);
+    if (!waiting) return;
+    this.viewRetry.clearTimer();
+    if (this.retryRemaining(owner)) this.retryNow(owner);
   }
 
   private retireActive(retain = false): void {
     const old = this.active;
     this.active = null;
-    this.clearRetryTimer();
+    this.viewRetry.clearTimer();
     if (!old) return;
     if (old.timer) clearTimeout(old.timer);
     if (old.stream) {
@@ -746,37 +799,44 @@ class Manager {
     if (!owner.stream || !this.current(owner)) return;
     const snapshot = owner.stream.snapshot;
     if (owner.stream.awaitingMaterialization && this.retryRemaining(owner)) {
-      this.clearRetryTimer();
+      this.viewRetry.clearTimer();
       this.retryNow(owner);
       return;
     }
     if (snapshot.error === "invalid-transfer" || snapshot.error === "screen-too-large")
       owner.desired.blocked = snapshot.error;
     if (snapshot.output?.state === "live" || (!snapshot.output && snapshot.status === "live"))
-      this.retryFor(owner).attempts = 0;
+      this.viewRetry.reset(retryOwner(owner));
     const retrying = this.retryRemaining(owner);
-    if (!retrying) this.clearRetryTimer();
-    useConnectionsStore.getState().patch(owner.desired.fp, (connection) => {
-      const prior =
-        connection.boundedView?.sessionId === owner.desired.sessionId
-          ? connection.boundedView
-          : undefined;
-      const fallbackScreen =
-        snapshot.screen || snapshot.output?.state === "ended"
-          ? undefined
-          : (prior?.snapshot.screen ?? prior?.fallbackScreen);
-      return {
+    if (!retrying) this.viewRetry.clearTimer();
+    // Raw bytes can't be had for this session: it is asked for again at once, as snapshots.
+    const fallingBack =
+      snapshot.status === "closed" && snapshot.error === "unsupported" && owner.raw;
+    const shown = useConnectionsStore.getState().read(owner.desired.fp).boundedView;
+    const prior = shown?.sessionId === owner.desired.sessionId ? shown : undefined;
+    const fallbackScreen =
+      snapshot.screen || snapshot.output?.state === "ended"
+        ? undefined
+        : (prior?.snapshot.screen ?? prior?.fallbackScreen);
+    const retryingNow = retrying || fallingBack;
+    // What the screens already have, said again: nothing is written, so nothing draws again.
+    if (
+      !prior ||
+      prior.snapshot !== snapshot ||
+      prior.fallbackScreen !== fallbackScreen ||
+      (prior.retrying === true) !== retryingNow
+    )
+      useConnectionsStore.getState().patch(owner.desired.fp, () => ({
         boundedView: {
           sessionId: owner.desired.sessionId,
           snapshot,
           fallbackScreen,
-          ...(retrying ? { retrying } : {}),
+          ...(retryingNow ? { retrying: true } : {}),
         },
-      };
-    });
+      }));
     if (!this.current(owner)) return;
     // The computer streams raw bytes for this session no longer (or never could): use snapshots.
-    if (snapshot.status === "closed" && snapshot.error === "unsupported" && owner.raw) {
+    if (fallingBack) {
       owner.desired.rawUnsupported = true;
       setTimeout(() => {
         if (this.active === owner && this.current(owner)) this.refreshView(false);
@@ -811,18 +871,17 @@ class Manager {
 
   private reconcileView(): void {
     const desired = this.desired;
-    if (
-      !desired ||
-      desired.terminal.isEnded ||
-      desired.blocked ||
-      AppState.currentState !== "active"
-    )
-      return;
+    if (!desired || desired.terminal.isEnded || desired.blocked || !this.following) return;
     const connection = this.conns.get(desired.fp);
     if (!connection?.online) return;
     const generation = connection.handshakeGeneration;
     const existing = this.active;
     if (existing && this.current(existing)) {
+      // Asked for the other kind of output while the computer couldn't be told: it can be now.
+      if (existing.stream && existing.raw !== this.wantsRaw(desired)) {
+        this.refreshView(false);
+        return;
+      }
       // A transiently closed stream is not a view; rebuild it while the budget lasts.
       if (this.retryRemaining(existing)) this.scheduleRetry(existing);
       return;
@@ -839,6 +898,8 @@ class Manager {
       this.reconcileView();
       return;
     }
+    // A raw log kept from a view that was to become snapshots, and couldn't be told so in time.
+    if (!this.wantsRaw(desired) && desired.terminal.log) desired.terminal.clear("snapshots");
     const owner: ActiveView = { desired, connection, generation };
     this.active = owner;
     const retainedHistory =
@@ -872,6 +933,8 @@ class Manager {
     if (refreshHistory && old.raw && old.stream.nativeHistory)
       return this.runOwnedAction((stream) => stream.refreshNativeHistory());
     const desired = old.desired;
+    if (old.raw && !this.wantsRaw(desired) && desired.terminal.log)
+      desired.terminal.clear("snapshots");
     const retainedHistory = old.stream.historyWindow;
     this.retireActive(true);
     if (
@@ -913,6 +976,7 @@ class Manager {
   start(deps: ManagerDeps): void {
     this.deps = deps;
     this.network = deps.network?.current() ?? UNKNOWN_NETWORK;
+    this.networkType = knownNetwork(this.network.type) ? this.network.type : null;
     this.unsubscribeNetwork =
       deps.network?.subscribe((snapshot) => this.onNetwork(snapshot)) ?? null;
     this.sub = AppState.addEventListener("change", (s) => this.onAppState(s));
@@ -927,7 +991,9 @@ class Manager {
   }
 
   stop(): void {
-    this.cancelBackgroundClose();
+    this.endAbsence();
+    if (this.networkLoss) clearTimeout(this.networkLoss);
+    this.networkLoss = null;
     this.sub?.remove();
     this.memorySub?.remove();
     this.memorySub = null;
@@ -943,7 +1009,7 @@ class Manager {
     this.desired = null;
     this.retireConversation();
     this.retireActive();
-    this.viewRetry = null;
+    this.viewRetry.forget();
     this.retained = null;
     this.clearOtherViews(null);
     this.closeAll("user");
@@ -965,7 +1031,32 @@ class Manager {
     useConnectionsStore.getState().patch(fp, () => ({ toast: TERMINAL_REPLACED_TOAST }));
   }
 
+  /** A notification's session never showed in the computer's list. */
+  sessionGone(fp: string): void {
+    // A list too long for one message leaves some out: the session may still be there.
+    if (useConnectionsStore.getState().read(fp).sessionsComplete === false) return;
+    useConnectionsStore.getState().patch(fp, () => ({ toast: SESSION_GONE_TOAST }));
+  }
+
   isSessionCurrent(fp: string, sessionId: string): boolean {
+    return (
+      this.hasList(fp) &&
+      useConnectionsStore
+        .getState()
+        .read(fp)
+        .sessions.some((session) => session.id === sessionId)
+    );
+  }
+
+  /**
+   * Whether the computer has sent its sessions over the connection it has now, and that connection
+   * still answers: just back from the background, both can be from before.
+   */
+  isListed(fp: string): boolean {
+    return this.hasList(fp) && this.conns.get(fp)?.confirming === false;
+  }
+
+  private hasList(fp: string): boolean {
     if (!useComputersStore.getState().computers.some((c) => c.fp === fp && !c.removing))
       return false;
     const conn = this.conns.get(fp);
@@ -973,8 +1064,7 @@ class Manager {
     return (
       !!conn &&
       state?.status === "online" &&
-      this.sessionGenerations.get(conn) === conn.handshakeGeneration &&
-      state.sessions.some((session) => session.id === sessionId)
+      this.sessionGenerations.get(conn) === conn.handshakeGeneration
     );
   }
 
@@ -1027,14 +1117,16 @@ class Manager {
     });
   }
 
-  /** Spec 11.3 with a grace period: leaving "active" closes every connection only after
-   *  BACKGROUND_GRACE_MS. Meanwhile `current()` and `connectAll` already refuse new work because
-   *  AppState is not active; returning in time resumes the existing connections and view. */
+  /** The route under the focused view paused or went: Chat's rows are kept for the next one. */
   private pauseView(): void {
     this.retireConversation();
+    this.pauseTerminal();
+  }
+
+  private pauseTerminal(): void {
     const owner = this.active;
     if (!owner?.stream || this.desired !== owner.desired) return;
-    this.clearRetryTimer();
+    this.viewRetry.clearTimer();
     if (owner.timer) clearTimeout(owner.timer);
     owner.timer = undefined;
     owner.stream.pauseForRoute();
@@ -1053,6 +1145,7 @@ class Manager {
     else conversationCache.forgetSession(desired.fp, desired.sessionId);
     desired.ended = reason;
     this.retireConversation();
+    desired.carried = undefined;
     this.active?.stream?.end();
     desired.terminal.end();
     this.retireActive();
@@ -1072,29 +1165,44 @@ class Manager {
 
   private onAppState(s: AppStateStatus): void {
     if (s === "active") {
-      const resumed = this.cancelBackgroundClose();
+      this.keyRetries.forgetAll();
+      const kept = this.away !== null;
+      const suspended = this.away?.suspended ?? 0;
+      const long = (this.away?.lasted ?? 0) >= ROUTE_LOST_MS;
+      this.endAbsence();
+      if (kept) {
+        for (const [fp, connection] of this.conns) {
+          const silent = connection.silentWhileAway ?? suspended;
+          // The computer has let go of a route this silent: start over now, not after a probe.
+          if (long && silent >= ROUTE_LOST_MS && !connection.failed) this.closeOne(fp, connection);
+          else connection.setAway(false);
+        }
+      }
       void this.connectAll();
-      if (resumed) this.resumeView();
+      if (!kept) return;
+      if (suspended >= STREAM_STALLED_MS || this.active?.stream?.snapshot.status === "closed")
+        this.resumeView();
+      else this.reconcileConversation();
       return;
     }
-    this.pauseView();
-    if (this.backgroundTimer) return;
+    // iOS reports inactive for Control Center, a banner or the app switcher: still in front.
+    if (s === "inactive" || this.away) return;
     if (this.conns.size === 0) {
       // Nothing to keep; still fence any in-flight `connectAll` at once.
+      this.pauseView();
       this.closeAll("background");
       return;
     }
-    this.backgroundTimer = setTimeout(() => {
-      this.backgroundTimer = null;
-      if (AppState.currentState !== "active") this.closeAll("background");
-    }, BACKGROUND_GRACE_MS);
+    this.away = new Absence(BACKGROUND_GRACE_MS, () => {
+      this.pauseView();
+      this.closeAll("background");
+    });
+    for (const connection of this.conns.values()) connection.setAway(true);
   }
 
-  private cancelBackgroundClose(): boolean {
-    if (!this.backgroundTimer) return false;
-    clearTimeout(this.backgroundTimer);
-    this.backgroundTimer = null;
-    return true;
+  private endAbsence(): void {
+    this.away?.end();
+    this.away = null;
   }
 
   /** Output and deadline ticks skipped while away leave the focused stream behind or closed. */
@@ -1106,9 +1214,11 @@ class Manager {
       return;
     }
     if (!owner.stream) return;
+    // One that can't be shown stays so, unless the other kind of output was asked for meanwhile.
     if (
-      owner.stream.snapshot.error === "invalid-transfer" ||
-      owner.stream.snapshot.error === "screen-too-large"
+      owner.raw === this.wantsRaw(owner.desired) &&
+      (owner.stream.snapshot.error === "invalid-transfer" ||
+        owner.stream.snapshot.error === "screen-too-large")
     ) {
       this.publishOwner(owner);
       return;
@@ -1117,27 +1227,60 @@ class Manager {
   }
 
   private onNetwork(snapshot: NetworkSnapshot): void {
-    const previous = this.network;
+    const momentary = this.networkLoss !== null;
+    if (this.networkLoss) clearTimeout(this.networkLoss);
+    this.networkLoss = null;
+    // The signal can go for a moment and come back on the same path with every route still good.
+    if (snapshot.disconnected && !this.network.disconnected && this.conns.size > 0) {
+      // Nothing new starts meanwhile, a pairing still being read included.
+      this.generation += 1;
+      this.networkLoss = setTimeout(() => this.applyNetwork(snapshot), NETWORK_LOSS_MS);
+      return;
+    }
+    this.applyNetwork(snapshot);
+    // Back within the moment: a connection that was already waiting to try again, or lost its
+    // socket to the gap, tries now rather than after a wait built up without a signal.
+    if (momentary && !snapshot.disconnected && AppState.currentState === "active")
+      for (const connection of this.conns.values()) connection.internetBack();
+  }
+
+  private applyNetwork(snapshot: NetworkSnapshot): void {
+    this.networkLoss = null;
+    const previous = { ...this.network, type: this.networkType };
     this.network = snapshot;
-    if (AppState.currentState !== "active") {
+    // Readings in between can name no network at all; Wi-Fi to nothing known to cellular still
+    // left the Wi-Fi path.
+    if (knownNetwork(snapshot.type)) this.networkType = snapshot.type;
+    // The routes over the old path are gone: the signal came or went, or the network is another.
+    const pathChanged =
+      snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot);
+    // Under Control Center the app is still in front: what changes there counts at once.
+    const state = AppState.currentState;
+    if (state !== "active" && (this.away || state !== "inactive")) {
       // A path change while away leaves stale sockets; finish the grace period now.
-      if (
-        this.backgroundTimer &&
-        (snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot))
-      ) {
-        this.cancelBackgroundClose();
+      if (this.away && pathChanged) {
+        this.endAbsence();
         this.closeAll("background");
       }
       return;
     }
-    if (snapshot.disconnected !== previous.disconnected || networkPathChanged(previous, snapshot)) {
+    if (pathChanged) {
       // Fence in-flight secure-storage reads as well as obsolete transport callbacks.
       this.generation += 1;
-      this.retireActive(true);
-      this.retireConversation();
-      for (const connection of this.conns.values())
+      // Only this way round does the old network outlive the change; leaving Wi-Fi, it is gone.
+      const follows =
+        Platform.OS === "android" &&
+        !previous.disconnected &&
+        previous.type === "CELLULAR" &&
+        snapshot.type === "WIFI";
+      for (const connection of this.conns.values()) {
+        if (follows && connection.networkMoved()) continue;
+        if (this.active?.connection === connection) this.retireActive(true);
+        if (this.conversation?.connection === connection) this.retireConversation();
         connection.networkChanged(!snapshot.disconnected);
-    }
+      }
+    } else if (snapshot.internet === "online" && previous.internet !== "online")
+      for (const connection of this.conns.values()) connection.internetBack();
     if (!snapshot.disconnected) void this.connectAll();
   }
 
@@ -1152,10 +1295,7 @@ class Manager {
         if (!current || current.removing) conversationCache.forgetComputer(fp);
         if (this.desired?.fp === fp && (!current || current.removing)) this.endView();
         else if (this.active?.connection === conn) this.retireActive(true);
-        const lost = conn.pendingReqIds();
-        conn.close("user");
-        this.conns.delete(fp);
-        this.noteLostInputs(fp, lost);
+        this.drop(fp, conn, "user");
         this.clearOtherViews(this.desired);
       }
     }
@@ -1180,13 +1320,8 @@ class Manager {
         } catch {
           // Corrupt or temporarily unavailable secure storage is local to this
           // computer. Never interpret it as a legacy pair or strand other pairs.
-          if (this.generation === gen && AppState.currentState === "active") {
-            useConnectionsStore.getState().patch(c.fp, () => ({
-              status: "error",
-              agentOnline: false,
-              error: "storage",
-            }));
-          }
+          if (this.generation === gen && AppState.currentState === "active")
+            this.keyRetries.missed(c.fp);
           continue;
         }
         // Never create a socket for a stale generation -- but the app may be active again by the
@@ -1196,6 +1331,7 @@ class Manager {
           this.rerun = true;
           continue;
         }
+        this.keyRetries.forget(c.fp);
         if (!secret) continue;
         const current = useComputersStore.getState().computers.find((item) => item.fp === c.fp);
         if (current?.relayUrl !== c.relayUrl) {
@@ -1232,6 +1368,7 @@ class Manager {
           onQuiet: (quiet) => {
             if (this.conns.get(c.fp) !== conn) return;
             useConnectionsStore.getState().patch(c.fp, () => ({ quiet }));
+            if (!quiet) this.answeringAgain(conn);
           },
           pagesEnabled: this.deps?.pagesEnabled === true,
           onPageIcons: (icons) => {
@@ -1279,16 +1416,39 @@ class Manager {
   }
 
   private closeAll(reason: "background" | "user"): void {
-    this.cancelBackgroundClose();
+    this.endAbsence();
+    this.keyRetries.forgetAll();
     this.generation++;
     this.retireConversation();
     this.retireActive(reason === "background");
-    for (const [fp, conn] of this.conns) {
-      const lost = conn.pendingReqIds();
-      conn.close(reason);
-      if (lost.length > 0) this.noteLostInputs(fp, lost);
+    for (const [fp, conn] of this.conns) this.drop(fp, conn, reason);
+  }
+
+  /** Closes a connection for good, and tells the owner if typing it never confirmed was lost. */
+  private drop(fp: string, connection: ComputerConnection, reason: "background" | "user"): void {
+    const lost = connection.pendingReqIds();
+    connection.close(reason);
+    this.conns.delete(fp);
+    this.noteLostInputs(fp, lost);
+  }
+
+  /** The owner asks again for a computer whose saved keys couldn't be read: a fresh run of tries. */
+  readKeysAgain(fp: string): void {
+    // A press that lands late, once a try of its own got through, must not touch what came after.
+    if (this.conns.has(fp) || useConnectionsStore.getState().read(fp).error !== "storage") return;
+    // The error stays up until a try says otherwise: a key that is simply gone changes nothing.
+    this.keyRetries.forget(fp);
+    void this.connectAll();
+  }
+
+  /** Closes one computer's connection for `connectAll` to start again; the others stay. */
+  private closeOne(fp: string, connection: ComputerConnection): void {
+    if (this.conversation?.connection === connection) this.retireConversation();
+    if (this.active?.connection === connection) {
+      this.pauseTerminal();
+      this.retireActive(true);
     }
-    this.conns.clear();
+    this.drop(fp, connection, "background");
   }
 
   /** Spec 12: any close with un-acked input raises the toast — not only a deliberate background. */
@@ -1364,9 +1524,11 @@ class Manager {
       return;
     }
     if (!owner.stream) return;
+    // One that can't be shown stays so, unless the other kind of output was asked for meanwhile.
     if (
-      owner.stream.snapshot.error === "invalid-transfer" ||
-      owner.stream.snapshot.error === "screen-too-large"
+      owner.raw === this.wantsRaw(owner.desired) &&
+      (owner.stream.snapshot.error === "invalid-transfer" ||
+        owner.stream.snapshot.error === "screen-too-large")
     ) {
       this.publishOwner(owner);
       return;
@@ -1427,8 +1589,12 @@ class Manager {
         const priorVersion = store.read(fp).hello?.agentVersion;
         const versionChanged = priorVersion !== undefined && priorVersion !== m.agentVersion;
         this.helloGenerations.set(conn, conn.handshakeGeneration);
-        store.patch(fp, () => ({ hello: m }));
-        if (m.conversationEnabled !== true) conversationCache.forgetComputer(fp);
+        // The list follows; one from before the reconnect says nothing about now.
+        store.patch(fp, () => ({ hello: m, sessionsListed: undefined }));
+        if (m.conversationEnabled !== true) {
+          conversationCache.forgetComputer(fp);
+          if (this.desired?.fp === fp) this.desired.carried = undefined;
+        }
         this.reconcileConversation();
         useComputersStore.getState().update(fp, {
           name: m.computerName,
@@ -1453,10 +1619,15 @@ class Manager {
             ? store.read(fp).sessions.find((session) => session.id === this.desired?.sessionId)
             : undefined;
         this.sessionGenerations.set(conn, conn.handshakeGeneration);
-        store.patch(fp, () => ({ sessions: m.list, sessionsComplete: m.complete ?? null }));
+        store.patch(fp, () => ({
+          sessions: m.list,
+          sessionsListed: true,
+          sessionsComplete: m.complete ?? null,
+        }));
         // Only a complete list shows a session left, so only it forgets that session's view.
         if (m.complete !== false) {
           useChosenModes.getState().pruneSessions(fp, m.list);
+          useDrafts.getState().pruneSessions(fp, m.list);
           conversationCache.keepListed(
             fp,
             m.list.map((session) => session.id),
@@ -1497,17 +1668,17 @@ class Manager {
       }
       case "event": {
         const session = store.read(fp).sessions.find((s) => s.id === m.sessionId);
-        // An agent's session is named by the agent ("Claude"), others by project or title.
+        // An agent's session is named by the agent and its project, as several can run at once
+        // ("Claude · api"), others by project or title.
+        const agent = session?.agent && agentName(session.agent.kind);
         const title = session
-          ? session.agent
-            ? (agentName(session.agent.kind) ?? sessionTitle(session))
+          ? agent
+            ? [agent, session.project].filter(Boolean).join(" · ")
             : sessionTitle(session)
           : "Session";
         // Spec §6: if you are looking at it, it is not waiting for you.
         const onScreen =
-          this.desired?.fp === fp &&
-          this.desired.sessionId === m.sessionId &&
-          AppState.currentState === "active";
+          this.desired?.fp === fp && this.desired.sessionId === m.sessionId && this.foreground;
         store.patch(fp, (c) => ({
           events: {
             ...c.events,
@@ -1517,7 +1688,9 @@ class Manager {
             ? {}
             : { unread: { ...c.unread, [m.sessionId]: (c.unread[m.sessionId] ?? 0) + 1 } }),
         }));
-        if (!onScreen) this.deps?.onForegroundEvent?.(fp, title, m.kind);
+        // Away, the relay's push says it.
+        if (!onScreen && this.foreground)
+          this.deps?.onForegroundEvent?.(fp, title, m.kind, m.sessionId);
         return;
       }
       case "ack":

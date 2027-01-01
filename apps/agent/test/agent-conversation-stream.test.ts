@@ -7,7 +7,10 @@ import {
   encodeCbor,
 } from "@shellbell/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { AgentConversationStream } from "../src/conversation/agent-conversation-stream.js";
+import {
+  AgentConversationStream,
+  HISTORY_ANCESTORS,
+} from "../src/conversation/agent-conversation-stream.js";
 import type {
   ConversationSnapshot,
   TranscriptPageAnchor,
@@ -566,7 +569,7 @@ describe("owned Conversation source", () => {
     f.follower.anchor = () => anchor;
     let page = 0;
     f.follower.older = async () => {
-      const offset = page++ * 2048;
+      const offset = page++ * (HISTORY_ANCESTORS / 2);
       return {
         status: "page",
         entries: [{ entry: row(-page), anchor }],
@@ -574,7 +577,7 @@ describe("owned Conversation source", () => {
         more: true,
         branch: {
           kind: "claude",
-          nodes: Array.from({ length: 2048 }, (_, i) => ({
+          nodes: Array.from({ length: HISTORY_ANCESTORS / 2 }, (_, i) => ({
             id: `older-${offset + i}`,
             start: offset + i,
           })),
@@ -1207,6 +1210,29 @@ describe("owned Conversation source", () => {
     expect(shown.map((item) => texts.get(item))).toEqual(["Reply 0", "ran", "reply"]);
   });
 
+  it("reads straight on through a burst that shows nothing new, then rests", async () => {
+    const f = fixture(3);
+    await f.step();
+    f.acknowledge();
+    await f.step();
+    const poll = (caughtUp: boolean) =>
+      vi.mocked(f.follower.poll).mockImplementation(async () => ({
+        status: "snapshot",
+        snapshot: f.state.snapshot,
+        discontinuity: 0,
+        caughtUp,
+      }));
+    poll(false);
+    await f.step();
+    await f.step();
+    // Such as the middle of an image: more is there to read, so no second's pause.
+    expect(f.source.needsWork).toBe(true);
+    poll(true);
+    await f.step();
+    await f.step();
+    expect(f.source.needsWork).toBe(false);
+  });
+
   it("describes a reordered loaded range as changed rather than skipped", async () => {
     const f = fixture(100);
     await f.step();
@@ -1481,6 +1507,140 @@ describe("owned Conversation source", () => {
     expect(batch.history).toBe("truncated");
     f.source.close();
   });
+  /** The private row a test's anchors name, by the reader that gave it. */
+  const anchorAt = (entry: string, recordHash = "reader-0") =>
+    ({ agent: "claude", start: 0, end: 100, recordHash, entryId: entry }) as TranscriptPageAnchor;
+  const older = (f: ReturnType<typeof fixture>, cursor: string, name = "older") =>
+    f.receive({
+      type: "conversation.history.get",
+      subscriptionId: id("sub"),
+      generation: f.batches()[0]!.generation,
+      requestId: id(name),
+      cursor,
+    });
+
+  it("still pages back from a row the file can't be read from, once the chat is proved again", async () => {
+    const f = fixture(100);
+    Object.defineProperty(f.follower, "reference", {
+      get: () => ({ agent: "claude", kind: "id", value: "private-session", owner: "native" }),
+    });
+    f.follower.anchor = () => null;
+    f.follower.older = vi.fn(async (): Promise<TranscriptOlder> => ({ status: "unavailable" }));
+    await f.step();
+    await f.step();
+    const cursor = f.batches()[0]!.olderCursor!;
+    f.acknowledge();
+    f.source.reprove();
+    await f.step();
+    await f.step();
+    older(f, cursor);
+    await f.step();
+    expect(f.batches().at(-1)).toMatchObject({ operation: "prepend", history: "complete" });
+    expect(f.batches().at(-1)!.entries).toHaveLength(36);
+    f.source.close();
+  });
+
+  it("starts the first page where the file can be read on from, but never gives up most of it", async () => {
+    const first = async (index: number) => {
+      const f = fixture(100);
+      f.follower.anchor = (_revision, entry) =>
+        entry === `private-row-${index}` ? anchorAt(entry) : null;
+      await f.step();
+      await f.step();
+      f.source.close();
+      return f.batches()[0]!.entries[0]!.text;
+    };
+    expect(await first(40)).toBe("Reply 40");
+    expect(await first(90)).toBe("Reply 36");
+  });
+
+  it("goes on paging from an older page that was on its way as the chat was proved again", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    Object.defineProperty(f.follower, "reference", {
+      get: () => ({ agent: "claude", kind: "id", value: "private-session", owner: "native" }),
+    });
+    let accepted = new WeakSet<object>();
+    const give = (entry: string) => {
+      const anchor = anchorAt(entry);
+      accepted.add(anchor);
+      return anchor;
+    };
+    vi.mocked(f.follower.close).mockImplementation(() => {
+      accepted = new WeakSet();
+    });
+    f.follower.anchor = (_revision, entry) => (entry === "private-row-0" ? give(entry) : null);
+    f.follower.adopt = (anchor) => !!accepted.add(anchor);
+    let page = 0;
+    f.follower.older = async (from): Promise<TranscriptOlder> =>
+      accepted.has(from)
+        ? {
+            status: "page",
+            entries: [{ entry: row(--page), anchor: give(`private-row-${page}`) }],
+            history: "unloaded",
+            more: true,
+          }
+        : { status: "unavailable" };
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    older(f, f.batches()[0]!.olderCursor!);
+    await f.step();
+    const sent = f.batches().at(-1)!;
+    expect(sent.operation).toBe("prepend");
+    f.source.reprove();
+    f.state.now += CONVERSATION_LIMITS.progressMs;
+    await f.step();
+    await f.step();
+    f.acknowledge(sent);
+    older(f, sent.olderCursor!, "older-2");
+    await f.step();
+    await f.step();
+    expect(
+      f
+        .batches()
+        .at(-1)!
+        .entries.map((entry) => entry.text),
+    ).toEqual(["Reply -2"]);
+    f.source.close();
+  });
+
+  it("reads what the agent wrote between older pages, however fast they are asked for", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    f.follower.anchor = (_revision, entry) => anchorAt(entry);
+    let page = 0;
+    f.follower.older = vi.fn(
+      async (): Promise<TranscriptOlder> => ({
+        status: "page",
+        entries: [{ entry: row(--page), anchor: anchorAt(`private-row-${page}`) }],
+        history: "unloaded",
+        more: true,
+        behind: true,
+      }),
+    );
+    await f.step();
+    await f.step();
+    f.acknowledge();
+    older(f, f.batches()[0]!.olderCursor!);
+    await f.step();
+    const polls = vi.mocked(f.follower.poll).mock.calls.length;
+    const sent = f.batches().at(-1)!;
+    expect(sent.operation).toBe("prepend");
+    f.acknowledge(sent);
+    older(f, sent.olderCursor!, "older-2");
+    await f.step();
+    expect(vi.mocked(f.follower.poll).mock.calls.length).toBe(polls + 1);
+    await f.step();
+    expect(
+      f
+        .batches()
+        .at(-1)!
+        .entries.map((entry) => entry.text),
+    ).toEqual(["Reply -2"]);
+    f.source.close();
+  });
+
   it("sends newest rows first, pages older on demand, and retains loaded rows through a live suffix", async () => {
     const f = fixture();
     await f.step();
@@ -1516,6 +1676,49 @@ describe("owned Conversation source", () => {
       revision: 3,
     });
     expect(live).not.toHaveProperty("olderCursor");
+    f.source.close();
+  });
+
+  it("reads an older page from the file while the agent keeps writing", async () => {
+    const f = fixture(3);
+    f.state.snapshot = { ...f.state.snapshot, history: "unloaded" };
+    const anchor = { agent: "claude", start: 0, end: 100 } as TranscriptPageAnchor;
+    f.follower.anchor = () => anchor;
+    f.follower.older = vi.fn(
+      async (): Promise<TranscriptOlder> => ({
+        status: "page",
+        entries: [{ entry: row(-1), anchor: null }],
+        history: "complete",
+        branch: { kind: "claude", nodes: [] },
+      }),
+    );
+    await f.step();
+    await f.step();
+    const initial = f.batches()[0]!;
+    f.acknowledge();
+    // The request arrives while a read that found a new line is under way: that read holds
+    // nothing older, and must not answer for the page.
+    f.state.snapshot = { ...snapshot(4, 2), history: "unloaded" };
+    vi.mocked(f.follower.poll).mockImplementationOnce(async () => {
+      f.receive({
+        type: "conversation.history.get",
+        subscriptionId: id("sub"),
+        generation: initial.generation,
+        requestId: id("older"),
+        cursor: initial.olderCursor!,
+      });
+      return { status: "snapshot", snapshot: f.state.snapshot, discontinuity: 0, caughtUp: true };
+    });
+    await f.step();
+    for (let i = 0; i < 6 && f.batches().at(-1)!.operation !== "prepend"; i++) {
+      if (f.batches().length > 1) f.acknowledge();
+      await f.step();
+    }
+    expect(f.batches().at(-1)).toMatchObject({
+      operation: "prepend",
+      entries: [{ text: "Reply -1" }],
+    });
+    expect(f.frames.some((frame) => frame.type === "conversation.history.end")).toBe(false);
     f.source.close();
   });
 

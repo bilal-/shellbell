@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { TranscriptDocument } from "../src/conversation/transcript-document.js";
+import type { TranscriptRecord } from "../src/conversation/transcript-entries.js";
 import { TranscriptJsonl } from "../src/conversation/transcript-jsonl.js";
 import {
   decodeTranscriptRecord,
-  type TranscriptRecord,
   transcriptOutline,
 } from "../src/conversation/transcript-record.js";
 

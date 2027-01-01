@@ -47,6 +47,8 @@ export class ControlServer {
   private readonly endpoint: ControlEndpoint;
   private pending = new Map<string, (accept: boolean) => void>();
   private pairClients = new Set<Socket>();
+  /** The pair clients whose code closes when they disconnect, as they asked on `pair-open`. */
+  private codeOwners = new Set<Socket>();
   private controlSockets = new Set<Socket>();
   private readonly v2: ControlV2Hub;
   /** The agent's confirm hook: resolves when a `confirm` command arrives (or after 60 s → false). */
@@ -118,6 +120,7 @@ export class ControlServer {
     for (const c of this.pairClients)
       if (!this.writeLegacy(c, { event: "closed", reason })) this.pairClients.delete(c);
     this.pairClients.clear();
+    this.codeOwners.clear();
     this.v2.notifyClosed();
   }
 
@@ -207,6 +210,9 @@ export class ControlServer {
       clearTimeout(initialTimer);
       this.controlSockets.delete(socket);
       this.pairClients.delete(socket);
+      // A client that asked for its code to go with it has left the code open, with no one to
+      // ask about a request. Kept apart from `pairClients`, which a failed write also empties.
+      if (this.codeOwners.delete(socket) && this.codeOwners.size === 0) this.agent.closePairing();
       v2Peer?.close();
     });
     socket.on("error", () => this.log.debug("control socket error"));
@@ -253,6 +259,7 @@ export class ControlServer {
         // `closed` to every registered client -- this client must not be one of them yet.
         const opened = a.openPairing();
         this.pairClients.add(socket);
+        if (req.args?.closeWithClient === true) this.codeOwners.add(socket);
         return opened;
       }
       case "pair-close":
@@ -367,7 +374,8 @@ export function controlPairSession(
     socket.end();
   };
   socket.on("error", handlers.onError);
-  const open = encodeControlLine({ cmd: "pair-open" });
+  // This command is the only one who can answer for its code, so the code closes with it.
+  const open = encodeControlLine({ cmd: "pair-open", args: { closeWithClient: true } });
   socket.once("connect", () => {
     if (open === null || !writeControlLine(socket, open))
       handlers.onError(new Error("control socket write failed"));

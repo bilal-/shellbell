@@ -5,14 +5,10 @@ import {
   TranscriptDocument,
   type TranscriptPageAnchor,
 } from "./transcript-document.js";
+import type { ConversationEntry, TranscriptRecord } from "./transcript-entries.js";
 import { TRANSCRIPT_READ_BYTES, type TranscriptRead } from "./transcript-file.js";
 import { TRANSCRIPT_BATCH_LINES, TranscriptJsonl } from "./transcript-jsonl.js";
-import {
-  type ConversationEntry,
-  decodeTranscriptRecord,
-  type TranscriptRecord,
-  transcriptOutline,
-} from "./transcript-record.js";
+import { decodeTranscriptRecord, transcriptOutline } from "./transcript-record.js";
 
 const HISTORY_WINDOW_BYTES = 256 * 1024;
 /**
@@ -188,9 +184,15 @@ export class TranscriptHistory {
     return this.raw || this.decoder.offset < this.target ? { status: "reading" } : this.finish();
   }
 
+  private cutBefore(rows: readonly ConversationEntry[], end: number): boolean {
+    for (let i = end - 1; i >= 0; i--) if (this.document.anchor(rows[i]!.id)) return true;
+    return false;
+  }
+
   private finish(): TranscriptHistoryResult {
     const snapshot = this.document.snapshot(this.anchor);
-    const at = snapshot.entries.findIndex((entry) => entry.id === this.anchor.entryId);
+    const until = this.anchor.before ?? this.anchor.entryId;
+    const at = snapshot.entries.findIndex((entry) => entry.id === until);
     if (snapshot.state !== "ready" || at < 0) {
       const wider = this.widen();
       if (wider) return wider;
@@ -205,23 +207,42 @@ export class TranscriptHistory {
     for (let i = prefix.length - 1; i >= 0; i--) {
       const entry = prefix[i]!;
       const size = Buffer.byteLength(JSON.stringify(entry));
-      if (entries.length >= CONVERSATION_LIMITS.entriesPerBatch || bytes + size > PAGE_BYTES) break;
+      if (
+        entries.length >= CONVERSATION_LIMITS.entriesPerBatch ||
+        // One row alone goes to the wire's own limit, which counts it more exactly.
+        (entries.length > 0 && bytes + size > PAGE_BYTES)
+      )
+        break;
       entries.push(Object.freeze({ entry, anchor: this.document.anchor(entry.id) }));
       bytes += size;
     }
     entries.reverse();
     // Start the page at its oldest cut, so the next page can continue from there. Rows before
-    // that cut arrive with the next page. A page with no cut stays whole and ends paging.
+    // that cut arrive with the next page.
     const cut = entries.findIndex((item) => item.anchor);
     if (cut > 0) entries.splice(0, cut);
+    // One reply can be longer than a page, and only its first row is a cut. The next page then
+    // projects the same records again and ends before this page's first row. An earlier cut, or
+    // the start of the file, proves this window holds every row from there on.
+    const rest = prefix.length - entries.length;
+    const inside =
+      cut < 0 && rest > 0 && (snapshot.history === "complete" || this.cutBefore(prefix, rest));
     const mainHistory =
       snapshot.history === "complete" && entries.length < prefix.length
         ? "unloaded"
         : snapshot.history;
-    if (cut < 0 && mainHistory !== "complete") {
+    if (cut < 0 && !inside && mainHistory !== "complete") {
       const wider = this.widen();
       if (wider) return wider;
     }
+    // Without that proof in the widest window, such as after a reply the owner interrupted, the
+    // rows it does hold still beat ending here. Every row gets the place: the wire may trim some.
+    if (cut < 0 && rest > 0)
+      for (const [i, { entry }] of entries.entries())
+        entries[i] = Object.freeze({
+          entry,
+          anchor: Object.freeze({ ...this.anchor, before: entry.id }),
+        });
     const history = snapshot.entries.some((entry) => entry.id === "unlinked-side")
       ? "unlinked"
       : mainHistory;

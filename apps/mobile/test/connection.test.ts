@@ -1,4 +1,5 @@
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   CONVERSATION_LIMITS,
   type ConversationBatch,
@@ -14,6 +15,7 @@ import {
   type InnerMessage,
   type InnerMessageLoose,
   isV2Hello,
+  ROUTE_MOVE_FEATURE,
   randomBytes,
   verifyPairRevocationV2,
 } from "@shellbell/protocol";
@@ -28,6 +30,9 @@ import {
   ComputerConnection,
   type ConnectionOptions,
   DeliveryUnknownError,
+  NotSentError,
+  RELAY_ANSWER_MS,
+  SIGN_IN_MS,
   type StatusExtra,
 } from "../src/net/connection.js";
 import { MobileConversation } from "../src/net/mobile-conversation";
@@ -266,6 +271,137 @@ async function scriptedPair(
   };
 }
 
+describe("a relay fault under a working direct route", () => {
+  it("replaces the relay socket and leaves terminals online", async () => {
+    const pair = await scriptedPair();
+    try {
+      const events = pair.statusEvents.length;
+      const { options } = (
+        pair.c as unknown as { endpoint: { options: { failure(stage: string): void } } }
+      ).endpoint;
+      options.failure("bootstrap");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(pair.c.online).toBe(true);
+      expect(pair.statusEvents.slice(events).map(({ status }) => status)).not.toContain(
+        "handshake",
+      );
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+});
+
+describe("a move to another network", () => {
+  const helloWith = (features: string[]) =>
+    ({
+      type: "hello",
+      agentVersion: "t",
+      backends: [],
+      computerName: "MBP",
+      accent: "emerald",
+      features,
+    }) as InnerMessage;
+
+  it("keeps a direct route that still answers, and signs in again on the new network", async () => {
+    const pair = await scriptedPair((message, link) => {
+      if (message.type === "alive") link.send({ type: "alive" });
+    });
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      const events = pair.statusEvents.length;
+      // Each sign-in starts with one.
+      const signedIn = leases().length;
+      const generation = pair.c.handshakeGeneration;
+      expect(pair.c.networkMoved()).toBe(true);
+      expect(pair.c.online).toBe(true);
+      // Longer than the route is given to answer.
+      await new Promise((resolve) => setTimeout(resolve, 2800));
+      // Notifications are held back only once the kept route has answered.
+      const since = leases().slice(signedIn);
+      expect(since.map((r) => r.msg.type === "lease" && r.msg.ttlMs).at(-1)).toBe(60_000);
+      expect(pair.c.handshakeGeneration).toBe(generation);
+      expect(pair.statusEvents.slice(events).every(({ status }) => status === "online")).toBe(true);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("replaces a route that died with the old network", async () => {
+    const pair = await scriptedPair();
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      const next = pair.reconnect();
+      expect(pair.c.networkMoved()).toBe(true);
+      await next;
+      expect(pair.c.online).toBe(true);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("lets go of a route whose computer would stay on the old network", async () => {
+    const pair = await scriptedPair();
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      expect(pair.c.networkMoved()).toBe(false);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("doesn't hold notifications back for a kept route that never answers", async () => {
+    const pair = await scriptedPair();
+    try {
+      pair.first.link.send(helloWith([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]));
+      await waitFor(() => pair.inner.some((m) => m.type === "hello"));
+      const before = leases().length;
+      expect(pair.c.networkMoved()).toBe(true);
+      await waitFor(() => leases().length > before);
+      expect(leases()[before]?.msg).toMatchObject({ type: "lease", ttlMs: 0 });
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+
+  it("has nothing to keep without a direct route it can ask", async () => {
+    const pair = await scriptedPair();
+    try {
+      expect(pair.c.networkMoved()).toBe(false);
+      pair.c.close();
+      expect(pair.c.networkMoved()).toBe(false);
+    } finally {
+      pair.stop();
+    }
+  });
+});
+
+describe("a direct route after failed secure sessions", () => {
+  it("starts the next reconnect from the shortest wait again", async () => {
+    const pair = await scriptedPair();
+    try {
+      const inside = pair.c as unknown as {
+        attempt: number;
+        bootstrapFailures: number;
+        endpoint: { options: { routeChanged(route: string, revision: number): void } };
+      };
+      inside.attempt = inside.bootstrapFailures = 3;
+      inside.endpoint.options.routeChanged("direct", 99);
+      expect([inside.attempt, inside.bootstrapFailures]).toEqual([0, 0]);
+    } finally {
+      pair.c.close();
+      pair.stop();
+    }
+  });
+});
+
 describe("authenticated stream capability", () => {
   it("does not overwrite a rotated registration with a pending authenticated acquisition", async () => {
     let resolveToken!: (token: {
@@ -286,12 +422,14 @@ describe("authenticated stream capability", () => {
     try {
       pair.c.sendPushToken({ token: "B", platform: "android", provider: "fcm", enabled: true });
       resolveToken({ token: "A", platform: "android", provider: "fcm", enabled: true });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(
+      const tokens = () =>
         pair.controlFrames
           .filter((frame) => frame.type === "push-token")
-          .map((frame) => frame.token),
-      ).toEqual(["B"]);
+          .map((frame) => frame.token);
+      await vi.waitFor(() => expect(tokens()).toContain("B"));
+      // Time for a wrongly sent "A" to arrive as well.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(tokens()).toEqual(["B"]);
     } finally {
       pair.c.close("user");
     }
@@ -526,6 +664,277 @@ describe("ComputerConnection", () => {
     }
   });
 
+  it("dials at once when the internet is back, unless the relay asked it to wait", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class RecordingSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({
+      WebSocketImpl: RecordingSocket,
+      backoffMinMs: 1000,
+      backoffMaxMs: 30_000,
+    });
+    try {
+      c.connect();
+      // A tunnel: every attempt fails and the waits grow.
+      for (let tries = 0; tries < 6; tries++) {
+        sockets.at(-1)!.onclose?.({ code: 1006, reason: "no route" });
+        await vi.advanceTimersByTimeAsync(36_000);
+      }
+      sockets.at(-1)!.onclose?.({ code: 1006, reason: "no route" });
+      const before = sockets.length;
+      c.internetBack();
+      expect(sockets).toHaveLength(before + 1);
+      // The one under way is left alone.
+      c.internetBack();
+      expect(sockets).toHaveLength(before + 1);
+      sockets.at(-1)!.onclose?.({ code: 4429, reason: "slow down" });
+      c.internetBack();
+      expect(sockets).toHaveLength(before + 1);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("dials again when the internet is back and the dial under way was never answered", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class RecordingSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: RecordingSocket });
+    try {
+      c.connect();
+      expect(sockets).toHaveLength(1);
+      // In a lift: the dial hangs. Out of it five seconds later, with seven of the wait left.
+      await vi.advanceTimersByTimeAsync(5000);
+      c.internetBack();
+      expect(sockets).toHaveLength(2);
+      expect(c.status).toBe("connecting");
+      // The new dial is left to finish, and the old socket's late close changes nothing.
+      c.internetBack();
+      sockets[0]!.onclose?.({ code: 1006, reason: "late" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the dial made in place of a stuck one its whole time to sign in", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class RecordingSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: RecordingSocket });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(5000);
+      c.internetBack();
+      expect(sockets).toHaveLength(2);
+      // A signal that comes and goes every few seconds, with a relay that is only slow.
+      for (let flap = 0; flap < 3; flap++) {
+        await vi.advanceTimersByTimeAsync(3000);
+        c.internetBack();
+      }
+      expect(sockets).toHaveLength(2);
+      expect(sockets[1]!.closed).toBe(false);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes a given-up socket that opens after all", async () => {
+    vi.useFakeTimers();
+    const sockets: LateSocket[] = [];
+    /** As on Android: a close sent while still connecting is lost. */
+    class LateSocket extends FakeSocket {
+      closes: (number | undefined)[] = [];
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+      override close(code?: number, reason?: string): void {
+        this.closes.push(code);
+        if (this.readyState === 1) super.close(code, reason);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: LateSocket });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(5000);
+      c.internetBack();
+      expect(sockets).toHaveLength(2);
+      expect(sockets[0]!.closed).toBe(false);
+      sockets[0]!.readyState = 1;
+      sockets[0]!.onopen?.({});
+      expect(sockets[0]!.closed).toBe(true);
+      expect(sockets[1]!.closed).toBe(false);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up on a relay that never finishes signing in, and dials again", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class SilentSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: SilentSocket });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(SIGN_IN_MS - 1);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1 + 200);
+      expect(sockets[0]!.closed).toBe(true);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up a relay socket that stops answering, and keeps one that answers", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    let answers = true;
+    class PingedSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+      override send(data: ArrayBuffer | Uint8Array | string): void {
+        if (data === "ping" && answers) this.onmessage?.({ data: "pong" });
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: PingedSocket });
+    try {
+      c.connect();
+      sockets[0]!.triggerOpen();
+      sockets[0]!.triggerCtrl({
+        type: "auth-ok",
+        role: "phone",
+        agentOnline: false,
+        computerName: null,
+        serverTime: Date.now(),
+        minFrameMs: 125,
+      });
+      await vi.advanceTimersByTimeAsync(60_000 + RELAY_ANSWER_MS);
+      expect(sockets).toHaveLength(1);
+      answers = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sockets[0]!.closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("dials again at once when signing in to the computer fails on a socket that never closes", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class HalfOpenSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+      override send(data: ArrayBuffer | Uint8Array | string): void {
+        if (data === "ping") this.onmessage?.({ data: "pong" });
+      }
+      // A dead path: the close handshake gets no answer.
+      override close(): void {
+        this.closed = true;
+        this.readyState = 2;
+      }
+    }
+    const { c } = makeConn({ WebSocketImpl: HalfOpenSocket });
+    try {
+      c.connect();
+      sockets[0]!.triggerOpen();
+      sockets[0]!.triggerCtrl({
+        type: "auth-ok",
+        role: "phone",
+        agentOnline: true,
+        computerName: null,
+        serverTime: Date.now(),
+        minFrameMs: 125,
+      });
+      for (let second = 0; second < 40 && !sockets[0]!.closed; second++)
+        await vi.advanceTimersByTimeAsync(1_000);
+      expect(sockets[0]!.closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits longer each time the computer never completes the secure session", async () => {
+    vi.useFakeTimers();
+    const dials: number[] = [];
+    class SignedInSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        dials.push(Date.now());
+        setTimeout(() => {
+          this.triggerOpen();
+          this.triggerCtrl({
+            type: "auth-ok",
+            role: "phone",
+            agentOnline: true,
+            computerName: null,
+            serverTime: Date.now(),
+            minFrameMs: 125,
+          });
+        }, 1);
+      }
+      override send(data: ArrayBuffer | Uint8Array | string): void {
+        if (data === "ping") this.onmessage?.({ data: "pong" });
+      }
+    }
+    const { c } = makeConn({
+      WebSocketImpl: SignedInSocket,
+      backoffMinMs: 1000,
+      backoffMaxMs: 30_000,
+    });
+    try {
+      c.connect();
+      await vi.advanceTimersByTimeAsync(150_000);
+      const gaps = dials.slice(1).map((at, index) => at - dials[index]!);
+      // The first retry is quick; a computer that keeps failing isn't dialled in a tight loop.
+      expect(gaps[0]).toBeLessThan(17_000);
+      expect(gaps[4]! - gaps[0]!).toBeGreaterThan(5_000);
+      // Never so long that a computer that recovers is left waiting.
+      expect(Math.max(...gaps)).toBeLessThan(26_000);
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([4413, 4429])("network handoff respects the relay cooldown after %s", async (code) => {
     vi.useFakeTimers();
     const sockets: FakeSocket[] = [];
@@ -550,6 +959,36 @@ describe("ComputerConnection", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    { left: false, error: NotSentError },
+    { left: true, error: DeliveryUnknownError },
+  ])(
+    "tells a refused send from a lost one when the route drops under it (left: $left)",
+    async ({ left, error }) => {
+      const pair = await scriptedPair();
+      try {
+        const inside = pair.c as unknown as {
+          endpoint: { sendTerminal: (bytes: Uint8Array) => boolean };
+          failPending: () => void;
+        };
+        let lost: string[] = ["unset"];
+        vi.spyOn(inside.endpoint, "sendTerminal").mockImplementationOnce(() => {
+          lost = pair.c.pendingReqIds();
+          inside.failPending();
+          return left;
+        });
+        await expect(
+          pair.c.request({ type: "input.line", reqId: "a", sessionId: "fixture", text: "x" }),
+        ).rejects.toBeInstanceOf(error);
+        // `request` reports this one itself, so the route's own "input lost" notice leaves it out.
+        expect(lost).toEqual([]);
+        expect(pair.c.pendingReqIds()).toEqual([]);
+      } finally {
+        pair.c.close();
+      }
+    },
+  );
 
   it("rejects uncertain input on handoff and never sends it again", async () => {
     const pair = await scriptedPair();
@@ -847,6 +1286,166 @@ describe("ComputerConnection", () => {
     },
   );
 
+  it("judges a route already recovering on return by what the relay last said", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await fakeAgent(relay, mac, kPair, phoneFp, () => {}, false);
+    const { c } = makeConn({});
+    const internals = c as unknown as {
+      endpoint: { interruptDirect(): void };
+      status: string;
+      ws: unknown;
+    };
+    try {
+      c.connect();
+      await waitFor(() => c.online);
+      c.setAway(true);
+      // Suspended for a minute; then the app runs, and finds the direct route gone.
+      vi.setSystemTime(Date.now() + 60_000);
+      internals.endpoint.interruptDirect();
+      expect(c.online).toBe(false);
+      expect(c.silentWhileAway).toBeGreaterThanOrEqual(60_000);
+      // A socket the relay never answered is dead, however recently it was dialled.
+      const heard = internals as unknown as { relayHeard: boolean; relayHeardAt: number };
+      heard.relayHeard = false;
+      heard.relayHeardAt = Date.now() - 1000;
+      expect(c.silentWhileAway).toBe(1000);
+      heard.relayHeardAt = Date.now() - 10_000;
+      expect(c.silentWhileAway).toBe(Number.POSITIVE_INFINITY);
+      // The relay answers, so there is nothing to start over.
+      await waitFor(() => c.online || (c.silentWhileAway ?? 60_000) < 1000);
+      expect(internals.ws).not.toBeNull();
+    } finally {
+      c.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up its lease while the app is away and checks the kept route when it returns", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const agent = await fakeAgent(relay, mac, kPair, phoneFp, () => {}, false);
+    const { c, inner } = makeConn({});
+    const lease = () => {
+      const last = leases().at(-1)?.msg;
+      return last?.type === "lease" ? last.ttlMs : undefined;
+    };
+    const hear = async () => {
+      const heard = inner.length;
+      agent.send({ type: "sessions", list: [] });
+      await waitFor(() => inner.length > heard);
+    };
+    try {
+      c.connect();
+      await waitFor(() => c.online);
+      agent.send({
+        type: "hello",
+        agentVersion: "t",
+        features: [ALIVE_FEATURE],
+        backends: [],
+        computerName: "MBP",
+        accent: "emerald",
+      });
+      await waitFor(() => inner.some((m) => m.type === "hello"));
+      await waitFor(() => lease() === 60_000);
+      const generation = c.handshakeGeneration;
+      expect(c.silentWhileAway).toBeNull();
+      c.setAway(true);
+      await waitFor(() => lease() === 0);
+      // The keepalive must not take the lease back while the app is away.
+      const before = leases().length;
+      vi.advanceTimersByTime(15_000);
+      await hear();
+      vi.advanceTimersByTime(15_000);
+      await waitFor(() => leases().length > before);
+      expect(
+        leases()
+          .slice(before)
+          .every((r) => r.msg.type === "lease" && r.msg.ttlMs === 0),
+      ).toBe(true);
+      await hear();
+
+      // Heard from at 15 s, then not for 15 s.
+      expect(c.silentWhileAway).toBe(15_000);
+      vi.setSystemTime(Date.now() + 40_000);
+      await hear();
+      // One long silence counts, however recently something was heard after it.
+      expect(c.silentWhileAway).toBeGreaterThanOrEqual(40_000);
+      // Back, and the computer answers: the same route stays.
+      c.setAway(false);
+      expect(lease()).toBe(0);
+      await hear();
+      await waitFor(() => lease() === 60_000);
+      vi.advanceTimersByTime(7000);
+      expect(c.online).toBe(true);
+      expect(c.handshakeGeneration).toBe(generation);
+
+      // Back again, and nothing answers: recovery starts well before the usual twenty seconds.
+      await hear();
+      c.setAway(true);
+      c.setAway(false);
+      vi.advanceTimersByTime(6000);
+      expect(c.online).toBe(true);
+      vi.advanceTimersByTime(1000);
+      expect(c.online).toBe(false);
+      await waitFor(() => c.online && c.handshakeGeneration > generation);
+    } finally {
+      c.close();
+      agent.rc.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks a computer that answers at once whether the kept route still works", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const asked: string[] = [];
+    const agent = await fakeAgent(
+      relay,
+      mac,
+      kPair,
+      phoneFp,
+      (m) => asked.push((m as { type: string }).type),
+      false,
+    );
+    const { c, inner } = makeConn({});
+    const alive = () => asked.filter((type) => type === "alive").length;
+    try {
+      c.connect();
+      await waitFor(() => c.online);
+      agent.send({
+        type: "hello",
+        agentVersion: "t",
+        features: [ALIVE_FEATURE, ALIVE_ECHO_FEATURE],
+        backends: [],
+        computerName: "MBP",
+        accent: "emerald",
+      });
+      await waitFor(() => inner.some((m) => m.type === "hello"));
+      const generation = c.handshakeGeneration;
+      c.setAway(true);
+      expect(alive()).toBe(0);
+      c.setAway(false);
+      await waitFor(() => alive() === 1);
+      const heard = inner.length;
+      agent.send({ type: "sessions", list: [] });
+      await waitFor(() => inner.length > heard);
+      vi.advanceTimersByTime(4000);
+      expect(c.online).toBe(true);
+      expect(c.handshakeGeneration).toBe(generation);
+
+      // Asked again, and no answer: a new route starts after three seconds, not six.
+      c.setAway(true);
+      c.setAway(false);
+      vi.advanceTimersByTime(2000);
+      expect(c.online).toBe(true);
+      vi.advanceTimersByTime(1000);
+      expect(c.online).toBe(false);
+      await waitFor(() => c.online && c.handshakeGeneration > generation);
+    } finally {
+      c.close();
+      agent.rc.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("never calls a computer that doesn't send alive quiet", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const quiet: boolean[] = [];
@@ -881,7 +1480,7 @@ describe("ComputerConnection", () => {
         { type: "session.create", reqId: "c", in: { kind: "tab", backend: "iterm2" } },
         { type: "session.focus", reqId: "f", sessionId: "iterm2:s" },
       ] as const)
-        await expect(pair.c.request(message)).rejects.toBeInstanceOf(DeliveryUnknownError);
+        await expect(pair.c.request(message)).rejects.toBeInstanceOf(NotSentError);
       expect(pair.c.send({ type: "subscribe", sessionId: "iterm2:s" })).toBe(true);
       await waitFor(() => pair.first.received.length === 1);
       expect(pair.first.received.map((m) => m.type)).toEqual(["subscribe"]);
@@ -922,6 +1521,28 @@ describe("ComputerConnection", () => {
     } finally {
       setControlLocked(false);
       pair.c.close();
+    }
+  });
+
+  it("reads an agent's question, and gives up when the computer doesn't say", async () => {
+    let answers = true;
+    const pair = await scriptedPair((message, agent) => {
+      if (message.type === "question.read" && answers)
+        agent.send({
+          type: "question.screen",
+          reqId: message.reqId,
+          screen: { cursorY: 0, rows: ["Proceed?"] },
+        });
+    });
+    try {
+      expect((await pair.c.readQuestion("iterm2:s")).screen?.rows).toEqual(["Proceed?"]);
+      answers = false;
+      await expect(pair.c.readQuestion("iterm2:s", 50)).rejects.toBeInstanceOf(
+        DeliveryUnknownError,
+      );
+    } finally {
+      pair.c.close();
+      pair.stop();
     }
   });
 
@@ -1011,7 +1632,7 @@ describe("ComputerConnection", () => {
     }
   });
 
-  it("converts a local request serialization exception to payload-free delivery unknown", async () => {
+  it("converts a local request serialization exception to a payload-free not-sent error", async () => {
     const pair = await scriptedPair();
     try {
       const message = {
@@ -1023,7 +1644,7 @@ describe("ComputerConnection", () => {
         },
       };
       const pending = pair.c.request(message);
-      await expect(pending).rejects.toBeInstanceOf(DeliveryUnknownError);
+      await expect(pending).rejects.toBeInstanceOf(NotSentError);
       expect(pair.c.pendingReqIds()).toEqual([]);
       expect(pair.first.received).toEqual([]);
     } finally {

@@ -1,4 +1,4 @@
-import { clampInputHeight } from "./height";
+import { clampInputHeight, inputMinHeight } from "./height";
 
 export const REPLY_CHIP_HEIGHT = 44;
 export const KEY_ROW_HEIGHT = 44;
@@ -10,8 +10,9 @@ export function composerLayout(
   desiredInputHeight: number,
   showChips: boolean,
   accessories = true,
+  textScale = 1,
 ) {
-  const desired = clampInputHeight(desiredInputHeight);
+  const desired = clampInputHeight(desiredInputHeight, textScale);
   // Reserve a small strip of terminal output. Budgets include the field's two
   // border points and the fallback Bar's two border points (glass has none).
   const terminalReserve = 32;
@@ -26,7 +27,11 @@ export function composerLayout(
   const inputHeight = compact
     ? Math.min(
         desired,
-        Math.max(40, availableHeight - terminalReserve - 12 - (accessories ? keyHeight + 4 : 0)),
+        // A field shorter than its one line would cut the words in half.
+        Math.max(
+          inputMinHeight(textScale),
+          availableHeight - terminalReserve - 12 - (accessories ? keyHeight + 4 : 0),
+        ),
       )
     : desired;
   return {

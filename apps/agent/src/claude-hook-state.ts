@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import type { AgentState, BackendEvent } from "./backends/types.js";
 import { CLAUDE_HOOK_FORMAT } from "./claude-hook.js";
 import type { ConversationReference } from "./conversation/reference.js";
 import { HookStateFolder } from "./hook-state-folder.js";
+import { type ClaudeScreen, QuestionScreen } from "./question-screen.js";
 
 type AgentStateEvent = Extract<BackendEvent, { type: "agent-state" }>;
 /** The states the hook reports. */
@@ -119,11 +120,6 @@ function claudeSession(reference: ConversationReference | null): string | null {
   return SESSION.test(value) ? value : null;
 }
 
-/** Whether a question is one Shellbell reads off the screen: a permission, or Claude's own. */
-function screenRead(hook: ClaudeHookRecord): boolean {
-  return hook.event === "PermissionRequest" || hook.event === "PreToolUse";
-}
-
 export function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -134,20 +130,28 @@ export function processExists(pid: number): boolean {
 }
 
 /** When a process started, to the second, or null when `ps` can't say. */
-function processStartedAt(pid: number): number | null {
-  try {
-    const started = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 1000,
-      env: { ...process.env, PATH: "/usr/bin:/bin", TZ: "UTC", LC_ALL: "C" },
-    })
-      .trim()
-      .replace(/\s+/g, " ");
-    const at = started ? Date.parse(`${started} UTC`) : Number.NaN;
-    return Number.isFinite(at) ? at : null;
-  } catch {
-    return null;
-  }
+export function processStartedAt(pid: number, signal?: AbortSignal): Promise<number | null> {
+  return new Promise((resolve) => {
+    execFile(
+      "ps",
+      ["-o", "lstart=", "-p", String(pid)],
+      {
+        encoding: "utf8",
+        timeout: 1000,
+        signal,
+        env: { ...process.env, PATH: "/usr/bin:/bin", TZ: "UTC", LC_ALL: "C" },
+      },
+      (error, stdout) => {
+        if (error) {
+          resolve(null);
+          return;
+        }
+        const started = stdout.trim().replace(/\s+/g, " ");
+        const at = started ? Date.parse(`${started} UTC`) : Number.NaN;
+        resolve(Number.isFinite(at) ? at : null);
+      },
+    );
+  });
 }
 
 export interface ClaudeHookStatesOptions {
@@ -167,7 +171,7 @@ export interface ClaudeHookStatesOptions {
    * When a process started, in milliseconds, or null when unknown: a process that started after
    * the hook last wrote is another one that took the Claude process's ID.
    */
-  startedAt?: (pid: number) => number | null;
+  startedAt?: (pid: number, signal?: AbortSignal) => number | null | Promise<number | null>;
   /**
    * How long the hook's word stands against a terminal report that came after it. Claude Code
    * runs no hook when the owner interrupts it or turns down a permission, so a terminal that
@@ -185,8 +189,11 @@ export interface ClaudeHookStatesOptions {
    * Whether the pane's screen shows a question Shellbell can read, or null when unread. Claude
    * runs no hook when the owner turns a question down; the screen showing it gone closes it.
    */
-  dialogShown?(sessionId: string): Promise<boolean | null>;
-  /** How often the folder is read again, and stale reports dropped. 0 turns the timer off. */
+  dialogShown?(sessionId: string): Promise<ClaudeScreen | null>;
+  /**
+   * How often the folder is read again while no watcher is active, and stale reports dropped.
+   * 0 turns the timer off.
+   */
   pollMs?: number;
   /** Whether to watch the folder for changes between polls. */
   watch?: boolean;
@@ -196,6 +203,8 @@ interface Backend {
   state: AgentState;
   agent?: string;
   at: number;
+  /** When the terminal first reported this state, however often it has said so since. */
+  since: number;
 }
 interface Proof {
   /** The Claude Code session the pane was proven to run, or null for none. */
@@ -218,6 +227,10 @@ interface Shown {
   /** The hook's report the state came from. */
   record?: ClaudeHookRecord;
 }
+type ProcessStart =
+  | { state: "pending" }
+  | { state: "known"; started: number; at: number; pending: boolean }
+  | { state: "unknown"; at: number; pending: boolean };
 
 const GRACE_MS = 3000;
 const WORKING_MS = 10 * 60_000;
@@ -225,10 +238,6 @@ const BLOCKED_MS = 30 * 60_000;
 const POLL_MS = 1000;
 /** How long a done or idle hook must be silent before a terminal calling Claude working wins. */
 const QUIET_HOOK_MS = 5 * 60_000;
-/** Screen reads for an open question: after a change, while it stays up, after a failed read. */
-const SCREEN_GAP_MS = 1000;
-const DIALOG_CHECK_MS = 15_000;
-const RETRY_MS = 2000;
 /** The least time between two proofs of one pane while hook reports name another session. */
 const PROVE_GAP_MS = 2000;
 /**
@@ -245,8 +254,10 @@ const UNPROVEN_MAX_MS = 60_000;
 const PROVE_MS = 5000;
 /** How long past its last success a proof stands through lookups that fail or time out. */
 const KEPT_MS = 60_000;
-/** How long a process's start time, once read, stands. */
+/** How long a failed process-start read stands before `ps` is tried again. */
 const STARTED_MS = 20_000;
+/** How long a start time that was read stands before it is read again. */
+const STARTED_AGAIN_MS = 5 * 60_000;
 /** How many questions each pane remembers having shown. */
 const ASKED = 16;
 
@@ -279,8 +290,11 @@ const ASKED = 16;
 export class ClaudeHookStates {
   private readonly now: () => number;
   private readonly alive: (pid: number) => boolean;
-  private readonly startedAt: (pid: number) => number | null;
-  private readonly starts = new Map<number, { started: number | null; at: number }>();
+  private readonly startedAt: (
+    pid: number,
+    signal?: AbortSignal,
+  ) => number | null | Promise<number | null>;
+  private readonly starts = new Map<number, ProcessStart>();
   private readonly graceMs: number;
   private readonly workingMs: number;
   private readonly blockedMs: number;
@@ -293,28 +307,6 @@ export class ClaudeHookStates {
     string,
     { timer: ReturnType<typeof setTimeout>; due: number }
   >();
-  /** The last screen read for a question the hook reported, per session. */
-  private readonly checks = new Map<
-    string,
-    {
-      /** When the question was asked (`since`), which names it. */
-      asked: number;
-      at: number;
-      shown: boolean | null;
-      /** Whether any read of this question found it on the screen. */
-      seen: boolean;
-      reading: boolean;
-      changed: boolean;
-    }
-  >();
-  /** A question the terminal itself reported, by when it was asked. */
-  private readonly saw = new Map<string, number>();
-  /**
-   * A question the screen showed gone, by when it was asked. Claude shows one dialog at a time,
-   * so a screen with none shows every question asked until then gone, such as an approved one
-   * whose call still runs while a later one is answered.
-   */
-  private readonly dismissed = new Map<string, { session: string; since: number }>();
   /**
    * When each pane was first considered, to tell a question asked since from an old one, until
    * the hook first spoke for it.
@@ -327,11 +319,18 @@ export class ClaudeHookStates {
   private readonly asked = new Map<string, string[]>();
   /** The finished turns each pane's session had counted when last seen. */
   private readonly completions = new Map<string, { session: string; done: number }>();
-  private poll: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private readonly aborts = new Set<AbortController>();
 
+  private readonly screen: QuestionScreen;
+
   constructor(private readonly o: ClaudeHookStatesOptions) {
+    this.screen = new QuestionScreen({
+      ...(o.dialogShown && { dialogShown: (id) => o.dialogShown!(id) }),
+      recheck: (id, ms) => this.recheck(id, ms),
+      resolve: (id) => this.resolve(id),
+      now: () => this.now(),
+    });
     this.now = o.now ?? (() => Date.now());
     this.alive = o.alive ?? processExists;
     this.startedAt = o.startedAt ?? processStartedAt;
@@ -344,21 +343,15 @@ export class ClaudeHookStates {
   start(): void {
     this.stopped = false;
     this.refresh();
-    const pollMs = this.o.pollMs ?? POLL_MS;
-    if (pollMs > 0) {
-      this.poll = setInterval(() => this.refresh(), pollMs);
-      this.poll.unref?.();
-    }
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.poll) clearInterval(this.poll);
-    this.poll = null;
     this.folder.close();
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
-    this.checks.clear();
+    this.screen.stop();
+    this.starts.clear();
     for (const abort of this.aborts) abort.abort();
     this.aborts.clear();
   }
@@ -366,11 +359,16 @@ export class ClaudeHookStates {
   /** A terminal's report of an agent's state. */
   onBackendState(event: AgentStateEvent): void {
     if (this.stopped) return;
+    const before = this.backend.get(event.sessionId);
+    const at = this.now();
     this.backend.set(event.sessionId, {
       state: event.state,
       ...(event.agent !== undefined && { agent: event.agent }),
-      at: this.now(),
+      at,
+      since: before?.state === event.state ? before.since : at,
     });
+    // Whatever made it report has likely changed the screen too.
+    this.screen.onChanged(event.sessionId);
     this.resolve(event.sessionId, event);
   }
 
@@ -395,9 +393,7 @@ export class ClaudeHookStates {
     this.backend.delete(sessionId);
     this.proofs.delete(sessionId);
     this.shown.delete(sessionId);
-    this.checks.delete(sessionId);
-    this.dismissed.delete(sessionId);
-    this.saw.delete(sessionId);
+    this.screen.forget(sessionId);
     this.completions.delete(sessionId);
     this.asked.delete(sessionId);
     this.firstSeen.delete(sessionId);
@@ -415,7 +411,28 @@ export class ClaudeHookStates {
   refresh(): void {
     if (this.stopped) return;
     this.records = this.load();
-    if (this.o.watch !== false) this.folder.watch(() => this.refresh());
+    this.follow();
+    this.settleLoaded();
+  }
+
+  /** Settles the panes again from what was last read: for when the list of sessions changed. */
+  settle(): void {
+    if (!this.stopped) this.settleLoaded();
+  }
+
+  /** Watches the folder, and the processes behind the records while there are any. */
+  private follow(): void {
+    this.folder.follow({
+      changed: () => this.refresh(),
+      watch: this.o.watch !== false,
+      pollMs: this.o.pollMs ?? POLL_MS,
+      ...(this.records.length && {
+        exited: () => this.records.some((record) => !this.alive(record.pid)),
+      }),
+    });
+  }
+
+  private settleLoaded(): void {
     const ids = new Set<string>();
     for (const [id, shown] of this.shown) if (shown.hook) ids.add(id);
     if (this.records.length)
@@ -440,21 +457,38 @@ export class ClaudeHookStates {
       if (!best || record.turnAt > best.turnAt) current.set(record.pid, record);
     }
     const kept: ClaudeHookRecord[] = [];
+    const livePids = new Set<number>();
     for (const record of records) {
-      const gone = current.get(record.pid) !== record || !this.alive(record.pid);
+      const alive = this.alive(record.pid);
+      if (!alive) this.starts.delete(record.pid);
+      const known = this.starts.get(record.pid);
+      const reused = known?.state === "known" && known.started > record.time + 1000;
+      const gone = current.get(record.pid) !== record || !alive || reused;
       if (gone || kept.length >= RECORDS) {
         this.folder.remove(`${record.session}.state`);
         continue;
       }
       kept.push(record);
+      livePids.add(record.pid);
+      // Also for a pane that is gone, which nothing else asks about: its process may be too.
+      this.processStart(record.pid);
+    }
+    // Forget PIDs with no live record so a recycled PID later is always checked afresh.
+    for (const pid of this.starts.keys()) {
+      if (!livePids.has(pid)) this.starts.delete(pid);
     }
     return kept;
   }
 
   private live(record: ClaudeHookRecord): boolean {
-    if (!this.alive(record.pid)) return false;
+    if (!this.alive(record.pid)) {
+      this.starts.delete(record.pid);
+      return false;
+    }
     // Another process that took the ID since; `ps` gives start times to the second.
-    const started = this.started(record.pid);
+    // Until `ps` answers for a newly seen PID, never trust the record synchronously.
+    const started = this.processStart(record.pid);
+    if (started === "pending") return false;
     if (started !== null && started > record.time + 1000) return false;
     // The very Claude process that ran the hook still runs: its word stands however long a tool
     // call or a question lasts, as no hook runs until it ends. Claude runs one when the owner
@@ -467,14 +501,96 @@ export class ClaudeHookStates {
     return true;
   }
 
-  private started(pid: number): number | null {
-    const now = this.now();
+  /**
+   * A live process's start time never changes, so what `ps` reads for a PID is kept until that
+   * PID exits or leaves `records`. It is read again now and then all the same, as another process
+   * can take the PID unseen, such as while the computer sleeps. A failed read is retried sooner.
+   */
+  private processStart(pid: number): number | null | "pending" {
     const known = this.starts.get(pid);
-    if (known && now - known.at < STARTED_MS) return known.started;
-    const started = this.startedAt(pid);
-    this.starts.set(pid, { started, at: now });
-    if (this.starts.size > RECORDS) this.starts.delete(this.starts.keys().next().value!);
-    return started;
+    if (!known) {
+      this.lookupStart(pid);
+      return "pending";
+    }
+    if (known.state === "pending") return "pending";
+    if (known.state === "known") {
+      if (!known.pending && this.now() - known.at >= STARTED_AGAIN_MS) {
+        known.pending = true;
+        this.lookupStart(pid, known);
+      }
+      return known.started;
+    }
+    if (!known.pending && this.now() - known.at >= STARTED_MS) {
+      known.pending = true;
+      this.lookupStart(pid, known);
+    }
+    return null;
+  }
+
+  private lookupStart(pid: number, retry?: Exclude<ProcessStart, { state: "pending" }>): void {
+    const entry: ProcessStart = retry ?? { state: "pending" };
+    if (!retry) {
+      this.starts.set(pid, entry);
+      if (this.starts.size > RECORDS) this.starts.delete(this.starts.keys().next().value!);
+    }
+    const abort = new AbortController();
+    this.aborts.add(abort);
+    const finish = (value: number | null) => {
+      this.aborts.delete(abort);
+      if (this.stopped || this.starts.get(pid) !== entry) return;
+      if (!this.alive(pid)) {
+        this.starts.delete(pid);
+        this.settleLoaded();
+        return;
+      }
+      const started = typeof value === "number" && Number.isFinite(value) ? value : null;
+      if (started !== null) {
+        this.starts.set(pid, { state: "known", started, at: this.now(), pending: false });
+        let dropped = false;
+        for (const record of this.records) {
+          if (record.pid === pid && started > record.time + 1000) {
+            this.folder.remove(`${record.session}.state`);
+            dropped = true;
+          }
+        }
+        if (dropped) {
+          this.records = this.records.filter(
+            (record) => !(record.pid === pid && started > record.time + 1000),
+          );
+          if (!this.records.some((record) => record.pid === pid)) this.starts.delete(pid);
+          if (!this.records.length) this.follow();
+        }
+      } else if (entry.state === "known") {
+        entry.at = this.now();
+        entry.pending = false;
+      } else {
+        this.starts.set(pid, { state: "unknown", at: this.now(), pending: false });
+      }
+      this.settleLoaded();
+    };
+    let pending: Promise<number | null>;
+    try {
+      pending = Promise.resolve(this.startedAt(pid, abort.signal));
+    } catch {
+      pending = Promise.resolve(null);
+    }
+    void pending.then(
+      (started) => finish(started),
+      () => finish(null),
+    );
+  }
+
+  private startPending(sessionId: string): boolean {
+    const markers = this.o.markers(sessionId);
+    return (
+      !!markers &&
+      this.records.some(
+        (record) =>
+          onPane(record, markers) &&
+          this.alive(record.pid) &&
+          this.starts.get(record.pid)?.state === "pending",
+      )
+    );
   }
 
   /** The live report of the session this pane is proven to run, or null. */
@@ -489,6 +605,13 @@ export class ClaudeHookStates {
     const proven = proof?.claude
       ? candidates.find((record) => record.session === proof.claude)
       : undefined;
+    if (proven && this.starts.get(proven.pid)?.state === "unknown") {
+      // When `ps` couldn't vouch for the PID, arm the age-out deadline rather than waiting for a poll.
+      if (proven.state === "working")
+        this.recheck(sessionId, proven.time + this.workingMs - this.now());
+      else if (proven.state === "blocked")
+        this.recheck(sessionId, proven.time + this.blockedMs - this.now());
+    }
     if (!proof) this.prove(sessionId);
     else if (!proof.pending && proof.retryAt !== undefined && this.now() < proof.retryAt)
       this.recheck(sessionId, proof.retryAt - this.now());
@@ -527,38 +650,36 @@ export class ClaudeHookStates {
     this.aborts.add(abort);
     const timer = setTimeout(() => abort.abort(), PROVE_MS);
     timer.unref?.();
-    void this.o
-      .reference(sessionId, signal)
-      .then(
-        (reference) => ({ reference, failed: false }),
-        () => ({ reference: null, failed: true }),
-      )
-      .then(({ reference, failed }) => {
-        clearTimeout(timer);
-        this.aborts.delete(abort);
-        if (this.stopped || this.proofs.get(sessionId) !== proof) return;
-        proof.pending = false;
-        // A lookup that failed or timed out proves nothing either way: the session last proved
-        // stands, at its old time, for a while. Dropping it would tell the pane "unknown" or the
-        // terminal's guess mid-turn, and lose that turn's finish ring. The registry answers a
-        // lookup that failed or timed out with none, and Herdr names none while it rebuilds its
-        // stream, so none stands for no proof either just after a change or mid-turn.
-        const unsure =
-          failed ||
-          signal.aborted ||
-          (reference === null && (was?.changed || this.midTurn(sessionId, was?.claude)));
-        if (unsure && was?.claude && this.now() - was.at < KEPT_MS) {
-          if (was.changed) proof.soon = true;
-          proof.at = was.at;
-          proof.retryAt = this.now() + PROVE_GAP_MS;
-          this.resolve(sessionId);
-          return;
-        }
-        proof.claude = claudeSession(reference);
-        proof.at = this.now();
-        proof.misses = proof.claude ? 0 : proof.misses + 1;
+    const finish = (reference: ConversationReference | null, failed: boolean) => {
+      clearTimeout(timer);
+      this.aborts.delete(abort);
+      if (this.stopped || this.proofs.get(sessionId) !== proof) return;
+      proof.pending = false;
+      // A lookup that failed or timed out proves nothing either way: the session last proved
+      // stands, at its old time, for a while. Dropping it would tell the pane "unknown" or the
+      // terminal's guess mid-turn, and lose that turn's finish ring. The registry answers a
+      // lookup that failed or timed out with none, and Herdr names none while it rebuilds its
+      // stream, so none stands for no proof either just after a change or mid-turn.
+      const unsure =
+        failed ||
+        signal.aborted ||
+        (reference === null && (was?.changed || this.midTurn(sessionId, was?.claude)));
+      if (unsure && was?.claude && this.now() - was.at < KEPT_MS) {
+        if (was.changed) proof.soon = true;
+        proof.at = was.at;
+        proof.retryAt = this.now() + PROVE_GAP_MS;
         this.resolve(sessionId);
-      });
+        return;
+      }
+      proof.claude = claudeSession(reference);
+      proof.at = this.now();
+      proof.misses = proof.claude ? 0 : proof.misses + 1;
+      this.resolve(sessionId);
+    };
+    void this.o.reference(sessionId, signal).then(
+      (reference) => finish(reference, false),
+      () => finish(null, true),
+    );
   }
 
   /** Whether the session's live report on this pane says a turn is going on. */
@@ -582,9 +703,10 @@ export class ClaudeHookStates {
     const backend = this.backend.get(sessionId);
     const hook = this.hookFor(sessionId);
     if (!hook) {
-      // While a new session is proved, such as after `/clear`, the hook's last word stands.
+      // While a new session or PID is proved, such as after `/clear`, the hook's last word stands.
       const was = this.shown.get(sessionId);
-      if (was?.hook && this.proofs.get(sessionId)?.pending) return was;
+      if (was?.hook && (this.proofs.get(sessionId)?.pending || this.startPending(sessionId)))
+        return was;
       return backend ? { state: backend.state, hook: false } : null;
     }
     const state = hook.state;
@@ -594,17 +716,25 @@ export class ClaudeHookStates {
       // A question the screen showed gone, as when the owner turned it down: no hook says so.
       // The turn behind it shows, still the hook's word, unless the terminal reported since.
       // Only questions read off the screen, and only the session's own.
-      const gone = this.dismissed.get(sessionId);
-      if (screenRead(hook) && gone?.session === hook.session && gone.since >= hook.since)
+      let gone = this.screen.gone(sessionId, hook);
+      // The terminal saw a question come up since: the next one, which Shellbell may not be able
+      // to read. Its saying again what it said before the answer is no such thing.
+      if (gone && backend?.state === "blocked" && backend.since > gone.at) {
+        this.screen.reopen(sessionId);
+        gone = null;
+      }
+      if (gone) {
+        this.screen.look(sessionId, hook, backend?.state === "blocked");
         return newer && newer.state !== "blocked" && newer.state !== hook.turn
           ? { state: newer.state, hook: false }
           : { state: hook.turn, hook: true };
+      }
       // A terminal that reports the dialog itself will report its end too. Otherwise the screen
       // says whether it's still up: a question once seen on it is gone when it no longer shows.
       // Herdr reporting the dialog counts as having seen it.
       if (backend?.state === "blocked" && backend.at >= hook.since)
-        this.saw.set(sessionId, hook.since);
-      else this.askScreen(sessionId, hook);
+        this.screen.onTerminalReport(sessionId, hook);
+      this.screen.look(sessionId, hook, backend?.state === "blocked");
       return { state, hook: true, record: hook };
     }
     if (newer) {
@@ -626,75 +756,33 @@ export class ClaudeHookStates {
   }
 
   /**
-   * Reads the screen to see whether the question the hook reported is still up: at once, so a
-   * question answered within moments was seen before it went, then on screen changes at most
-   * once a second, and every `DIALOG_CHECK_MS` while it stays. Only questions Shellbell reads off
-   * the screen are checked, and only one the screen has shown closes by its absence: a dialog
-   * Shellbell can't read, such as one too tall for the pane, must not pass for gone.
+   * A phone is answering the question on the pane's screen, which was just read and matched. No
+   * hook says a permission was given until the approved call ends, which can take many minutes, so
+   * the screen is read until the question has gone.
    */
-  private askScreen(sessionId: string, hook: ClaudeHookRecord): void {
-    const dialogShown = this.o.dialogShown;
-    if (!dialogShown || !screenRead(hook)) return;
-    const now = this.now();
-    const last = this.checks.get(sessionId);
-    const same = last?.asked === hook.since ? last : undefined;
-    if (same?.reading) return;
-    const gap = !same
-      ? 0
-      : same.shown === null
-        ? RETRY_MS
-        : same.changed
-          ? SCREEN_GAP_MS
-          : DIALOG_CHECK_MS;
-    const at = same?.at ?? 0;
-    if (now - at < gap) {
-      this.recheck(sessionId, at + gap - now);
-      return;
-    }
-    const check = {
-      asked: hook.since,
-      at: now,
-      shown: null as boolean | null,
-      seen: same?.seen || this.saw.get(sessionId) === hook.since,
-      reading: true,
-      changed: false,
-    };
-    this.checks.set(sessionId, check);
-    void dialogShown(sessionId)
-      .catch(() => null)
-      .then((shown) => {
-        if (this.stopped || this.checks.get(sessionId) !== check) return;
-        check.reading = false;
-        check.shown = shown;
-        if (shown) check.seen = true;
-        if (shown === false && check.seen) {
-          const gone = this.dismissed.get(sessionId);
-          this.dismissed.set(sessionId, {
-            session: hook.session,
-            since: gone?.session === hook.session ? Math.max(gone.since, hook.since) : hook.since,
-          });
-        }
-        this.resolve(sessionId);
-      });
+  onAnswered(sessionId: string): void {
+    const hook = this.stopped ? null : this.hookFor(sessionId);
+    if (!hook) return;
+    this.screen.onAnswered(sessionId, hook);
+    this.onScreenChanged(sessionId);
   }
 
   /** The pane's screen changed: a question shown may have gone. */
   onScreenChanged(sessionId: string): void {
-    const check = this.checks.get(sessionId);
-    if (this.stopped || !check || check.changed) return;
-    check.changed = true;
-    this.resolve(sessionId);
+    if (!this.stopped && this.screen.onChanged(sessionId)) this.resolve(sessionId);
   }
 
   private recheck(sessionId: string, delayMs: number): void {
-    const due = this.now() + Math.max(0, delayMs) + 1;
+    if (this.stopped) return;
+    const wait = Math.ceil(Math.max(0, delayMs));
+    const due = this.now() + wait;
     const held = this.timers.get(sessionId);
     if (held && held.due <= due) return;
     if (held) clearTimeout(held.timer);
     const timer = setTimeout(() => {
       this.timers.delete(sessionId);
       this.resolve(sessionId);
-    }, due - this.now());
+    }, wait);
     timer.unref?.();
     this.timers.set(sessionId, { timer, due });
   }

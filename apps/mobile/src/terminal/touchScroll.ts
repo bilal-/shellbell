@@ -30,7 +30,8 @@ export function bindTouchScroll(
     blocked: () => boolean;
     busy: () => boolean;
     arm: () => void;
-    scrolled: () => void;
+    /** `up` when the finger moved toward older lines. */
+    scrolled: (up: boolean) => void;
     interrupted: () => void;
   },
 ) {
@@ -81,7 +82,7 @@ export function bindTouchScroll(
     }
     // Only retain a fractional cell. Overscroll never accumulates across history fetches.
     remainder = Math.abs(pixels) < height ? pixels : 0;
-    context.scrolled();
+    context.scrolled(delta < 0);
     return Math.abs(pixels) < height;
   };
   const schedule = () => {

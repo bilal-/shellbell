@@ -7,8 +7,21 @@ import { describe, expect, it, vi } from "vitest";
 
 const scrollToEnd = vi.hoisted(() => vi.fn());
 const dismissKeyboard = vi.hoisted(() => vi.fn());
+const closeKeyboard = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { dismiss: closeKeyboard },
+}));
 
+const native = vi.hoisted(() => ({ os: "android", said: [] as string[] }));
 vi.mock("react-native", () => ({
+  Platform: {
+    get OS() {
+      return native.os;
+    },
+  },
+  AccessibilityInfo: {
+    announceForAccessibilityWithOptions: (text: string) => native.said.push(text),
+  },
   View: "View",
   Text: "Text",
   ScrollView: ({ ref, ...props }: { ref?: Ref<unknown>; children?: ReactNode }) => {
@@ -58,6 +71,8 @@ async function mount(
     onTyping?: (typing: boolean) => void;
     maxDialogHeight?: number;
     stepAbove?: boolean;
+    hardwareKeyboard?: boolean;
+    returnAddsLine?: () => boolean;
   } = {},
 ) {
   const answers: PromptAnswer[] = [];
@@ -87,6 +102,18 @@ async function mount(
 }
 
 describe("the waiting card's controls for each kind of question", () => {
+  it("speaks what a tick box means, not only its name", async () => {
+    const card = await mount("claude-2.1.353-ask-multi.txt", (d) => ({
+      ...d,
+      options: d.options.map((o) => (o.digit === "1" ? { ...o, description: "Sweet and red" } : o)),
+    }));
+    try {
+      expect(card.byId("answer-1")!.props.accessibilityLabel).toMatch(/\. Sweet and red$/);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
   it("ticks a multi-select's boxes on the phone and sends them only on Next", async () => {
     const card = await mount("claude-2.1.353-ask-multi.txt");
     try {
@@ -160,6 +187,106 @@ describe("the waiting card's controls for each kind of question", () => {
     }
   });
 
+  it("opens the answer field clean after a line was added to the last one", async () => {
+    const card = await mount("claude-2.1.353-ask.txt", undefined, {
+      hardwareKeyboard: true,
+      returnAddsLine: () => true,
+    });
+    try {
+      await card.press("answer-4");
+      const field = () => card.byId("answer-field")!;
+      const press = (text: string) =>
+        act(async () => field().props.onSubmitEditing({ nativeEvent: { text } }));
+      await act(async () => field().props.onChangeText("Hello"));
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 5, end: 5 } } }),
+      );
+      await press("Hello");
+      expect(field().props.selection).toEqual({ start: 6, end: 6 });
+      const back = card.root.container.queryAll(
+        (n) => n.props.accessibilityLabel === "Back to the choices",
+      )[0]!;
+      await act(async () => back.props.onPress());
+      await card.press("answer-4");
+      // Empty, with no caret from the words given up, and one Return adds one line.
+      expect(field().props.value).toBe("");
+      expect(field().props.selection).toBeUndefined();
+      await act(async () => field().props.onChangeText("Hello"));
+      await press("Hello");
+      expect(field().props.value).toBe("Hello\n");
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+  });
+
+  it("sends the typed answer on a physical keyboard's Return, and adds a line with Shift", async () => {
+    let shift = false;
+    const card = await mount("claude-2.1.353-ask.txt", undefined, {
+      hardwareKeyboard: true,
+      returnAddsLine: () => shift,
+    });
+    try {
+      await card.press("answer-4");
+      const field = () => card.byId("answer-field")!;
+      expect(field().props.submitBehavior).toBe("submit");
+      const press = (text: string) =>
+        act(async () => field().props.onSubmitEditing({ nativeEvent: { text } }));
+      // Nothing typed: Return sends nothing.
+      await press("");
+      expect(card.answers).toEqual([]);
+      await act(async () => field().props.onChangeText("Purple, the"));
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 7, end: 8 } } }),
+      );
+      shift = true;
+      // The last key may reach the field before it is drawn here: its own words are what count.
+      await press("Purple, then");
+      expect(field().props.value).toBe("Purple,\nthen");
+      expect(field().props.selection).toEqual({ start: 8, end: 8 });
+      expect(card.answers).toEqual([]);
+      // Return again with Shift before the field has taken that line: it reports the words from
+      // before, and the second line goes after the first, not into words without it.
+      await press("Purple, then");
+      expect(field().props.value).toBe("Purple,\n\nthen");
+      expect(field().props.selection).toEqual({ start: 9, end: 9 });
+      // Return without Shift while the field has taken only the first: both lines are sent.
+      shift = false;
+      await press("Purple,\nthen");
+      expect(card.answers).toEqual([{ kind: "text", digit: "4", text: "Purple,\n\nthen" }]);
+      card.answers.length = 0;
+      shift = true;
+      await act(async () => field().props.onChangeText("Purple,\nthen"));
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 8, end: 8 } } }),
+      );
+      // Typing on gives the caret back to the field.
+      await press("Purple,\nthen");
+      expect(field().props.selection).toBeDefined();
+      await act(async () => field().props.onChangeText("Purple,\nthen"));
+      expect(field().props.selection).toBeUndefined();
+      await act(async () =>
+        field().props.onSelectionChange({ nativeEvent: { selection: { start: 8, end: 8 } } }),
+      );
+      // A line more than the answer may hold isn't added.
+      await press("x".repeat(2000));
+      expect(field().props.value).toBe("Purple,\nthen");
+      shift = false;
+      await press("Purple,\nthen!");
+      expect(card.answers).toEqual([{ kind: "text", digit: "4", text: "Purple,\nthen!" }]);
+    } finally {
+      await act(async () => card.root.unmount());
+    }
+    // On the screen's own keyboard Return is a new line, as it has no other key for one.
+    const touch = await mount("claude-2.1.353-ask.txt");
+    try {
+      await touch.press("answer-4");
+      expect(touch.byId("answer-field")!.props.submitBehavior).toBe("newline");
+      expect(touch.byId("answer-field")!.props.onSubmitEditing).toBeUndefined();
+    } finally {
+      await act(async () => touch.root.unmount());
+    }
+  });
+
   it("shows a permission's Yes, broader Yeses and No, and a No that says why", async () => {
     const card = await mount("claude-2.1.353-bash.txt");
     try {
@@ -167,6 +294,8 @@ describe("the waiting card's controls for each kind of question", () => {
       await card.press("answer-amend");
       const field = card.byId("answer-field")!;
       expect(field.props.placeholder).toBe("What should Claude do instead?");
+      // The placeholder goes once words are typed; a screen reader still needs a name.
+      expect(field.props.accessibilityLabel).toBe("What should Claude do instead?");
       await act(async () => field.props.onChangeText("Use touch -c"));
       dismissKeyboard.mockClear();
       await card.press("answer-send");
@@ -250,6 +379,19 @@ describe("the waiting card's controls for each kind of question", () => {
     }
   });
 
+  it("tells VoiceOver what the agent asks, once, as Android's live region does", async () => {
+    for (const os of ["android", "ios"]) {
+      native.os = os;
+      const card = await mount("claude-2.1.353-bash-tall.txt", (d) => ({
+        ...d,
+        body: ["Remove the old build?"],
+      }));
+      await act(async () => card.root.unmount());
+    }
+    native.os = "android";
+    expect(native.said).toEqual(["Claude is waiting for you. Remove the old build?"]);
+  });
+
   it("draws the request without bidirectional controls, and answers by its digit", async () => {
     const card = await mount("claude-2.1.353-bash-tall.txt", (d) => ({
       ...d,
@@ -330,6 +472,23 @@ describe("the waiting card's controls for each kind of question", () => {
     }
   });
 
+  it("says where to answer when it has no choices to offer", async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(WaitingCard, {
+          agent: "gemini",
+          question: null,
+          onEscape: () => {},
+          onShowTerminal: () => {},
+        }),
+      ),
+    );
+    const said = root.container.queryAll((n) => n.props.testID === "waiting-elsewhere")[0];
+    expect(said?.children.join("")).toContain("Open the terminal");
+    await act(async () => root.unmount());
+  });
+
   it("says why it offers no choices when they run off the terminal", async () => {
     const root = createRoot();
     await act(async () =>
@@ -372,11 +531,14 @@ describe("the waiting card's controls for each kind of question", () => {
       expect(scrollToEnd).toHaveBeenCalled();
       // Back removes the field without a blur; the screen still gets its composer back.
       await act(async () => card.byId("answer-field")!.props.onChangeText("x"));
+      closeKeyboard.mockClear();
       const back = card.root.container.queryAll(
         (n) => n.props.accessibilityLabel === "Back to the choices",
       )[0]!;
       await act(async () => back.props.onPress());
       expect(typing.at(-1)).toBe(false);
+      // With no field left to type into, the keyboard goes too.
+      expect(closeKeyboard).toHaveBeenCalledTimes(1);
       // Not typing, a layout change doesn't pull the list to its end.
       scrollToEnd.mockClear();
       await act(async () => card.byId("waiting-dialog")!.props.onLayout());
@@ -397,10 +559,45 @@ describe("the waiting card's controls for each kind of question", () => {
     expect(typing.at(-1)).toBe(true);
     await act(async () => words().props.onBlur());
     expect(typing.at(-1)).toBe(false);
+    // Blurred by the owner moving on, the keyboard is left to whatever has it now.
+    closeKeyboard.mockClear();
     await act(async () => words().props.onFocus());
     expect(typing.at(-1)).toBe(true);
+    expect(closeKeyboard).not.toHaveBeenCalled();
+    // Answered at the computer, the whole card goes with the field still focused.
     await act(async () => card.root.unmount());
     expect(typing.at(-1)).toBe(false);
+    expect(closeKeyboard).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the keyboard when one question's words field gives way to the next one's", async () => {
+    const typing: boolean[] = [];
+    const show = (body?: string[]) =>
+      createElement(WaitingCard, {
+        agent: "claude",
+        question: null,
+        dialog: { ...captured("claude-2.1.353-ask-multi.txt"), ...(body && { body }) },
+        answerable: true,
+        onAnswer: () => {},
+        onEscape: () => {},
+        onShowTerminal: () => {},
+        onTyping: (now) => void typing.push(now),
+      });
+    const root = createRoot();
+    await act(async () => root.render(show()));
+    try {
+      const words = () =>
+        root.container.queryAll((n) => n.type === "TextInput" && n.props.onFocus)[0]!;
+      await act(async () => words().props.onFocus());
+      closeKeyboard.mockClear();
+      // Answered at the computer: the next question has the same kind of field.
+      await act(async () => root.render(show(["Another question?"])));
+      expect(words()).toBeDefined();
+      expect(typing.at(-1)).toBe(false);
+      expect(closeKeyboard).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });
 
@@ -413,7 +610,7 @@ describe("the waiting card on phones and tablets", () => {
       expect(card.byId("waiting-card")!.props.style).not.toHaveProperty("maxWidth");
       expect(card.byId("waiting-column")!.props.style).toMatchObject({
         width: "100%",
-        maxWidth: tokens.readingWidth,
+        maxWidth: tokens.messageWidth,
         alignSelf: "center",
       });
       const widths = card.root.container

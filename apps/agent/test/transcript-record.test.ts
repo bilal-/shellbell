@@ -1,17 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { TranscriptAgent } from "../src/conversation/transcript-file.js";
-import { TranscriptJsonl } from "../src/conversation/transcript-jsonl.js";
 import {
-  decodeTranscriptRecord,
   TRANSCRIPT_DETAIL_BYTES,
   TRANSCRIPT_RECORD_BYTES,
   TRANSCRIPT_RECORD_ENTRIES,
   TRANSCRIPT_TEXT_BYTES,
-  TranscriptHeader,
   transcriptSessionId,
   transcriptTail,
   transcriptText,
-} from "../src/conversation/transcript-record.js";
+} from "../src/conversation/transcript-entries.js";
+import type { TranscriptAgent } from "../src/conversation/transcript-file.js";
+import { TranscriptJsonl } from "../src/conversation/transcript-jsonl.js";
+import { decodeTranscriptRecord, TranscriptHeader } from "../src/conversation/transcript-record.js";
 
 const session = "11111111-1111-4111-8111-111111111111";
 const other = "22222222-2222-4222-8222-222222222222";

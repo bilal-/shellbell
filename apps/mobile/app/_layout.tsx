@@ -8,7 +8,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { useEffect, useState } from "react";
-import { AppState, Text, View } from "react-native";
+import { AppState, Platform, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -35,11 +35,12 @@ import { useChosenModes } from "../src/store/chosen-modes";
 import { useComputersStore, useUiStore } from "../src/store/computers";
 import { networkSource } from "../src/store/network";
 import { tokens } from "../src/theme/tokens";
+import { HeaderButton } from "../src/ui/HeaderButton";
 import { NavigationViewport } from "../src/ui/NavigationViewport";
 import { NetworkBanner } from "../src/ui/NetworkBanner";
 import { SettingsButton } from "../src/ui/SettingsButton";
 import { ToastHost } from "../src/ui/ToastHost";
-import { sidFromRoute } from "../src/util/routes";
+import { sidFromRoute, sidToRoute } from "../src/util/routes";
 import { PAGES_ENABLED } from "../src/web/enabled";
 
 void SplashScreen.preventAutoHideAsync();
@@ -60,11 +61,16 @@ const sessions = createSessionOpener({
   navigate: (path) => router.navigate(path as Href),
   push: (path) => router.push(path as Href),
   isSessionCurrent: (fp, sessionId) => connectionManager.isSessionCurrent(fp, sessionId),
+  isListed: (fp) => connectionManager.isListed(fp),
+  sessionGone: (fp) => connectionManager.sessionGone(fp),
   sessionInstance: (fp, sessionId) => connectionManager.sessionInstance(fp, sessionId),
   terminalReplaced: (fp) => connectionManager.terminalReplaced(fp),
   sessionId: sidFromRoute,
 });
 const openTarget = (t: NavTarget) => sessions.open(t);
+const openFromToast = (computerFp: string, sessionId: string, instance?: string) => {
+  openTarget({ computerFp, sessionRoute: sidToRoute(sessionId), ...(instance && { instance }) });
+};
 const cancelPendingOpen = () => sessions.cancel();
 
 export default function RootLayout() {
@@ -230,7 +236,23 @@ function AppLayout() {
                 name="index"
                 options={{ title: "Computers", headerRight: () => <SettingsButton /> }}
               />
-              <Stack.Screen name="pair" options={{ presentation: "modal", title: "Pair" }} />
+              <Stack.Screen
+                name="pair"
+                options={{
+                  presentation: "modal",
+                  title: "Pair",
+                  // An iOS modal has no Back button of its own; Android's header does.
+                  ...(Platform.OS === "ios" && {
+                    headerLeft: () => (
+                      <HeaderButton
+                        icon="close"
+                        label="Close"
+                        onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
+                      />
+                    ),
+                  }),
+                }}
+              />
               <Stack.Screen name="settings" options={{ title: "Settings" }} />
               {/* Each computer is its own screen: opening another computer from a notification
                   stacks it, rather than showing it in the one already open. */}
@@ -242,7 +264,7 @@ function AppLayout() {
               <Stack.Screen name="dev/render-spike" options={{ title: "Render spike" }} />
             </Stack>
             <NetworkBanner />
-            <ToastHost />
+            <ToastHost onOpen={openFromToast} />
           </NavigationViewport>
         </ThemeProvider>
       </GestureHandlerRootView>

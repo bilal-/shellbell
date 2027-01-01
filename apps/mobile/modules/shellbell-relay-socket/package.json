@@ -1,0 +1,9 @@
+{
+  "name": "shellbell-relay-socket",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shellbell relay socket options on Android",
+  "license": "MIT",
+  "author": "Bilal",
+  "homepage": "https://github.com/bilal-/shellbell"
+}

@@ -209,6 +209,25 @@ export function sameChange(call: string, result: string): boolean {
   );
 }
 
+/**
+ * Which of a step's details read as diffs. The agent's own `patch`, with its line numbers,
+ * stands in for the call's diff when it shows this call's change and arrived whole. A `foreign`
+ * patch is for another call, from parallel edits answered out of order, and isn't shown at all.
+ */
+export function stepDiffs(
+  step: ConversationStep,
+  kind: StepKind,
+): { detailsDiff: boolean; patch: boolean; foreign: boolean } {
+  const details = step.call?.detail;
+  const output = step.result?.detail;
+  const detailsDiff = !!details && isDiff(details, kind);
+  const resultDiff = !!output && isDiff(output, kind);
+  const same = resultDiff && detailsDiff && sameChange(details!, output!);
+  const patch =
+    resultDiff && (!detailsDiff || (same && (!step.result?.truncated || !!step.call?.truncated)));
+  return { detailsDiff, patch, foreign: resultDiff && detailsDiff && !same };
+}
+
 /** A result's own line, such as how a subagent ended; null for the plain result and error. */
 export function stepOutcome(entry: Entry | null): string | null {
   // A refusal shows as the step's own mark, not as a line under it.
@@ -455,6 +474,90 @@ function unansweredMenu(rows: readonly ConversationRow[]): number[] {
   return found;
 }
 
+/** Rows before the checklist's last step, with the entries they came from. */
+interface Built {
+  entries: readonly Entry[];
+  rows: readonly ConversationRow[];
+}
+const builds = new WeakMap<readonly ConversationRow[], Built>();
+
+/**
+ * How many of the first entries, up to one of the owner's messages, gave rows that still stand:
+ * the same entries as last time, with nothing after them that answers a call or reports on a job
+ * of theirs. A reply being written changes only the last turn, so the turns before it, thousands
+ * of rows in a long chat, need no second look.
+ */
+function settledEntries(before: readonly Entry[], entries: readonly Entry[]): number {
+  let same = 0;
+  while (same < before.length && same < entries.length && before[same] === entries[same]) same++;
+  let cut = same - 1;
+  while (cut > 0 && entries[cut]!.kind !== "user") cut--;
+  if (cut <= 0) return 0;
+  const later = new Set<string>();
+  for (const list of [before, entries])
+    for (let i = cut; i < list.length; i++) {
+      const { link, job } = list[i]!;
+      if (link) later.add(`link:${link}`);
+      if (job) later.add(`job:${job}`);
+    }
+  if (later.size)
+    for (let i = 0; i < cut; i++) {
+      const { link, job } = entries[i]!;
+      if ((link && later.has(`link:${link}`)) || (job && later.has(`job:${job}`))) return 0;
+    }
+  return cut;
+}
+
+/** Whether two rows under one key show the same thing: the same entries, in the same states. */
+function unchanged(a: ConversationRow, b: ConversationRow): boolean {
+  if (a.kind !== "work" || b.kind !== "work")
+    return (
+      a.kind === b.kind &&
+      "entry" in a &&
+      "entry" in b &&
+      a.entry === b.entry &&
+      (a.kind === "question" ? a.answer : undefined) ===
+        (b.kind === "question" ? b.answer : undefined)
+    );
+  return (
+    a.title === b.title &&
+    a.failed === b.failed &&
+    a.declined === b.declined &&
+    a.settled === b.settled &&
+    a.background === b.background &&
+    a.steps.length === b.steps.length &&
+    a.steps.every((step, index) => sameStep(step, b.steps[index]!))
+  );
+}
+
+/** Whether two steps show the same thing: the same call and result, in the same state. */
+function sameStep(a: ConversationStep, b: ConversationStep): boolean {
+  return (
+    a.key === b.key &&
+    a.call === b.call &&
+    a.result === b.result &&
+    a.failed === b.failed &&
+    a.declined === b.declined &&
+    a.job === b.job
+  );
+}
+
+/**
+ * `row` with each step that stands as it did in `was` being the one from before, so a card that
+ * gains a step draws only that step again.
+ */
+function keepSteps(was: ConversationRow, row: ConversationRow): ConversationRow {
+  if (was.kind !== "work" || row.kind !== "work") return row;
+  const before = new Map(was.steps.map((step) => [step.key, step]));
+  return {
+    ...row,
+    steps: row.steps.map((step) => {
+      const old = before.get(step.key);
+      return old && sameStep(old, step) ? old : step;
+    }),
+  };
+}
+
 /**
  * Oldest-first rows: messages stand alone, and each stretch of tool steps between them
  * becomes one work row. A work row is keyed by its first step, which doesn't change as live
@@ -465,6 +568,43 @@ export function conversationRows(
   entries: readonly Entry[],
   previous?: readonly ConversationRow[],
 ): ConversationRow[] {
+  const last = previous && builds.get(previous);
+  const cut = last ? settledEntries(last.entries, entries) : 0;
+  const at = cut
+    ? last!.rows.findLastIndex((row) => row.kind === "user" && row.entry === entries[cut])
+    : -1;
+  const kept = at > 0 ? last!.rows.slice(0, at) : [];
+  const used = new Set<string>();
+  for (const row of kept) if (row.kind === "work") used.add(row.key);
+  const built = kept.length
+    ? buildRows(entries.slice(cut), last!.rows.slice(at), used)
+    : buildRows(entries, last?.rows ?? previous, used);
+  // A row built again as it was is the one from before: a list draws only what it is given new.
+  const before = new Map<string, ConversationRow>();
+  for (const row of last?.rows.slice(kept.length) ?? []) before.set(row.key, row);
+  const rows = kept.concat(
+    built.map((row) => {
+      const was = before.get(row.key);
+      if (!was) return row;
+      return unchanged(was, row) ? was : keepSteps(was, row);
+    }),
+  );
+  // A newer plan replaces the earlier ones; one the agent cleared shows no card.
+  const plan = rows.findLastIndex((row) => row.kind === "checklist");
+  const cleared = plan >= 0 && "entry" in rows[plan]! && !rows[plan]!.entry.detail?.trim();
+  const shown = rows.filter(
+    (row, index) => row.kind !== "checklist" || (index === plan && !cleared),
+  );
+  builds.set(shown, { entries, rows });
+  return shown;
+}
+
+/** The rows of `entries`, each checklist among them; `used` holds the work keys already taken. */
+function buildRows(
+  entries: readonly Entry[],
+  previous: readonly ConversationRow[] | undefined,
+  used: Set<string>,
+): ConversationRow[] {
   // Each entry of an earlier work row, call or result, names that row: a result whose call an
   // older page brings in later still finds its card.
   const earlier = new Map<string, string>();
@@ -472,7 +612,6 @@ export function conversationRows(
     if (row.kind === "work")
       for (const step of row.steps)
         for (const part of [step.call, step.result]) if (part) earlier.set(part.id, row.key);
-  const used = new Set<string>();
   const jobs = jobStates(entries);
   /** Where each job was seen to start. */
   const starts = new Map<string, string>();
@@ -510,6 +649,8 @@ export function conversationRows(
       if (!linked.has(entry.link)) linked.set(entry.link, entry);
   const claimed = new Set<string>();
   const rows: ConversationRow[] = [];
+  /** The keys each work row may take, in order of preference. */
+  const keys: { at: number; candidates: (string | null | undefined)[]; first: string }[] = [];
   let steps: ConversationStep[] = [];
   /** Calls still waiting for a result, as indexes into `steps`. */
   let open: number[] = [];
@@ -535,17 +676,10 @@ export function conversationRows(
       ),
       ...steps.map((step) => `work:${step.key}`),
     ];
-    // Every key goes to one row at most, carried or not; a stretch with none left to take gets
-    // its first step's key with the first free number after it.
-    let key = candidates.find((value): value is string => !!value && !used.has(value));
-    for (let n = 1; key === undefined; n++) {
-      const next = `work:${steps[0]!.key}:${n}`;
-      if (!used.has(next)) key = next;
-    }
-    used.add(key);
+    keys.push({ at: rows.length, candidates, first: steps[0]!.key });
     rows.push({
       kind: "work",
-      key,
+      key: "",
       steps,
       title: workTitle(steps),
       failed: steps.filter((step) => step.failed).length,
@@ -620,6 +754,18 @@ export function conversationRows(
     );
   }
   flush();
+  // Newest first, so a row already on screen keeps its key when an older page takes one of its
+  // steps to a row further up. Every key goes to one row at most, carried or not; a stretch with
+  // none left to take gets its first step's key with the first free number after it.
+  for (const { at, candidates, first } of keys.reverse()) {
+    let key = candidates.find((value): value is string => !!value && !used.has(value));
+    for (let n = 1; key === undefined; n++) {
+      const next = `work:${first}:${n}`;
+      if (!used.has(next)) key = next;
+    }
+    used.add(key);
+    rows[at] = { ...(rows[at] as Extract<ConversationRow, { kind: "work" }>), key };
+  }
   // Once the turn is over, a call without a result won't get one: a later message of the
   // owner's or the line that ends a turn says so. The agent's own words don't: Claude Code can
   // write text between parallel calls, which still run after it.
@@ -630,10 +776,7 @@ export function conversationRows(
       over = true;
     else if (row.kind === "work" && over) rows[i] = { ...row, settled: true };
   }
-  // A newer plan replaces the earlier ones; one the agent cleared shows no card.
-  const plan = rows.findLastIndex((row) => row.kind === "checklist");
-  const cleared = plan >= 0 && "entry" in rows[plan]! && !rows[plan]!.entry.detail?.trim();
-  return rows.filter((row, index) => row.kind !== "checklist" || (index === plan && !cleared));
+  return rows;
 }
 
 /** The key of the conversation's one checklist row, whichever update of the list it shows. */

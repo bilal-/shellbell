@@ -81,3 +81,30 @@ export function tableLines(
   lines.push(border("└", "┴", "┘"));
   return { lines, headerLines: head.length, cutRows: rows.length - drawn };
 }
+
+/** How many rows a table says aloud before it says how many are left. */
+const SPOKEN_ROWS = 12;
+
+/**
+ * A table as a screen reader says it: its size, then each row's cells with their column's name.
+ * The drawn table is box lines, which read aloud as nothing but their names.
+ */
+export function tableSpoken(
+  header: readonly string[],
+  rows: readonly (readonly string[])[],
+): string {
+  const columns = Math.max(header.length, ...rows.map((row) => row.length));
+  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const said = rows.slice(0, SPOKEN_ROWS).map((row, r) => {
+    const cells = Array.from({ length: columns }, (_, c) =>
+      [header[c]?.trim(), row[c]?.trim() || "empty"].filter(Boolean).join(" "),
+    );
+    return `Row ${r + 1}: ${cells.join(", ")}.`;
+  });
+  const left = rows.length - said.length;
+  return [
+    `Table, ${count(columns, "column")}, ${count(rows.length, "row")}.`,
+    ...said,
+    ...(left > 0 ? [`${count(left, "more row")}.`] : []),
+  ].join(" ");
+}

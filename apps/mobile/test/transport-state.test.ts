@@ -30,7 +30,7 @@ describe("visible terminal transport", () => {
     expect(transportPaused({ ...connection, quiet: true })).toBe(true);
     expect(transportPresentation({ ...connection, quiet: true }, UNKNOWN_NETWORK)).toMatchObject({
       label: "Computer not answering",
-      detail: "It may be asleep. What you see may be out of date.",
+      detail: "It may be asleep, or the connection is weak. What you see may be out of date.",
       tone: "offline",
     });
   });
@@ -48,7 +48,7 @@ describe("visible terminal transport", () => {
     };
     expect(transportPresentation(pending, UNKNOWN_NETWORK)).toEqual({
       label: "Connecting directly",
-      detail: "Establishing WebRTC. Terminal paused.",
+      detail: "Paused while it finds a direct path to your computer.",
       tone: "pending",
       busy: true,
     });
@@ -68,8 +68,7 @@ describe("visible terminal transport", () => {
       ),
     ).toMatchObject({
       label: "Direct connection unavailable",
-      detail:
-        "Terminal paused. The devices could not reach each other directly. Retrying automatically.",
+      detail: "Paused. The devices could not reach each other directly. Retrying automatically.",
     });
   });
   it("explains why the terminal is paused while offline or uncommitted", () => {
@@ -136,5 +135,26 @@ describe("session header connection dot", () => {
       tone: "error",
       word: "Needs attention",
     });
+  });
+
+  it("explains every connection state without networking terms", () => {
+    const failures = ["native-create", "native-closed", "certificate", "timeout"].concat(
+      "local-description",
+      "native-description",
+      "local-candidate",
+    );
+    const connection = useConnectionsStore.getState().read("fixture");
+    const said = [
+      ...["auth", "handshake", "offline", "online", "waiting-direct"].map((status) => ({
+        ...connection,
+        status,
+      })),
+      ...failures.map((lastFailure) => ({
+        ...connection,
+        status: "waiting-direct",
+        transport: { ...connection.transport, retryPending: true, lastFailure },
+      })),
+    ].map((state) => transportPresentation(state as never, UNKNOWN_NETWORK).detail);
+    for (const text of said) expect(text).not.toMatch(/WebRTC|negotiat|relay|transport/i);
   });
 });

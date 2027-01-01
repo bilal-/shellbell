@@ -1,6 +1,7 @@
 import type { DirectRouteStats } from "@shellbell/protocol";
 import type { NetworkSnapshot } from "../net/network-monitor";
 import type { ComputerConn } from "../store/connections";
+import { DEVICE } from "./device-word";
 
 export interface TransportPresentation {
   label: string;
@@ -37,16 +38,16 @@ export function transportPaused(connection: ComputerConn | undefined): boolean {
 
 function directRetryDetail(failure: string | null): string {
   const reasons: Record<string, string> = {
-    "native-create": "WebRTC could not start on this device.",
+    "native-create": "This device could not start a direct connection.",
     "native-closed": "The direct connection closed.",
     certificate: "The direct connection could not be verified.",
     timeout: "The devices could not reach each other directly.",
-    "local-description": "The devices could not negotiate a direct connection.",
-    "native-description": "The devices could not negotiate a direct connection.",
-    "local-candidate": "WebRTC could not prepare a network address.",
+    "local-description": "The devices could not agree on a direct connection.",
+    "native-description": "The devices could not agree on a direct connection.",
+    "local-candidate": "This device could not find a network address.",
   };
   const reason = failure !== null && Object.hasOwn(reasons, failure) ? reasons[failure] : undefined;
-  return `Terminal paused. ${reason ? `${reason} ` : ""}Retrying automatically.`;
+  return `Paused. ${reason ? `${reason} ` : ""}Retrying automatically.`;
 }
 
 export function transportPresentation(
@@ -58,7 +59,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Connection needs attention",
-      detail: "Open computer settings to check the connection.",
+      detail: "This computer’s session list says what to do.",
       tone: "offline",
       busy: false,
     };
@@ -66,7 +67,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "No internet",
-      detail: "Terminal paused. Waiting for a network connection.",
+      detail: "Paused. Waiting for a network connection.",
       tone: "offline",
       busy: false,
     };
@@ -74,7 +75,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Computer offline",
-      detail: "Terminal paused. Waiting for your computer.",
+      detail: "Paused. Waiting for your computer.",
       tone: "offline",
       busy: false,
     };
@@ -82,7 +83,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Computer not answering",
-      detail: "It may be asleep. What you see may be out of date.",
+      detail: "It may be asleep, or the connection is weak. What you see may be out of date.",
       tone: "offline",
       busy: false,
     };
@@ -91,7 +92,7 @@ export function transportPresentation(
     return {
       ...base,
       label: "Switching connection",
-      detail: "Terminal paused until both devices confirm the connection.",
+      detail: "Paused until both devices confirm the connection.",
     };
   if (connection?.status === "online" && transport?.route === "direct")
     return {
@@ -102,7 +103,7 @@ export function transportPresentation(
       busy: false,
     };
   if (connection?.status === "online")
-    return { ...base, label: "Connected", detail: "Checking the terminal transport." };
+    return { ...base, label: "Connected", detail: "Checking the connection." };
   if (connection?.status === "waiting-direct") {
     const available = base;
     if (transport?.retryPending)
@@ -115,25 +116,25 @@ export function transportPresentation(
       return {
         ...available,
         label: "Verifying direct connection",
-        detail: "Terminal paused while the encrypted connection is verified.",
+        detail: "Paused while the encrypted connection is verified.",
       };
     if (transport?.phase === "cutover")
       return {
         ...available,
         label: "Switching to direct",
-        detail: "Terminal paused until both devices confirm the connection.",
+        detail: "Paused until both devices confirm the connection.",
       };
     return {
       ...available,
       label: "Connecting directly",
-      detail: "Establishing WebRTC. Terminal paused.",
+      detail: "Paused while it finds a direct path to your computer.",
     };
   }
   if (connection?.status === "auth")
     return {
       ...base,
       label: "Authenticating",
-      detail: "Connecting securely to the relay for negotiation.",
+      detail: `Proving to the connection service that this is your ${DEVICE}.`,
     };
   if (connection?.status === "handshake")
     return {
@@ -144,7 +145,7 @@ export function transportPresentation(
   return {
     ...base,
     label: connection?.sessions.length ? "Reconnecting" : "Connecting",
-    detail: "Contacting the relay to negotiate a direct connection.",
+    detail: "Looking for your computer.",
   };
 }
 

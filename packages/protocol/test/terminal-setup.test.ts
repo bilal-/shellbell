@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  linuxTerminalSetup,
   noUsableMacTerminal,
   noUsableMacTerminalText,
   parseInner,
@@ -10,6 +11,7 @@ import {
   TerminalSetupListSchema,
   terminalNeedsAttention,
   terminalSetupText,
+  terminalsToSetUp,
   visibleTerminalsText,
 } from "../src/index.js";
 import { parseInner as oldParseInner } from "./fixtures/legacy-protocol-20260921/inner.js";
@@ -91,6 +93,20 @@ describe("terminalSetupText", () => {
     expect(terminalNeedsAttention(setup({ issue: "not-running" }))).toBe(false);
     expect(terminalNeedsAttention(setup({ issue: "api-off" }))).toBe(false);
     expect(terminalNeedsAttention(setup({ connected: true }))).toBe(false);
+  });
+});
+
+describe("terminalsToSetUp", () => {
+  const iterm: TerminalSetup = { name: "iterm2", connected: false, issue: "api-off" };
+  it("names iTerm2's switched-off API only while no terminal is connected", () => {
+    const quiet: TerminalSetup = { name: "tmux", connected: false, issue: "no-session" };
+    expect(terminalsToSetUp([iterm, quiet])).toEqual([iterm]);
+    expect(terminalsToSetUp([iterm, { name: "tmux", connected: true }])).toEqual([]);
+    expect(terminalSetupText(iterm, "phone").fix).toContain("Enable Python API");
+  });
+  it("always names one that needs attention", () => {
+    const denied: TerminalSetup = { ...iterm, issue: "automation-denied" };
+    expect(terminalsToSetUp([denied, { name: "tmux", connected: true }])).toEqual([denied]);
   });
 });
 
@@ -195,5 +211,38 @@ describe("which terminals a phone can show", () => {
     expect(visibleTerminalsText([{ name: "tmux", connected: true }])).toBe(
       "Your phone shows terminals running inside tmux. Start tmux in a terminal on your computer to see it here.",
     );
+  });
+});
+
+describe("on a tablet", () => {
+  it("names what the app runs on, where the app itself is speaking", () => {
+    expect(
+      terminalSetupText({ name: "iterm2", connected: false, issue: "api-off" }, "phone", {
+        device: "iPad",
+      }).status,
+    ).toBe("Your iPad can't see iTerm2 yet.");
+    expect(noUsableMacTerminalText("phone", "iPad").fix).toContain("from your iPad,");
+    expect(visibleTerminalsText([], "iPad")).toMatch(/^Your iPad shows iTerm2 tabs/);
+    expect(visibleTerminalsText([{ name: "tmux", connected: true }], "device")).toMatch(
+      /^Your device shows terminals running inside tmux\./,
+    );
+  });
+
+  it("still says phone on the computer, which can't know", () => {
+    expect(
+      terminalSetupText({ name: "iterm2", connected: false, issue: "api-off" }, "phone").status,
+    ).toBe("Your phone can't see iTerm2 yet.");
+    expect(noUsableMacTerminalText("command-line", "iPad").fix).toContain("from your phone,");
+  });
+
+  it("tells a Linux computer from a Mac by its terminals", () => {
+    expect(linuxTerminalSetup([{ name: "tmux", connected: true }])).toBe(true);
+    expect(linuxTerminalSetup([])).toBe(false);
+    expect(
+      linuxTerminalSetup([
+        { name: "iterm2", connected: false, issue: "not-installed" },
+        { name: "tmux", connected: true },
+      ]),
+    ).toBe(false);
   });
 });

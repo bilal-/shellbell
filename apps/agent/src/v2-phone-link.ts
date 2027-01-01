@@ -155,8 +155,10 @@ export class V2PhoneLink {
   private async logDirectRoute(): Promise<void> {
     const stats = await this.endpoint.routeStats();
     if (!stats || this.broken) return;
+    const { path: via, ...rest } = stats;
     this.log.info("v2 direct route", {
-      ...stats,
+      ...rest,
+      via,
       setupMs: this.endpoint.diagnostics.directSetupMs,
       phone: this.phoneFp.slice(0, 8),
     });

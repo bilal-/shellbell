@@ -7,6 +7,7 @@ import {
   TranscriptDocument,
   type TranscriptPageAnchor,
 } from "./transcript-document.js";
+import { type TranscriptRecord, transcriptSessionId } from "./transcript-entries.js";
 import {
   TRANSCRIPT_READ_BYTES,
   type TranscriptAgent,
@@ -23,9 +24,7 @@ import { TRANSCRIPT_LINE_BYTES, TranscriptJsonl } from "./transcript-jsonl.js";
 import {
   decodeTranscriptRecord,
   TranscriptHeader,
-  type TranscriptRecord,
   transcriptOutline,
-  transcriptSessionId,
 } from "./transcript-record.js";
 
 export const TRANSCRIPT_WINDOW_BYTES = 256 * 1024;
@@ -73,7 +72,14 @@ export type TranscriptConfirmation =
   | Busy
   | { readonly status: "changed" }
   | { readonly status: "confirmed"; readonly caughtUp: boolean };
-export type TranscriptOlder = TranscriptHistoryResult | Stopped | { readonly status: "refresh" };
+export type TranscriptOlder = (
+  | TranscriptHistoryResult
+  | Stopped
+  | { readonly status: "refresh" }
+) & {
+  /** With a page: the file already holds newer lines than the last poll read. */
+  readonly behind?: boolean;
+};
 export interface TranscriptFollower {
   /** One read window or bounded portion of an already read window; never an unbounded tail loop. */
   poll(): Promise<TranscriptPoll>;
@@ -81,6 +87,8 @@ export interface TranscriptFollower {
   confirm(revision: number): Promise<TranscriptConfirmation>;
   /** Private capabilities minted from this follower's proven projection, never phone input. */
   anchor?(revision: number, entryId: string): Readonly<TranscriptPageAnchor> | null;
+  /** Accepts an anchor an earlier reader of this same conversation gave, if it still holds. */
+  adopt?(anchor: Readonly<TranscriptPageAnchor>): boolean;
   older?(anchor: Readonly<TranscriptPageAnchor>): Promise<TranscriptOlder>;
   cancelOlder?(): void;
   /**
@@ -196,6 +204,8 @@ class Follower implements TranscriptFollower {
   private windowStart = 0;
   private reach = TRANSCRIPT_WINDOW_BYTES;
   private currentRevision: number | null = null;
+  /** This window has given a projection, so the phone may hold rows it must join up with. */
+  private followed = false;
   /** Fixed read extent for the next projection. Appends must not keep moving this target. */
   private target: number | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -300,6 +310,14 @@ class Follower implements TranscriptFollower {
     return anchor;
   }
 
+  adopt(anchor: Readonly<TranscriptPageAnchor>): boolean {
+    if (!this.available() || this.currentRevision === null) return false;
+    // The page read checks the anchor's record against the file by hash before using it.
+    if (!this.antigravity && !this.document?.permits(anchor)) return false;
+    this.anchors.add(anchor);
+    return true;
+  }
+
   older(anchor: Readonly<TranscriptPageAnchor>): Promise<TranscriptOlder> {
     return this.run(async () => {
       if (this.antigravity) {
@@ -334,8 +352,10 @@ class Follower implements TranscriptFollower {
         if (proof.status === "busy") return proof;
         history.proved = true;
       }
-      if (this.raw || this.header || this.file.size !== this.decoder?.offset)
-        return { status: "refresh" };
+      // Lines written since the last poll don't hold a page up: it ends at a record already read,
+      // and the file only grows. An agent at work writes every moment, and waiting for it to
+      // pause would leave the owner unable to scroll back until it does.
+      if (this.raw || this.header) return { status: "refresh" };
       if (!this.document?.permits(anchor)) {
         this.cancelOlder();
         return { status: "unavailable" };
@@ -346,21 +366,20 @@ class Follower implements TranscriptFollower {
       if (!this.available()) return this.stopResult();
       if (this.history !== history) return { status: "unavailable" };
       if (result.status === "stopped") return this.stop(result.reason);
-      if (this.file.size !== this.decoder?.offset) {
-        this.cancelOlder();
-        return { status: "refresh" };
-      }
       if (result.status === "page") {
         // The full proof the page goes out under, however long the read took.
         const proof = await this.file.verify();
         if (!this.available()) return this.stopResult();
         if (this.history !== history) return { status: "unavailable" };
         if (proof.status === "stopped") return this.stop(proof.reason);
-        if (proof.status === "busy" || proof.size !== this.decoder?.offset) {
+        if (proof.status === "busy") {
           this.cancelOlder();
-          return proof.status === "busy" ? proof : { status: "refresh" };
+          return proof;
         }
         for (const item of result.entries) if (item.anchor) this.anchors.add(item.anchor);
+        history.reader.close();
+        this.history = null;
+        return { ...result, behind: proof.size !== this.decoder?.offset };
       }
       if (result.status !== "reading" && result.status !== "busy") {
         history.reader.close();
@@ -503,7 +522,11 @@ class Follower implements TranscriptFollower {
       if (read.status === "busy") return read;
       this.raw = read.bytes;
       this.consumed = 0;
-      this.target ??= read.size;
+      // A burst can push the row the phone has last out of the window. Showing it read by read
+      // keeps every step joined to the one before.
+      this.target ??= this.followed
+        ? Math.min(read.size, this.decoder!.offset + TRANSCRIPT_READ_BYTES)
+        : read.size;
     }
     for (let batch = 0; batch < BATCHES_PER_POLL && this.raw; batch++) {
       const chunk = this.raw.subarray(this.consumed);
@@ -512,7 +535,12 @@ class Follower implements TranscriptFollower {
       this.consumed += framed.consumed;
       if (this.consumed === this.raw.byteLength) this.clearRaw();
       if (this.header && framed.lines.length) {
-        const first = decodeTranscriptRecord(file.identity.agent, framed.lines[0]!);
+        let first = decodeTranscriptRecord(file.identity.agent, framed.lines[0]!);
+        // Opened before Codex had written what it goes on from: opening it again finds that.
+        if (first.inherits && file.lineage === "unwritten") return this.stop("changed");
+        // Read together with the files it goes on from, it holds its whole conversation.
+        if (first.inherits && file.lineage === "joined")
+          first = Object.freeze({ ...first, supported: true });
         this.header.observe(first);
         if (this.header.status !== "verified")
           return this.stop(this.header.status === "mismatch" ? "unbound" : "unsupported");
@@ -544,6 +572,7 @@ class Follower implements TranscriptFollower {
     if ((snapshot.state === "unbound" || this.unpageable(snapshot)) && this.widen())
       return this.catchingUp();
     this.currentRevision = snapshot.state === "ready" ? snapshot.revision : null;
+    this.followed = snapshot.state === "ready";
     this.target = null;
     return {
       status: "snapshot",
@@ -578,6 +607,8 @@ class Follower implements TranscriptFollower {
     }
     return (
       !!state?.idle &&
+      // A reply may still be among the bytes not read yet.
+      this.decoder?.offset === this.file.size &&
       Number.isFinite(state.since) &&
       state.since > sent &&
       this.now() - state.since >= AGENT_IDLE_SETTLE_MS
@@ -613,7 +644,8 @@ class Follower implements TranscriptFollower {
    */
   private widen(): boolean {
     if (
-      this.file!.identity.agent !== "claude" ||
+      // Gemini rewrites its messages in place, so no window of it can start an older page.
+      this.file!.identity.agent === "gemini" ||
       this.windowStart === 0 ||
       this.reach >= TRANSCRIPT_REACH_BYTES
     )
@@ -635,6 +667,7 @@ class Follower implements TranscriptFollower {
     );
     this.document!.beginWindow(offset);
     this.target = this.file!.size;
+    this.followed = false;
     this.currentRevision = null;
   }
   private clearRaw(): void {

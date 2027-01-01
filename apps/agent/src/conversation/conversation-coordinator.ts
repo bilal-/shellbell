@@ -67,6 +67,7 @@ export class ConversationCoordinator {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private working: object | null = null;
   private closed = false;
+  private readonly pairingKey = randomBytes(32);
 
   constructor(options: ConversationCoordinatorOptions) {
     this.options = { ...options };
@@ -175,6 +176,7 @@ export class ConversationCoordinator {
           source = new AgentConversationStream({
             subscriptionId: message.subscriptionId,
             sessionId,
+            pairingKey: this.pairingKey,
             now: () => this.now(),
             newId: () => this.options.newId?.() ?? toBase64Url(randomBytes(16)),
             enabled,

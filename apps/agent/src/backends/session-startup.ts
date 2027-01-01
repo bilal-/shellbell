@@ -3,10 +3,16 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { BackendName } from "@shellbell/protocol";
+import {
+  type BackendName,
+  type TerminalSetup,
+  terminalNeedsAttention,
+  terminalSetupText,
+  terminalsToSetUp,
+} from "@shellbell/protocol";
 import { findHerdrExecutable } from "./herdr/executable.js";
 import type { BackendRegistry } from "./registry.js";
-import { BackendUnavailable } from "./types.js";
+import { BackendUnavailable, NotShownOnComputer } from "./types.js";
 
 const APPLICATIONS = {
   iterm2: { bundle: "iTerm.app", label: "iTerm2" },
@@ -179,4 +185,33 @@ export function waitForBackend(
     const unsubscribe = registry.on(check);
     check();
   });
+}
+
+/**
+ * Waits for iTerm2 to connect. When it needs a person at the computer, the phone hears that in
+ * plain words: at once, or, for an API that reads as off, after the wait, because an iTerm2 that
+ * has only just opened reports that for a moment.
+ */
+export async function waitForITerm(
+  registry: Pick<BackendRegistry, "connected" | "on">,
+  issue: () => TerminalSetup["issue"],
+  timeoutMs?: number,
+): Promise<void> {
+  const connected = () => registry.connected().some((backend) => backend.name === "iterm2");
+  const step = (): TerminalSetup | null => {
+    const setup = { name: "iterm2", connected: false, issue: issue() };
+    return !connected() && terminalsToSetUp([setup]).length > 0 ? setup : null;
+  };
+  const refusal = (setup: TerminalSetup) => {
+    const { status, fix } = terminalSetupText(setup, "phone");
+    return new NotShownOnComputer(`${status} ${fix ?? ""}`.trim());
+  };
+  const now = step();
+  if (now && terminalNeedsAttention(now)) throw refusal(now);
+  try {
+    await waitForBackend(registry, "iterm2", timeoutMs);
+  } catch (error) {
+    const left = step();
+    throw left ? refusal(left) : error;
+  }
 }

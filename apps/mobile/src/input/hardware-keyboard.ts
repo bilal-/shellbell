@@ -1,5 +1,7 @@
 export interface KeyboardAttachmentSource {
   isKeyboardAttached(): Promise<boolean>;
+  /** iOS only: Android leaves Shift+Return to the field, which starts a line by itself. */
+  returnHadShift?(): boolean;
   addListener(
     event: "keyboardChanged",
     listener: (event: { attached: boolean }) => void,
@@ -17,6 +19,7 @@ export class HardwareKeyboardMonitor {
   private subscription: { remove(): void } | undefined;
   constructor(private readonly source: KeyboardAttachmentSource | null) {}
   getSnapshot = () => this.attached;
+  returnHadShift = () => this.attached && this.source?.returnHadShift?.() === true;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     if (this.listeners.size === 1 && this.source) {

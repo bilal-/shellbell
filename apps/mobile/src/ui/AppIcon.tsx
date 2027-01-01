@@ -28,6 +28,8 @@ const symbols = {
   terminal: { ios: "terminal", android: "terminal" },
   /** Switches a session to its chat. */
   chat: { ios: "bubble.left.and.bubble.right", android: "chat" },
+  /** Shows or hides the session list beside a session. */
+  sidebar: { ios: "sidebar.left", android: "view_sidebar" },
   /** A session's details. */
   info: { ios: "info.circle", android: "info" },
 } as const satisfies Record<string, SymbolViewProps["name"]>;

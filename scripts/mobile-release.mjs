@@ -34,6 +34,7 @@ const relevantPaths = [
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
+  "patches",
   "Gemfile",
   "Gemfile.lock",
   "release-policy.json",

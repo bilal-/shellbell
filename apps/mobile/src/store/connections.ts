@@ -41,6 +41,8 @@ export interface ComputerConn {
   error?: ErrorKind;
   hello?: InnerMessageLooseOf<"hello">;
   sessions: SessionInfoLoose[];
+  /** The computer has sent a list: until then, no sessions means not known yet, not none. */
+  sessionsListed?: true;
   /**
    * False when the computer's last list had to leave sessions or agents out to fit one message;
    * a session missing from it may still exist. Null for older computers, which don't say and
@@ -65,6 +67,8 @@ export interface ComputerConn {
   pendingInputs: Record<string, { at: number; sessionId: string }>;
   history: string[];
   toast?: string;
+  /** The session `toast` is about, which a tap on it opens; only while that text still shows. */
+  toastSession?: { text: string; sessionId: string; instance?: string };
 }
 
 const empty = (): ComputerConn => ({

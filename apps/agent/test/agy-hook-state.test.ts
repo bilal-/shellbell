@@ -1,5 +1,6 @@
 import {
   existsSync,
+  type FSWatcher,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AGY_HOOK_FORMAT } from "../src/agy-hook.js";
 import {
   AGY_BUSY_MS,
@@ -95,6 +96,7 @@ function harness(
     proven?: Record<string, string | null>;
     alive?: (pid: number) => boolean;
     terminal?: boolean;
+    sessions?: () => string[];
   } = {},
 ) {
   let now = 1_000_000;
@@ -108,7 +110,7 @@ function harness(
   const held: (() => void)[] = [];
   const states = new AgyHookStates({
     dir,
-    sessions: () => [PANE, OTHER_PANE],
+    sessions: () => o.sessions?.() ?? [PANE, OTHER_PANE],
     markers: (id) => (MARKERS[id] ? { herdr: MARKERS[id] } : undefined),
     reference: async (id): Promise<ConversationReference | null> => {
       proofs++;
@@ -1894,4 +1896,86 @@ describe("with the dialog watch and the event engine", () => {
     expect(h.rings.map((r) => r.reason)).toEqual(["agent-finished"]);
     h.stop();
   });
+});
+
+describe("AgyHookStates: slow watched polling and exact timers", () => {
+  it("picks up a missed watcher event on the slow poll, keeps exact grace timers, and polls at 1 s on watcher error", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const changed: string[] = [];
+    const states = new AgyHookStates({
+      dir,
+      sessions: () => [PANE],
+      markers: () => ({ herdr: "w1:p1" }),
+      reference: async () => ({ agent: "agy", kind: "id", value: MAIN, owner: "o" }),
+      changed: (id) => changed.push(id),
+      deliver: () => {},
+      alive: () => true,
+    });
+    onTestFinished(() => states.stop());
+    states.start();
+
+    const folder = (states as unknown as { folder: { watcher: FSWatcher | null } }).folder;
+    expect(folder.watcher).not.toBeNull();
+    folder.watcher!.removeAllListeners("change");
+
+    report(MAIN, "PreInvocation", Date.now());
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(states.busy(PANE)).toBeNull();
+
+    // Picked up at the 15 s slow poll.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states.busy(PANE)).toBe(true);
+
+    // Terminal stop grace (3 s) settles on its own exact timer before the next 15 s poll.
+    await vi.advanceTimersByTimeAsync(500);
+    states.onBackendState({ type: "agent-state", sessionId: PANE, state: "idle", at: Date.now() });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(states.busy(PANE)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(states.busy(PANE)).toBeNull();
+
+    // Watcher failure drops back to the 1 s poll until the folder can be watched again.
+    const oldWatcher = folder.watcher!;
+    rmSync(dir, { recursive: true, force: true });
+    oldWatcher.emit("error", new Error("watcher failed"));
+    expect(folder.watcher).toBeNull();
+    mkdirSync(dir);
+    report(MAIN, "Stop", Date.now(), { idle: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states.busy(PANE)).toBe(false);
+    expect(folder.watcher).not.toBeNull();
+    expect(changed.length).toBeGreaterThan(0);
+  });
+});
+
+it("speaks for a pane as soon as it is listed, when its hook wrote first", async () => {
+  let listed: string[] = [];
+  const h = harness({ sessions: () => listed });
+  report(MAIN, "PreInvocation", h.now());
+  await h.settle();
+  expect(h.states.speaks(PANE)).toBe(false);
+  listed = [PANE];
+  h.states.settle();
+  await vi.waitFor(() => expect(h.states.busy(PANE)).toBe(true));
+});
+
+it("lets go in time of a proof whose renewal never ends", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const h = harness();
+  report(MAIN, "Stop", h.now(), { idle: true });
+  await h.settle();
+  expect(h.states.speaks(PANE)).toBe(true);
+  h.hang();
+  // The clock the states read and the timers they set, together.
+  for (let waited = 0; waited < 40_000; waited += 1000) {
+    h.advance(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(h.delivered.at(-1)).toMatchObject({ sessionId: PANE, state: "unknown" });
 });

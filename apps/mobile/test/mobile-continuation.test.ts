@@ -8,10 +8,10 @@ import {
   StreamSender,
   type StreamTransferMeta,
 } from "@shellbell/protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobileScreenStream, VtLog } from "../src/net/mobile-screen-stream";
 import { RetainedTerminal } from "../src/net/retained-terminal";
-import type { VtReplayLog, VtSeed } from "../src/terminal/vt-replay-log";
+import { VtReplayLog, type VtSeed } from "../src/terminal/vt-replay-log";
 
 const SID = "tmux:history";
 const SUB = "S".repeat(22);
@@ -29,6 +29,10 @@ const seed = (patch: Partial<VtSeed> = {}): VtSeed => ({
   alternate: "real",
   ...patch,
 });
+const stale: string[] = [];
+afterEach(() => {
+  expect(stale.splice(0)).toEqual([]);
+});
 function harness(terminal = new RetainedTerminal("computer-a", SID), subscriptionId = SUB) {
   let now = 0;
   let serial = 0;
@@ -36,8 +40,15 @@ function harness(terminal = new RetainedTerminal("computer-a", SID), subscriptio
   let admitApplied = true;
   const controls: StreamMessage[] = [];
   const queue: StreamChunk[] = [];
-  const changed = vi.fn();
-  const mobile = new MobileScreenStream({
+  // What a screen reads off the log while it draws must be what its snapshot says, whenever it
+  // is told of a change: a snapshot kept because "nothing changed" would otherwise show it stale.
+  const changed = vi.fn(() => {
+    const vt = mobile.snapshot.vt;
+    if (!(vt?.log instanceof VtReplayLog)) return;
+    if (vt.restoring !== vt.log.isRestoring || vt.dropped !== (vt.log.history?.dropped === true))
+      stale.push(`restoring ${vt.restoring}/${vt.log.isRestoring} dropped ${vt.dropped}`);
+  });
+  const mobile: MobileScreenStream = new MobileScreenStream({
     subscriptionId,
     sessionId: SID,
     vt: true,
@@ -454,6 +465,22 @@ describe("negotiated phone continuation", () => {
     expect(next.mobile.snapshot.vt).toBeUndefined();
     expect(next.mobile.snapshot.output?.replacement).toBe("snapshots");
     expect(next.mobile.snapshot.screen?.lines[0]?.r[0]?.t).toBe("snapshot");
+  });
+
+  it("stops saying it switched to snapshots once the terminal is live again", () => {
+    const h = harness();
+    h.accept();
+    h.offer(seed(), "old");
+    h.log.apply(0);
+    h.mobile.cancel(true);
+    // As Reading view does, or a terminal the system stopped under Chat.
+    h.terminal.clear("snapshots");
+    expect(h.terminal.notice).toBe("snapshots");
+    const next = harness(h.terminal, "N".repeat(22));
+    next.accept();
+    next.offer(seed(), "new");
+    expect(next.mobile.snapshot.vt).toBeDefined();
+    expect(next.mobile.snapshot.output?.replacement).toBeUndefined();
   });
 
   it("retains a bounded native tail and asks for a discontinuity when its budget fills", () => {

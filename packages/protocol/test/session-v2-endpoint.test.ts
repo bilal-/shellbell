@@ -309,18 +309,15 @@ describe("paired v2 endpoint", () => {
       expect(f.phoneCreations()).toBe(1);
       expect(f.phone.sendTerminal(utf8("relay remains live"))).toBe(false);
       await f.pump();
-      await vi.advanceTimersByTimeAsync(3_900);
-      await f.pump();
-      expect(f.phoneCreations()).toBe(1);
-      await vi.advanceTimersByTimeAsync(2_200);
+      // Nothing shows without a direct route, so the first retry comes within a second.
+      await vi.advanceTimersByTimeAsync(1_000);
       await f.pump();
       expect(f.phoneCreations()).toBe(2);
-      // First retry is at 4–6s; its next delay is 8–12s. Stay below the
-      // earliest combined deadline (12s), regardless of the random jitter.
-      await vi.advanceTimersByTimeAsync(5_800);
+      // The next one waits 4–6s from the second failure, whatever the random jitter.
+      await vi.advanceTimersByTimeAsync(2_900);
       await f.pump();
       expect(f.phoneCreations()).toBe(2);
-      await vi.advanceTimersByTimeAsync(6_400);
+      await vi.advanceTimersByTimeAsync(3_400);
       await f.pump();
       expect(f.phoneCreations()).toBe(3);
       expect(f.phone.activeRoute).toBe("direct");

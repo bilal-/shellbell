@@ -26,10 +26,10 @@ describe("connection messages", () => {
       "Reconnecting…",
     );
   });
-  it("says a computer that stopped answering may be asleep", () => {
+  it("says a computer that stopped answering may be asleep or hard to reach", () => {
     const online = { ...connection, status: "online" as const, quiet: true };
     expect(connectionNotice(online, UNKNOWN_NETWORK, "Laptop")).toBe(
-      "Laptop isn't answering. It may be asleep.",
+      "Laptop isn't answering. It may be asleep, or the connection is weak.",
     );
     expect(connectionNotice({ ...online, quiet: false }, UNKNOWN_NETWORK, "Laptop")).not.toMatch(
       /answering/,

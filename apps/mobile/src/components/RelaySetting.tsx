@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Switch, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { useComputersStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
+import { Toggle } from "../ui/Toggle";
+import { DEVICE } from "../util/device-word";
 import { parseRelaySetting } from "../util/relay-url";
 import { requestRelayConsent } from "./relay-consent";
+
+/** Whether an address as typed asks for a connection without encryption. */
+const unencrypted = (address: string) => /^\s*ws:\/\//i.test(address);
 
 export function RelaySetting({ fp, relayUrl }: { fp: string; relayUrl: string }) {
   const [draft, setDraft] = useState(relayUrl);
@@ -29,7 +34,11 @@ export function RelaySetting({ fp, relayUrl }: { fp: string; relayUrl: string })
         accessibilityLabel="Relay URL"
         editable={!confirming}
         value={draft}
-        onChangeText={setDraft}
+        onChangeText={(text) => {
+          // An address that stops being unencrypted takes its permission with it.
+          if (!unencrypted(text)) setInsecure(false);
+          setDraft(text);
+        }}
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="url"
@@ -43,21 +52,24 @@ export function RelaySetting({ fp, relayUrl }: { fp: string; relayUrl: string })
           padding: 12,
         }}
       />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <Text style={{ flex: 1, color: tokens.textMuted, fontSize: 13 }}>
-          Allow unencrypted WebSocket for local testing
-        </Text>
-        <Switch
-          accessibilityLabel="Allow unencrypted WebSocket for local testing"
-          disabled={confirming}
-          value={insecure}
-          onValueChange={setInsecure}
-        />
-      </View>
+      {/* Only for an address that asks for it: nobody else needs to know the choice exists. */}
+      {unencrypted(draft) ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <Text style={{ flex: 1, color: tokens.textMuted, fontSize: 13 }}>
+            Allow unencrypted WebSocket for local testing
+          </Text>
+          <Toggle
+            accessibilityLabel="Allow unencrypted WebSocket for local testing"
+            disabled={confirming}
+            value={insecure}
+            onValueChange={setInsecure}
+          />
+        </View>
+      ) : null}
       <Text style={{ color: tokens.textFaint, fontSize: 12 }}>
-        Use the same relay as this computer. Saving reconnects this phone. A new relay may require
-        pairing again. Only choose a custom relay if you trust its operator and understand its
-        privacy practices.
+        Use the same relay as this computer. Saving reconnects this {DEVICE}. A new relay may
+        require pairing again. Only choose a custom relay if you trust its operator and understand
+        its privacy practices.
       </Text>
       {error ? (
         <Text accessibilityRole="alert" style={{ color: tokens.accents.rose }}>

@@ -1,3 +1,4 @@
+import { base64 } from "../base64";
 import { VT_MESSAGE_BYTES } from "./vt-limits";
 import type { VtHistoryHeader } from "./vt-replay-log";
 
@@ -50,22 +51,14 @@ export type VtRendererEvent = { document: string; sequence: number; epoch: numbe
 );
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const LOOKUP = new Map([...BASE64].map((character, index) => [character, index]));
 
+/**
+ * Every byte the terminal shows crosses to its page as base64, and its history comes back the
+ * same way: the engine's own coder does both, many times faster than a loop here.
+ */
 export function encodeVtBytes(bytes: Uint8Array): string {
   if (bytes.byteLength > VT_MESSAGE_BYTES) throw new Error("Terminal byte message too large");
-  let out = "";
-  let i = 0;
-  for (; i + 2 < bytes.length; i += 3) {
-    const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
-    out += BASE64[n >> 18]! + BASE64[(n >> 12) & 63]! + BASE64[(n >> 6) & 63]! + BASE64[n & 63]!;
-  }
-  if (i < bytes.length) {
-    const n = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8);
-    out += BASE64[n >> 18]! + BASE64[(n >> 12) & 63]!;
-    out += i + 1 < bytes.length ? `${BASE64[(n >> 6) & 63]}=` : "==";
-  }
-  return out;
+  return base64(bytes);
 }
 
 export function decodeVtBytes(text: string): Uint8Array {
@@ -79,21 +72,14 @@ export function decodeVtBytes(text: string): Uint8Array {
   const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
   const size = (text.length / 4) * 3 - padding;
   if (size < 0 || size > VT_MESSAGE_BYTES) throw new Error("Invalid terminal byte message");
+  // Only the one spelling of each message is taken: the bits a padded end leaves over are zero.
+  if (
+    (padding === 2 && (BASE64.indexOf(text[text.length - 3]!) & 15) !== 0) ||
+    (padding === 1 && (BASE64.indexOf(text[text.length - 2]!) & 3) !== 0)
+  )
+    throw new Error("Invalid terminal byte message");
+  const raw = atob(text);
   const bytes = new Uint8Array(size);
-  for (let at = 0, out = 0; at < text.length; at += 4) {
-    const a = LOOKUP.get(text[at]!)!;
-    const b = LOOKUP.get(text[at + 1]!)!;
-    const c = LOOKUP.get(text[at + 2]!) ?? 0;
-    const d = LOOKUP.get(text[at + 3]!) ?? 0;
-    if (
-      at + 4 === text.length &&
-      ((padding === 2 && (b & 15) !== 0) || (padding === 1 && (c & 3) !== 0))
-    )
-      throw new Error("Invalid terminal byte message");
-    const n = (a << 18) | (b << 12) | (c << 6) | d;
-    if (out < size) bytes[out++] = n >> 16;
-    if (out < size) bytes[out++] = n >> 8;
-    if (out < size) bytes[out++] = n;
-  }
+  for (let at = 0; at < size; at++) bytes[at] = raw.charCodeAt(at);
   return bytes;
 }

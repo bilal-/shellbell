@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import {
+  ALIVE_ECHO_FEATURE,
   ALIVE_FEATURE,
   ALIVE_INTERVAL_MS,
   applyStreamScreen,
@@ -43,12 +44,14 @@ import {
   parseQr,
   pastedAnswer,
   promptDialog,
+  ROUTE_MOVE_FEATURE,
   type RoutableEnvelope,
   randomBytes,
   type ScreenSnapshot,
   StreamReceiver,
   seal,
   sign,
+  textScreen,
   WEB_FEATURE,
 } from "@shellbell/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1084,6 +1087,94 @@ it("types an answer from Chat only while the same whole dialog is on screen", as
   }
 });
 
+it("reads a waiting agent's question for Chat, and no other screen", async () => {
+  const dialog = readFileSync(
+    join(
+      import.meta.dirname,
+      "../../../packages/protocol/test/fixtures/prompt-screens/claude-2.1.353-bash.txt",
+    ),
+    "utf8",
+  )
+    .replace(/\n$/, "")
+    .split("\n");
+  backend.addSession("Q1", { rows: dialog.length, cols: 140, lines: dialog });
+  // A menu left above a password prompt, as when a command it allowed asks for one.
+  const secret = [...dialog, "[sudo] password for me: "];
+  backend.addSession("Q3", { rows: secret.length, cols: 140, lines: secret });
+  // More than one message holds.
+  const huge = [...Array.from({ length: 400 }, () => "x".repeat(139)), ...dialog];
+  backend.addSession("Q4", { rows: huge.length, cols: 140, lines: huge });
+  backend.addSession("Q2", { rows: 2, cols: 80, lines: ["$ sudo ls", "Password: hunter2"] });
+  const phone = await pairAndConnect();
+  try {
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() =>
+      phone.inner.some((m) => m.type === "sessions" && m.list.some((s) => s.id === "iterm2:Q2")),
+    );
+    const read = async (reqId: string, sessionId: string) => {
+      phone.send(phone.phone.seal({ type: "question.read", reqId, sessionId }));
+      const reply = () =>
+        phone.inner.find((m) => m.type === "question.screen" && m.reqId === reqId) as
+          | { screen: { cursorY: number; rows: string[] } | null; waiting?: boolean }
+          | undefined;
+      await waitFor(() => reply() !== undefined);
+      said.set(reqId, reply()!.waiting);
+      return reply()!.screen;
+    };
+    const said = new Map<string, boolean | undefined>();
+    const asked = (await read("asks", "iterm2:Q1"))!;
+    expect(promptDialog(textScreen(asked.rows, asked.cursorY))?.key).toBe(
+      promptDialog((await backend.getScreen("Q1")) as never)!.key,
+    );
+    expect(await read("secret", "iterm2:Q2")).toBeNull();
+    expect(await read("menu-secret", "iterm2:Q3")).toBeNull();
+    expect(await read("huge", "iterm2:Q4")).toBeNull();
+    expect(await read("gone", "iterm2:Q9")).toBeNull();
+    // A question too long to send is a question all the same, and Chat keeps its card for it.
+    expect(said.get("asks")).toBe(true);
+    expect(said.get("huge")).toBe(true);
+    // Under a password prompt the menu left above is no question: nothing is said of it.
+    expect(said.get("menu-secret")).toBeUndefined();
+    // No screen was read for a session that isn't there: nothing is said either way.
+    expect(said.get("gone")).toBeUndefined();
+    backend.addSession("Q5", { rows: 2, cols: 80, lines: ["$ ls", "$ "] });
+    backend.emit({ type: "layout-changed" });
+    await waitFor(() =>
+      phone.inner.some((m) => m.type === "sessions" && m.list.some((s) => s.id === "iterm2:Q5")),
+    );
+    expect(await read("idle", "iterm2:Q5")).toBeNull();
+    expect(said.get("idle")).toBe(false);
+    // A terminal slow to answer is asked once, however many times the phone asks meanwhile.
+    const real = backend.getScreen.bind(backend);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let captures = 0;
+    const slow = vi.spyOn(backend, "getScreen").mockImplementation(async (id: string) => {
+      if (id === "Q1") {
+        captures++;
+        await held;
+      }
+      return real(id);
+    });
+    try {
+      const before = captures;
+      for (let n = 0; n < 6; n++)
+        phone.send(
+          phone.phone.seal({ type: "question.read", reqId: `pile-${n}`, sessionId: "iterm2:Q1" }),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(captures - before).toBe(1);
+    } finally {
+      release();
+      slow.mockRestore();
+    }
+  } finally {
+    phone.ws.close();
+  }
+});
+
 it("types words after Codex's No only while Codex itself still runs there", async () => {
   const session = "22222222-2222-4222-8222-222222222222";
   let running = true;
@@ -1345,7 +1436,7 @@ it("tells phones on the direct route it still answers, and says so in its hello"
   const phone = await pairAndConnect();
   try {
     expect(phone.inner.find((m) => m.type === "hello")).toMatchObject({
-      features: expect.arrayContaining([ALIVE_FEATURE]),
+      features: expect.arrayContaining([ALIVE_FEATURE, ALIVE_ECHO_FEATURE, ROUTE_MOVE_FEATURE]),
     });
     const alive = () => phone.inner.filter((m) => m.type === "alive").length;
     const before = alive();
@@ -1360,6 +1451,9 @@ it("tells phones on the direct route it still answers, and says so in its hello"
     await waitFor(() => alive() === before + 2);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(alive()).toBe(before + 2);
+    // A phone back from the background asks, and is answered at once.
+    phone.send(phone.phone.seal({ type: "alive" }));
+    await waitFor(() => alive() === before + 3);
   } finally {
     phone.ws.close();
   }

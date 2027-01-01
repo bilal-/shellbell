@@ -1,6 +1,6 @@
+import { textScreen } from "@shellbell/protocol";
 import { describe, expect, it } from "vitest";
-import { textScreen } from "../src/input/secretPrompt";
-import { terminalInputFacts } from "../src/input/terminalFacts";
+import { terminalInputFacts, terminalIsCurrent } from "../src/input/terminalFacts";
 import type { MobileStreamSnapshot } from "../src/net/mobile-screen-stream";
 import { VtReplayLog, type VtSeed } from "../src/terminal/vt-replay-log";
 import type { VtStatus } from "../src/terminal/XtermView";
@@ -34,6 +34,30 @@ function raw(cursor: VtSeed["cursor"], alternate: VtSeed["alternate"]) {
   };
   return { log, stream };
 }
+
+describe("whether the screen read is the terminal's own now", () => {
+  it("waits for a raw stream's terminal to read its screen", () => {
+    const { log, stream } = raw("real", "real");
+    log.apply(0);
+    // Until then what there is to read was kept from before: a question already answered there
+    // must not be taken for one still open.
+    expect(terminalIsCurrent(stream, null)).toBe(false);
+    expect(terminalIsCurrent(stream, status)).toBe(true);
+    expect(terminalIsCurrent({ ...stream, output: { state: "paused" } }, status)).toBe(false);
+  });
+
+  it("takes the computer's snapshots as they come", () => {
+    const snapshots: MobileStreamSnapshot = {
+      status: "live",
+      historyStatus: "end",
+      screen: undefined,
+      output: { state: "live" },
+    };
+    expect(terminalIsCurrent(snapshots, null)).toBe(true);
+    expect(terminalIsCurrent({ ...snapshots, status: "loading" }, null)).toBe(false);
+    expect(terminalIsCurrent(undefined, null)).toBe(false);
+  });
+});
 
 describe("source-backed terminal input facts", () => {
   it("keeps a prior secret hint until the current source supplies an observed screen", () => {

@@ -6,11 +6,12 @@ import {
   creationErrorText,
   cursorIsInferred,
   newSessionLabel,
+  noDesktopSessionText,
   sessionCreationGroups,
   sessionCreationOptions,
 } from "../src/util/backends.js";
 import { cjkLines } from "../src/util/fixtures.js";
-import { cursorBlinks, sessionEnded, statePill, wantsReply } from "../src/util/session-state.js";
+import { cursorBlinks, sessionPresence, statePill, wantsReply } from "../src/util/session-state.js";
 
 describe("cjk fixture", () => {
   it("declares cell widths that match stringCells", () => {
@@ -157,7 +158,7 @@ describe("backend vocabulary", () => {
 
 describe("session state vocabulary", () => {
   it("gives blocked its own alert pill", () => {
-    expect(statePill("blocked")).toEqual({ label: "blocked", tone: "alert" });
+    expect(statePill("blocked")).toEqual({ label: "waiting for you", tone: "alert" });
     expect(statePill("running")?.tone).toBe("active");
     expect(statePill("unknown")).toBeNull();
     expect(statePill("compiling")).toEqual({ label: "compiling", tone: "muted" });
@@ -177,13 +178,73 @@ describe("session state vocabulary", () => {
     expect(cursorBlinks("finished")).toBe(false);
   });
 
-  it("treats a session as ended only once a cached view exists and it drops off the list", () => {
-    const view = { some: "cached-view" };
-    expect(sessionEnded([], "a", view)).toBe(true);
-    expect(sessionEnded([{ id: "b" }], "a", view)).toBe(true);
-    expect(sessionEnded([{ id: "a" }], "a", view)).toBe(false);
-    // No cached view yet: still connecting, not ended — even if the sessions list is empty.
-    expect(sessionEnded([], "a", undefined)).toBe(false);
-    expect(sessionEnded([{ id: "a" }], "a", undefined)).toBe(false);
+  it("calls a session gone or ended only on a whole list that named it, or the computer's word", () => {
+    const here = {
+      inList: true,
+      named: true,
+      listed: true,
+      online: true,
+      shown: true,
+      outputEnded: false,
+    };
+    expect(sessionPresence(here)).toEqual({ gone: false, ended: false });
+    // Dropped from the list after being shown: gone.
+    expect(sessionPresence({ ...here, inList: false })).toEqual({ gone: true, ended: true });
+    // Dropped before anything was shown: ended while online, with nothing to stop asking for.
+    const unseen = { ...here, inList: false, shown: false };
+    expect(sessionPresence(unseen)).toEqual({ gone: false, ended: true });
+    expect(sessionPresence({ ...unseen, online: false })).toEqual({ gone: false, ended: false });
+    // Never named, as one just made or opened from a notification: the list proves nothing.
+    expect(sessionPresence({ ...here, inList: false, named: false })).toEqual({
+      gone: false,
+      ended: false,
+    });
+    // Nor does a list that hasn't come, or came cut short.
+    expect(sessionPresence({ ...here, inList: false, listed: false })).toEqual({
+      gone: false,
+      ended: false,
+    });
+    // The computer ending its output settles it whatever the list says.
+    expect(sessionPresence({ ...here, named: false, outputEnded: true })).toEqual({
+      gone: true,
+      ended: true,
+    });
+  });
+});
+
+describe("a new session on a Linux computer", () => {
+  const linux = [{ name: "tmux", connected: true }] as const;
+  const mac = [
+    { name: "iterm2", connected: false, issue: "not-installed" },
+    { name: "tmux", connected: true },
+  ] as const;
+
+  it("doesn't offer iTerm2, which a Linux computer can't have", () => {
+    const options = sessionCreationOptions([], [], undefined, [], [], linux);
+    expect(options.map((option) => option.backend)).toEqual([]);
+    expect(JSON.stringify(sessionCreationGroups([], [], undefined, [], [], linux))).not.toContain(
+      "iTerm2",
+    );
+  });
+
+  it("still offers iTerm2, with what to do, on a Mac or a computer it knows nothing about", () => {
+    for (const setup of [mac, []])
+      expect(sessionCreationOptions([], [], undefined, [], [], setup)[0]).toMatchObject({
+        backend: "iterm2",
+        available: false,
+        detail:
+          "Open iTerm2 on your Mac, then turn on Settings → General → Magic → Enable Python API.",
+      });
+  });
+
+  it("says how sessions do show, not to install a Mac app", () => {
+    expect(noDesktopSessionText(linux)).toBe(
+      "New sessions can't be opened from your phone on a Linux computer yet. Start tmux in a terminal there and it shows here.",
+    );
+    expect(noDesktopSessionText([])).toContain("Install iTerm2 or Ghostty there");
+    // Without tmux there is nothing to start.
+    expect(noDesktopSessionText([{ name: "tmux", connected: false, issue: "not-installed" }])).toBe(
+      "New sessions can't be opened from your phone on a Linux computer yet. Install tmux there, start it in a terminal, and it shows here.",
+    );
   });
 });

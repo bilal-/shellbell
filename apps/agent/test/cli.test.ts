@@ -24,6 +24,7 @@ import {
   connectTerminalCommand,
   isEntryPoint,
   iTermSetupReport,
+  pairCodeLines,
   resolveConfigSet,
   resolveRelayOverride,
   shutdown,
@@ -552,6 +553,26 @@ describe("chooseConfirm", () => {
     expect(nativePairingConfirm).toHaveBeenCalledWith("f".repeat(26), "Phone");
     expect(askYesNo).not.toHaveBeenCalled();
   });
+  it("asks the window that opened a later code, though this one was started with --yes", async () => {
+    const pairingConfirm = vi.fn(async () => false);
+    const server = {
+      hasNativePairOwner: false,
+      hasPairClients: true,
+      pairingConfirm,
+    } as unknown as ControlServer;
+    const confirm = chooseConfirm({ server }, true, async () => true);
+    await expect(confirm("f".repeat(26), "Phone")).resolves.toBe(false);
+    expect(pairingConfirm).toHaveBeenCalledWith("f".repeat(26), "Phone");
+  });
+  it("stops accepting without asking once the code --yes was given for has closed", async () => {
+    let ownCode = true;
+    const askYesNo = vi.fn(async () => false);
+    const confirm = chooseConfirm({ server: null }, () => ownCode, askYesNo);
+    expect(await confirm("fp", "name")).toBe(true);
+    ownCode = false;
+    expect(await confirm("fp", "name")).toBe(false);
+    expect(askYesNo).toHaveBeenCalledTimes(1);
+  });
   it("always accepts when --yes, without touching the server or the TTY prompt", async () => {
     const askYesNo = vi.fn(async () => false);
     const confirm = chooseConfirm({ server: null }, true, askYesNo);
@@ -980,5 +1001,18 @@ describe("shellbell connect", () => {
     );
     expect(old).toBe(2);
     expect(lines.at(-1)).toContain("Update Shellbell");
+  });
+});
+
+describe("the pairing code as text", () => {
+  it("prints the code only when asked, and then whole at the left edge", () => {
+    const code = '{"v":1,"n":"My Mac","p":"secret"}';
+    expect(pairCodeLines(code, false).join("\n")).not.toContain("secret");
+    expect(pairCodeLines(code, false)[0]).toContain("shellbell pair --code");
+    // An indent would be copied into the code wherever the window wraps the line.
+    const [line] = pairCodeLines(code, true).filter((text) => text.startsWith("{"));
+    // No space of its own, so any the copy gains where the window wrapped it can be taken out.
+    expect(line).not.toContain(" ");
+    expect(JSON.parse(line!)).toEqual(JSON.parse(code));
   });
 });

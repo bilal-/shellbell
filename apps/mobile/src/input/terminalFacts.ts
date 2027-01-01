@@ -1,12 +1,27 @@
+import { lineText, type PromptScreen, textAsksForSecret } from "@shellbell/protocol";
 import type { MobileStreamSnapshot } from "../net/mobile-screen-stream";
 import { VtReplayLog } from "../terminal/vt-replay-log";
 import type { VtStatus } from "../terminal/XtermView";
-import {
-  cursorRowAsksForSecret,
-  lineText,
-  type PromptScreen,
-  textAsksForSecret,
-} from "./secretPrompt";
+import { cursorRowAsksForSecret } from "./secretPrompt";
+
+/**
+ * Whether the rows on screen are the terminal's own now, not kept from before it paused. A raw
+ * stream is read by the phone's own terminal: until that has read its screen, `own`, what there
+ * is to read was kept from before it started, and proves nothing.
+ */
+export function terminalIsCurrent(
+  stream: MobileStreamSnapshot | undefined,
+  own: VtStatus | null,
+): boolean {
+  const log = stream?.vt?.log;
+  return (
+    stream?.status === "live" &&
+    (stream.vt === undefined || own !== null) &&
+    stream.output?.state !== "paused" &&
+    stream.output?.state !== "ended" &&
+    (!(log instanceof VtReplayLog) || !log.isRestoring)
+  );
+}
 
 /** Only source-backed facts may suggest input; secret masking remains conservative. */
 export function terminalInputFacts(

@@ -4,9 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { MobileConversationSnapshot } from "../src/net/mobile-conversation";
 
 const scrollToOffset = vi.hoisted(() => vi.fn());
+const content = vi.hoisted(() => ({ height: 0 }));
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: undefined,
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   Alert: { alert: vi.fn() },
   // Renders its rows, like the real list, beneath whatever providers wrap it.
   FlatList: ({
@@ -17,7 +19,12 @@ vi.mock("react-native", () => ({
     data: { key: string }[];
     renderItem: (info: { item: unknown; index: number }) => unknown;
   }) => {
-    useImperativeHandle(ref, () => ({ scrollToOffset }));
+    useImperativeHandle(ref, () => ({
+      scrollToOffset,
+      getNativeScrollRef: () => ({
+        getInnerViewRef: () => ({ getBoundingClientRect: () => ({ height: content.height }) }),
+      }),
+    }));
     return createElement(
       "FlatList",
       props,
@@ -43,6 +50,10 @@ vi.mock("../src/conversation/motion", () => {
     CheckIn: pass("CheckIn"),
   };
 });
+const keyboard = vi.hoisted(() => ({ attached: false }));
+vi.mock("../src/input/useHardwareKeyboard", () => ({
+  useHardwareKeyboard: () => keyboard.attached,
+}));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-linking", () => ({ openURL: vi.fn(async () => true) }));
 vi.mock("expo-sqlite/kv-store", () => ({
@@ -50,6 +61,7 @@ vi.mock("expo-sqlite/kv-store", () => ({
 }));
 
 const { ConversationView } = await import("../src/conversation/ConversationView");
+const { newReadingPlace } = await import("../src/conversation/reading-place");
 
 const snapshot = (overrides: Partial<MobileConversationSnapshot> = {}) =>
   ({
@@ -119,6 +131,47 @@ it("starts loading earlier messages two screens before the owner reaches them", 
   await act(async () => root.unmount());
 });
 
+it("asks again for a page that didn't come when the owner scrolls back up to it", async () => {
+  const onLoadOlder = vi.fn();
+  const root = createRoot();
+  const draw = (historyStatus: MobileConversationSnapshot["historyStatus"]) =>
+    act(async () =>
+      root.render(
+        createElement(ConversationView, { snapshot: snapshot({ historyStatus }), onLoadOlder }),
+      ),
+    );
+  await draw("idle");
+  const list = root.container.queryAll((node) => node.type === "FlatList")[0]!;
+  const scrollTo = (offset: number) =>
+    act(async () =>
+      list.props.onScroll({
+        nativeEvent: {
+          contentOffset: { y: offset },
+          contentSize: { height: 10_000 },
+          layoutMeasurement: { height: 800 },
+        },
+      }),
+    );
+  await scrollTo(7_700);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  // The page never came, and its own retries ran out. Staying at the top doesn't hammer it.
+  await draw("loading");
+  await draw("unavailable");
+  await scrollTo(7_800);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  // Down and back up again, with the connection perhaps returned: one more try.
+  await scrollTo(1_000);
+  await scrollTo(7_700);
+  expect(onLoadOlder).toHaveBeenCalledTimes(2);
+  // A scroll that comes to rest near the top counts though its last report fell short of it.
+  await scrollTo(1_000);
+  await act(async () =>
+    list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: 7_900 } } }),
+  );
+  expect(onLoadOlder).toHaveBeenCalledTimes(3);
+  await act(async () => root.unmount());
+});
+
 it("re-renders only the rows a new entry changes", async () => {
   const { conversationRows } = await import("../src/conversation/conversation-rows");
   const { sameRow } = await import("../src/conversation/ConversationRows");
@@ -156,7 +209,7 @@ it("shows every call still waiting in the newest work as running", async () => {
   const list = root.container.queryAll((node) => node.type === "FlatList")[0]!;
   const rows = list.props.data as { key: string }[];
   const item = list.props.renderItem({ item: rows[0], index: 0 });
-  const { TurnContext } = await import("../src/conversation/ConversationRows");
+  const { TurnContext } = await import("../src/conversation/chat-context");
   const row = createRoot();
   await act(async () =>
     row.render(
@@ -193,7 +246,7 @@ it("shows every call still waiting in the newest work as running", async () => {
 
 it("reads prose in the system face, a little larger than Terminal, and follows its font size", async () => {
   const { useUiStore } = await import("../src/store/computers");
-  const { conversationType } = await import("../src/conversation/ConversationRows");
+  const { conversationType } = await import("../src/conversation/conversation-type");
   const before = useUiStore.getState().fontSize;
   const root = createRoot();
   try {
@@ -236,7 +289,7 @@ it("reads prose in the system face, a little larger than Terminal, and follows i
 });
 
 it("keeps code, tables and inline code in the terminal font inside system-font prose", async () => {
-  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   const root = createRoot();
   await act(async () =>
     root.render(
@@ -285,7 +338,7 @@ it("keeps code, tables and inline code in the terminal font inside system-font p
 
 it("puts a code block's copy button in its top-right corner, not on a row of its own", async () => {
   const Clipboard = await import("expo-clipboard");
-  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   const root = createRoot();
   await act(async () =>
     root.render(createElement(Markdown, { text: "```\nREADME.md: 2 lines\n```" })),
@@ -309,7 +362,8 @@ it("puts a code block's copy button in its top-right corner, not on a row of its
 });
 
 it("shows a code block or reply as copied for a moment, and leaves no timer behind", async () => {
-  const { Markdown, Row } = await import("../src/conversation/ConversationRows");
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   vi.useFakeTimers();
   const root = createRoot();
   const label = (pattern: RegExp) =>
@@ -344,7 +398,7 @@ it("shows a code block or reply as copied for a moment, and leaves no timer behi
 });
 
 it("draws task boxes as a check or an empty box in the marker column", async () => {
-  const { Markdown } = await import("../src/conversation/ConversationRows");
+  const { Markdown } = await import("../src/conversation/MarkdownView");
   const { tokens } = await import("../src/theme/tokens");
   const root = createRoot();
   await act(async () =>
@@ -392,7 +446,8 @@ it("gives a reply that starts with a list one marker on its first line, not two"
 });
 
 it("mutes a question the owner dismissed, unlike a real answer", async () => {
-  const { Row, ChatColorsContext } = await import("../src/conversation/ConversationRows");
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { ChatColorsContext } = await import("../src/conversation/chat-context");
   const { tokens } = await import("../src/theme/tokens");
   const entry = { id: "1".padStart(22, "0"), kind: "question", text: "Tea?", reply: "menu" };
   const root = createRoot();
@@ -628,16 +683,17 @@ it("shows a lone tool step as a quiet line and keeps the card for two or more", 
   await act(async () => root.unmount());
 });
 
-it("copies a reply on a long press, with a copy button only for screen readers", async () => {
+it("copies a reply on a long press, with a copy button for those who can't", async () => {
   const Clipboard = await import("expo-clipboard");
-  const { Row, ScreenReaderContext } = await import("../src/conversation/ConversationRows");
+  const { Row } = await import("../src/conversation/ConversationRows");
+  const { CopyButtonContext } = await import("../src/conversation/chat-context");
   const row = { kind: "assistant", key: "r", entry: snapshot().entries[0] } as never;
   const root = createRoot();
   const render = (screenReader: boolean) =>
     act(async () =>
       root.render(
         createElement(
-          ScreenReaderContext.Provider,
+          CopyButtonContext.Provider,
           { value: screenReader },
           createElement(Row, { row, live: false }),
         ),
@@ -659,6 +715,26 @@ it("copies a reply on a long press, with a copy button only for screen readers",
   expect(button.props.accessibilityLabel).toMatch(/Copy reply|Reply copied/);
   expect(button.props.style).not.toHaveProperty("opacity");
   await act(async () => root.unmount());
+});
+
+it("gives replies a copy button while a physical keyboard is attached", async () => {
+  const buttons = async (attached: boolean) => {
+    keyboard.attached = attached;
+    const root = createRoot();
+    try {
+      await act(async () =>
+        root.render(
+          createElement(ConversationView, { snapshot: snapshot(), onLoadOlder: vi.fn() }),
+        ),
+      );
+      return root.container.queryAll((n) => n.props.accessibilityLabel === "Copy reply").length;
+    } finally {
+      keyboard.attached = false;
+      await act(async () => root.unmount());
+    }
+  };
+  expect(await buttons(false)).toBe(0);
+  expect(await buttons(true)).toBeGreaterThan(0);
 });
 
 it("doesn't add a second ellipsis to a running step the computer already shortened", async () => {
@@ -742,7 +818,7 @@ it("groups tool steps in a card with a dot per step, a coloured tool name and a 
     { id: id(4), kind: "tool-result", text: "Tool error" },
     { id: id(5), kind: "tool-call", text: "Read · README.md" },
   ]);
-  const { TurnContext } = await import("../src/conversation/ConversationRows");
+  const { TurnContext } = await import("../src/conversation/chat-context");
   const root = createRoot();
   await act(async () =>
     root.render(
@@ -1025,6 +1101,8 @@ describe("motion", () => {
       expect(pill()).toBeUndefined();
       await act(async () => vi.advanceTimersByTime(2000));
       expect(pill()).toBeUndefined();
+      // The slide's time is up with nothing saying it arrived: the list is put there.
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
       // Afterwards the owner scrolling up brings it back, with nothing counted yet.
       await act(async () => list().props.onScrollBeginDrag(event(250)));
       await scroll(700);
@@ -1035,6 +1113,154 @@ describe("motion", () => {
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();
+    }
+  });
+
+  it("finishes a jump whose slide came to rest part way down a long chat", async () => {
+    scrollToOffset.mockClear();
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: [entry(1)] }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    const pill = () => root.container.queryAll((n) => n.props.testID === "latest-pill")[0];
+    try {
+      await act(async () => list().props.onScroll(event(60000)));
+      await act(async () => pill()!.props.onPress());
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: true });
+      // It stopped among rows drawn as it passed, far from the newest, and the button is gone.
+      await act(async () => list().props.onScroll(event(41000)));
+      await act(async () => list().props.onMomentumScrollEnd(event(40000)));
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+      expect(pill()).toBeUndefined();
+      // The owner scrolling up afterwards is theirs: nothing pulls the list back down.
+      scrollToOffset.mockClear();
+      await act(async () => list().props.onScrollBeginDrag(event(0)));
+      await act(async () => list().props.onScroll(event(900)));
+      await act(async () => list().props.onMomentumScrollEnd(event(900)));
+      expect(scrollToOffset).not.toHaveBeenCalled();
+      expect(pill()).toBeDefined();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("knows it is at the newest row after a jump that ended without a word from the list", async () => {
+    scrollToOffset.mockClear();
+    const onLoadOlder = vi.fn();
+    const root = createRoot();
+    const show = (historyStatus: "idle" | "loading") =>
+      act(async () =>
+        root.render(
+          createElement(ConversationView, {
+            snapshot: snapshot({ entries: [entry(1)], historyStatus }),
+            onLoadOlder,
+          }),
+        ),
+      );
+    await show("idle");
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      // Near the oldest row, with an older page on its way.
+      await act(async () => list().props.onScroll(event(88800)));
+      await show("loading");
+      onLoadOlder.mockClear();
+      await act(async () =>
+        root.container.queryAll((n) => n.props.testID === "latest-pill")[0]!.props.onPress(),
+      );
+      // The slide reaches the newest row and Android leaves out the last report of it.
+      await act(async () => vi.advanceTimersByTime(1500));
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+      // The page comes: at the newest row, no older one is asked for.
+      await show("idle");
+      expect(onLoadOlder).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("finishes a jump whose slide came to rest just short of the newest row", async () => {
+    scrollToOffset.mockClear();
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: [entry(1)] }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    try {
+      await act(async () => list().props.onScroll(event(50000)));
+      await act(async () =>
+        root.container.queryAll((n) => n.props.testID === "latest-pill")[0]!.props.onPress(),
+      );
+      // Near enough for the button to stay away, yet a short last message is still out of sight.
+      await act(async () => list().props.onScroll(event(100)));
+      await act(async () => list().props.onMomentumScrollEnd(event(100)));
+      expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("shows the button again when a jump is caught part way and held", async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries: [entry(1)] }),
+          onLoadOlder: vi.fn(),
+        }),
+      ),
+    );
+    const list = () => root.container.queryAll((n) => n.type === "FlatList")[0]!;
+    const event = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 90000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    const pill = () => root.container.queryAll((n) => n.props.testID === "latest-pill")[0];
+    try {
+      await act(async () => list().props.onScroll(event(50000)));
+      await act(async () => pill()!.props.onPress());
+      expect(pill()).toBeUndefined();
+      // A finger down on the moving list, held still: no scroll report follows.
+      await act(async () => list().props.onScrollBeginDrag(event(30000)));
+      expect(pill()).toBeDefined();
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 
@@ -1396,7 +1622,8 @@ describe("running and background steps", () => {
     entries: import("@shellbell/protocol").ConversationWireEntry[],
     turn: { working: boolean; idle: boolean },
   ) => {
-    const { Row, TurnContext } = await import("../src/conversation/ConversationRows");
+    const { Row } = await import("../src/conversation/ConversationRows");
+    const { TurnContext } = await import("../src/conversation/chat-context");
     const { conversationRows } = await import("../src/conversation/conversation-rows");
     const row = conversationRows(entries).find((r) => r.kind === "work")!;
     const root = createRoot();
@@ -1703,6 +1930,21 @@ describe("running and background steps", () => {
       "◌ | Schedule · cron (every 20 minutes)",
       "◌ | Schedule · cron (hourly)",
     ]);
+    // To a screen reader each line is one stop: what runs and what it does, without its marker
+    // or its ticking time.
+    expect(
+      root.container
+        .queryAll((n) => n.props.testID === "running-item")
+        .map((n) => [n.props.accessible, n.props.accessibilityLabel]),
+    ).toEqual([
+      [
+        true,
+        "Subagent · Data Integrity Red Teamer (data-integrity-red-teamer) — Audit #160…, Running command",
+      ],
+      [true, "Subagent · surveillance-funding-investigator — Draft SURV-09, Reading files"],
+      [true, "Schedule · cron (every 20 minutes)"],
+      [true, "Schedule · cron (hourly)"],
+    ]);
     // A schedule cancelled leaves the tray, and the strip with it.
     await render(screen.filter((line) => !line.includes("hourly")));
     expect(lines()).toHaveLength(3);
@@ -2004,4 +2246,109 @@ it("opens a read step's file from its row when there is nothing to expand", asyn
   expect(row.props.accessibilityLabel).toContain("src/app.ts");
   await act(async () => row.props.onPress());
   expect(open).toHaveBeenCalledWith({ path: "src/app.ts" });
+});
+
+it("opens again where the owner was, with the same card open", async () => {
+  const id = (n: number) => String(n).padStart(22, "0");
+  const entries = Array.from({ length: 30 }, (_, i) => ({
+    id: id(i),
+    kind: i === 4 ? ("tool-call" as const) : i % 2 ? ("assistant" as const) : ("user" as const),
+    text: i === 4 ? "Bash" : `Message ${i}`,
+    ...(i === 4 && { detail: "ls -la" }),
+  }));
+  const place = newReadingPlace();
+  const mount = async () => {
+    const root = createRoot();
+    await act(async () =>
+      root.render(
+        createElement(ConversationView, {
+          snapshot: snapshot({ entries }),
+          onLoadOlder: vi.fn(),
+          place,
+        }),
+      ),
+    );
+    const find = (type: string) => root.container.queryAll((node) => node.type === type);
+    return { root, list: () => find("FlatList")[0]!, pressables: () => find("Pressable") };
+  };
+  const card = (view: Awaited<ReturnType<typeof mount>>) =>
+    view.pressables().find((node) => node.props.accessibilityState?.expanded !== undefined)!;
+
+  const first = await mount();
+  expect(first.list().props.contentOffset).toBeUndefined();
+  await act(async () => card(first).props.onPress());
+  expect(card(first).props.accessibilityState.expanded).toBe(true);
+  await act(async () => {
+    first.list().props.onViewableItemsChanged({ viewableItems: [{ index: 12 }, { index: 19 }] });
+    first.list().props.onScroll({
+      nativeEvent: {
+        contentOffset: { y: 1800 },
+        contentSize: { height: 4000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    // The list's reports are spaced out: only the end of the scroll says where it stopped.
+    first.list().props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: 1890 } } });
+  });
+  await act(async () => first.root.unmount());
+
+  const again = await mount();
+  expect(again.list().props.contentOffset).toEqual({ x: 0, y: 1890 });
+  expect(again.list().props.initialNumToRender).toBeGreaterThanOrEqual(20);
+  expect(card(again).props.accessibilityState.expanded).toBe(true);
+});
+
+it("keeps the title of a step in place when it opens or closes, and what is below at Show less", async () => {
+  const code = Array.from({ length: 60 }, (_, i) => `const n${i} = ${i};`).join("\n");
+  const root = createRoot();
+  await act(async () =>
+    root.render(
+      createElement(ConversationView, {
+        snapshot: snapshot({
+          entries: [
+            { id: "1".padStart(22, "0"), kind: "user", text: "Go" },
+            { id: "2".padStart(22, "0"), kind: "tool-call", text: "Bash", detail: "ls -la" },
+            {
+              id: "3".padStart(22, "0"),
+              kind: "assistant",
+              text: `Look:\n\n\`\`\`ts\n${code}\n\`\`\``,
+            },
+          ],
+        }),
+        onLoadOlder: vi.fn(),
+      }),
+    ),
+  );
+  const list = () => root.container.queryAll((node) => node.type === "FlatList")[0]!;
+  const press = async (which: (props: Record<string, unknown>) => unknown, height: number) => {
+    const node = root.container
+      .queryAll((n) => n.type === "Pressable")
+      .find((n) => which(n.props))!;
+    scrollToOffset.mockClear();
+    await act(async () => {
+      node.props.onPress();
+      // Laid out by the time the change is committed.
+      content.height = height;
+    });
+  };
+  const step = (props: Record<string, unknown>) =>
+    (props.accessibilityState as { expanded?: boolean } | undefined)?.expanded !== undefined;
+  const more = (label: string) => (props: Record<string, unknown>) =>
+    String(props.accessibilityLabel).startsWith(label);
+  content.height = 4000;
+  await act(async () => {
+    list().props.onLayout({ nativeEvent: { layout: { height: 800 } } });
+    list().props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: 500 } } });
+  });
+  await press(step, 4300);
+  expect(scrollToOffset.mock.calls).toEqual([[{ offset: 800, animated: false }]]);
+  await press(step, 4000);
+  expect(scrollToOffset.mock.calls).toEqual([[{ offset: 500, animated: false }]]);
+  await press(more("Show all"), 5000);
+  expect(scrollToOffset.mock.calls).toEqual([[{ offset: 1500, animated: false }]]);
+  // At the end of the code: the list by itself keeps the end, and what follows, in place.
+  await press(more("Show less"), 4000);
+  expect(scrollToOffset).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  content.height = 0;
 });

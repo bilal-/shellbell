@@ -156,18 +156,45 @@ describe("proven transcript file following", () => {
     expect(await follower.idle!()).toBe(false);
   });
 
-  it("requires parsing new appends before using an older-page capability", async () => {
+  it("reads an older page while lines written since are still unread", async () => {
     const f = await fixture(encode(message("root", null, "Root"), message("last", "root", "Last")));
     const follower = f.create()!;
     const live = await snapshot(follower);
     const anchor = follower.anchor!(live.snapshot.revision, live.snapshot.entries.at(-1)!.id)!;
     await appendFile(f.path, encode(message("current", "last", "Current")));
-    expect(await follower.older!(anchor)).toEqual({ status: "refresh" });
-    await snapshot(follower);
     expect(await older(follower, anchor)).toMatchObject({
       status: "page",
       entries: [{ entry: { text: "Root" } }],
     });
+    // The new line still arrives, in its place.
+    expect((await snapshot(follower)).snapshot.entries.at(-1)!.text).toBe("Current");
+  });
+
+  it("lets a fresh reader continue from an older reader's page, past its own window", async () => {
+    const records = [message("root", null, "Root")];
+    for (let i = 0; i < 400; i++)
+      records.push(message(`m${i}`, i ? `m${i - 1}` : "root", `${i} ${"x".repeat(2_000)}`));
+    const f = await fixture(encode(...records));
+    const first = f.create()!;
+    const live = await snapshot(first);
+    const newest = live.snapshot.entries.find((entry) => !entry.id.startsWith("history:"))!;
+    const page = await older(first, first.anchor!(live.snapshot.revision, newest.id)!);
+    if (page.status !== "page") throw new Error("Expected an older page");
+    const oldest = page.entries[0]!;
+    first.close();
+    await first.drained;
+    const fresh = f.create()!;
+    const again = await snapshot(fresh);
+    expect(fresh.anchor!(again.snapshot.revision, oldest.entry.id)).toBeNull();
+    expect((await older(fresh, oldest.anchor!)).status).toBe("unavailable");
+    expect(fresh.adopt!(oldest.anchor!)).toBe(true);
+    const next = await older(fresh, oldest.anchor!);
+    if (next.status !== "page") throw new Error("Expected the page before it");
+    expect(next.entries.length).toBeGreaterThan(0);
+    // An anchor for a record that isn't what the file holds never yields a page.
+    const forged = { ...oldest.anchor!, recordHash: "other" };
+    fresh.adopt!(forged);
+    expect((await older(fresh, forged)).status).toBe("unavailable");
   });
 
   it("proves the transcript once per older page, not once per read, and still before it", async () => {
@@ -516,6 +543,174 @@ describe("proven transcript file following", () => {
     expect(f.pool.active).toBe(0);
   });
 
+  describe("a Codex chat that goes on from earlier files", () => {
+    // UUIDv7, as Codex makes them: thread and files, oldest first.
+    const id = (n: number) => `01a0b2c3-d4e${n}-7000-8000-000000000000`;
+    const day = () => {
+      const made = new Date(Number.parseInt(id(0).slice(0, 8) + id(0).slice(9, 13), 16));
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return [made.getFullYear(), pad(made.getMonth() + 1), pad(made.getDate())].join("/");
+    };
+    const meta = (thread: string, base?: { file: string; bytes: number }) => ({
+      type: "session_meta",
+      payload: {
+        id: thread,
+        history_mode: "paginated",
+        ...(base && {
+          history_base: {
+            thread_id: base.file,
+            end_ordinal_exclusive: 3,
+            end_byte_offset: base.bytes,
+          },
+        }),
+      },
+    });
+    const turn = (n: number | string, size = 0) => [
+      { type: "event_msg", payload: { type: "user_message", message: `Question ${n}` } },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: `Answer ${n}${" word".repeat(size)}` }],
+        },
+      },
+    ];
+    async function files() {
+      const f = await fixture(encode(header), "codex");
+      const folder = join(f.dir, "codex", day());
+      await mkdir(folder, { recursive: true });
+      return {
+        f,
+        put: async (thread: string, file: string, text: string) => {
+          const name = file === thread ? thread : `${thread}_${file}`;
+          const path = join(folder, `rollout-2026-01-01T00-00-00-${name}.jsonl`);
+          await writeFile(path, text);
+          return path;
+        },
+        open: (path: string, thread: string) => {
+          f.current = { agent: "codex", path, session: thread, owner: "pane-generation-1" };
+          return f.create()!;
+        },
+      };
+    }
+    const texts = (result: Awaited<ReturnType<typeof snapshot>>) =>
+      result.snapshot.entries.map((entry) => entry.text);
+
+    it("shows what was kept when the owner went back to an earlier message, twice", async () => {
+      const { put, open } = await files();
+      const first = encode(meta(id(0)), ...turn(1), ...turn(2));
+      await put(id(0), id(0), first + encode(...turn("dropped")));
+      const second = encode(meta(id(0), { file: id(0), bytes: first.length }), ...turn(3));
+      await put(id(0), id(1), second + encode(...turn("dropped too")));
+      const path = await put(
+        id(0),
+        id(2),
+        encode(meta(id(0), { file: id(1), bytes: second.length }), ...turn(4)),
+      );
+      const follower = open(path, id(0));
+      const result = await snapshot(follower);
+      expect(texts(result)).toEqual([1, 2, 3, 4].flatMap((n) => [`Question ${n}`, `Answer ${n}`]));
+      expect(result.snapshot).toMatchObject({ state: "ready", history: "complete" });
+      await appendFile(path, encode(...turn(5)));
+      const next = await snapshot(follower);
+      expect(texts(next).slice(-2)).toEqual(["Question 5", "Answer 5"]);
+      expect(next.snapshot.entries.slice(0, 8)).toEqual(result.snapshot.entries);
+    });
+
+    it("shows a fork's history, while the chat it came from goes on", async () => {
+      const { put, open } = await files();
+      const parent = encode(meta(id(0)), ...turn(1));
+      const from = await put(id(0), id(0), parent);
+      const path = await put(
+        id(3),
+        id(3),
+        encode(meta(id(3), { file: id(0), bytes: parent.length }), ...turn("fork")),
+      );
+      const follower = open(path, id(3));
+      const wanted = ["Question 1", "Answer 1", "Question fork", "Answer fork"];
+      expect(texts(await snapshot(follower))).toEqual(wanted);
+      await appendFile(from, encode(...turn("parent")));
+      expect(texts(await snapshot(follower))).toEqual(wanted);
+    });
+
+    it("scrolls back through all of it, over where the files join", async () => {
+      const { put, open } = await files();
+      const count = 160;
+      const range = (from: number, to: number) =>
+        Array.from({ length: to - from }, (_, i) => turn(from + i, 800)).flat();
+      const first = encode(meta(id(0)), ...range(0, count / 2));
+      await put(id(0), id(0), first + encode(...turn("dropped", 800)));
+      const path = await put(
+        id(0),
+        id(1),
+        encode(meta(id(0), { file: id(0), bytes: first.length }), ...range(count / 2, count)),
+      );
+      const follower = open(path, id(0));
+      const newest = await snapshot(follower);
+      expect(newest.snapshot.history).not.toBe("complete");
+      const shown = [...newest.snapshot.entries];
+      const top = shown.findIndex((entry) => follower.anchor!(newest.snapshot.revision, entry.id));
+      shown.splice(0, top);
+      let anchor = follower.anchor!(newest.snapshot.revision, shown[0]!.id);
+      let history: string = newest.snapshot.history;
+      while (anchor) {
+        const page = await older(follower, anchor);
+        if (page.status !== "page") throw new Error(page.status);
+        shown.unshift(...page.entries.map(({ entry }) => entry));
+        history = page.history;
+        anchor = page.more ? page.entries[0]!.anchor : null;
+      }
+      expect(history).toBe("complete");
+      expect(shown.map((entry) => entry.text.split(" ", 2).join(" "))).toEqual(
+        Array.from({ length: count }, (_, n) => [`Question ${n}`, `Answer ${n}`]).flat(),
+      );
+    });
+
+    it("says it can't show the history when an earlier file is gone or isn't whole there", async () => {
+      const { put, open, f } = await files();
+      const alone = encode(meta(id(0), { file: id(1), bytes: 40 }), ...turn(1));
+      const path = await put(id(0), id(2), alone);
+      expect(await open(path, id(0)).poll()).toEqual({ status: "stopped", reason: "unsupported" });
+      // Its text goes on past the place named, so the next file's would join a cut-off line.
+      await put(id(0), id(1), encode(meta(id(0)), ...turn("private")));
+      const follower = f.create()!;
+      expect(await follower.poll()).toEqual({ status: "stopped", reason: "unsupported" });
+      await follower.drained;
+      expect(f.pool.active).toBe(0);
+    });
+
+    it("shows none of an earlier file that keeps its history a way this reader doesn't know", async () => {
+      for (const odd of [{ history_mode: "windowed" }, { subagent_history_start_ordinal: 2 }]) {
+        const { put, open } = await files();
+        const header = meta(id(0));
+        const parent = encode({ ...header, payload: { ...header.payload, ...odd } }, ...turn(1));
+        await put(id(0), id(0), parent);
+        const path = await put(
+          id(3),
+          id(3),
+          encode(meta(id(3), { file: id(0), bytes: parent.length }), ...turn("fork")),
+        );
+        const follower = open(path, id(3));
+        expect(await follower.poll()).toEqual({ status: "stopped", reason: "unsupported" });
+        await follower.drained;
+      }
+    });
+
+    it("opens again when it began before Codex had written what the file goes on from", async () => {
+      const { put, open, f } = await files();
+      const first = encode(meta(id(0)), ...turn(1));
+      await put(id(0), id(0), first);
+      const text = encode(meta(id(0), { file: id(0), bytes: first.length }));
+      const path = await put(id(0), id(1), text.slice(0, -2));
+      const early = open(path, id(0));
+      expect(await early.poll()).toMatchObject({ status: "catching-up" });
+      await appendFile(path, text.slice(-2));
+      expect(await early.poll()).toEqual({ status: "stopped", reason: "changed" });
+      expect(texts(await snapshot(f.create()!))).toEqual(["Question 1", "Answer 1"]);
+    });
+  });
+
   it("waits for a newly created Codex file's incomplete header", async () => {
     const text = encode(header);
     const f = await fixture(text.slice(0, -2), "codex");
@@ -661,6 +856,27 @@ describe("bounded newest windows and following work", () => {
     expect(result.snapshot.state).toBe("ready");
     expect(result.snapshot.entries.map((entry) => entry.text)).toContain("Question");
     expect(result.discontinuity).toBe(0);
+  });
+
+  it("reads further back when an oversized Codex record fills the newest window", async () => {
+    const said = (message: string) => ({
+      type: "event_msg",
+      payload: { type: "user_message", message },
+    });
+    const huge = {
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        call_id: "shot",
+        output: [
+          { type: "input_image", image_url: `data:image/png;base64,${"x".repeat(600_000)}` },
+        ],
+      },
+    };
+    const f = await fixture(encode(header, said("Earlier"), said("Question"), huge), "codex");
+    const follower = f.create()!;
+    const live = await snapshot(follower);
+    expect(live.snapshot.entries.map((entry) => entry.text)).toContain("Question");
   });
 
   it("pages back through screenshots that fill whole windows", async () => {
@@ -826,7 +1042,10 @@ describe("bounded newest windows and following work", () => {
       encode({ type: "progress", padding: "x".repeat(1000) }).repeat(600) +
         encode(message("newest", "root", "Newest")),
     );
-    const result = await snapshot(follower);
+    // Shown read by read, so what the phone has last is never gone before the next step joins it.
+    let result = await snapshot(follower);
+    expect(result.caughtUp).toBe(false);
+    for (let i = 0; i < 20 && !result.caughtUp; i++) result = await snapshot(follower);
     expect(result.discontinuity).toBe(0);
     expect(result.snapshot.entries.map((entry) => entry.text)).toEqual(["Question", "Newest"]);
   });
@@ -1318,6 +1537,52 @@ describe("a prompt Claude Code dropped on Esc", () => {
       },
     };
   }
+
+  it("doesn't hide a prompt whose reply is among the bytes not read yet", async () => {
+    const c = await cancelled(
+      encode(message("root", null, "Question"), reply("a0", "root", "Answer")),
+    );
+    expect(await c.texts()).toEqual(["Question", "Answer"]);
+    // Written while the phone was away, the agent idle again by now: more than one read of it.
+    await appendFile(
+      c.f.path,
+      encode(typed("A", "a0", "Fix it"), request(sent)) +
+        encode({ type: "progress", padding: "x".repeat(1000) }).repeat(100) +
+        encode(reply("a1", "A", "Fixed")),
+    );
+    c.report(true, sent + 3000);
+    c.advance(3000 + AGENT_IDLE_SETTLE_MS * 2);
+    expect(await c.texts()).toEqual(["Question", "Answer", "Fix it"]);
+    let texts = await c.texts();
+    for (let i = 0; i < 5 && texts.length < 4; i++) texts = await c.texts();
+    expect(texts).toEqual(["Question", "Answer", "Fix it", "Fixed"]);
+  });
+
+  it("joins a prompt to the reply before it when that reply alone fills the window", async () => {
+    const f = await fixture();
+    const follower = f.create()!;
+    await snapshot(follower);
+    const block = (i: number) => ({
+      type: "assistant",
+      uuid: `b${i}`,
+      parentUuid: i ? `b${i - 1}` : "root",
+      sessionId: session,
+      message: {
+        role: "assistant",
+        id: "one-reply",
+        content: [{ type: "text", text: `${i} ${"x".repeat(4000)}` }],
+      },
+    });
+    await appendFile(f.path, encode(...Array.from({ length: 120 }, (_, i) => block(i))));
+    let before = await snapshot(follower);
+    for (let i = 0; i < 40 && !before.caughtUp; i++) before = await snapshot(follower);
+    const newest = before.snapshot.entries.at(-1)!.id;
+    expect(before.snapshot.entries.at(-1)?.text).toMatch(/^119 /);
+    await appendFile(f.path, encode(message("next", "b119", "Thanks")));
+    const after = await snapshot(follower);
+    expect(after.snapshot.entries.at(-1)?.text).toBe("Thanks");
+    expect(after.snapshot.entries.map((entry) => entry.id)).toContain(newest);
+  });
 
   it("hides it once the agent turns idle and stays so, with no file change, until a reply", async () => {
     const c = await cancelled();

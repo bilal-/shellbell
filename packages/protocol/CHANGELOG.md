@@ -1,5 +1,13 @@
 # @shellbell/protocol
 
+## 0.8.0
+
+### Minor Changes
+
+- A long agent thread loads whole and you can scroll to its start. Chat keeps the messages you already loaded through a reconnect, a long time away and a visit to Terminal, and comes back to the place you were reading. A page of earlier messages that didn't arrive is asked for again, a thread with one very long reply loads, and one chat's messages are never shown above another's. When a reply arrives while you read further up, Chat says so and "Go to latest message" takes you there, in a long chat too.
+- Files an agent names open as you would read them. PDF files open in a viewer with pinch zoom and many pages to a screen. Markdown files are drawn as READMEs are written, with tables, pictures, badges and links that open other files, and HTML files open as pages. Markdown and HTML offer Rendered and Raw side by side, with Rendered first. An HTML page stays offline with its scripts off until you turn them on, and a page is never given the camera or the microphone. A file that was loading when the connection dropped carries on by itself.
+- A waiting agent's question shows in Chat straight away, without waiting for the terminal to load, in a more compact card. After you answer, the session list and Chat stop saying the agent waits for you; the question closes once the agent's own input box is back, and it is shown again if the agent asks the next one. A question and the words you typed for it are kept through a dropped connection, and Return on a physical keyboard sends the typed answer.
+
 ## 0.7.0
 
 ### Minor Changes

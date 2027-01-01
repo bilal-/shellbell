@@ -91,16 +91,27 @@ export function groupLabel(
 
 export function sessionAccessibilityLabel(
   s: Named,
-  o: { backend: string; state?: string; unread?: boolean },
+  o: {
+    backend: string;
+    state?: string;
+    unread?: boolean;
+    place?: string;
+    /** The one in front on the computer. */
+    active?: boolean;
+  },
 ): string {
   const subtitle = sessionSubtitle(s);
   const task = s.agent?.task?.trim();
   return [
     sessionTitle(s),
-    ...(subtitle?.kind === "agent" ? [subtitle.agent, task] : [subtitle?.text]),
+    ...(subtitle?.kind === "agent"
+      ? [agentName(subtitle.agent) ?? subtitle.agent, task]
+      : [subtitle?.text]),
     o.backend,
+    o.place === o.backend ? undefined : o.place,
     o.state === undefined ? undefined : statePill(o.state)?.label,
     o.unread ? "unread activity" : undefined,
+    o.active ? "active on your computer" : undefined,
   ]
     .filter(Boolean)
     .join(", ");

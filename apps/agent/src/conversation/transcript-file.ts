@@ -2,6 +2,7 @@ import type { EventEmitter } from "node:events";
 import { constants, type Stats } from "node:fs";
 import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
+import { type CodexLineage, codexLineage, newestFiles, readSpan } from "./codex-lineage.js";
 import { type ConversationReference, sameTranscriptReference } from "./reference.js";
 
 /** `agy` is Antigravity CLI, whose conversations are SQLite databases rather than JSONL. */
@@ -117,7 +118,12 @@ function closeDescriptor(file: FileHandle): Promise<void> {
   });
 }
 
-/** One proven, read-only descriptor. Invalidated generations never yield more bytes. */
+/**
+ * One proven, read-only descriptor. Invalidated generations never yield more bytes.
+ *
+ * A Codex chat can go on from earlier files. It reads as one: its own first line, which proves
+ * whose it is, then what came before, then the rest of its own. Offsets and sizes count that way.
+ */
 export class TranscriptFile {
   readonly identity: Readonly<TranscriptIdentity>;
   private readonly controller = new AbortController();
@@ -132,6 +138,12 @@ export class TranscriptFile {
   });
   private fences: Fence[] = [];
   private observed: Stats;
+  /** What a Codex file goes on from. */
+  private from: CodexLineage = { status: "whole" };
+  private inherited = 0;
+  /** Codex's sessions folder, and its newest files when last looked at. */
+  private sessions: string | null = null;
+  private started = "";
   private readonly onAbort = () => {
     this.stop("cancelled");
   };
@@ -175,11 +187,12 @@ export class TranscriptFile {
       const roots = options.roots[identity.agent];
       if (!roots?.length || roots.length > 8) return { status: "stopped", reason: "unsafe" };
       const path = await realpath(identity.path);
-      let allowed = false;
+      let allowed: string | null = null;
       for (const root of roots) {
         if (!safePath(root)) continue;
         try {
-          if (inside(await realpath(root), path)) allowed = true;
+          const canonical = await realpath(root);
+          if (inside(canonical, path)) allowed = canonical;
         } catch {
           /* absent optional root */
         }
@@ -197,6 +210,12 @@ export class TranscriptFile {
       if (valid) return { status: "stopped", reason: valid };
       if (!reader.installFences(await reader.captureFences(opened.size)))
         return { status: "stopped", reason: reader.stopped! };
+      if (identity.agent === "codex") {
+        reader.sessions = allowed;
+        reader.from = await codexLineage(allowed, path, file);
+        if (reader.from.status === "joined")
+          reader.inherited = reader.from.spans.reduce((total, span) => total + span.bytes, 0);
+      }
       const after = (await reader.validate()) ?? reader.availability();
       if (after) return { status: "stopped", reason: after };
       file = undefined; // Ownership moved to the open reader.
@@ -219,7 +238,34 @@ export class TranscriptFile {
     return this.reason;
   }
   get size(): number {
-    return this.observed.size;
+    return this.observed.size + this.inherited;
+  }
+  /** Whether earlier files it goes on from are part of it, or why not. */
+  get lineage(): CodexLineage["status"] {
+    return this.from.status;
+  }
+
+  /** Bytes at `offset` of the whole chat, up to where the file that holds them ends. */
+  private async bytesAt(offset: number, length: number, size: number): Promise<Buffer | null> {
+    let own = offset;
+    let until = size;
+    if (this.from.status === "joined") {
+      const { head, spans } = this.from;
+      if (offset < head) until = head;
+      else {
+        let at = offset - head;
+        for (const span of spans) {
+          if (at < span.bytes) return readSpan(span, at, length);
+          at -= span.bytes;
+        }
+        own = head + at;
+      }
+    }
+    const bytes = Buffer.alloc(Math.min(length, until - own));
+    const { bytesRead } = await this.file.read(bytes, 0, bytes.length, own);
+    if (bytesRead === bytes.length) return bytes;
+    bytes.fill(0);
+    return null;
   }
 
   /** Callers page/parse these bounded windows; no unbounded readFile or read queue. */
@@ -246,7 +292,7 @@ export class TranscriptFile {
       return { status: "stopped", reason: "unsafe" };
     }
     this.reading = true;
-    let bytes: Buffer | undefined;
+    let bytes: Buffer | null = null;
     let pendingFences: Fence[] | undefined;
     try {
       // The bytes are read from the proven descriptor first and released only after the one
@@ -257,10 +303,9 @@ export class TranscriptFile {
       if (!fileAllowed(stat) || !sameFile(stat, this.observed) || stat.size < this.observed.size)
         return this.stoppedRead("changed");
       const size = stat.size;
-      if (offset > size) return this.stoppedRead("unsafe");
-      bytes = Buffer.alloc(Math.min(length, size - offset));
-      const { bytesRead } = await this.file.read(bytes, 0, bytes.length, offset);
-      if (bytesRead !== bytes.length) return this.stoppedRead("changed");
+      if (offset > size + this.inherited) return this.stoppedRead("unsafe");
+      bytes = await this.bytesAt(offset, length, size);
+      if (!bytes) return this.stoppedRead("changed");
       // Keep the old fences until both sets validate. Replacing them before validation
       // could accidentally accept a rewrite that occurs while capturing the new set.
       pendingFences = await this.captureFences(size);
@@ -270,8 +315,8 @@ export class TranscriptFile {
       if (!this.installFences(pendingFences)) return this.stoppedRead(this.reason!);
       pendingFences = undefined;
       const result = bytes;
-      bytes = undefined;
-      return { status: "data", bytes: result, offset, size };
+      bytes = null;
+      return { status: "data", bytes: result, offset, size: size + this.inherited };
     } catch {
       return this.stoppedRead(this.reason ?? "unreadable");
     } finally {
@@ -295,7 +340,7 @@ export class TranscriptFile {
         this.stop(reason);
         return { status: "stopped", reason: this.reason! };
       }
-      return { status: "verified", size: this.observed.size };
+      return { status: "verified", size: this.size };
     } catch {
       this.stop(this.reason ?? "unreadable");
       return { status: "stopped", reason: this.reason! };
@@ -307,12 +352,18 @@ export class TranscriptFile {
 
   /**
    * The cheap check while idle, with no ownership proof: whether the pathname still names the
-   * same file with the same size and timestamps as at the last full validation. Any difference,
-   * or any error, means a full validation and read are due.
+   * same file with the same size and timestamps as at the last full validation, and Codex has
+   * started no other. Any difference, or any error, means a full validation and read are due.
    */
   async unchanged(): Promise<boolean> {
     if (this.reason || this.reading) return false;
     try {
+      if (this.sessions) {
+        const started = await newestFiles(this.sessions);
+        const same = started === this.started;
+        this.started = started;
+        if (!same) return false;
+      }
       const named = await lstat(this.path);
       const seen = this.observed;
       return (
