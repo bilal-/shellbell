@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, type ReactNode } from "react";
 import { type AgentStyle, agentStyle } from "../agents/registry";
 import { tokens } from "../theme/tokens";
 
@@ -30,6 +30,17 @@ export const LiveTailContext = createContext<readonly string[] | null>(null);
  * key: its inline line shows the same as its line in the Running now strip.
  */
 export const RunningActivityContext = createContext<ReadonlyMap<string, string>>(new Map());
+
+/**
+ * The key of the work row the terminal's tail sits under while the agent works. Read by work rows
+ * alone, so the list's other rows aren't drawn again when it moves to a new stretch of work.
+ */
+export const LiveRowContext = createContext<string | undefined>(undefined);
+/** A send's receipt and the owner's message it goes under; read by the owner's messages alone. */
+export const ReceiptContext = createContext<{ receipt: ReactNode; under: string | null }>({
+  receipt: null,
+  under: null,
+});
 
 /**
  * Whether the agent works now or is idle. A call still without a result runs while it works,

@@ -278,11 +278,27 @@ describe("work a slow phone is spared", () => {
     await act(async () => root.unmount());
   });
 
-  it("gives the list a new row renderer when the row the terminal's tail sits under changes", async () => {
-    const { root, render, list } = await open({ working: true });
+  it("keeps the row renderer when the terminal's tail moves or a receipt comes, and still shows both", async () => {
+    const { root, render, list } = await open({ working: true, liveTail: ["tail line"] });
     const renderer = list().props.renderItem;
-    await render({ working: false });
-    expect(list().props.renderItem).not.toBe(renderer);
+    const texts = () =>
+      root.container
+        .queryAll((node) => node.type === "Text")
+        .map((node) => node.children.filter((c) => typeof c === "string").join(""));
+    const receipts = () => root.container.queryAll((node) => node.type === "Receipt").length;
+    expect(texts()).toContain("tail line");
+    // The turn ends: no tail under the work, and no new renderer for every other row.
+    await render({ working: false, liveTail: ["tail line"] });
+    expect(texts()).not.toContain("tail line");
+    expect(list().props.renderItem).toBe(renderer);
+    // A receipt for the owner's message, then for none.
+    await render({ receipt: createElement("Receipt"), receiptUnder: id(1) });
+    expect(receipts()).toBe(1);
+    expect(list().props.renderItem).toBe(renderer);
+    // Nothing tells the list to draw every cell again for it.
+    expect(list().props.extraData).toBeUndefined();
+    await render({ receipt: createElement("Receipt"), receiptUnder: id(99) });
+    expect(receipts()).toBe(0);
     await act(async () => root.unmount());
   });
 });
