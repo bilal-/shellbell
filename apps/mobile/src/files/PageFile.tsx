@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Image, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, FlatList, Image, Platform, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { ConversationTypeContext, conversationType } from "../conversation/conversation-type";
@@ -9,6 +9,7 @@ import { useUiStore } from "../store/computers";
 import { tokens } from "../theme/tokens";
 import { TextButton } from "../ui/TextButton";
 import { useTextScale } from "../ui/text-scale";
+import { nativeWebDoor } from "../web/native-door";
 import { canRetry, type FileLoad } from "./file-load";
 import { folderOf, pathFrom } from "./file-page";
 import { type HtmlDocument, htmlPage, pageAddress, pageLink } from "./html-page";
@@ -204,6 +205,15 @@ export function DocumentPicture({
 const TAP_MS = 1000;
 
 /**
+ * Forgets what pages' scripts stored. Android keeps one store for every page the app shows, which
+ * the private mode leaves on disk; iOS gives each page a store of its own that goes with it.
+ */
+async function forgetPageData(): Promise<void> {
+  if (Platform.OS !== "android") return;
+  await nativeWebDoor?.clearWebData().catch(() => false);
+}
+
+/**
  * An HTML file as a browser shows it, kept to itself: no scripts and no web until they are turned
  * on, no storage left behind, no way into the app. A link that was tapped comes back here, to open as a
  * file or, once agreed to, in the browser.
@@ -220,13 +230,15 @@ export function HtmlPage({ file, load, onOpen }: PageProps) {
     drawn.current = false;
     setPage(null);
     const cancelled = () => gone;
-    void htmlPage({ path, text }, (beside) => load(beside, cancelled), { on, cancelled }).then(
-      (made) => {
+    // Scripts start with nothing an earlier page left, and leave nothing behind for the next.
+    void (on ? forgetPageData() : Promise.resolve())
+      .then(() => htmlPage({ path, text }, (beside) => load(beside, cancelled), { on, cancelled }))
+      .then((made) => {
         if (!gone) setPage(made);
-      },
-    );
+      });
     return () => {
       gone = true;
+      if (on) void forgetPageData();
     };
   }, [path, text, load, on]);
   if (!page) return <Loading label="Loading page" />;

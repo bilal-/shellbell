@@ -80,3 +80,24 @@ index 0287e1c56b07b6c23b4049f3992d88b86fdc5c79..0bf066a7cb80e4775e5f6a876589b8cd
      }
  
      @Override
+diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+--- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
++++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+@@ -30,6 +30,8 @@
+ import java.util.Locale
+ 
+ val invalidCharRegex = "[\\\\/%\"]".toRegex()
++
++private const val DENY_DOWNLOADS = true
+ 
+ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+     companion object {
+@@ -92,6 +94,8 @@
+             WebView.setWebContentsDebuggingEnabled(true)
+         }
+         webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
++            // Shellbell: a page shown in the app never saves a file to the device.
++            if (DENY_DOWNLOADS) return@DownloadListener
+             val module = webView.reactApplicationContext.getNativeModule(RNCWebViewModule::class.java) ?: return@DownloadListener
+             val request: DownloadManager.Request = try {
+                 DownloadManager.Request(Uri.parse(url))

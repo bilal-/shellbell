@@ -18,6 +18,7 @@ vi.mock("../src/conversation/conversation-type", () => ({}));
 vi.mock("../src/conversation/MarkdownView", () => ({}));
 vi.mock("../src/conversation/LinkedText", () => ({}));
 vi.mock("../src/store/computers", () => ({ useUiStore: () => 14 }));
+vi.mock("../src/web/native-door", () => ({ nativeWebDoor: null }));
 
 const { DocumentPicture } = await import("../src/files/PageFile");
 

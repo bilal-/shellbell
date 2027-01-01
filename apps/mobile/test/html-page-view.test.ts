@@ -5,10 +5,12 @@ import { pageAddress } from "../src/files/html-page";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 const openWeb = vi.hoisted(() => vi.fn());
+const device = vi.hoisted(() => ({ OS: "android", cleared: [] as string[] }));
 vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator",
   FlatList: "FlatList",
   Image: "Image",
+  Platform: device,
   Pressable: "Pressable",
   Text: "Text",
   View: "View",
@@ -19,6 +21,14 @@ vi.mock("../src/conversation/conversation-type", () => ({}));
 vi.mock("../src/conversation/MarkdownView", () => ({}));
 vi.mock("../src/conversation/LinkedText", () => ({ useWebLink: () => openWeb }));
 vi.mock("../src/store/computers", () => ({ useUiStore: () => 14 }));
+vi.mock("../src/web/native-door", () => ({
+  nativeWebDoor: {
+    clearWebData: async () => {
+      device.cleared.push("cleared");
+      return true;
+    },
+  },
+}));
 
 const { HtmlPage } = await import("../src/files/PageFile");
 
@@ -84,6 +94,28 @@ it("runs scripts and loads web content only once asked to", async () => {
   expect(page.web().props.javaScriptEnabled).toBe(true);
   expect(page.button()).toBeUndefined();
   await page.close();
+});
+
+it("leaves nothing a page's scripts stored for the next page on Android", async () => {
+  device.cleared.length = 0;
+  // Scripts never ran: there is nothing to forget.
+  const off = await show('<script src="https://cdn.example/x.js"></script>');
+  await off.close();
+  expect(device.cleared).toEqual([]);
+  const page = await show('<script src="https://cdn.example/x.js"></script>');
+  await act(async () => page.button()!.props.onPress());
+  // Before its scripts run, and again when it closes.
+  expect(page.web().props.javaScriptEnabled).toBe(true);
+  expect(device.cleared).toHaveLength(1);
+  await page.close();
+  expect(device.cleared).toHaveLength(2);
+  // iOS gives each page a store of its own.
+  device.OS = "ios";
+  const apple = await show('<script src="https://cdn.example/x.js"></script>');
+  await act(async () => apple.button()!.props.onPress());
+  await apple.close();
+  expect(device.cleared).toHaveLength(2);
+  device.OS = "android";
 });
 
 it("lets a frame reach the web only once that is allowed", async () => {
