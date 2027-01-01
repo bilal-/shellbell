@@ -355,6 +355,26 @@ describe("Send and Enter", () => {
     }
   });
 
+  it("sends the last key typed when Return comes before the field is drawn again", async () => {
+    const { root, render } = setup();
+    const onSubmitLine = vi.fn(async () => true as const);
+    try {
+      await render({ onSubmitLine });
+      const draft = field(root, "Command draft")!;
+      await act(async () => draft.props.onChangeText("make tes"));
+      // One burst from a physical keyboard: the handlers are those of the draw before the key.
+      const drawn = field(root, "Command draft")!;
+      await act(async () => {
+        drawn.props.onChangeText("make test");
+        await drawn.props.onSubmitEditing();
+      });
+      expect(onSubmitLine).toHaveBeenCalledExactlyOnceWith("make test", "r1", expect.anything());
+      expect(field(root, "Command draft")!.props.value).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("opens draft history from a long press on Send or Enter, and from a screen reader", async () => {
     const { root, render } = setup();
     try {

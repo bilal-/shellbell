@@ -471,7 +471,8 @@ export function InputBar({
   };
   /** A password is sent once with Return and never enters draft history. */
   const submitSecret = async () => {
-    const line = secret;
+    // As typed, not as last drawn: Return can come before the draw that shows the last key.
+    const line = latestSecret.current;
     if (!line) return;
     onSecretSent?.();
     const sent = await sendLine(line, false, true);
@@ -485,6 +486,10 @@ export function InputBar({
   }
   /** The draft and its selection as last known, ahead of the render that will show them. */
   const latest = useRef(text);
+  const latestSecret = useRef(secret);
+  useLayoutEffect(() => {
+    latestSecret.current = secret;
+  }, [secret]);
   useLayoutEffect(() => {
     latest.current = text;
     const sent = retry.current;
@@ -526,7 +531,9 @@ export function InputBar({
     setHistIdx(-1);
   };
   const submit = async () => {
-    const line = text;
+    // As typed, not as last drawn: on a physical keyboard Return can come before the draw that
+    // shows the last key, and the line would go without it.
+    const line = latest.current;
     if (!line.trim() || afterSend.current) return;
     const waiting: (() => void)[] = [];
     afterSend.current = waiting;
@@ -789,6 +796,7 @@ export function InputBar({
                   editable={!submitting}
                   onChangeText={(value) => {
                     if (value !== secret) forgetSecret();
+                    latestSecret.current = value;
                     setSecret(value);
                   }}
                   onSubmitEditing={submitSecret}
