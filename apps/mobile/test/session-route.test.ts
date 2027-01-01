@@ -76,8 +76,12 @@ vi.mock("../src/store/computers", () => ({
     }),
   useUiStore: (selector: (state: { fontSize: number }) => unknown) => selector({ fontSize: 12 }),
 }));
+const barDraws = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../src/input/InputBar", () => ({
-  InputBar: (props: object) => createElement("InputBar", props),
+  InputBar: (props: object) => {
+    barDraws.count++;
+    return createElement("InputBar", props);
+  },
 }));
 vi.mock("../src/ui/EmptyState", () => ({
   EmptyState: (props: object) => createElement("EmptyState", props),
@@ -247,6 +251,41 @@ async function seedSession(patch: object = {}) {
   }));
   return { store: useConnectionsStore };
 }
+
+describe("terminal output and the input bar", () => {
+  it("leaves the input bar as it is for each piece of output, and its handlers still work", async () => {
+    const { store } = await seedSession();
+    const m = await mountSession();
+    try {
+      const bar = () => m.root.container.queryAll((n) => n.type === "InputBar")[0]!;
+      const handlers = { ...bar().props };
+      barDraws.count = 0;
+      // Ten pieces of output: each a new snapshot of the same terminal.
+      for (let gen = 2; gen < 12; gen++)
+        await act(async () => {
+          store.getState().patch("f1", (state) => ({
+            boundedView: {
+              ...state.boundedView!,
+              snapshot: {
+                ...state.boundedView!.snapshot,
+                screen: {
+                  ...state.boundedView!.snapshot.screen!,
+                  gen,
+                  lines: [{ r: [{ t: `${gen}` }] }],
+                },
+              },
+            },
+          }));
+        });
+      expect(barDraws.count).toBe(0);
+      expect(bar().props.onSubmitLine).toBe(handlers.onSubmitLine);
+      expect(bar().props.onTerminalInput).toBe(handlers.onTerminalInput);
+      expect(typeof bar().props.onTerminalInput).toBe("function");
+    } finally {
+      await m.close();
+    }
+  });
+});
 
 describe("lean session header", () => {
   const conversationReady = {

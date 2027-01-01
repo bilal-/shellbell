@@ -7,7 +7,7 @@ import * as Haptics from "expo-haptics";
 import { useKeepAwake } from "expo-keep-awake";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BackHandler, Pressable, Text, View } from "react-native";
 import {
   KeyboardAvoidingView,
@@ -100,6 +100,7 @@ import { useSplitView } from "../../../../src/ui/split-view";
 import { TransportStatus } from "../../../../src/ui/TransportStatus";
 import { useLasting } from "../../../../src/ui/useLasting";
 import { usePauseShown } from "../../../../src/ui/usePauseShown";
+import { useSteady } from "../../../../src/useSteady";
 import { activeBackends, backendLabel, cursorIsInferred } from "../../../../src/util/backends";
 import { connectionNotice } from "../../../../src/util/connection-state";
 import { sidFromRoute } from "../../../../src/util/routes";
@@ -121,6 +122,9 @@ export default function Session() {
   const { fp, sid } = useLocalSearchParams<{ fp: string; sid: string }>();
   return <SessionScreen key={JSON.stringify([fp, sidFromRoute(sid ?? "")])} />;
 }
+
+/** The input bar, left as it is while the screen around it draws for terminal output. */
+const Composer = memo(InputBar);
 
 function SessionScreen() {
   const { available: splitAvailable, split, toggle: toggleSidebar } = useSplitView();
@@ -821,6 +825,11 @@ function SessionScreen() {
     keptList.current = null;
   const chatList = shownList ?? (showConversation ? null : keptList.current?.element);
 
+  // The bar below is drawn again only when something it shows changes: not for each piece of
+  // terminal output, which draws this screen again many times a second.
+  const barSubmit = useSteady(submitLine);
+  const barInput = useSteady(terminalSupported ? (data: string) => sendInput(data) : undefined);
+  const barDraft = useSteady(terminalSupported ? typeDraft : undefined);
   return (
     <KeyboardAvoidingView
       style={{ flex: 1 }}
@@ -1169,10 +1178,10 @@ function SessionScreen() {
                 setComposerHeight(layout.height);
             }}
           >
-            <InputBar
-              onSubmitLine={submitLine}
-              onTerminalInput={terminalSupported ? (data) => sendInput(data) : undefined}
-              onTypeDraft={terminalSupported ? typeDraft : undefined}
+            <Composer
+              onSubmitLine={barSubmit}
+              onTerminalInput={barInput}
+              onTypeDraft={barDraft}
               // A raw stream's xterm knows best, but only for terminals whose computer tracks it;
               // Herdr's stream is redrawn without the alternate screen, so it stays unknown.
               alternateScreen={
