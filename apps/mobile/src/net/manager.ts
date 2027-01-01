@@ -812,24 +812,28 @@ class Manager {
     // Raw bytes can't be had for this session: it is asked for again at once, as snapshots.
     const fallingBack =
       snapshot.status === "closed" && snapshot.error === "unsupported" && owner.raw;
-    useConnectionsStore.getState().patch(owner.desired.fp, (connection) => {
-      const prior =
-        connection.boundedView?.sessionId === owner.desired.sessionId
-          ? connection.boundedView
-          : undefined;
-      const fallbackScreen =
-        snapshot.screen || snapshot.output?.state === "ended"
-          ? undefined
-          : (prior?.snapshot.screen ?? prior?.fallbackScreen);
-      return {
+    const shown = useConnectionsStore.getState().read(owner.desired.fp).boundedView;
+    const prior = shown?.sessionId === owner.desired.sessionId ? shown : undefined;
+    const fallbackScreen =
+      snapshot.screen || snapshot.output?.state === "ended"
+        ? undefined
+        : (prior?.snapshot.screen ?? prior?.fallbackScreen);
+    const retryingNow = retrying || fallingBack;
+    // What the screens already have, said again: nothing is written, so nothing draws again.
+    if (
+      !prior ||
+      prior.snapshot !== snapshot ||
+      prior.fallbackScreen !== fallbackScreen ||
+      (prior.retrying === true) !== retryingNow
+    )
+      useConnectionsStore.getState().patch(owner.desired.fp, () => ({
         boundedView: {
           sessionId: owner.desired.sessionId,
           snapshot,
           fallbackScreen,
-          ...(retrying || fallingBack ? { retrying: true } : {}),
+          ...(retryingNow ? { retrying: true } : {}),
         },
-      };
-    });
+      }));
     if (!this.current(owner)) return;
     // The computer streams raw bytes for this session no longer (or never could): use snapshots.
     if (fallingBack) {

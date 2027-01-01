@@ -41,7 +41,7 @@ function nativeTerminal() {
   terminals.push(term);
   return { term, serializer };
 }
-function harness(accepted = extensions, failHidden = false) {
+function harness(accepted = extensions, failHidden = false, onChange?: () => void) {
   let now = 0,
     serial = 0,
     at = 0;
@@ -59,6 +59,7 @@ function harness(accepted = extensions, failHidden = false) {
       controls.push(message);
       return true;
     },
+    onChange: () => onChange?.(),
   });
   const sender = new StreamSender({
     subscriptionId: SUB,
@@ -223,6 +224,37 @@ function harness(accepted = extensions, failHidden = false) {
 }
 
 describe("native phone history delivery and presentation", () => {
+  it("hands the screens no new snapshot for a drawn piece that changes nothing they show", async () => {
+    const seen = new Set<unknown>();
+    let told = 0;
+    const h: ReturnType<typeof harness> = harness(extensions, false, () => {
+      told++;
+      seen.add(h.mobile.snapshot);
+    });
+    h.seed();
+    await h.settle();
+    // A fast command: the page is still drawing one piece when the next ones come, so each
+    // piece it reports drawn leaves it behind as before, until the last.
+    let offset = 0;
+    for (let n = 0; n < 40; n++) {
+      const chunk = bytes(`line ${n}\r\n`.repeat(2000));
+      h.offer({ kind: "vt", generation: 1, offset }, chunk);
+      offset += chunk.length;
+      h.bridge.present(h.log);
+    }
+    seen.clear();
+    told = 0;
+    const behind = h.mobile.snapshot;
+    expect(behind.output?.state).toBe("catching-up");
+    await h.settle();
+    expect(h.log.renderedOffset).toBe(h.log.receivedOffset);
+    expect(h.mobile.snapshot.output?.state).toBe("live");
+    // Told of every piece drawn, as before; handed something new only when it caught up.
+    expect(told).toBeGreaterThan(2);
+    seen.delete(behind);
+    expect(seen.size).toBe(1);
+  });
+
   it.each(["resize", "refresh"] as const)(
     "retains explicit refresh intent when a previously queued %s divider arrives first",
     async (reason) => {

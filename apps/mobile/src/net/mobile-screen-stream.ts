@@ -145,6 +145,28 @@ function freezeOwned<T>(value: T): T {
 }
 
 /** Timer-free owner for one bounded subscription; the connection manager drives its clock. */
+/** Whether two snapshots say the same: each part the same, the terminal's and its output's by what they hold. */
+function sameSnapshot(a: MobileStreamSnapshot, b: MobileStreamSnapshot): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof MobileStreamSnapshot>;
+  for (const key of keys) {
+    const before = a[key];
+    const after = b[key];
+    if (before === after) continue;
+    if (key === "vt") {
+      const x = a.vt;
+      const y = b.vt;
+      if (x && y && x.log === y.log && x.length === y.length && x.revision === y.revision) continue;
+    } else if (key === "output") {
+      const x = a.output;
+      const y = b.output;
+      if (x && y && x.state === y.state && x.reason === y.reason && x.replacement === y.replacement)
+        continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 export class MobileScreenStream {
   private readonly subscriptionId: string;
   private readonly sessionId: string;
@@ -818,7 +840,7 @@ export class MobileScreenStream {
         change = { ...change, historyStatus };
       }
     }
-    this.current = Object.freeze({
+    const next: MobileStreamSnapshot = {
       ...this.current,
       ...change,
       ...(this.terminal ? { output: this.output({ ...this.current, ...change }) } : {}),
@@ -829,7 +851,11 @@ export class MobileScreenStream {
           this.window !== undefined &&
           this.window.snapshot.anchor.subscriptionId !== this.subscriptionId),
       ...(this.window ? { history: this.window.snapshot } : {}),
-    });
+    };
+    // The terminal's page says it drew each piece it was sent, many times a second in a fast
+    // command, and most of those change nothing a screen shows: the snapshot from before then
+    // stands, the same object, and nothing that reads it draws again.
+    if (!sameSnapshot(this.current, next)) this.current = Object.freeze(next);
   }
 
   private containThenable(result: unknown): void {
