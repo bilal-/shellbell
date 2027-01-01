@@ -661,6 +661,8 @@ export async function build(options) {
     await command(
       "pnpm",
       [
+        // The workspace's patches are for the mobile app's packages, which this copy leaves out.
+        "--config.allowUnusedPatches=true",
         "--filter",
         "shellbell",
         "deploy",
