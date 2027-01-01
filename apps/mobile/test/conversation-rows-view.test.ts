@@ -143,7 +143,8 @@ describe("ConversationRows single-pass parsing and shared clock", () => {
       expect(header()).toBe("Bash · pnpm test, running, 8s");
       // Only the running step was drawn again: it alone is read for its diffs.
       expect(read.mock.calls.every(([step]) => step.call?.text === "Bash · pnpm test")).toBe(true);
-      expect(read).toHaveBeenCalled();
+      // Nor is the running step's own, closed with no counts to show: its time alone changed.
+      expect(read).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
     }

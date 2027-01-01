@@ -60,7 +60,7 @@ vi.mock("expo-sqlite/kv-store", () => ({
   default: { getItemSync: () => null, setItemSync() {} },
 }));
 
-const counts = vi.hoisted(() => ({ built: 0, scanned: 0, work: 0 }));
+const counts = vi.hoisted(() => ({ built: 0, scanned: 0, work: 0, diffed: 0 }));
 vi.mock("../src/conversation/conversation-rows", async (original) => {
   const real = await original<typeof import("../src/conversation/conversation-rows")>();
   return {
@@ -68,6 +68,10 @@ vi.mock("../src/conversation/conversation-rows", async (original) => {
     conversationRows: (...args: Parameters<typeof real.conversationRows>) => {
       counts.built++;
       return real.conversationRows(...args);
+    },
+    stepDiffs: (...args: Parameters<typeof real.stepDiffs>) => {
+      counts.diffed++;
+      return real.stepDiffs(...args);
     },
     runningWork: (...args: Parameters<typeof real.runningWork>) => {
       counts.scanned++;
@@ -165,6 +169,110 @@ describe("work a slow phone is spared", () => {
     expect(list().props.strictMode).toBe(true);
     // The rows didn't change, so they aren't searched again for what still runs.
     expect(counts.scanned).toBe(0);
+    await act(async () => root.unmount());
+  });
+
+  it("reads a step's call and result for diffs only when that shows, and once", async () => {
+    const log = "line of output\n".repeat(4000);
+    const steps = Array.from({ length: 20 }, (_, n) => [
+      Object.freeze({
+        id: id(100 + n * 3),
+        kind: "tool-call",
+        text: `Bash · job ${n}`,
+        detail: "x",
+      }),
+      Object.freeze({ id: id(101 + n * 3), kind: "tool-result", text: "Tool result", detail: log }),
+      Object.freeze({ id: id(102 + n * 3), kind: "assistant", text: "Next." }),
+    ]).flat();
+    const edit = [
+      Object.freeze({
+        id: id(900),
+        kind: "tool-call",
+        text: "Edit · src/a.ts · +1",
+        detail: "+new line",
+      }),
+      Object.freeze({
+        id: id(901),
+        kind: "tool-result",
+        text: "Tool result",
+        detail: "@@ -1,1 +1,1 @@\n-old line\n+new line",
+      }),
+    ];
+    const thread = { ...snapshot, entries: Object.freeze([entries[0], ...steps, ...edit]) };
+    counts.diffed = 0;
+    const { root, render } = await open({ snapshot: thread, working: true });
+    const titles = () =>
+      root.container
+        .queryAll((node) => node.type === "Text")
+        .map((node) => node.children.filter((c) => typeof c === "string").join(""))
+        .join("|");
+    // Twenty closed commands with long output: none read. The edit is, for its title's counts.
+    expect(counts.diffed).toBe(1);
+    expect(titles()).toContain("+1");
+    expect(titles()).toContain("−1");
+    // Drawn again, as each second of a running turn does: read no more.
+    await render({ snapshot: thread, working: true, liveTail: ["a"] });
+    await render({ snapshot: thread, working: false });
+    expect(counts.diffed).toBe(1);
+    // Opened, a command's output is read then.
+    const first = root.container.queryAll(
+      (node) => node.type === "Pressable" && node.props.accessibilityLabel === "Bash · job 0",
+    )[0]!;
+    await act(async () => first.props.onPress());
+    expect(counts.diffed).toBe(2);
+    await act(async () => root.unmount());
+  });
+
+  it("draws only the step in the background again when the agent's tray says something new", async () => {
+    const { readRunningTray } = await import("../src/conversation/agentStatus");
+    const thread = {
+      ...snapshot,
+      entries: Object.freeze([
+        entries[0],
+        ...Array.from({ length: 10 }, (_, n) => [
+          Object.freeze({ id: id(200 + n * 2), kind: "tool-call", text: `Bash · job ${n}` }),
+          Object.freeze({ id: id(201 + n * 2), kind: "assistant", text: "Next." }),
+        ]).flat(),
+        Object.freeze({
+          id: id(300),
+          kind: "tool-call",
+          text: "Subagent · Civic Researcher (civic-researcher) — Data audit",
+          at: Date.now() - 95_000,
+        }),
+        Object.freeze({
+          id: id(301),
+          kind: "tool-result",
+          text: "Running in the background",
+          job: "child-1",
+          jobState: "started",
+        }),
+      ]),
+    };
+    const tray = (doing: string) =>
+      readRunningTray("agy", [
+        `● Agent(civic-researcher: Civic Researcher (Dat...) · Gemini Neon  ${doing} · 1m35s`,
+      ]);
+    const { root, render } = await open({
+      snapshot: thread,
+      agent: "agy",
+      working: true,
+      screenRunning: tray("First checks"),
+    });
+    const texts = () =>
+      root.container
+        .queryAll((node) => node.type === "Text")
+        .map((node) => node.children.filter((c) => typeof c === "string").join(""));
+    expect(texts()).toContain("Running in the background · First checks · 1m 35s");
+    counts.work = 0;
+    await render({
+      snapshot: thread,
+      agent: "agy",
+      working: true,
+      screenRunning: tray("Second checks"),
+    });
+    expect(texts()).toContain("Running in the background · Second checks · 1m 35s");
+    // The strip above the box asks for the time once; none of the eleven steps on screen does.
+    expect(counts.work).toBe(1);
     await act(async () => root.unmount());
   });
 

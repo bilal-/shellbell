@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useContext } from "react";
+import { memo, type ReactNode, useContext, useMemo } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { tokens } from "../theme/tokens";
 import { formatElapsed } from "./agentStatus";
@@ -304,6 +304,40 @@ const STATE_LABELS: Readonly<Record<StepState, string>> = {
   declined: ", not run, you declined",
 };
 
+const NO_DIFFS = { detailsDiff: false, patch: false, foreign: false } as const;
+
+/** The line under a step that says how it ended, or how it stands. */
+function Outcome({ text }: { text: string }) {
+  const { muted, gutter } = useType();
+  return (
+    <View style={{ paddingLeft: gutter }}>
+      <Line marker="⎿" color={tokens.textFaint}>
+        <Text style={muted}>
+          <Linked text={text} />
+        </Text>
+      </Line>
+    </View>
+  );
+}
+
+/**
+ * The line under work sent to the background: what it does now and for how long. Only these
+ * read what the agent's tray says, so a change there draws them and no other step.
+ */
+function Behind({
+  id,
+  outcome,
+  time,
+}: {
+  id: string;
+  outcome: string | null;
+  time: string | null;
+}) {
+  const activity = useContext(RunningActivityContext).get(id);
+  const text = [outcome, activity, time].filter(Boolean).join(" · ");
+  return text ? <Outcome text={text} /> : null;
+}
+
 /**
  * One step's line. A card that runs draws itself again each second for its time; a step in it
  * that hasn't changed, and its opened diff or output, is left as it is.
@@ -327,16 +361,18 @@ const Step = memo(function Step({
   const output = step.result?.detail;
   const more = !!(details || output);
   const kind = stepKind(step.call);
-  // Work sent to the background says how it stands now, not what its start said.
-  const activity = useContext(RunningActivityContext).get(step.key);
-  const outcome = step.job
-    ? [JOB_OUTCOMES[step.job], state === "background" && activity, state === "background" && time]
-        .filter(Boolean)
-        .join(" · ")
-    : step.call
-      ? stepOutcome(step.result)
-      : null;
-  const { detailsDiff, patch, foreign } = stepDiffs(step, kind);
+  /** Work sent to the background: its line says how it stands now, and is drawn by `Behind`. */
+  const behind = !!step.job && state === "background";
+  const outcome = step.job ? JOB_OUTCOMES[step.job] : step.call ? stepOutcome(step.result) : null;
+  // Reading a call and its result for diffs goes over every line of both, and a result can be
+  // a long file or log: done only when it shows, opened or as an edit's counts in the title,
+  // and once for a step, not at each second a running card counts.
+  const counted = !step.result?.truncated && diffCounts(stepTitle(step, null)) !== null;
+  const read = open || counted;
+  const { detailsDiff, patch, foreign } = useMemo(
+    () => (read ? stepDiffs(step, kind) : NO_DIFFS),
+    [read, step, kind],
+  );
   const outputDiff = patch;
   const title = stepTitle(step, patch && !step.result?.truncated ? output! : null);
   // Its file opens from the row: with a tap when there is nothing to expand, and as a screen
@@ -389,14 +425,10 @@ const Step = memo(function Step({
           )}
         </View>
       </Pressable>
-      {outcome ? (
-        <View style={{ paddingLeft: gutter }}>
-          <Line marker="⎿" color={tokens.textFaint}>
-            <Text style={muted}>
-              <Linked text={outcome} />
-            </Text>
-          </Line>
-        </View>
+      {behind ? (
+        <Behind id={step.key} outcome={outcome} time={time} />
+      ) : outcome ? (
+        <Outcome text={outcome} />
       ) : null}
       {open ? (
         <Expand>
