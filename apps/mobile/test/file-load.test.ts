@@ -393,7 +393,7 @@ describe("display rows", () => {
 
 describe("base64", () => {
   it("has the engine encode, a part at a time, for a file of any length", async () => {
-    const { base64 } = await import("../src/files/file-load");
+    const { base64 } = await import("../src/base64");
     const encoder = vi.spyOn(globalThis, "btoa");
     try {
       // Either side of the part boundary, and with one or two bytes left over at the end.
@@ -411,7 +411,7 @@ describe("base64", () => {
     }
   });
   it("matches the platform's encoding at every length and across pieces", async () => {
-    const { base64 } = await import("../src/files/file-load");
+    const { base64 } = await import("../src/base64");
     for (const length of [0, 1, 2, 3, 4, 5, 3 * 8192 - 1, 3 * 8192, 3 * 8192 + 1, 100_000]) {
       const bytes = Uint8Array.from({ length }, (_, i) => (i * 37 + 11) & 255);
       expect(base64(bytes)).toBe(Buffer.from(bytes).toString("base64"));

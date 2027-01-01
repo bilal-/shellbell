@@ -8,7 +8,7 @@ import {
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { Terminal } from "@xterm/headless";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobileScreenStream, VtLog } from "../src/net/mobile-screen-stream";
 import { RetainedTerminal } from "../src/net/retained-terminal";
 import { TerminalVtBridge } from "../src/terminal/vt-bridge";
@@ -822,5 +822,23 @@ describe("bounded WebView byte messages", () => {
     "A".repeat(Math.ceil(VT_MESSAGE_BYTES / 3) * 4),
   ])("rejects malformed or oversized base64 %#", (data) => {
     expect(() => decodeVtBytes(data)).toThrow();
+  });
+  it("writes the one standard spelling at every length, and reads it back", () => {
+    for (let size = 0; size < 200; size++) {
+      const data = Uint8Array.from({ length: size }, (_, i) => (i * 37 + size) % 256);
+      const text = encodeVtBytes(data);
+      expect(text).toBe(Buffer.from(data).toString("base64"));
+      expect(decodeVtBytes(text)).toEqual(data);
+    }
+  });
+  it("has the engine do the coding, not a loop over every byte here", () => {
+    const encode = vi.spyOn(globalThis, "btoa");
+    const decode = vi.spyOn(globalThis, "atob");
+    const data = Uint8Array.from({ length: VT_MESSAGE_BYTES }, (_, i) => i % 251);
+    expect(decodeVtBytes(encodeVtBytes(data))).toEqual(data);
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(decode).toHaveBeenCalledTimes(1);
+    encode.mockRestore();
+    decode.mockRestore();
   });
 });

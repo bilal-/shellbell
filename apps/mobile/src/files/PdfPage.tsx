@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { WebView } from "react-native-webview";
+import { base64 } from "../base64";
 import { tokens } from "../theme/tokens";
 import { FileProblem } from "./FileProblem";
-import { base64 } from "./file-load";
 import { pdfHtml } from "./pdf/gen/document";
 import { PDF_PIECE_BYTES, parsePdfPageMessage } from "./pdf/messages";
 

@@ -1,5 +1,6 @@
 import { utf8 } from "@shellbell/protocol";
-import { base64, type FileLoad } from "./file-load";
+import { base64 } from "../base64";
+import type { FileLoad } from "./file-load";
 import { folderOf, isInside, pathFrom } from "./file-page";
 
 /**
